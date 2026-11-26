@@ -18,7 +18,7 @@ Website: https://farooqazamdogar.github.io/agent-sentinel/
 
 Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 10, MITRE ATLAS, CWE-1427), with the limit for each: https://farooqazamdogar.github.io/agent-sentinel/#frameworks
 
-> **Status: early version (0.6.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.6.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 ## Contents
 
@@ -63,7 +63,7 @@ Good to know:
 - Install it into a Python you will keep. `wrap` and `hook install` write the **full path of this Python** into your client's settings.
 - They start that Python with `-I` (isolated mode), so that a folder named `agent_sentinel` in your project can never run in place of the real one. `-I` does not see a `pip install --user` copy. If you used `--user`, `wrap` warns you and leaves `-I` out in your own client files (Claude Desktop, your user-level Cursor or Windsurf file). In a project's file (`.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`) it skips the entry and says why, because the client starts in the project, and `doctor` calls such an entry broken. A virtual environment or a normal install avoids this.
 - From a clone of the repository, `python -m pip install .` does the same, and `python -m agent_sentinel` works without installing.
-- When the package is published on PyPI, `pipx install agent-sentinel` and `uvx agent-sentinel` will also work. They do not work yet.
+- The name `agent-sentinel` on PyPI does not belong to this project: nothing has been published there. Do not install it by that name with `pip`, `pipx` or `uv`, and do not start it with `uvx` or `pipx run`. They would fetch whatever package holds the name. `doctor` calls a server entry that starts the proxy with one of these runners broken.
 
 Want to see it first? Run the demo. It needs nothing else and writes only to a temporary folder:
 
@@ -171,7 +171,7 @@ What `wrap` does and does not do:
 - It changes only the entries it wraps. Unknown keys, order, spacing and line endings stay as they are.
 - Each wrapped server gets the full paths of the policy, the audit log (`audit.jsonl` in the home folder) and its own pins file (in `pins/` in the home folder), and `--name` with the server's name.
 - Each wrapped server also gets `--session-group` with the client's name (`claude-desktop`, `cursor` ...). The servers of one client then share their flow marks, so a flow rule sees what every one of them delivered. `--session-group NAME` picks another name, and `--no-session-group` leaves it out. See [Sessions shared across servers](#sessions-shared-across-servers).
-- Entries that are already wrapped are left alone, with one exception: an entry wrapped by a version before 0.6 has no `--session-group`, and `wrap` offers to add it. That one option is the whole change, shown in the diff like any other, and `--apply` writes it after a backup. An entry that another launcher or Python starts, or that has no `--name`, is skipped with the reason; unwrap and wrap it again.
+- Entries that are already wrapped are left alone, with one exception: an entry wrapped by a version before 0.6 has no `--session-group`, and `wrap` offers to add it. That one option is the whole change, shown in the diff like any other, and `--apply` writes it after a backup. An entry that another launcher or Python starts, or that has no `--name`, is skipped with the reason; unwrap and wrap it again. So is an entry that starts the proxy with a package runner (`uvx`, `uv tool run`, `pipx run`): the line says that it is not protected (see step 5).
 - With `--contain`, each entry also gets `--contain`: the server and the processes it starts end with its proxy. This is cleanup, not isolation. See [Contain or sandbox the server](#contain-or-sandbox-the-server).
 - It does not write the other new proxy options (`--pin-server`, the audit key, the sandbox, the limits). They differ per server, so add them to the entry by hand; `doctor` checks them.
 - Before the diff, it lists each server with a `warning:` line for anything risky in how the server is started, for example:
@@ -226,12 +226,12 @@ An entry counts as broken, with a line that says why, when for example:
 
 - the proxy would refuse one of its options (a shortened option, a value out of range), or its `--policy`, `--env-file` or approver program is missing or written as a relative path. A leading `~` counts as your home folder, as the proxy reads it;
 - the program that starts the proxy is written as a relative path (`tools/python.exe`, `~/py/python.exe`): clients start it without a shell, relative to their working folder;
-- a package runner does not run agent-sentinel at a version: only `uvx agent-sentinel@0.6.0`, `@latest` (lowercase), `==0.6.0` and the like count, not a URL, a path, extras or a word such as `@0.6.0-evil`;
+- a package runner (`uvx`, `uv tool run`, `pipx run`) starts the proxy. agent-sentinel is not published on PyPI, so the runner would fetch whatever package holds that name there and start it in place of the proxy. Every form is broken until the project publishes, `uvx agent-sentinel@0.6.0` and `==0.6.0` too; a URL, a path or extras in place of the version never count. To fix it, unwrap the entry and wrap it again: `wrap` starts the proxy with the Python that runs it;
 - the entry's own `"env"` changes what starts: for example `PYTHONPATH` for a Python without `-I`, `UV_INDEX_URL`, `PIP_INDEX_URL` or `SYSTEMDRIVE` for a runner, or `HOME`/`USERPROFILE` set to another folder (the proxy would read `~` from there). A variable set to the value your terminal has does not count;
 - a Python launcher has an option that changes what it runs (`-X` other than `utf8`, a `-W` that names a module);
-- in a project's configuration: a Python started without `-I` (or `-P`, Python 3.11 and later), whatever its other options, because an `agent_sentinel` folder in the project would run instead; and on Windows, a launcher written without a folder (`agent-sentinel`, `uvx`, `python` ...) when the project folder holds a file of that name, because Windows looks there before `PATH`.
+- in a project's configuration: a Python started without `-I` (or `-P`, Python 3.11 and later), whatever its other options, because an `agent_sentinel` folder in the project would run instead; and on Windows, a launcher written without a folder (`agent-sentinel`, `python`, `py` ...) when the project folder holds a file of that name, because Windows looks there before `PATH`.
 
-`doctor` is a check of what the files say, not a guarantee that a configuration from a repository you do not trust is safe: see [SECURITY.md](SECURITY.md).
+`doctor` is a check of what the files say, not a guarantee that a configuration from a repository you do not trust is safe: see [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md).
 
 To notice later that a server, a hook or a setting was added behind your back, save a baseline once and compare with it, for example in CI:
 
@@ -691,7 +691,7 @@ read_file("notes.txt")   # checked as read_file(path="notes.txt", limit=4000)
 
 - Arguments are matched to the function's parameters, defaults included, so the policy always sees every argument by name.
 - A blocked call raises `BlockedError`. With `guard(firewall, on_block="return")` it returns `"Blocked by agent-sentinel: ... (ref ...)"` instead, for frameworks that pass a tool's return value to the model.
-- The function keeps its name, docstring and signature, so frameworks that build a tool from a function still work. `*args`, `**kwargs` and generator functions are refused. See [examples/langchain_guarded_tools.py](examples/langchain_guarded_tools.py).
+- The function keeps its name, docstring and signature, so frameworks that build a tool from a function still work. `*args`, `**kwargs` and generator functions are refused. See [examples/langchain_guarded_tools.py](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/examples/langchain_guarded_tools.py).
 
 ### Claude Agent SDK
 
@@ -707,7 +707,7 @@ options = ClaudeAgentOptions(hooks={
 })
 ```
 
-This is best effort: it is tested against a stand-in for the SDK, not the SDK itself. One Firewall is one session, so give each client its own. See [examples/claude_agent_sdk_hooks.py](examples/claude_agent_sdk_hooks.py).
+This is best effort: it is tested against a stand-in for the SDK, not the SDK itself. One Firewall is one session, so give each client its own. See [examples/claude_agent_sdk_hooks.py](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/examples/claude_agent_sdk_hooks.py).
 
 ### More details
 
@@ -724,7 +724,7 @@ This is best effort: it is tested against a stand-in for the SDK, not the SDK it
 
 ## Write a policy
 
-A policy is one JSON file. Anything without a rule is refused. Here is [policy.example.json](policy.example.json), a little shortened (the real file's deny pattern names many more credential files):
+A policy is one JSON file. Anything without a rule is refused. Here is [policy.example.json](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/policy.example.json), a little shortened (the real file's deny pattern names many more credential files):
 
 ```json
 {
@@ -955,7 +955,7 @@ agent-sentinel check hook-policy.json Bash "command=git status" --show-rules
 - what a wildcard or a brace list in an argument really matches. A word that *could* name a protected file counts as one (above), but anything else it expands to is not read: `cat *.txt` is judged by its words alone, and a path part built only from text the line does not show is not read at all (`cp x "$d/$f"`, and so also `cp x $d/policy.json` and `rm $build*`, whatever those variables may hold);
 - programs it does not know (`docker run`, `kubectl`, `openssl s_client` ...) and environment variables that make a program run a command (`GIT_SSH_COMMAND`, `BASH_ENV`, `LD_PRELOAD`).
 
-So keep the other layers: the deny rules for credential files, the flow rules, and Claude Code's own permission prompt. For real containment of what a command can do, use an operating-system sandbox. [SECURITY.md](SECURITY.md) has the full list of what is and is not followed.
+So keep the other layers: the deny rules for credential files, the flow rules, and Claude Code's own permission prompt. For real containment of what a command can do, use an operating-system sandbox. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list of what is and is not followed.
 
 A wildcard rule's `command` section and `deny_args` also apply to a tool that has an exact rule of its own. A rule for `"run_*"` therefore still checks `run_shell` after you add a rule named exactly `"run_shell"`.
 
@@ -1967,7 +1967,7 @@ They go to the client's MCP log: Claude Desktop writes `mcp-server-<name>.log` i
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized, how a message flows through it, and how to add a matcher, a detector rule or a command. To report a security problem, see [SECURITY.md](SECURITY.md). Changes between versions are in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CONTRIBUTING.md) for how the code is organized, how a message flows through it, and how to add a matcher, a detector rule or a command. To report a security problem, see [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md). Changes between versions are in [CHANGELOG.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md).
 
 ```bash
 python -m unittest discover tests -v
@@ -1990,4 +1990,4 @@ There are about 3,250 tests. They need nothing but Python and take about eight m
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/LICENSE).

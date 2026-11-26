@@ -453,6 +453,77 @@ class TheWorkflows(unittest.TestCase):
                     with self.subTest(workflow=workflow.name, line=line.strip()):
                         self.assertRegex(line, r"uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+(\.\d+)*$")
 
+    def test_the_workflows_pin_the_same_commit_of_an_action_they_share(self):
+        pinned = {}
+        for workflow in self.WORKFLOWS.glob("*.yml"):
+            for action, commit, version in re.findall(r"uses: ([\w./-]+)@([0-9a-f]{40}) # (v[\d.]+)$",
+                                                      workflow.read_text(encoding="utf-8"), re.MULTILINE):
+                pinned.setdefault(action, set()).add((commit, version))
+        self.assertGreaterEqual(len(pinned), 5)  # the search works
+        self.assertEqual({action: sorted(pins) for action, pins in pinned.items() if len(pins) > 1}, {})
+
+    def release_jobs(self):
+        """The text of the release workflow's build job, and of its publish job."""
+        text = (self.WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        build, publish = text.split("\n  build:\n", 1)[1].split("\n  publish:\n", 1)
+        return build, publish
+
+    def test_the_release_uses_githubs_own_actions_and_pypis_publisher_and_no_other(self):
+        build, publish = self.release_jobs()
+        self.assertEqual(re.findall(r"uses: ([\w./-]+)@", build),
+                         ["actions/checkout", "actions/setup-python", "actions/upload-artifact"])
+        # The job that holds the identity token fetches what the build job checked, publishes it, and runs
+        # nothing of its own. It waits for the build job and for the protected environment.
+        self.assertEqual(re.findall(r"uses: ([\w./-]+)@", publish),
+                         ["actions/download-artifact", "pypa/gh-action-pypi-publish"])
+        self.assertNotIn("run:", publish)
+        self.assertIn("    needs: build\n", publish)
+        self.assertIn("    environment:\n      name: pypi\n", publish)
+
+    def test_the_release_refuses_a_tag_that_is_not_the_version_or_whose_commit_is_not_on_main(self):
+        build, _ = self.release_jobs()
+        for needed in ('if [ "$TAG" != "v$version" ]; then', "fetch-depth: 0",
+                       "if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, build)
+                self.assertLess(build.index(needed), build.index("python -m build"))
+
+    def test_the_release_builds_with_tools_of_exact_versions_and_the_time_of_the_tagged_commit(self):
+        build, _ = self.release_jobs()
+        installs = [line.strip() for line in build.splitlines()
+                    if "pip install" in line and not line.lstrip().startswith("#") and "--no-index" not in line]
+        self.assertEqual(len(installs), 1)  # what the build fetches from an index, on one line
+        requirements = installs[0].split("pip install", 1)[1].split()
+        self.assertEqual([name.split("==")[0] for name in requirements],
+                         ["build", "pyproject_hooks", "packaging", "setuptools"])  # build, what it needs, the backend
+        for requirement in requirements:
+            with self.subTest(requirement=requirement):
+                self.assertRegex(requirement, r"\A[a-z_]+==\d+(\.\d+)+\Z")
+        self.assertIn("python -m build --no-isolation\n", build)  # with the setuptools named above, not the newest
+        clock = 'epoch="$(git log -1 --format=%ct HEAD)"'
+        self.assertIn(clock, build)
+        self.assertIn('echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"', build)
+        self.assertLess(build.index(clock), build.index("python -m build"))
+        # setuptools takes no time for the source archive from SOURCE_DATE_EPOCH: a step writes it again.
+        self.assertIn("gzip.GzipFile(filename=\"\", mode=\"wb\", fileobj=raw, mtime=epoch)", build)
+        self.assertIn("entry.mtime = epoch", build)
+
+    def test_the_release_tests_what_it_built_before_it_hands_it_to_the_publish_job(self):
+        build, _ = self.release_jobs()
+        steps = ("python -m build --no-isolation",
+                 "entry.mtime = epoch",  # the source archive as it is published
+                 'diff "$RUNNER_TEMP/tracked.txt" "$RUNNER_TEMP/packed.txt"',  # it holds the tracked files, no other
+                 'cd "$RUNNER_TEMP/sdist"\n          python -m unittest discover tests\n',  # the tests, run from it
+                 '-m pip install --no-index dist/*.whl',  # the wheel, with nothing else to install
+                 '"$RUNNER_TEMP/smoke/bin/agent-sentinel" --version',
+                 '"$RUNNER_TEMP/smoke/bin/agent-sentinel" demo\n',
+                 "uses: actions/upload-artifact@")
+        for step in steps:
+            with self.subTest(step=step):
+                self.assertEqual(build.count(step), 1)
+        self.assertEqual([build.index(step) for step in steps], sorted(build.index(step) for step in steps))
+        self.assertIn('tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1', build)
+
 
 if __name__ == "__main__":
     unittest.main()

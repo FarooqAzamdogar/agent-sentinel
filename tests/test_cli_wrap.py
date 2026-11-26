@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
-from agent_sentinel import __version__, clients, templates
+from agent_sentinel import __version__, clients, templates, wrapping
 from agent_sentinel.cli_common import shown_path
 from agent_sentinel.wrapping import PythonCheck
 
@@ -371,6 +371,29 @@ class Refusals(WrapTest):
         self.assertEqual(json.loads(mcp.read_text(encoding="utf-8"))["mcpServers"]["a"]["args"][:3],
                          ["-I", "-m", "agent_sentinel"])
 
+    def test_an_entry_that_a_package_runner_starts_is_said_to_be_unprotected_and_gets_no_second_proxy(self):
+        # agent-sentinel is not published on PyPI: uvx would fetch whatever package holds that name there.
+        proxy = ["proxy", "--policy", str(self.policy), "--name", "files", "--", "npx", "-y", "srv@1.0.0"]
+        self.place({"mcpServers": {"files": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]},
+                                   "git": {"command": "pipx", "args": ["run", "agent-sentinel==0.6.0", *proxy]}}})
+        before = self.config.read_bytes()
+        code, out, err = self.wrap("--apply")
+        self.assertEqual(code, 0, err)
+        for name, runner in (("files", "uvx"), ("git", "pipx")):
+            self.assertRegex(out, rf"{name}\s+skipped: already wrapped, but the program that starts the proxy, "
+                                  rf"{runner}, is a package runner, and agent-sentinel is not published on PyPI: the "
+                                  r"runner would fetch whatever package holds that name there")
+        self.assertIn("Unwrap the entry, then wrap it again", out)
+        self.assertIn("Nothing to wrap.", out)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(self.backups(), [])
+        # Once the project is published, such an entry is an entry that is wrapped already, as before.
+        with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):
+            code, out, err = self.wrap("--no-session-group")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"(?m)^\s+files\s+skipped: already wrapped$")
+        self.assertNotIn("PyPI", out)
+
     def test_options_that_do_not_go_together(self):
         self.place()
         code, _, err = self.wrap("--name", "x")
@@ -391,6 +414,9 @@ class Refusals(WrapTest):
 
 
 class Unwrapping(WrapTest):
+    def servers(self):
+        return json.loads(self.config.read_text(encoding="utf-8"))["mcpServers"]
+
     def test_unwrap_shows_then_restores_every_wrapped_entry(self):
         original = self.place().read_bytes()
         self.assertEqual(self.wrap("--apply")[0], 0)
@@ -422,6 +448,21 @@ class Unwrapping(WrapTest):
         self.assertEqual(code, 0)
         self.assertIn("without a server command after '--'; fix it by hand", out)
         self.assertEqual(self.backups(), [])
+
+    def test_unwrap_takes_a_package_runner_out_and_wrap_then_starts_the_proxy_with_this_python(self):
+        # What doctor says to do with an entry that uvx or pipx starts, while the project is not on PyPI.
+        proxy = ["proxy", "--policy", str(self.policy), "--name", "files", "--", "npx", "-y", "srv@1.0.0"]
+        self.place({"mcpServers": {"files": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]}}})
+        self.assertEqual(wrapping.status_of(self.servers()["files"]), "broken")
+        code, out, err = run_cli("unwrap", "--client", "claude-desktop", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"files\s+will start npx -y srv@1\.0\.0 directly again")
+        self.assertEqual(self.servers()["files"], {"command": "npx", "args": ["-y", "srv@1.0.0"]})
+        self.assertEqual(self.wrap("--apply")[0], 0)
+        entry = self.servers()["files"]
+        self.assertEqual((entry["command"], entry["args"][:4]),
+                         (os.path.abspath(sys.executable), ["-I", "-m", "agent_sentinel", "proxy"]))
+        self.assertEqual(wrapping.status_of(entry), "protected")
 
     def test_project_configurations(self):
         vscode = self.write("project/.vscode/mcp.json", {"servers": {"a": {"type": "stdio", "command": "npx",
@@ -483,6 +524,15 @@ class EntriesToPaste(WrapTest):
                                "agent-sentinel", "proxy", "--policy", "p.json", "--", "npx")
         self.assertEqual(code, 2)
         self.assertIn("cannot print an entry for this command: it is already wrapped", err)
+
+    def test_a_command_that_starts_the_proxy_with_a_package_runner_gets_no_second_proxy_in_front(self):
+        # Read as wrapped whether or not the project is on PyPI: a proxy in front of it would only hide the runner.
+        for published in (False, True):
+            with self.subTest(published=published), mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", published):
+                code, out, err = run_cli("wrap", "--client", "codex", "--policy", self.policy, "--name", "f", "--",
+                                         "uvx", "agent-sentinel@0.6.0", "proxy", "--policy", "p.json", "--", "npx")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("cannot print an entry for this command: it is already wrapped", err)
 
     def test_printing_an_entry_never_edits_anything(self):
         self.place()
@@ -554,6 +604,27 @@ class ListingClients(WrapTest):
         _, out, _ = run_cli("clients")
         self.assertIn("4 server(s): 1 protected, 3 broken", out)
 
+    def test_an_entry_that_a_package_runner_starts_is_counted_as_broken_and_the_reason_is_printed(self):
+        proxy = ["proxy", "--policy", str(self.policy), "--", "x"]
+        self.place({"mcpServers": {
+            "runner": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]},
+            "other": {"command": "pipx", "args": ["run", "--spec", "agent-sentinel==0.6.0", "agent-sentinel", *proxy]},
+            "fine": {"command": sys.executable, "args": ["-I", "-m", "agent_sentinel", *proxy]}}})
+        code, out, err = run_cli("clients")
+        self.assertEqual(code, 0, err)
+        self.assertIn("3 server(s): 1 protected, 2 broken", out)
+        for name, runner in (("runner", "uvx"), ("other", "pipx")):
+            self.assertIn(f"{name}: fail: the program that starts the proxy, {runner}, is a package runner, and "
+                          "agent-sentinel is not published on PyPI: the runner would fetch whatever package holds "
+                          "that name there, which this project did not publish", out)
+        self.assertNotIn("fine: fail", out)
+        with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):  # once the project is published
+            _, out, _ = run_cli("clients")
+        self.assertIn("3 server(s): 3 protected", out)
+        self.assertNotIn("PyPI", out)
+
+    # As clients counts once the project is published on PyPI: until then the uvx entry is broken in both files.
+    @mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True)
     def test_a_projects_configuration_is_counted_with_its_project_folder(self):
         # The client starts the servers of a project's file in the project, which the repository fills.
         proxy = ["proxy", "--policy", str(self.policy), "--", "x"]

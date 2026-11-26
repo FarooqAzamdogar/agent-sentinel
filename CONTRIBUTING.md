@@ -86,6 +86,10 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 
 Other folders: `examples/` (the library demo, the fake MCP server the tests use, and the Claude Agent SDK and LangChain recipes), `docs/` (the website, served by GitHub Pages: plain HTML, CSS and a little JavaScript, no build step), `.github/workflows/` (tests, and the release to PyPI on a version tag).
 
+`MANIFEST.in` says what the source archive (the sdist) holds besides the package: every other file git tracks, so that the tests run from an unpacked archive. A file of a new kind, or in a new folder, needs a rule there, and `tests/test_packaging.py` fails until it has one. The release workflow builds the archive, checks that it holds the tracked files and no other, and runs the tests from it. Its header says what else it checks before anything is published.
+
+`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` call an entry that starts the proxy with `uvx` or `pipx run` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
+
 ## The tests
 
 Tests are in `tests/`, one file (or a few) per module. From the project folder, run all of them with `python -m unittest discover tests -v`, or one file with `python -m unittest discover tests -p test_policy.py`. (`python -m unittest tests.test_policy` does not work: the test modules import their helpers by name, from the `tests` folder.)
@@ -101,6 +105,7 @@ Tests are in `tests/`, one file (or a few) per module. From the project folder, 
 | Claude Code | `test_claude_hooks.py` and `test_hook_events.py` (with events in the shape Claude Code sends them, in `claude_code_events/`), `test_hook_state.py`, `test_cli_hook.py`, `test_recipes.py` |
 | Commands | `test_cli.py`, `test_cli_commands.py`, `test_cli_cases.py`, and `test_cli_<command>.py` for each command (`audit verify` is tested in `test_audit_chain.py`); `test_auditlog.py`, `test_fix_hints.py`, `test_home.py`, `test_clients.py`, `test_config_file.py`, `test_wrapping.py`, `test_launch.py` (the launch check, advisories, what a server pin holds), `test_doctor_checks.py` (doctor's launch lines, control plane, permissions, baseline), `test_shortened_options.py` (every shortening 0.5.0 took, against today's parsers) |
 | Several parts together | `test_json_arguments_meet_the_rules.py`, `test_checks_meet_the_session.py`, `test_hook_session_features.py`, `test_server_pin_and_flows.py`, `test_startup_audit_and_sandbox.py`, `test_shared_marks_and_one_trail.py` |
+| What is published | `test_packaging.py` (`MANIFEST.in` against the files git tracks; the README's links, which must work on the PyPI page); the workflows are checked in `test_integration.py` |
 | Everything together | `test_integration.py`, `test_second_review.py` (one test for each gap found in the 0.4.0 review), `test_end_to_end.py` (real processes, as a user runs them: the library, every command, the Claude Code hook, and the proxy in both protocol eras), and the end-to-end modules of single areas: `test_core_end_to_end.py`, `test_detection_end_to_end.py`, `test_audit_end_to_end.py` |
 
 Shared helpers: `tests/support.py` (the example policy, a typical injection, and `audit_records(path)`, which reads an audit log without the records about the log and the session), `tests/cli_support.py` (an in-process command runner, temporary folders, and `IsolatedHomeTest`), `tests/scripted_mcp_server.py` (a server driven by a scenario, for `inspect` and `init`), `tests/e2e_mcp_server.py` (a server whose tools make it send requests, notifications and any reply, for the end-to-end tests).
