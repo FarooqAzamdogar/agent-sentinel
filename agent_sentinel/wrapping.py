@@ -17,6 +17,8 @@ Wrapped, the same entry starts the proxy, which starts the program:
 
 The --session-group (the client's id unless wrap is told otherwise) is the
 same for every server of one client, so that their proxies share flow marks.
+With `wrap --approve-with`, each entry also gets the proxy's --approve-with,
+once for each way to ask a person, as wrap checked them (cli_wrap.py).
 
 Every other key of the entry, known or not, stays where it was. Unwrapping
 rebuilds "command" and "args" from what follows the "--", so no record of the
@@ -592,6 +594,10 @@ class ProxySettings:
     # proxy --session-group for every entry (the client's id, by default of `wrap`), so that the proxies of
     # one client share their flow marks; None writes no group.
     session_group: str | None = None
+    # proxy --approve-with for every entry, one for each value, in this order: "dialog", "elicitation" or
+    # "command:" and a program's full path, each as the proxy's own check took it (cli_wrap). None by default:
+    # a proxy without one refuses the calls the policy says "ask" for.
+    approve_with: tuple[str, ...] = ()
 
 
 def server_label(name: str, taken: set[str]) -> str:
@@ -654,6 +660,8 @@ def wrap_entry(entry: dict[str, Any], settings: ProxySettings, label: str, pins:
         proxy_args += ["--session-group", settings.session_group]
     for name in passed_variables(entry):
         proxy_args += ["--pass-env", name]
+    for backend in settings.approve_with:
+        proxy_args += ["--approve-with", backend]
     if settings.monitor:
         proxy_args.append("--monitor")
     if settings.contain:

@@ -469,6 +469,11 @@ _NEXT_COMMON = (
     "Check the tool names against your servers: agent-sentinel inspect --policy {policy} -- <server command>",
     "Validate it: agent-sentinel validate {policy}",
 )
+# For a template that asks: without --approve-with the proxies refuse every call it says "ask" for.
+_NEXT_WRAP_AND_ASK = (
+    "Protect a client, with a window that asks you before a write: "
+    "agent-sentinel wrap --client claude-desktop --policy {policy} --approve-with dialog"
+)
 
 TEMPLATES: dict[str, Template] = {
     template.name: template
@@ -479,7 +484,7 @@ TEMPLATES: dict[str, Template] = {
             "the proxy has an approver); once web content and private files have both been read, nothing more may "
             "be sent out.",
             _starter(),
-            (*_NEXT_COMMON, "Protect a client: agent-sentinel wrap --client claude-desktop --policy {policy}"),
+            (*_NEXT_COMMON, _NEXT_WRAP_AND_ASK),
         ),
         Template(
             "strict",
@@ -487,7 +492,7 @@ TEMPLATES: dict[str, Template] = {
             "every request from the server, checks prompts like tool calls, withholds results that hold a secret, "
             "and blocks medium injection findings.",
             _strict(),
-            (*_NEXT_COMMON, "Protect a client: agent-sentinel wrap --client claude-desktop --policy {policy}"),
+            (*_NEXT_COMMON, _NEXT_WRAP_AND_ASK),
         ),
         Template(
             "readonly",

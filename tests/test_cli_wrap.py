@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
+from test_approvers import write_program
 from agent_sentinel import __version__, clients, templates
 from agent_sentinel.cli_common import shown_path
 from agent_sentinel.wrapping import PythonCheck
@@ -637,6 +638,192 @@ class SessionGroups(WrapTest):
         self.assertEqual(code, 0, err)
         args = json.loads(out[out.index("{"):out.index("\nIf the server")])["servers"]["files"]["args"]
         self.assertEqual(args[args.index("--session-group") + 1], "vscode")
+
+
+class WaysToAskAPerson(WrapTest):
+    """wrap --approve-with gives every server it wraps the proxy's --approve-with. Without one, the proxy
+    refuses each call the policy says "ask" for, and the starter template says it for every writing tool."""
+
+    def args_of(self, name="files", config=None):
+        document = json.loads((config or self.config).read_text(encoding="utf-8"))
+        return document.get("mcpServers", document.get("servers"))[name]["args"]
+
+    def approvers(self, name="files", config=None):
+        args = self.args_of(name, config)
+        return [args[index + 1] for index, word in enumerate(args) if word == "--approve-with"]
+
+    def approver_program(self, folder="approvers"):
+        """A program a command approver can name, outside the project folder."""
+        (self.folder / folder).mkdir(exist_ok=True)
+        return write_program(self.folder / folder, "print('approve')\n")
+
+    def test_each_wrapped_server_gets_the_ways_to_ask_in_the_order_given(self):
+        self.place()
+        code, out, err = self.wrap("--approve-with", "dialog", "--approve-with", "elicitation", "--apply")
+        self.assertEqual(code, 0, err)
+        for name in ("files", "github"):
+            self.assertEqual(self.approvers(name), ["dialog", "elicitation"])
+            args = self.args_of(name)
+            self.assertLess(args.index("--approve-with"), args.index("--"))  # the proxy's option, not the server's
+        self.assertIn("Its 'ask' rules are asked about through dialog, else elicitation (--approve-with).", out)
+        self.assertNotIn("are refused by the proxy unless", out)
+
+    def test_in_monitor_mode_the_note_says_that_nobody_is_asked(self):
+        self.place()
+        code, out, err = self.wrap("--approve-with", "dialog", "--monitor", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("asked about through dialog (--approve-with), once the proxies run without --monitor: monitor "
+                      "mode asks nobody.", out)
+        self.assertEqual(self.approvers(), ["dialog"])  # written all the same
+
+    def test_without_the_option_none_is_written_and_the_note_says_how_to_give_one(self):
+        self.place()
+        code, out, err = self.wrap("--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.approvers(), [])
+        self.assertIn("Its 'ask' rules are refused by the proxy unless it is started with an approver "
+                      "(--approve-with): add --approve-with dialog to this command", out)
+
+    def test_the_change_is_shown_and_written_only_with_apply(self):
+        self.place()
+        before = self.config.read_bytes()
+        code, out, err = self.wrap("--approve-with", "dialog")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r'\+\s+"--approve-with",\n\+\s+"dialog",')
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_a_command_approver_is_written_as_the_full_path_of_its_program(self):
+        # The client starts the proxy with a PATH and in a folder of its own: only a full path names one program.
+        self.place()
+        program = self.approver_program()
+        folder, name = os.path.dirname(program), os.path.splitext(os.path.basename(program))[0]
+        with mock.patch.dict(os.environ, {"PATH": folder + os.pathsep + os.environ.get("PATH", "")}):
+            code, out, err = self.wrap("--approve-with", f"command:{name}", "--apply")
+        self.assertEqual(code, 0, err)
+        (written,) = self.approvers()
+        self.assertEqual(os.path.normcase(written), os.path.normcase(f"command:{program}"))
+        self.assertTrue(os.path.isabs(written[len("command:"):]))
+        self.assertIn(f"through command {written[len('command:'):]}", out)
+
+    def test_a_command_approver_may_start_with_the_home_folder(self):
+        self.place()
+        program = write_program(self.user, "print('approve')\n")
+        code, _, err = self.wrap("--approve-with", f"command:~/{os.path.basename(program)}", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(os.path.normcase(self.approvers()[0]), os.path.normcase(f"command:{program}"))
+
+    def test_what_the_proxy_would_refuse_is_refused_here_and_nothing_is_written(self):
+        self.place()
+        before = self.config.read_bytes()
+        program = self.approver_program()
+        for values, message in (
+            (["telepathy"], "unknown approver 'telepathy'; write dialog, elicitation or command:<program>"),
+            (["Dialog"], "unknown approver 'Dialog'"),
+            (["command:"], "write the program after 'command:'"),
+            ([f"command:{os.path.join('tools', 'approve')}"], "is a relative path; write the program's full path"),
+            (["command:no_such_program_xyz"], "cannot find the program 'no_such_program_xyz'"),
+            (["dialog", "dialog"], "--approve-with dialog is given twice"),
+            ([f"command:{program}", "elicitation", f"command:{program}"], "is given twice"),
+        ):
+            with self.subTest(values=values):
+                options = [word for value in values for word in ("--approve-with", value)]
+                code, out, err = self.wrap(*options, "--apply")
+                self.assertEqual(code, 2, out)
+                self.assertIn(message, err)
+                self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_an_entry_to_paste_gets_them_too(self):
+        code, out, err = run_cli("wrap", "--client", "vscode", "--policy", self.policy, "--approve-with", "elicitation",
+                                 "--approve-with", "dialog", "--name", "files", "--", "npx")
+        self.assertEqual(code, 0, err)
+        args = json.loads(out[out.index("{"):out.index("\nIf the server")])["servers"]["files"]["args"]
+        self.assertEqual([args[index + 1] for index, word in enumerate(args) if word == "--approve-with"],
+                         ["elicitation", "dialog"])
+
+    def test_doctor_clients_and_unwrap_know_an_entry_that_has_them(self):
+        self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
+        original = self.config.read_bytes()
+        program = self.approver_program()
+        code, _, err = self.wrap("--approve-with", "dialog", "--approve-with", f"command:{program}",
+                                 "--approve-with", "elicitation", "--apply")
+        self.assertEqual(code, 0, err)
+        with mock.patch("agent_sentinel.cli_doctor.installed_version", return_value=__version__):
+            code, out, err = run_cli("doctor", "--config", self.config, "--format", "json")
+        (server,) = json.loads(out)["configs"][0]["servers"]
+        findings = " | ".join(finding["text"] for finding in server["findings"])
+        self.assertEqual(server["status"], "protected", findings)
+        self.assertNotIn("is not one this version knows", findings)
+        self.assertIn(f"asks a person through dialog, else command {program}, else elicitation", findings)
+        _, out, _ = run_cli("clients")
+        self.assertIn("1 server(s): 1 protected", out)
+        code, out, err = run_cli("unwrap", "--client", "claude-desktop", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_an_approver_program_inside_the_project_is_not_written_into_the_projects_configuration(self):
+        # The agent's own tools can often write the project: doctor calls such an entry broken.
+        mcp = self.write("project/.mcp.json", {"mcpServers": {"a": {"command": "npx", "args": ["x"]}}})
+        before = mcp.read_bytes()
+        inside = write_program(self.project, "print('approve')\n")
+        code, out, err = run_cli("wrap", "--client", "claude-code", "--policy", self.policy,
+                                 "--approve-with", f"command:{inside}", "--apply")
+        self.assertEqual(code, 2, out)
+        self.assertIn("is inside the project folder, where the agent's own tools may be able to rewrite it to approve "
+                      "every call", err)
+        self.assertEqual(mcp.read_bytes(), before)
+        # One kept outside the project is written, and so is a dialog.
+        outside = self.approver_program()
+        code, _, err = run_cli("wrap", "--client", "claude-code", "--policy", self.policy,
+                               "--approve-with", f"command:{outside}", "--approve-with", "dialog", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.approvers("a", mcp)), 2)
+
+    def test_an_entry_that_is_wrapped_already_keeps_its_own_way_and_wrap_says_so(self):
+        self.place()
+        self.assertEqual(self.wrap("--apply")[0], 0)  # as the quick start of 0.6.0 wrapped it: no approver
+        wrapped = self.config.read_bytes()
+        code, out, err = self.wrap("--approve-with", "dialog", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"files\s+skipped: already wrapped; it has no --approve-with, so its 'ask' calls are "
+                              r"refused: unwrap it, then wrap again with --approve-with")
+        self.assertIn("Nothing to wrap.", out)
+        self.assertEqual(self.config.read_bytes(), wrapped)
+        # Unwrapped and wrapped again, it has one; and then wrap has nothing to say about it.
+        self.assertEqual(run_cli("unwrap", "--client", "claude-desktop", "--apply")[0], 0)
+        self.assertEqual(self.wrap("--approve-with", "dialog", "--apply")[0], 0)
+        self.assertEqual(self.approvers(), ["dialog"])
+        code, out, _ = self.wrap("--approve-with", "dialog")
+        self.assertRegex(out, r"files\s+skipped: already wrapped\n")
+        code, out, _ = self.wrap("--approve-with", "elicitation")
+        self.assertRegex(out, r"files\s+skipped: already wrapped; it asks through dialog, not through elicitation: to "
+                              r"change that, unwrap it, then wrap again")
+
+    def test_a_dialog_that_cannot_ask_from_here_is_warned_about_and_still_written(self):
+        self.place()
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value="no display is set"):
+            code, out, err = self.wrap("--approve-with", "dialog", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Warning: --approve-with dialog cannot ask on this machine, as this terminal sees it: no "
+                      "display is set.", out)
+        self.assertEqual(self.approvers(), ["dialog"])
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value=None):
+            _, out, _ = run_cli("wrap", "--client", "claude-desktop", "--policy", self.policy, "--approve-with",
+                                "dialog", "--config", self.place(path=self.user / "other.json"))
+        self.assertNotIn("cannot ask on this machine", out)
+
+    def test_the_warning_is_the_one_doctor_gives_for_the_entry_written(self):
+        self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
+        why = "no zenity that only root could have put in place was found, so the dialog is not shown"
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value=why), \
+                mock.patch("agent_sentinel.cli_doctor.installed_version", return_value=__version__):
+            code, out, err = self.wrap("--approve-with", "dialog", "--apply")
+            self.assertEqual(code, 0, err)
+            _, report, _ = run_cli("doctor", "--config", self.config, "--format", "json")
+        (warning,) = [line for line in out.splitlines() if "cannot ask on this machine" in line]
+        (server,) = json.loads(report)["configs"][0]["servers"]
+        (finding,) = [found["text"] for found in server["findings"] if "cannot ask on this machine" in found["text"]]
+        self.assertEqual(warning, f"Warning: {finding}.")
 
 
 class EntriesWrappedBeforeSessionGroups(WrapTest):

@@ -99,7 +99,7 @@ There are six templates. Pick one with `--template NAME`. Four are for the proxy
 
 | Template | What it allows |
 |---|---|
-| `starter` | Reading files, git history and web pages (never the local network). Writing tools need a person's approval, and the question says so when the write would change an agent's settings or instruction files. Once the agent has read both web content and private files, nothing more may be sent out (a flow rule). Secrets in results are replaced. A result with a medium injection finding reaches the agent with a notice to treat it as data. Arguments and results that do not match the tool's own schema are reported. |
+| `starter` | Reading files, git history and web pages (never the local network). Writing tools need a person's approval, and the question says so when the write would change an agent's settings or instruction files. For that the proxy needs a way to ask you: give `wrap` an `--approve-with` in step 3, or every such call is refused. Once the agent has read both web content and private files, nothing more may be sent out (a flow rule). Secrets in results are replaced. A result with a medium injection finding reaches the agent with a notice to treat it as data. Arguments and results that do not match the tool's own schema are reported. |
 | `strict` | Reading and (after approval) writing only inside the folders you give with `--root DIR`; writes to an agent's settings and instruction files are refused even there. Refuses every request from the server, checks prompts like tool calls, withholds results that hold a secret, and blocks medium injection findings. Refuses a call whose arguments do not match the tool's schema or that the schema does not declare, a result that does not match it, and a tool whose schema refers to an address outside itself. Once untrusted content has reached the agent, the writing tools are refused. |
 | `readonly` | Reading files, git history and the memory graph only. Everything else is blocked and hidden from the agent. |
 | `monitor` | No tool is allowed yet. Use it with `wrap --monitor`: the proxy logs what it would block and blocks nothing. Then let `suggest` draft the rules. |
@@ -138,14 +138,16 @@ This lists the client configurations it finds on this machine and in the current
 First look at the change. Nothing is written yet:
 
 ```bash
-agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog
 ```
 
 If the change looks right, write it. A backup of the file is made first:
 
 ```bash
-agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --apply
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply
 ```
+
+`--approve-with dialog` gives each proxy a way to ask you: a window on this machine, for the calls the policy says "ask" for. The `starter` template says it for every tool that writes. Leave the option out and those calls are refused, because a proxy with nobody to ask never lets an "ask" through. `elicitation` and `command:PROGRAM` are the other ways: see [Asking a person](#asking-a-person-approval).
 
 Use the `--client` value for your client:
 
@@ -173,6 +175,8 @@ What `wrap` does and does not do:
 - Each wrapped server also gets `--session-group` with the client's name (`claude-desktop`, `cursor` ...). The servers of one client then share their flow marks, so a flow rule sees what every one of them delivered. `--session-group NAME` picks another name, and `--no-session-group` leaves it out. See [Sessions shared across servers](#sessions-shared-across-servers).
 - Entries that are already wrapped are left alone, with one exception: an entry wrapped by a version before 0.6 has no `--session-group`, and `wrap` offers to add it. That one option is the whole change, shown in the diff like any other, and `--apply` writes it after a backup. An entry that another launcher or Python starts, or that has no `--name`, is skipped with the reason; unwrap and wrap it again.
 - With `--contain`, each entry also gets `--contain`: the server and the processes it starts end with its proxy. This is cleanup, not isolation. See [Contain or sandbox the server](#contain-or-sandbox-the-server).
+- With `--approve-with BACKEND`, each entry also gets the proxy's `--approve-with`: `dialog`, `elicitation` or `command:PROGRAM`, checked as the proxy checks them. Repeat it to give a fallback; the order is kept. A command's program is written as its full path, and for a project's file (`.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`) one inside the project folder is refused, as `doctor` would call that entry broken. When a way to ask cannot work from this terminal (no display, for a dialog), `wrap` warns and writes it all the same, since the client may start the proxy with another environment. Without the option nothing is written, and the proxies refuse every "ask".
+- An entry that is already wrapped keeps its own way of asking. `wrap` says so when you give it another: unwrap the entry and wrap it again, or add `"--approve-with", "dialog"` to its `args` by hand, before the `--`.
 - It does not write the other new proxy options (`--pin-server`, the audit key, the sandbox, the limits). They differ per server, so add them to the entry by hand; `doctor` checks them.
 - Before the diff, it lists each server with a `warning:` line for anything risky in how the server is started, for example:
 
@@ -207,6 +211,7 @@ It also looks at things around the servers. Each of these is a `[warn]` line unl
 - **The advisory list**: an `[info]` line near the top says how many entries the built-in list has and the day it was last checked, and that `doctor` looks nothing up on the network.
 - **Containment**: an `[info]` line says `contained` or `sandboxed (bwrap)` for an entry with those options. Containment that cannot work on this machine makes the entry broken.
 - **Session groups**: a warning when the wrapped servers of one file name different groups, when only some have one, when a file's two or more wrapped servers have none at all while the policy has flow rules, or when the group's file shows that only one of several servers joined the client's latest run. The line says which `wrap` command fixes it.
+- **Asking a person**: an `[info]` line says how an entry's proxy asks, for example `asks a person through dialog, else elicitation (when the client declares it) about the calls the policy says "ask" for (--approve-with)`. There is a warning when the policy says "ask" for some calls and the entry has no `--approve-with`, since its proxy refuses them all, and one when a way to ask cannot work on this machine as this terminal sees it (no display, or no `zenity` that may be used: see [Asking a person](#asking-a-person-approval)).
 - **Control plane**: can the agent reach agent-sentinel's own files? `doctor` reports a server that is given a folder holding the policy, the pins, the audit log or its key, and a policy that would let a write tool change them. In a project's configuration, an approver program or `--env-file` inside the project folder is a `[fail]`.
 - **Permissions**: on macOS and Linux, a policy, pins file, key or state folder that other users can read or change. On Windows, a home folder outside your user profile. On every system, an `AGENT_SENTINEL_HOME` whose folder is not named `.agent-sentinel`, since the templates keep the agent out of these files by that name; the line prints the deny rule to add for the name you chose.
 - **Baseline**: with `--baseline FILE`, anything added, changed or removed since you saved that file is a `[fail]` (see below).
@@ -316,7 +321,7 @@ Three more things to know:
 
 - **`--session-group`** has the same value in every entry of one client, so that the servers share their flow marks. It needs `--name`. Leave it out and each server keeps marks of its own.
 - **Give the package an exact version.** `doctor` warns about the entries above, because `npx -y some-package` fetches whatever was published last. Write `some-package@VERSION` (for `uvx`, `some-package==VERSION`) with a version you have looked at.
-- **Options that `wrap` does not write** go before the `--`, each as its own string: `"--contain"`, `"--pin-server"`, `"--audit-key-file", "/home/me/.agent-sentinel/audit.key"`, `"--approve-with", "dialog"`. [Proxy options](#proxy-options) lists them all.
+- **The other options** go before the `--`, each as its own string: `"--approve-with", "dialog"` and `"--contain"` (which `wrap --approve-with` and `wrap --contain` write for you), `"--pin-server"`, `"--audit-key-file", "/home/me/.agent-sentinel/audit.key"`. [Proxy options](#proxy-options) lists them all.
 
 ## Claude Code hooks
 
@@ -1190,7 +1195,7 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `init` | Write a first policy from a template (`starter`, `strict`, `readonly`, `monitor`, `claude-code`, `claude-code-strict`), or draft one from a server's tools. Never overwrites a file. | `agent-sentinel init --template starter` |
 | `inspect` | Start a server, list its tools, and show what the proxy (and a policy) would do with each. Calls no tool. Warns about a risky launch, and refuses to start a package known to be malware. `--format json` prints the same as JSON. | `agent-sentinel inspect --policy policy.json -- python my_server.py` |
 | `clients` | List the MCP client configurations on this machine and how many servers are protected, with a line for each server whose launch looks risky. | `agent-sentinel clients` |
-| `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--contain`, `--session-group NAME` and `--no-session-group` choose what the entries get, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --apply` |
+| `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME` and `--no-session-group` choose what the entries get, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
 | `unwrap` | Give each wrapped server its own command back. | `agent-sentinel unwrap --client cursor --apply` |
 | `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, and who can reach agent-sentinel's own files. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. | `agent-sentinel doctor --format json` |
 | `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
@@ -1286,7 +1291,7 @@ Write options in full: the proxy refuses shortened ones such as `--mon`. The oth
 | `--clean-env` | Start the server with a minimal environment (PATH, system and temporary folders, home folder ...) instead of every variable the proxy has. |
 | `--pass-env NAME` | Also give the server this variable with `--clean-env`. Repeat it for more; `NAME*` for every variable starting with NAME. |
 | `--env-file FILE` | Add the `NAME=VALUE` lines of FILE to the server's environment. Values are never printed. Variables only the server needs belong here, not in the client entry's `"env"`, which also reaches the proxy and its launcher. |
-| `--approve-with BACKEND` | Ask a person about "ask" calls: `dialog`, `elicitation` or `command:PROGRAM`. Repeat it to give a fallback. Without it, "ask" calls are refused. See [Asking a person](#asking-a-person-approval). |
+| `--approve-with BACKEND` | Ask a person about "ask" calls: `dialog`, `elicitation` or `command:PROGRAM`. Repeat it to give a fallback. Without it, "ask" calls are refused. `wrap --approve-with` writes it into the entries. See [Asking a person](#asking-a-person-approval). |
 | `--approval-timeout SECONDS` | Refuse a call nobody answered within this time. Default 120, at most 3600. |
 | `--contain` | End the server and the processes it starts when the proxy ends. Cleanup, not isolation. See [Contain or sandbox the server](#contain-or-sandbox-the-server). |
 | `--server-memory-mb MB` | At most this much memory for each of the server's processes (16 to 1048576). Implies `--contain`. |
@@ -1333,7 +1338,7 @@ The server command is looked up on `PATH` only, never in the current folder. To 
 
 ## Asking a person (approval)
 
-A rule with `"action": "ask"` needs a person to say yes. In the proxy, choose how to ask with `--approve-with`. Without it, "ask" calls are refused.
+A rule with `"action": "ask"` needs a person to say yes. In the proxy, choose how to ask with `--approve-with`. Without it, "ask" calls are refused. `wrap --approve-with` writes the option into every entry it wraps.
 
 ```bash
 agent-sentinel proxy --policy C:/Users/me/.agent-sentinel/policy.json --name mail \
@@ -1385,7 +1390,7 @@ and then `--approve-with command:C:\tools\approver.cmd`. Keep the approver outsi
 - **Linux:** `zenity` is looked for once, when the proxy starts, in the folders of `PATH` that are written as full paths (an empty or relative entry, which means the current folder, is skipped), and is run from then on by the full path found. It is used only if every folder and every symbolic link on the way to it, and the program itself, is owned by root, and no folder and not the program can be written by its group or by others. A `zenity` in `~/.local/bin`, in a virtual environment or in `/tmp` is passed over. A proxy that runs as root uses none at all: the agent's tools then run as root too, and can write to every folder. If none is left, the dialog cannot ask: the startup summary says which programs were skipped and why, and each "ask" is refused, unless another `--approve-with` can ask.
 - **macOS:** `osascript` is run as `/usr/bin/osascript`, never looked up on `PATH`.
 - **Windows:** the message box comes from `user32`, loaded from the Windows system folder only.
-- **`command:PROGRAM`** is your own program, so it is not held to that rule. It is found once, when the proxy starts: a name without a folder is looked up on `PATH`, never in the current folder, and a relative path is refused. It is then run by its full path, in its own folder and not in the folder the client started the proxy in, so that a helper it starts by a relative path (or, in a `.cmd` file, by a bare name) is not taken from the project. Write its full path.
+- **`command:PROGRAM`** is your own program, so it is not held to that rule. It is found once, when the proxy starts: a name without a folder is looked up on `PATH`, never in the current folder, and a relative path is refused. It is then run by its full path, in its own folder and not in the folder the client started the proxy in, so that a helper it starts by a relative path (or, in a `.cmd` file, by a bare name) is not taken from the project. Write its full path: `wrap --approve-with` does.
 
 Good to know: at most 16 calls wait for an answer at a time, and one question is asked at a time. No answer within the timeout means no. A call with more than 20 arguments is refused without asking. The agent can never answer for the person: approvers are set on the command line only.
 
@@ -1862,7 +1867,7 @@ The client started the proxy in another folder, and the policy path was relative
 
 ### "the policy says "ask" for ..., and no --approve-with is given"
 
-Calls to that tool are refused, because nobody can be asked. Either start the proxy with `--approve-with dialog` (or `elicitation`, or `command:PROGRAM`), or change the rule's action to `allow` or `block`. `agent-sentinel explain` says the same for such a block. In the Claude Code hook, an ask uses Claude Code's own prompt instead.
+Calls to that tool are refused, because nobody can be asked. Either start the proxy with `--approve-with dialog` (or `elicitation`, or `command:PROGRAM`), or change the rule's action to `allow` or `block`. For servers that `wrap` set up: `agent-sentinel unwrap --client NAME --apply`, then `agent-sentinel wrap --client NAME --policy POLICY --approve-with dialog --apply`, and restart the client. Unwrapping drops the options you added to an entry by hand (`--pin-server`, an audit key), so either add those again or add `"--approve-with", "dialog"` to the entry's `args` yourself, before the `--`. `agent-sentinel explain` says the same for such a block. In the Claude Code hook, an ask uses Claude Code's own prompt instead.
 
 ### "--approve-with dialog cannot ask on this machine"
 
