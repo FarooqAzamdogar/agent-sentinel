@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import stderr_lines
 from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, load_policy, shell_line, shown_path
 from .firewall import Firewall
 from .launch import masked, unhashed_code
@@ -553,8 +554,8 @@ def _write_pending(path: Path, pending: PinsFile) -> None:
         elif waiting.exists():
             waiting.unlink()
     except OSError as exc:
-        print(f"agent-sentinel: could not update {printable(str(waiting), limit=300)}: "
-              f"{exc.strerror or type(exc).__name__}", file=sys.stderr)
+        stderr_lines.say(f"agent-sentinel: could not update {printable(str(waiting), limit=300)}: "
+                         f"{exc.strerror or type(exc).__name__}")
 
 
 # ---- the server itself (--server) ----------------------------------------------------------------

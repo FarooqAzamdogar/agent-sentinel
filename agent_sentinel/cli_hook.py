@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from . import __version__, audit_chain, claude_hooks, home, shortened_options
+from . import __version__, audit_chain, claude_hooks, home, shortened_options, stderr_lines
 from .claude_hooks import HookAnswer, HookSettings
 from .cli_common import EXIT_ERROR, EXIT_OK, INSTALL_COMMAND, CommandError, full_path, load_policy, shown_path
 from .firewall import new_ref
@@ -187,9 +187,16 @@ def run_event(argv: list[str]) -> int:
 
     __main__ comes here first for the command Claude Code runs for every
     event. The options are those of add_arguments; a word that is not one of
-    them ends the process with exit code 2 (argparse), which blocks.
+    them ends the process with exit code 2 (argparse), which blocks. So does
+    an error argparse itself runs into: on Python 3.10 it fails over a
+    stderr that cannot be written, and any exit code but 2 would let the
+    call through.
     """
-    return run_claude_code(event_parser().parse_args(argv))
+    try:
+        args = event_parser().parse_args(argv)
+    except Exception:
+        return claude_hooks.EXIT_BLOCK
+    return run_claude_code(args)
 
 
 # ---- hook claude-code ------------------------------------------------------------------------------
@@ -201,8 +208,11 @@ def run_claude_code(args: argparse.Namespace) -> int:
     Claude Code shows stderr to Claude, which must read only the answer's
     generic text. On exit 0 the held-back lines go to stderr, where Claude
     Code keeps them for the user's debugging and Claude never sees them.
+
+    The answer is the line on stdout and the exit code. A stderr that is
+    missing or cannot be written loses its lines and changes neither (_send).
     """
-    stdout, stderr = sys.stdout, sys.stderr
+    stdout = sys.stdout
     held = io.StringIO()
     try:
         with contextlib.redirect_stdout(held), contextlib.redirect_stderr(held):
@@ -211,7 +221,7 @@ def run_claude_code(args: argparse.Namespace) -> int:
         answer = claude_hooks.failed_answer(None, new_ref())
         line = _line(answer)
     try:
-        _send(answer, line, held.getvalue(), stdout, stderr)
+        _send(answer, line, held.getvalue(), stdout)
     except BaseException:  # the answer could not be written (a closed pipe): nothing was said, so block
         return claude_hooks.EXIT_BLOCK
     return answer.exit_code
@@ -258,15 +268,22 @@ def _hook_settings(args: argparse.Namespace) -> HookSettings:
     )
 
 
-def _send(answer: HookAnswer, line: str | None, held: str, stdout: TextIO, stderr: TextIO) -> None:
+def _send(answer: HookAnswer, line: str | None, held: str, stdout: TextIO) -> None:
+    """Write the answer's line to stdout, then the lines for stderr.
+
+    An error from stdout goes to the caller, which blocks: the answer was
+    not said. stderr gives none (stderr_lines.write; sys.stderr is the real
+    one again by now): its lines are for a person to read, or say why an
+    event that ends with exit code 2 was blocked, and the answer stands
+    without them.
+    """
     if line is not None:
         stdout.write(line + "\n")
         stdout.flush()
     text = answer.message if answer.exit_code != claude_hooks.EXIT_OK else held + answer.message
     for line in text.splitlines():
         if line.strip():
-            stderr.write(printable(line, limit=2000) + "\n")
-    stderr.flush()
+            stderr_lines.write(printable(line, limit=2000))
 
 
 # ---- hook install claude-code ----------------------------------------------------------------------

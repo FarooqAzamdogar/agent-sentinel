@@ -3,7 +3,7 @@
 The events are the recorded ones in tests/claude_code_events/, fed on stdin
 as Claude Code feeds them. Every run is a new Firewall, as every hook run is
 a new process, so state that must last (flow marks, rate limits) has to come
-through the state folder. One test also starts real processes.
+through the state folder. One class also starts real processes.
 """
 
 import asyncio
@@ -15,7 +15,9 @@ from pathlib import Path
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, TempFolderTest, run_cli
-from support import INJECTION, ROOT, audit_records
+from support import (
+    INJECTION, ROOT, after_input, audit_records, child_environment, exit_code_with_a_pipe_gone, without_stderr,
+)
 from agent_sentinel import Firewall, Policy, claude_hooks
 from agent_sentinel.claude_hooks import claude_sdk_hooks
 from agent_sentinel.session import SessionStateError
@@ -610,6 +612,56 @@ class RealProcesses(TempFolderTest):
         self.assertEqual(unreadable.returncode, 2)
         self.assertIs(json.loads(unreadable.stdout)["continue"], False)
         self.assertRegex(unreadable.stderr.decode("ascii"), "could not be checked " + REF)
+
+    def words(self, *options, state="state"):
+        """The words of `agent-sentinel hook claude-code` with this test's policy, and a state folder by this name."""
+        return ["hook", "claude-code", "--policy", str(self.write("policy.json", HOOK_POLICY)),
+                "--state-dir", str(self.folder / state), *map(str, options)]
+
+    def test_without_a_stderr_every_event_gets_the_answer_it_gets_with_one(self):
+        def run(event, *options, state="state"):
+            data = event if isinstance(event, bytes) else json.dumps(event).encode("utf-8")
+            return subprocess.run(without_stderr(*self.words(*options, state=state)), input=data, capture_output=True,
+                                  timeout=60, cwd=str(self.folder), env=child_environment(self.folder))
+
+        allowed = run(recorded("pre_tool_use_bash.json"))
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, b""))
+        # Lines held back while the event was checked have nowhere to go: they are lost, and the call is allowed.
+        held = run(recorded("pre_tool_use_bash.json"), "--audit", self.folder / "no-such-folder" / "audit.jsonl",
+                   state="state-2")
+        self.assertEqual((held.returncode, held.stdout), (0, b""))
+        denied = run(recorded("pre_tool_use_read.json"))
+        self.assertEqual(denied.returncode, 0)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        unreadable = run(b"{oops")
+        self.assertEqual(unreadable.returncode, 2)
+        self.assertIs(json.loads(unreadable.stdout)["continue"], False)
+        self.assertEqual(unreadable.stdout.count(b"\n"), 1)
+        # A word the hook does not know blocks, on every Python, and no usage line is printed where the answer goes.
+        unknown = run(recorded("pre_tool_use_bash.json"), "--no-such-option")
+        self.assertEqual((unknown.returncode, unknown.stdout), (2, b""))
+
+    def test_a_stderr_whose_reader_has_gone_changes_no_answer(self):
+        command = [sys.executable, "-m", "agent_sentinel", *self.words()]
+        bash = json.dumps(recorded("pre_tool_use_bash.json")).encode("utf-8")
+        # Lines were held back (the audit log cannot be written) and stderr cannot take them: allowed all the same.
+        missing = self.folder / "no-such-folder" / "audit.jsonl"
+        self.assertEqual(exit_code_with_a_pipe_gone([*command, "--audit", str(missing)], "stderr", self.folder, bash),
+                         (0, b""))
+        # A block by exit code stays one: not 120, Python's own code for a stream it could not flush as it ended.
+        code, answer = exit_code_with_a_pipe_gone(command, "stderr", self.folder, b"{oops")
+        self.assertEqual(code, 2)
+        self.assertIs(json.loads(answer)["continue"], False)
+        # Nor 1, with which Python 3.10's argparse fails when it cannot write that it does not know a word.
+        unknown = after_input(*self.words("--no-such-option"))
+        self.assertEqual(exit_code_with_a_pipe_gone(unknown, "stderr", self.folder, bash), (2, b""))
+
+    def test_an_answer_that_cannot_be_written_blocks_with_exit_code_2(self):
+        command = [sys.executable, "-m", "agent_sentinel", *self.words()]
+        for event in (b"{oops", json.dumps(recorded("pre_tool_use_read.json")).encode("utf-8")):
+            with self.subTest(event=event[:20]):
+                code, _ = exit_code_with_a_pipe_gone(command, "stdout", self.folder, event)
+                self.assertEqual(code, 2)
 
 
 class ClaudeAgentSdkCallbacks(TempFolderTest):

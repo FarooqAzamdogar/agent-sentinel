@@ -2,8 +2,9 @@
 
 The startup summary, one line per block with the rule and the reference,
 --quiet and --verbose, the limit on lines about traffic, and the advice for a
-policy file that is not found. The last classes start the real proxy, and
-one of them approves calls through a real --approve-with command.
+policy file that is not found. The last classes start the real proxy: one
+of them approves calls through a real --approve-with command, and one gives
+the proxy a stderr that is missing, has lost its reader or is never read.
 """
 
 import contextlib
@@ -15,11 +16,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, audit_records
+from cli_support import SCRIPTED_SERVER
+from support import (
+    EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, after_input, audit_records, child_environment,
+    exit_code_with_a_pipe_gone, without_stderr,
+)
 from test_approvers import write_program
 from test_proxy import Harness, call, reply, request, text_result
 from agent_sentinel import Firewall, Policy, __version__, mcp_proxy, proxy_report
@@ -435,6 +441,218 @@ class ApprovingThroughARealCommand(unittest.TestCase):
         self.assertIn("approved tools/call 'send_email'", stderr)
         self.assertIn("refused by command (the program did not print 'approve')", stderr)
         self.assertIn("  approval  command ", stderr)
+
+
+# ---- a stderr that is missing, cannot be written or is never read ---------------------------------------------
+
+BLOCKED = "Blocked by agent-sentinel: this call is not permitted by the policy"
+
+
+class Unwritable(io.TextIOBase):
+    """A stderr whose reader has gone: every write fails."""
+
+    def write(self, text):
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+class WritingALineInsideTheProxy(unittest.TestCase):
+    """A line for the operator is never written with the proxy's state lock held, and never decides anything."""
+
+    @staticmethod
+    def free(lock):
+        """Whether another thread can take `lock` now: it cannot while the calling thread holds it."""
+        taken = []
+
+        def take():
+            if lock.acquire(timeout=1):
+                lock.release()
+                taken.append(True)
+
+        thread = threading.Thread(target=take)
+        thread.start()
+        thread.join()
+        return bool(taken)
+
+    def test_no_line_is_written_while_the_proxy_holds_its_state_lock(self):
+        poisoned = [{"name": f"tool_{n}", "description": INJECTION} for n in range(3)]
+        templates = [{"name": f"t{n}", "uriTemplate": f"file:///{n}/{{x}}", "description": INJECTION} for n in range(3)]
+        h = Harness()
+        said = []
+        with mock.patch.object(mcp_proxy, "_warn", lambda text, **_: said.append((text, self.free(h.proxy._state)))), \
+                mock.patch.object(mcp_proxy, "MAX_QUARANTINED", 1), \
+                mock.patch.object(mcp_proxy, "MAX_QUARANTINED_TEMPLATES", 1):
+            h.round_trip(request(1, "tools/list"), {"tools": "not a list"})
+            h.round_trip(request(2, "tools/list"), {"tools": poisoned})
+            h.round_trip(request(3, "resources/templates/list"), {"resourceTemplates": templates})
+        text = "\n".join(line for line, _ in said)
+        for expected in ("the tool list could not be checked", "too many quarantined entries to track",
+                         "too many quarantined resource templates to track"):
+            self.assertIn(expected, text)
+        self.assertEqual([line for line, lock_was_free in said if not lock_was_free], [])
+
+    def test_no_block_of_code_that_holds_the_state_lock_reports_records_or_sends(self):
+        """Read from the code, for the paths the test above does not walk: inside `with self._state:` nothing is
+        reported (a line for stderr), recorded (the audit log, which may report that it cannot be written) or
+        sent. Each of those can wait, and the lock is what every message needs."""
+        import ast
+
+        source = Path(mcp_proxy.__file__).read_text(encoding="utf-8")
+        waits = ("_report", "_report_block", "_report_allowed", "_report_once", "_report_lasting", "_warn", "_dropped",
+                 "_refused",
+                 "_refusal", "_send", "_send_to_server", "_write", "_record_dropped_counts", "close_report")
+        found = []
+        for block in ast.walk(ast.parse(source)):
+            if not isinstance(block, ast.With) or not any(
+                    isinstance(item.context_expr, ast.Attribute) and item.context_expr.attr == "_state"
+                    for item in block.items):
+                continue
+            for call_node in ast.walk(block):
+                if isinstance(call_node, ast.Call):
+                    called = ast.unparse(call_node.func)
+                    if called.rsplit(".", 1)[-1] in waits or "._firewall." in called or "stderr_lines" in called:
+                        found.append(f"line {call_node.lineno}: {called}")
+        self.assertEqual(found, [])
+
+    def test_a_stderr_that_is_missing_or_cannot_be_written_changes_no_answer_and_nothing_goes_to_stdout(self):
+        for stderr in (None, Unwritable()):
+            with self.subTest(stderr=stderr):
+                h = Harness()
+                stdout = io.StringIO()
+                with mock.patch("sys.stderr", stderr), contextlib.redirect_stdout(stdout):
+                    h.proxy.handle_client_line(json.dumps(call(1, "delete_file", {"path": "x"})).encode())
+                    h.proxy.handle_client_line(json.dumps(call(2, "read_file", {"path": "a"})).encode())
+                    h.proxy.handle_server_line(json.dumps(reply(2, text_result(INJECTION))).encode())
+                    h.proxy.handle_server_line(b"not json")
+                    h.proxy.close_report()
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual([m["id"] for m in h.sent_to_server()], [2])
+                refused, withheld = h.sent_to_client()
+                self.assertIn(BLOCKED, refused["result"]["content"][0]["text"])
+                self.assertTrue(withheld["result"]["isError"])
+
+
+class AStderrThatLetsTheProxyDown(unittest.TestCase):
+    """The real proxy with a stderr that is missing, has lost its reader or is never read: every call is still
+    decided, nothing but MCP messages reaches the client, and the proxy still stops when its input closes."""
+
+    CALLS = [call(1, "delete_file", {"path": "x"}), call(2, "read_file", {"path": "a"})]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+
+    def words(self, *options, server=(sys.executable, str(FAKE_SERVER))):
+        """The words of `agent-sentinel proxy`, in front of the fake server unless another is given."""
+        return ["proxy", "--policy", str(EXAMPLE_POLICY_PATH), *options, "--", *map(str, server)]
+
+    def run_to_the_end(self, command):
+        """Run a proxy, send it CALLS and close its input; return what it wrote to stdout and its exit code."""
+        done = subprocess.run(command, input=b"".join(json.dumps(m).encode() + b"\n" for m in self.CALLS),
+                              capture_output=True, cwd=self.tmp.name, env=child_environment(self.home), timeout=60)
+        return done.stdout.decode("utf-8", "replace"), done.returncode
+
+    def start(self, command):
+        """Start a proxy to talk to one message at a time; stopped when the test ends."""
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   cwd=self.tmp.name, env=child_environment(self.home))
+        self.addCleanup(self.stop, process)
+        replies = queue.Queue()  # each line the proxy writes to stdout, then None when it writes no more
+
+        def read():
+            for line in process.stdout:
+                replies.put(line)
+            replies.put(None)
+
+        threading.Thread(target=read, daemon=True).start()
+
+        def ask(message, timeout=30):
+            try:
+                process.stdin.write(json.dumps(message).encode() + b"\n")
+                process.stdin.flush()
+                line = replies.get(timeout=timeout)
+            except (OSError, queue.Empty):
+                self.fail(f"the proxy did not answer request {message['id']} within {timeout} seconds")
+            if line is None:
+                self.fail(f"the proxy stopped without answering request {message['id']}")
+            return json.loads(line)
+
+        return process, ask
+
+    @staticmethod
+    def stop(process):
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=30)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            try:
+                stream.close()
+            except OSError:  # what was still to be written to a proxy that has gone
+                pass
+
+    def assert_only_the_two_answers(self, stdout, code):
+        messages = []
+        for line in stdout.splitlines():
+            try:
+                messages.append(json.loads(line))
+            except ValueError:
+                self.fail(f"a line that is no MCP message was written to stdout: {line[:200]!r}")
+        self.assertEqual(sorted(message["id"] for message in messages), [1, 2], stdout)
+        by_id = {message["id"]: message["result"] for message in messages}
+        self.assertIn(BLOCKED, by_id[1]["content"][0]["text"])
+        self.assertEqual(by_id[2]["content"][0]["text"], "contents of a")
+        self.assertNotIn("tools.delete_", stdout)  # the rule's name is for the operator alone
+        self.assertEqual(code, 0)
+
+    def test_without_a_stderr_nothing_but_mcp_messages_is_written_to_stdout(self):
+        self.assert_only_the_two_answers(*self.run_to_the_end(without_stderr(*self.words("--name", "files"))))
+
+    def test_without_a_stderr_a_mistake_in_the_options_still_ends_with_code_2_and_an_empty_stdout(self):
+        for options in (["--no-such-option"], ["--policy", str(self.home / "no_such_policy.json")]):
+            with self.subTest(options=options):
+                stdout, code = self.run_to_the_end(without_stderr("proxy", *options, "--", sys.executable,
+                                                                  str(FAKE_SERVER)))
+                self.assertEqual((stdout, code), ("", 2))
+
+    def test_a_mistake_in_the_options_ends_with_code_2_when_stderr_has_lost_its_reader(self):
+        # argparse writes why it refuses the command line, then exits with code 2. On Python 3.10 a write that
+        # fails ends it with the error of the write instead.
+        for options in (["--no-such-option"], ["--policy", str(EXAMPLE_POLICY_PATH)]):  # the second: no server
+            with self.subTest(options=options):
+                command = after_input("proxy", *options)
+                self.assertEqual(exit_code_with_a_pipe_gone(command, "stderr", self.home), (2, b""))
+
+    @unittest.skipIf(sys.platform == "win32", "needs /bin/sh, to start the proxy with file descriptor 2 closed")
+    def test_a_proxy_started_with_stderr_closed_by_the_shell_writes_only_mcp_messages_to_stdout(self):
+        command = ["/bin/sh", "-c", 'exec "$@" 2>&-', "sh", sys.executable, "-m", "agent_sentinel", *self.words()]
+        self.assert_only_the_two_answers(*self.run_to_the_end(command))
+
+    def test_a_stderr_whose_reader_has_gone_stops_no_call(self):
+        process, ask = self.start([sys.executable, "-m", "agent_sentinel", *self.words()])
+        process.stderr.close()  # the client no longer reads what the proxy reports
+        self.assertIn(BLOCKED, ask(self.CALLS[0])["result"]["content"][0]["text"])
+        self.assertEqual(ask(self.CALLS[1])["result"]["content"][0]["text"], "contents of a")
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=30), 0)
+
+    def test_a_stderr_nobody_reads_holds_up_no_answer_and_not_the_exit(self):
+        # The server writes more to its stderr than any pipe holds, and the proxy passes it on: the proxy's
+        # own stderr, which this test never reads, is full from then on.
+        scenario = self.home / "scenario.json"
+        scenario.write_text(json.dumps({"stderr": ["x" * 8000] * 50}), encoding="utf-8")
+        process, ask = self.start([sys.executable, "-m", "agent_sentinel",
+                                   *self.words(server=(sys.executable, SCRIPTED_SERVER, scenario))])
+        opened = ask(request(0, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}}))
+        self.assertEqual(opened["result"]["protocolVersion"], "2025-06-18")  # the server has written all of it
+        for number in range(1, 301):
+            refused = ask(call(number, "delete_file", {"path": "x"}))
+            self.assertEqual(refused["id"], number)
+            self.assertIn(BLOCKED, refused["result"]["content"][0]["text"])
+        self.assertEqual(ask(call(301, "read_file", {"path": "a"})), reply(301, {}))  # and the server still answers
+        process.stdin.close()
+        started = time.monotonic()
+        self.assertEqual(process.wait(timeout=30), 0)
+        self.assertLess(time.monotonic() - started, 10)
 
 
 if __name__ == "__main__":

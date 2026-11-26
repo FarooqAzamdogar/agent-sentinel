@@ -6,6 +6,7 @@ Run all tests from the project folder:   python -m unittest discover tests -v
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -31,6 +32,72 @@ REF_SUFFIX = re.compile(r" \(ref [0-9a-f]{8}\)\Z")
 def without_ref(text):
     """A block's public text without its random reference, for comparing two refusals."""
     return REF_SUFFIX.sub("", text)
+
+
+def child_environment(home):
+    """The environment for a child process that runs agent-sentinel: the package as it is in this folder, and
+    every place a user's files could be inside `home`, so that nothing of the person running the tests is read
+    or changed."""
+    home = Path(home)
+    environment = dict(os.environ, PYTHONPATH=str(ROOT), HOME=str(home), USERPROFILE=str(home),
+                       APPDATA=str(home / "AppData" / "Roaming"), LOCALAPPDATA=str(home / "AppData" / "Local"),
+                       XDG_CONFIG_HOME=str(home / ".config"), AGENT_SENTINEL_HOME=str(home / ".agent-sentinel"))
+    for name in ("HOMEDRIVE", "HOMEPATH"):
+        environment.pop(name, None)
+    return environment
+
+
+# Runs `python -m agent_sentinel` with the words that follow, as Python starts when file descriptor 2 is
+# closed (a client that starts it with "2>&-", or pythonw): with no sys.stderr at all.
+_WITHOUT_STDERR = (
+    "import os, runpy, sys\n"
+    "os.close(2)\n"
+    "sys.stderr = sys.__stderr__ = None\n"
+    "runpy.run_module('agent_sentinel', run_name='__main__', alter_sys=True)\n"
+)
+
+
+def without_stderr(*words):
+    """The command that runs `agent-sentinel WORDS` in a Python that has no stderr."""
+    return [sys.executable, "-c", _WITHOUT_STDERR, *map(str, words)]
+
+
+def exit_code_with_a_pipe_gone(command, gone, home, stdin=b""):
+    """Run a command whose stdout or stderr pipe (`gone`) lost its reader before the command wrote anything.
+
+    The command must read its standard input to the end before it writes
+    (the Claude Code hook does; after_input makes any command do so): the
+    pipe is closed first, and only then is `stdin` sent and closed. Returns
+    (the exit code, what the command wrote to the other pipe).
+    """
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               cwd=str(home), env=child_environment(home))
+    try:
+        getattr(process, gone).close()
+        process.stdin.write(stdin)
+        process.stdin.close()
+        other = process.stderr if gone == "stdout" else process.stdout
+        return process.wait(timeout=120), other.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+        process.stderr.close()
+
+
+# Runs `agent-sentinel WORDS` once its standard input has closed (see exit_code_with_a_pipe_gone).
+_AFTER_INPUT = (
+    "import sys\n"
+    "sys.stdin.buffer.read()\n"
+    "from agent_sentinel.__main__ import main\n"
+    "sys.exit(main(sys.argv[1:]))\n"
+)
+
+
+def after_input(*words):
+    """The command that runs `agent-sentinel WORDS` once its standard input has been closed."""
+    return [sys.executable, "-c", _AFTER_INPUT, *map(str, words)]
 
 
 def audit_records(path):

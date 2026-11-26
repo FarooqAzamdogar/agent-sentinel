@@ -306,10 +306,10 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from secrets import token_hex
-from typing import Any, BinaryIO, Callable, Iterable, Mapping, Sequence
+from typing import Any, BinaryIO, Callable, Iterable, Mapping, NoReturn, Sequence
 
 from . import __version__, audit_chain, client_run, containment, elicitation, home, proxy_report, schema_check
-from . import uri_template
+from . import stderr_lines, uri_template
 from . import mcp_protocol as protocol
 from . import server_env
 from .approvers import (
@@ -592,8 +592,21 @@ _stderr_label = "agent-sentinel"
 
 
 def _warn(message: str, limit: int = 300) -> None:
-    # Warnings can include names chosen by the server, so make them terminal-safe.
-    print(f"{_stderr_label}: {printable(message, limit=limit)}", file=sys.stderr, flush=True)
+    """Say one line on stderr, with the proxy's label before it.
+
+    Warnings can include names chosen by the server, so they are made
+    terminal-safe. The line is never written to stdout instead, which is the
+    MCP stream, and while the proxy runs (main) it is written by a thread of
+    its own, so that a stderr that is missing, broken or never read holds up
+    no message (stderr_lines.py).
+    """
+    stderr_lines.say(f"{_stderr_label}: {printable(message, limit=limit)}")
+
+
+def _lost_lines_notice(count: int) -> str:
+    """The line that says how many of the proxy's lines never reached stderr (stderr_lines.LineWriter)."""
+    return (f"{_stderr_label}: {count} line(s) for this log were lost: stderr was not being read, or could not be "
+            "written")
 
 
 def _name_stderr(name: str) -> None:
@@ -2638,12 +2651,14 @@ class Proxy:
 
     def _set_tools_unverified(self, unverified: bool) -> None:
         with self._state:
-            if unverified and not self._tools_unverified:
-                self._report("the tool list could not be checked; tool calls are refused until a valid list arrives")
+            newly = unverified and not self._tools_unverified
             self._tools_unverified = unverified
+        if newly:  # said once `_state` is free: no line is written with it held
+            self._report("the tool list could not be checked; tool calls are refused until a valid list arrives")
 
     def _quarantine(self, kind: str, name: str, templates: Iterable[str] = ()) -> None:
         """Quarantine an entry by name; for a resource template, also the uriTemplates it is known by (templates)."""
+        overflowed = []  # what to report once `_state` is free: no line is written with it held
         with self._state:
             for template in templates:
                 # One too long to read matches every URI (uri_template), cut or not: it is kept bounded.
@@ -2654,13 +2669,15 @@ class Proxy:
                     self._quarantined_templates[template] = uri_template.literal_parts(template)
                 else:
                     self._templates_overflowed = True
-                    self._report("too many quarantined resource templates to track; every resource read is now "
-                                 "refused")
+                    overflowed.append("too many quarantined resource templates to track; every resource read is now "
+                                      "refused")
             if sum(len(names) for names in self._quarantined.values()) < MAX_QUARANTINED:
                 self._quarantined[kind].add(name)
             elif not self._quarantine_overflowed:
                 self._quarantine_overflowed = True
-                self._report("too many quarantined entries to track; all tool calls and prompts are now refused")
+                overflowed.append("too many quarantined entries to track; all tool calls and prompts are now refused")
+        for line in overflowed:
+            self._report(line)
 
     def _first_report(self, *key: str) -> bool:
         """True the first time `key` comes up, so that a line about it is printed once, not at every listing.
@@ -4256,12 +4273,17 @@ def exit_process(code: int) -> None:
     A normal exit would wait on the thread that is still blocked reading our
     standard input (the client has not closed it), and Python aborts with a
     "Fatal Python error" and a meaningless exit code when it cannot.
+
+    Only stdout is flushed. stderr needs none: every line was flushed when
+    it was written (stderr_lines.write), and the lines still queued had their
+    time when main returned (stderr_lines.stop). A flush could only wait
+    behind a write that a stderr nobody reads is holding up.
     """
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except (OSError, ValueError):
-            pass
+    try:
+        if sys.stdout is not None:
+            sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
     os._exit(code)
 
 
@@ -4367,11 +4389,27 @@ def _containment_settings(args: argparse.Namespace) -> containment.Settings:
     )
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    """The proxy's parser: a command line it refuses ends with exit code 2, whether or not stderr can be written.
+
+    argparse writes why it refuses the command line to stderr, then exits
+    with code 2. On Python 3.10 a write that fails (a stderr whose reader
+    has gone) ends the process with the error of the write instead; later
+    versions ignore it.
+    """
+
+    def error(self, message: str) -> NoReturn:
+        try:
+            super().error(message)
+        except (OSError, ValueError):
+            raise SystemExit(2) from None
+
+
 def _argument_parser() -> argparse.ArgumentParser:
     # allow_abbrev=False: "--mon" is not --monitor, and "--polic weak.json" is not another --policy. A config
     # file is read by people and by `doctor`, and both must see the options the proxy really uses.
-    parser = argparse.ArgumentParser(prog="agent-sentinel proxy", description="Run an MCP server behind the firewall.",
-                                     allow_abbrev=False)
+    parser = _ArgumentParser(prog="agent-sentinel proxy", description="Run an MCP server behind the firewall.",
+                             allow_abbrev=False)
     # File paths: a leading "~" is the home folder (_file_path), as a shell would read it.
     parser.add_argument("--policy", type=_file_path, required=True, help="path to the policy JSON file")
     parser.add_argument("--audit", type=_file_path, default=None, help="path of the audit log (JSON lines)")
@@ -4668,6 +4706,11 @@ def main(argv: list[str] | None = None) -> int:
     stopped, what it started is swept and the session's end is recorded.
     """
     under_way = _Started()
+    stderr_lines.replace_missing()  # for argparse, which writes to sys.stderr whether or not there is one
+    # From here on no line waits for stderr: a thread of their own writes them (_warn), so a client that
+    # never reads the proxy's stderr holds up no message. Whatever is still queued when the proxy
+    # leaves gets a moment to be written, and no longer.
+    lines = stderr_lines.start(_lost_lines_notice)
     try:
         return _run(argv, under_way)
     except BaseException:
@@ -4675,6 +4718,7 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         under_way.restore_signals()
+        stderr_lines.stop(lines)
 
 
 def _run(argv: list[str] | None, under_way: _Started) -> int:

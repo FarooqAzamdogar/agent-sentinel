@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import stderr_lines
 from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, load_policy, read_input, readings
 from .detector import METADATA, RESULT, SEVERITY_ORDER, Finding, scan_views
 from .firewall import Firewall, shown_excerpt
@@ -157,7 +157,7 @@ def _print_text(scanned: list[_Scanned], blocked: list[_Scanned], threshold: _Th
     single = len(scanned) == 1
     for item in scanned:
         if item.error:
-            print(f"agent-sentinel: {printable(item.error, limit=500)}", file=sys.stderr)
+            stderr_lines.say(f"agent-sentinel: {printable(item.error, limit=500)}")
             continue
         if not single:
             print(f"{printable(item.name, limit=200)}:" + ("" if item.findings else " no injection patterns found"))
