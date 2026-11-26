@@ -21,7 +21,10 @@ inspect -- <server command>` lists a server's names, and `agent-sentinel init
 for the Claude Code hooks, with Claude Code's own tool names (Read, Bash ...).
 
 Templates whose tools write files keep them away from agents' configuration
-(write_protection): the starter templates ask, the strict ones refuse.
+(write_protection): the starter templates ask, the strict ones refuse. Every
+one of them refuses, without asking, a write to the code agent-sentinel itself
+runs from and to what Python runs at every start from the folder that holds it
+(OWN_INSTALL_PATTERN).
 """
 
 from __future__ import annotations
@@ -123,6 +126,35 @@ AGENT_CONFIG_PATTERN = (
 ROUNDABOUT_PATH_PATTERN = (
     r"[^\\/:][\\/]{2,}"
     r"|(^|[\\/:])(?!\.\.?[\\/])[^\\/:]+[\\/]+\.\.?([\\/]|$)"
+)
+# The code agent-sentinel itself runs from, and what Python runs at every start from the folder that
+# holds it. An agent that may write there can rewrite the firewall, or have every later run of it
+# execute other code first, which no rule of a policy can undo. Named by the folder Python installs
+# packages into ("site-packages", and Debian's "dist-packages"), wherever that folder is:
+#   * the package itself, at any depth below it (its __pycache__ too);
+#   * "sitecustomize" and "usercustomize", which Python imports at every start, as a file of any kind
+#     (.py, .pyc, a compiled module) or as a package;
+#   * any file ending ".pth" DIRECTLY inside the folder: Python reads each one at every start, and runs
+#     every line of it that begins with "import", with -I too. Only there: ".pth" is also the everyday
+#     extension of PyTorch model files, so "checkpoints/model.pth" stays the ordinary file it is, and
+#     so does a model file a package keeps deeper down;
+#   * the folder itself, where the path ends there: a move or a copy INTO it names no entry, and a
+#     move of the folder itself replaces all of them;
+#   * the Windows short names of the folder ("SITE-P~1") and of anything directly inside it
+#     ("AGENT_~1", "SITECU~1.PY"), which the text above cannot see;
+#   * and a path through such a folder that is spelled in a roundabout way ("a/./b", "a/x/../b"),
+#     whatever it names: the templates that only ask about a roundabout path must refuse this one.
+# Used ONLY on the arguments of tools that write, like AGENT_CONFIG_PATTERN: reading the installed
+# code, and searching it, is ordinary work and no secret. A checkout of agent-sentinel (a folder
+# "agent_sentinel" that is not inside "site-packages") is NOT matched: a contributor edits one all
+# day, and a text pattern cannot tell that checkout from the one a development install runs from;
+# `doctor` says so when it finds one, with the rule to add. One start serves every alternative but
+# the last, so that a megabyte of text is passed over once and not five times.
+_OWN_CODE = r"(agent_sentinel|sitecustomize|usercustomize)\b"
+_STARTUP_FILE = r"[^\\/]*(\.pth\b|~[0-9])"
+OWN_INSTALL_PATTERN = (
+    _NAME_START + r"(site|dist)-p(~[0-9]|ackages(\.?[\\/]+(" + _OWN_CODE + r"|" + _STARTUP_FILE + r")|[\\/. ]*$))"
+    r"|^(?=[\s\S]*" + _NAME_START + r"(site|dist)-packages)[\s\S]*?(?:" + ROUNDABOUT_PATH_PATTERN + r")"
 )
 # The folders in the home folder that hold agents' own settings, and agent-sentinel's.
 # A "type": "path" entry with these roots also refuses every Windows short name
@@ -299,6 +331,13 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
     what decides where the agent's requests go or whether it asks first
     (CONTROL_SETTING_PATTERN). Never for "arg": "*" on every tool: reading
     CLAUDE.md must stay possible.
+
+    Whatever `action` is, the path arguments may not name the code
+    agent-sentinel itself runs from (OWN_INSTALL_PATTERN): those entries are
+    always a refusal and never a question, as the rule for agent-sentinel's
+    own folder is, because a person asked about one write among many is not
+    a control to rest the firewall's own code on. They come last, so that the
+    entries before them keep the positions their rule ids name.
     """
     entries: list[dict[str, Any]] = []
     for argument in arguments:
@@ -309,6 +348,7 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
     if action == "ask":
         for entry in entries:
             entry["action"] = "ask"
+    entries.extend({"arg": argument, "pattern": OWN_INSTALL_PATTERN} for argument in arguments)
     return entries
 
 
@@ -476,16 +516,16 @@ TEMPLATES: dict[str, Template] = {
         Template(
             "starter",
             "Reads files, git history and web pages (never the local network); asks before writing (refused unless "
-            "the proxy has an approver); once web content and private files have both been read, nothing more may "
-            "be sent out.",
+            "the proxy has an approver) and never writes the code agent-sentinel itself runs from; once web content "
+            "and private files have both been read, nothing more may be sent out.",
             _starter(),
             (*_NEXT_COMMON, "Protect a client: agent-sentinel wrap --client claude-desktop --policy {policy}"),
         ),
         Template(
             "strict",
-            "Reads files, runs git and (after asking) writes only inside the folders given with --root; refuses "
-            "every request from the server, checks prompts like tool calls, withholds results that hold a secret, "
-            "and blocks medium injection findings.",
+            "Reads files, runs git and (after asking) writes only inside the folders given with --root, and never "
+            "the code agent-sentinel itself runs from; refuses every request from the server, checks prompts like "
+            "tool calls, withholds results that hold a secret, and blocks medium injection findings.",
             _strict(),
             (*_NEXT_COMMON, "Protect a client: agent-sentinel wrap --client claude-desktop --policy {policy}"),
         ),
@@ -511,9 +551,10 @@ TEMPLATES: dict[str, Template] = {
         Template(
             "claude-code",
             "For the Claude Code hooks: Claude Code's own tools, with credential folders kept out of reach, writes "
-            "to agent settings and instruction files asked about, Bash and PowerShell commands that reach the "
-            "network, install packages, write agent settings or hide what they run asked about, and nothing sent "
-            "out once web content and private files have both been read.",
+            "to agent settings and instruction files asked about, writes to the code agent-sentinel itself runs "
+            "from refused, Bash and PowerShell commands that reach the network, install packages, write agent "
+            "settings or that code, or hide what they run asked about, and nothing sent out once web content and "
+            "private files have both been read.",
             _claude_code(strict=False),
             (
                 "Validate it: agent-sentinel validate {policy}",
