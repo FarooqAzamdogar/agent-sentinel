@@ -18,7 +18,7 @@ Website: https://farooqazamdogar.github.io/agent-sentinel/
 
 Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 10, MITRE ATLAS, CWE-1427), with the limit for each: https://farooqazamdogar.github.io/agent-sentinel/#frameworks
 
-> **Status: early version (0.6.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.6.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 ## Contents
 
@@ -230,7 +230,7 @@ An entry counts as broken, with a line that says why, when for example:
 - a Python launcher has an option that changes what it runs (`-X` other than `utf8`, a `-W` that names a module);
 - in a project's configuration: a Python started without `-I` (or `-P`, Python 3.11 and later), whatever its other options, because an `agent_sentinel` folder in the project would run instead; and on Windows, a launcher written without a folder (`agent-sentinel`, `python`, `py` ...) when the project folder holds a file of that name, because Windows looks there before `PATH`.
 
-`doctor` is a check of what the files say, not a guarantee that a configuration from a repository you do not trust is safe: see [SECURITY.md](SECURITY.md).
+`doctor` is a check of what the files say, not a guarantee that a configuration from a repository you do not trust is safe: see [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md).
 
 To notice later that a server, a hook or a setting was added behind your back, save a baseline once and compare with it, for example in CI:
 
@@ -690,7 +690,7 @@ read_file("notes.txt")   # checked as read_file(path="notes.txt", limit=4000)
 
 - Arguments are matched to the function's parameters, defaults included, so the policy always sees every argument by name.
 - A blocked call raises `BlockedError`. With `guard(firewall, on_block="return")` it returns `"Blocked by agent-sentinel: ... (ref ...)"` instead, for frameworks that pass a tool's return value to the model.
-- The function keeps its name, docstring and signature, so frameworks that build a tool from a function still work. `*args`, `**kwargs` and generator functions are refused. See [examples/langchain_guarded_tools.py](examples/langchain_guarded_tools.py).
+- The function keeps its name, docstring and signature, so frameworks that build a tool from a function still work. `*args`, `**kwargs` and generator functions are refused. See [examples/langchain_guarded_tools.py](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/examples/langchain_guarded_tools.py).
 
 ### Claude Agent SDK
 
@@ -706,7 +706,7 @@ options = ClaudeAgentOptions(hooks={
 })
 ```
 
-This is best effort: it is tested against a stand-in for the SDK, not the SDK itself. One Firewall is one session, so give each client its own. See [examples/claude_agent_sdk_hooks.py](examples/claude_agent_sdk_hooks.py).
+This is best effort: it is tested against a stand-in for the SDK, not the SDK itself. One Firewall is one session, so give each client its own. See [examples/claude_agent_sdk_hooks.py](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/examples/claude_agent_sdk_hooks.py).
 
 ### More details
 
@@ -723,7 +723,7 @@ This is best effort: it is tested against a stand-in for the SDK, not the SDK it
 
 ## Write a policy
 
-A policy is one JSON file. Anything without a rule is refused. Here is [policy.example.json](policy.example.json), a little shortened (the real file's deny pattern names many more credential files):
+A policy is one JSON file. Anything without a rule is refused. Here is [policy.example.json](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/policy.example.json), a little shortened (the real file's deny pattern names many more credential files):
 
 ```json
 {
@@ -954,7 +954,7 @@ agent-sentinel check hook-policy.json Bash "command=git status" --show-rules
 - what a wildcard or a brace list in an argument really matches. A word that *could* name a protected file counts as one (above), but anything else it expands to is not read: `cat *.txt` is judged by its words alone, and a path part built only from text the line does not show is not read at all (`cp x "$d/$f"`, and so also `cp x $d/policy.json` and `rm $build*`, whatever those variables may hold);
 - programs it does not know (`docker run`, `kubectl`, `openssl s_client` ...) and environment variables that make a program run a command (`GIT_SSH_COMMAND`, `BASH_ENV`, `LD_PRELOAD`).
 
-So keep the other layers: the deny rules for credential files, the flow rules, and Claude Code's own permission prompt. For real containment of what a command can do, use an operating-system sandbox. [SECURITY.md](SECURITY.md) has the full list of what is and is not followed.
+So keep the other layers: the deny rules for credential files, the flow rules, and Claude Code's own permission prompt. For real containment of what a command can do, use an operating-system sandbox. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list of what is and is not followed.
 
 A wildcard rule's `command` section and `deny_args` also apply to a tool that has an exact rule of its own. A rule for `"run_*"` therefore still checks `run_shell` after you add a rule named exactly `"run_shell"`.
 
@@ -1964,7 +1964,7 @@ They go to the client's MCP log: Claude Desktop writes `mcp-server-<name>.log` i
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized, how a message flows through it, and how to add a matcher, a detector rule or a command. To report a security problem, see [SECURITY.md](SECURITY.md). Changes between versions are in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CONTRIBUTING.md) for how the code is organized, how a message flows through it, and how to add a matcher, a detector rule or a command. To report a security problem, see [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md). Changes between versions are in [CHANGELOG.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md).
 
 ```bash
 python -m unittest discover tests -v
@@ -1987,4 +1987,4 @@ There are about 3,250 tests. They need nothing but Python and take about eight m
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/LICENSE).

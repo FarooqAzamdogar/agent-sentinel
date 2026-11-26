@@ -1,4 +1,4 @@
-"""What the source archive (the sdist) holds: MANIFEST.in against the files git tracks.
+"""What is published: the files of the source archive (the sdist), and the links of the page PyPI shows.
 
 setuptools puts the package, README.md, LICENSE, pyproject.toml and MANIFEST.in
 into the archive by itself. Everything else gets in through a rule of
@@ -23,6 +23,10 @@ The checks against git need git's list of tracked files. A copy of the
 project without .git (an unpacked source archive) has none, and they are
 skipped there: the release workflow compares the archive's list of files with
 git's before it runs the tests from the unpacked archive.
+
+PyPI shows README.md as the project's page and hosts none of the repository's
+files, so the last class checks that the README links to a file by its full
+address on GitHub, and that the file is there.
 """
 
 import fnmatch
@@ -331,6 +335,38 @@ class TheSourceArchive(unittest.TestCase):
                           + asked.stderr.decode("utf-8", errors="replace").strip()[-300:])
         answer = [line for line in asked.stdout.decode("utf-8").splitlines() if line.strip()][-1]
         self.assertEqual(sorted(taken_in(rules_of(self.text), files_here())), json.loads(answer))
+
+
+class TheProjectPage(unittest.TestCase):
+    """README.md is the project's page on PyPI, which shows the text and hosts no file of the repository.
+
+    A link such as [SECURITY.md](SECURITY.md) works on GitHub and leads
+    nowhere there. So a link to a file is a full address of that file on
+    GitHub, on the main branch, as the links of pyproject.toml are.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        prose = re.sub(r"(?ms)^ *```.*?^ *```$", "", text)  # code blocks hold patterns that look like links
+        prose = re.sub(r"`[^`\n]*`", "", prose)
+        cls.links = re.findall(r"\]\(([^()\s]+)\)", prose)
+        source = re.search(r'^Source = "([^"]+)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.MULTILINE)
+        cls.files = source.group(1) + "/blob/main/"
+
+    def test_every_link_is_within_the_page_or_a_full_https_address(self):
+        self.assertGreater(len(self.links), 20)  # the search works
+        self.assertIn("#install", self.links)
+        self.assertEqual([link for link in self.links if not link.startswith(("#", "https://"))], [])
+
+    def test_every_link_to_a_file_of_the_repository_names_a_file_that_is_there(self):
+        to_files = [link for link in self.links if link.startswith(self.files)]
+        self.assertIn(self.files + "SECURITY.md", to_files)
+        for link in to_files:
+            with self.subTest(link=link):
+                path = link[len(self.files):]
+                self.assertNotIn("..", path.split("/"))
+                self.assertTrue((ROOT / path).is_file(), "no such file in the project")
 
 
 if __name__ == "__main__":
