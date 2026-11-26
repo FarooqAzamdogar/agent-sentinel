@@ -4,7 +4,9 @@ THIS LIST GOES STALE BETWEEN RELEASES. It is a snapshot, taken on
 LAST_UPDATED, of a few well-sourced advisories, and it is updated with each
 release of agent-sentinel. A package missing from it is not thereby safe:
 doctor never looks anything up on the network. Check the advisories of the
-packages you run (npm audit, pip-audit, the GitHub advisory database).
+packages you run (npm audit, pip-audit, the GitHub advisory database), and
+those of each package's own repository, where one can be published weeks
+before the databases hold it.
 
 How doctor, clients, wrap and inspect use it (launch.py does the matching):
 
