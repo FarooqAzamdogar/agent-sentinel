@@ -13,9 +13,19 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
-from agent_sentinel import __version__, cli_doctor, clients, templates
+from agent_sentinel import __version__, cli_doctor, clients, templates, wrapping
 
 TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def once_published(test):
+    """Run a test as doctor behaves once the project is published on PyPI (wrapping.PUBLISHED_ON_PYPI).
+
+    For the tests about what else can be wrong with an entry that a package
+    runner starts: until then such an entry is broken whatever else is true
+    of it, which PackageRunnersAndPyPI tests.
+    """
+    return mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True)(test)
 
 
 @contextlib.contextmanager
@@ -209,6 +219,7 @@ class WhyAServerIsBroken(DoctorTest):
                 self.assertIn("from a package that is not agent-sentinel at a version",
                               servers["s"]["findings"][0]["text"])
 
+    @once_published
     def test_a_launcher_written_as_a_relative_path_is_broken(self):
         # A checked-in .mcp.json: the client starts "command" without a shell, from the project, where the
         # repository can put any program at that path. "~" is not the home folder there either.
@@ -392,6 +403,7 @@ class WhyAServerIsBroken(DoctorTest):
             self.assertIn("which does not know -P (Python 3.11 and later), so the proxy will not start", text)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows looks for a program in the current folder first")
+    @once_published
     def test_a_bare_launcher_that_the_project_folder_holds_is_broken(self):
         for name in ("agent-sentinel", "uvx", "pipx"):
             os.chmod(self.write(f"bin/{name}.exe", "MZ"), 0o755)
@@ -503,6 +515,7 @@ class WhyAServerIsBroken(DoctorTest):
             status, text = self.reasons(self.wrapped("s", *given))
             self.assertEqual(status, "protected", text)
 
+    @once_published
     def test_env_that_changes_what_starts_as_the_proxy_is_broken(self):
         # The client starts the launcher with the entry's "env", not only the server behind it.
         uvx, pipx, script, py = (self.write(f"bin/{name}.exe", "MZ") for name in ("uvx", "pipx", "agent-sentinel", "py"))
@@ -569,6 +582,97 @@ class WhyAServerIsBroken(DoctorTest):
         status, text = self.reasons(self.wrapped("s", server=[str(launcher), "a&b"]))
         self.assertEqual(status, "broken")
         self.assertIn("cmd.exe would change it", text)
+
+
+class PackageRunnersAndPyPI(DoctorTest):
+    """An entry that starts the proxy with uvx, uv tool run or pipx run.
+
+    The runner fetches the name agent-sentinel from PyPI, where the project
+    has published nothing (wrapping.PUBLISHED_ON_PYPI): whoever registers the
+    name decides what such an entry starts. So doctor calls it broken and
+    says why, whatever version it names and however sound the rest of it is.
+    """
+
+    NOT_PUBLISHED = ("is a package runner, and agent-sentinel is not published on PyPI: the runner would fetch "
+                     "whatever package holds that name there, which this project did not publish, and start it in "
+                     "place of the proxy. So this server is NOT protected. Unwrap the entry, then wrap it again "
+                     "(wrap starts the proxy with the Python that runs it)")
+
+    def servers(self):
+        """Entries with nothing wrong but the runner: it is on PATH, and the policy, log and pins are in place."""
+        for name in ("uvx", "uv", "pipx"):
+            self.program_on_path(name)
+
+        def tail(name):
+            return self.wrapped(name)["args"][3:]  # proxy --policy ... --name NAME -- <this Python> server.py
+
+        return {
+            "uvx": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *tail("uvx")]},
+            "from": {"command": "uvx", "args": ["--from", "agent-sentinel==0.6.0", "agent-sentinel", *tail("from")]},
+            "latest": {"command": "uvx", "args": ["agent-sentinel@latest", *tail("latest")]},
+            "uv": {"command": "uv", "args": ["tool", "run", "agent-sentinel@0.6.0", *tail("uv")]},
+            "pipx": {"command": "pipx", "args": ["run", "agent-sentinel==0.6.0", *tail("pipx")]},
+        }
+
+    def test_such_an_entry_is_broken_and_the_line_says_that_the_project_is_not_on_pypi(self):
+        servers = self.servers()
+        config = self.config({**servers, "good": self.wrapped("good")})
+        code, found, report = self.statuses(config)
+        self.assertEqual(code, 1)
+        self.assertEqual({name: server["status"] for name, server in found.items()},
+                         {**{name: "broken" for name in servers}, "good": "protected"})
+        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 0, "remote": 0, "broken": 5})
+        for name, entry in servers.items():
+            with self.subTest(server=name):
+                findings = [(finding["level"], finding["text"]) for finding in found[name]["findings"]]
+                self.assertEqual(findings[0], ("fail", f"the program that starts the proxy, {entry['command']}, "
+                                                       + self.NOT_PUBLISHED))
+                self.assertEqual([text for _, text in findings if text.startswith("protected:")], [])
+        _, out, _ = self.doctor(config)
+        self.assertRegex(out, r"\[fail\]\s+uvx\s+the program that starts the proxy, uvx, is a package runner, and "
+                              r"agent-sentinel is not published on PyPI")
+        self.assertRegex(out, r"\[ok\]\s+good\s+protected:")
+        self.assertIn("Summary: 1 protected, 0 NOT protected, 0 remote (cannot be protected), 5 broken.", out)
+        self.assertIn("Exit code 1: see the [fail] lines.", out)
+
+    @once_published
+    def test_once_the_project_is_published_the_same_entries_are_protected(self):
+        servers = self.servers()
+        code, found, _ = self.statuses(self.config(servers))
+        self.assertEqual((code, {name: server["status"] for name, server in found.items()}),
+                         (0, {name: "protected" for name in servers}))
+
+    def test_a_projects_configuration_gets_the_same_answer(self):
+        servers = self.servers()
+        code, found, _ = self.statuses(self.write("project/.mcp.json", {"mcpServers": servers}))
+        self.assertEqual(code, 1)
+        for name, entry in servers.items():
+            with self.subTest(server=name):
+                self.assertEqual(found[name]["status"], "broken")
+                self.assertEqual(found[name]["findings"][0]["text"],
+                                 f"the program that starts the proxy, {entry['command']}, " + self.NOT_PUBLISHED)
+
+    def test_the_reason_is_given_whether_or_not_the_runner_is_installed(self):
+        # A runner that is not on PATH: "was not found" would send the user to install it.
+        entry = {"command": "uvx", "args": ["agent-sentinel@0.6.0", *self.wrapped("s")["args"][3:]]}
+        empty = self.folder / "no-programs"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            _, found, _ = self.statuses(self.config({"s": entry}))
+            first = found["s"]["findings"][0]["text"]
+            self.assertEqual((found["s"]["status"], first),
+                             ("broken", "the program that starts the proxy, uvx, " + self.NOT_PUBLISHED))
+            with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):
+                _, found, _ = self.statuses(self.config({"s": entry}))
+            self.assertEqual(found["s"]["findings"][0]["text"], "the program that starts the proxy, uvx, was not found")
+
+    def test_a_server_that_a_package_runner_starts_behind_the_proxy_is_protected_as_before(self):
+        # What a runner starts as the server is the launch checks' business; this is about what starts the proxy.
+        self.program_on_path("uvx")
+        entry = self.wrapped("fetch", server=["uvx", "mcp-server-fetch==2025.1.1"])
+        code, found, _ = self.statuses(self.config({"fetch": entry}))
+        self.assertEqual((code, found["fetch"]["status"]), (0, "protected"))
+        self.assertNotIn("PyPI", json.dumps(found["fetch"]["findings"]))
 
 
 class Warnings(DoctorTest):

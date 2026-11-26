@@ -88,6 +88,8 @@ Other folders: `examples/` (the library demo, the fake MCP server the tests use,
 
 `MANIFEST.in` says what the source archive (the sdist) holds besides the package: every other file git tracks, so that the tests run from an unpacked archive. A file of a new kind, or in a new folder, needs a rule there, and `tests/test_packaging.py` fails until it has one. The release workflow builds the archive, checks that it holds the tracked files and no other, and runs the tests from it. Its header says what else it checks before anything is published.
 
+`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` call an entry that starts the proxy with `uvx` or `pipx run` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
+
 ## The tests
 
 Tests are in `tests/`, one file (or a few) per module. From the project folder, run all of them with `python -m unittest discover tests -v`, or one file with `python -m unittest discover tests -p test_policy.py`. (`python -m unittest tests.test_policy` does not work: the test modules import their helpers by name, from the `tests` folder.)

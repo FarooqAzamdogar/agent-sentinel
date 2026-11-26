@@ -73,6 +73,7 @@ from .wrapping import (
     launcher_problem,
     pins_file,
     proxy_command_of,
+    runner_problem,
     server_label,
     wrap_entry,
 )
@@ -310,7 +311,12 @@ def _wrap_step(config: ConfigFile, client: str, name: str, entry: Any, settings:
                     "skipped: a remote server; the proxy speaks stdio only, so it stays NOT protected")
     if kind == "broken":
         return Step(name, entry, None, "skipped: the entry has no usable \"command\" and \"args\"")
-    if proxy_command_of(entry) is not None:
+    found = proxy_command_of(entry)
+    if found is not None:
+        unpublished = runner_problem(found)
+        if unpublished:  # "already wrapped" alone would read as "nothing to do"; doctor calls this entry broken
+            return Step(name, entry, None, "skipped: already wrapped, but the program that starts the proxy, "
+                                           f"{printable(found.launcher[0], limit=120)}, {unpublished}")
         return _wrapped_already_step(name, entry, settings)
     words = command_line(entry)
     assert words is not None
