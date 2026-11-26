@@ -36,7 +36,7 @@ import importlib
 import sys
 from typing import Any
 
-from . import __version__, shortened_options
+from . import __version__, shortened_options, stderr_lines
 from .cli_common import EXIT_ERROR, CommandError, print_error
 from .textutil import printable
 
@@ -69,10 +69,31 @@ _EXIT_INTERRUPTED = 130
 
 
 def _make_output_safe() -> None:
-    """Never crash on a character the console cannot show (common on Windows)."""
+    """Never crash on a character the console cannot show (common on Windows), nor on a stderr that is not there."""
+    stderr_lines.replace_missing()
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
+
+
+def _keep_the_exit_code() -> None:
+    """Stop using an output stream that can no longer be written, before the process ends.
+
+    Python flushes stdout and stderr once more when it exits, and when one
+    of them cannot be flushed (a pipe whose reader has gone) it exits with
+    code 120, whatever code the command chose. The Claude Code hook answers
+    with its exit code: a block (2) would become an error that Claude Code
+    before v2.1.295 does not block on, and an allowed call (0) a failure. A
+    stream whose flush fails is replaced by one that keeps nothing, so the
+    exit code stays the command's.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        try:
+            if stream is not None:
+                stream.flush()
+        except (OSError, ValueError):
+            setattr(sys, name, stderr_lines.Nowhere())
 
 
 def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
@@ -114,7 +135,13 @@ def _split_server_command(argv: list[str]) -> tuple[list[str], list[str] | None]
 
 def main(argv: list[str] | None = None) -> int:
     _make_output_safe()
-    argv = sys.argv[1:] if argv is None else argv
+    try:
+        return _run(sys.argv[1:] if argv is None else argv)
+    finally:
+        _keep_the_exit_code()
+
+
+def _run(argv: list[str]) -> int:
     if argv[:2] == ["hook", "claude-code"]:
         # What Claude Code runs for every event: answered without loading the other commands.
         from . import cli_hook
@@ -127,22 +154,24 @@ def main(argv: list[str] | None = None) -> int:
 
     parser, command_parsers = _build_parser()
     argv, server_command = _split_server_command(argv)
-    # parse_known_args, so that `check` can take name=value arguments after its options as
-    # well as before them (argparse alone would refuse "check p.json tool --proxy a=1").
-    args, extras = parser.parse_known_args(argv)
-    if not hasattr(args, "func"):  # "proxy" reached here because something came before it, such as "--"
-        parser.error("write 'proxy' first: agent-sentinel proxy --policy FILE -- COMMAND")
-    if getattr(args.module, "TAKES_SERVER_COMMAND", False):
-        args.server_command = server_command
-    take_extras = getattr(args.module, "take_extra_arguments", None)
-    if extras and (take_extras is None or not take_extras(args, extras)):
-        command_parsers[args.command].error(f"unrecognized arguments: {printable(' '.join(extras), limit=200)}")
     try:
+        # parse_known_args, so that `check` can take name=value arguments after its options as
+        # well as before them (argparse alone would refuse "check p.json tool --proxy a=1").
+        args, extras = parser.parse_known_args(argv)
+        if not hasattr(args, "func"):  # "proxy" reached here because something came before it, such as "--"
+            parser.error("write 'proxy' first: agent-sentinel proxy --policy FILE -- COMMAND")
+        if getattr(args.module, "TAKES_SERVER_COMMAND", False):
+            args.server_command = server_command
+        take_extras = getattr(args.module, "take_extra_arguments", None)
+        if extras and (take_extras is None or not take_extras(args, extras)):
+            command_parsers[args.command].error(f"unrecognized arguments: {printable(' '.join(extras), limit=200)}")
         return args.func(args)
     except CommandError as exc:
         print_error(str(exc))
         return EXIT_ERROR
     except OSError as exc:
+        # argparse's own as well: on Python 3.10 it fails over a stderr that cannot be written, where
+        # it means to refuse the command line with this same exit code.
         print_error(f"{exc.strerror or type(exc).__name__}: {exc.filename}" if exc.filename else str(exc))
         return EXIT_ERROR
     except KeyboardInterrupt:

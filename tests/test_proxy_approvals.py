@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import POLICY, audit_records, without_ref
+from support import INJECTION, POLICY, audit_records, without_ref
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy
 from agent_sentinel import mcp_proxy
@@ -286,6 +286,104 @@ class WhileACallWaits(ApprovalTest):
         answered = [r for r in read_audit(self.audit) if r["event"] == "approval"][0]
         self.assertIn("cancelled", answered["reason"])
 
+    def approved_then_cancelled(self, h, gate, cancel=True):
+        """Approve call 1, and have the client cancel it while it waits for a tool list to be checked.
+
+        Returns after the cancellation, with the tool list (request 2) still unanswered by the server.
+        """
+        reached_the_list = threading.Event()
+        wait_for_tool_lists = h.proxy._wait_for_tool_lists
+
+        def watched():
+            reached_the_list.set()
+            return wait_for_tool_lists()
+
+        h.from_client(call(1, "send_email", EMAIL))
+        h.from_client(request(2, "tools/list"))
+        h.proxy._wait_for_tool_lists = watched
+        gate.set()  # the person approves; the call now waits for the list, which may still remove the tool
+        self.assertTrue(reached_the_list.wait(10))
+        if cancel:
+            h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        self.assertEqual([m["method"] for m in h.sent_to_server()], ["tools/list"])  # not even the cancellation
+
+    LISTED = {"tools": [{"name": "send_email", "description": "Send an email."},
+                        {"name": "read_file", "description": "Read a file."}]}
+    ASKS = {"tools": {"send_email": "ask", "read_file": "allow", "resources/read": "allow"}}
+
+    def test_a_call_cancelled_after_it_was_approved_is_not_sent_and_no_reply_is_waited_for(self):
+        gate = self.gate()
+        h = self.proxy(FakeApprover(gate=gate),
+                       policy=Policy.from_dict(dict(self.ASKS, limits={"call_timeout_seconds": 0.3})))
+        self.approved_then_cancelled(h, gate)
+        h.from_server(reply(2, self.LISTED))
+        to_server, to_client = self.settled(h)
+        self.assertEqual((to_server, [m["id"] for m in to_client]), ([], [2]))
+        time.sleep(0.6)  # past the call timeout: a call that was never sent cannot time out
+        self.assertEqual((h.sent_to_server(), h.sent_to_client()), ([], []))
+        self.assertEqual([r["event"] for r in read_audit(self.audit) if r["event"] == "timeout"], [])
+        self.assertIn("did not send tools/call 'send_email' on: the client cancelled the request", self.output(h))
+        # Its id is free again, as the id of any request the client cancelled is.
+        self.assertEqual(h.round_trip(call(1, "read_file", {"path": "a"}), text_result("a"))["id"], 1)
+
+    def test_a_request_that_takes_the_id_of_such_a_call_keeps_its_own_reply(self):
+        gate = self.gate()
+        h = self.proxy(FakeApprover(gate=gate), policy=Policy.from_dict(self.ASKS))
+        self.approved_then_cancelled(h, gate)
+        # The call was cancelled, so its id is the client's to use again: here for a resource read.
+        h.from_client(request(1, "resources/read", {"uri": "file:///notes.txt"}))
+        self.assertEqual([m["method"] for m in h.sent_to_server()], ["resources/read"])
+        h.from_server(reply(2, self.LISTED))
+        self.assertEqual(self.settled(h)[0], [])  # the cancelled call is not sent, now that the list is checked
+        h.from_server(reply(1, {"contents": [{"uri": "file:///notes.txt", "text": "the notes"}]}))
+        (delivered,) = [m for m in h.sent_to_client() if m["id"] == 1]
+        self.assertEqual(delivered["result"]["contents"][0]["text"], "the notes")
+        # Checked as the reply to the read, not to the cancelled call whose id it has.
+        results = [r["tool"] for r in read_audit(self.audit) if r["event"] == "result"]
+        self.assertEqual(results[-1], "file:///notes.txt")
+
+    def test_a_call_that_is_approved_and_not_cancelled_is_sent_once_the_list_is_checked(self):
+        gate = self.gate()
+        h = self.proxy(FakeApprover(gate=gate), policy=Policy.from_dict(self.ASKS))
+        self.approved_then_cancelled(h, gate, cancel=False)
+        h.from_server(reply(2, self.LISTED))
+        to_server, _ = self.settled(h)
+        self.assertEqual([m["id"] for m in to_server], [1])
+
+    def test_the_question_of_a_cancelled_call_is_gone_before_the_next_one_is_asked(self):
+        # A dialog on the screen cannot be taken back, so the next question waits until it has gone:
+        # a person facing two questions at once could answer the wrong one.
+        gate = self.gate()
+        approver = FakeApprover(gate=gate)
+        h = self.proxy(approver, policy=Policy.from_dict({"tools": {"send_*": "ask"}}))
+        h.from_client(call(1, "send_email", EMAIL))
+        wait_until(lambda: approver.busy == 1)
+        h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        wait_until(lambda: h.proxy.waiting_for_approval() == 0)  # the cancelled call is over at once
+        h.from_client(call(2, "send_email", EMAIL))
+        time.sleep(0.3)
+        self.assertEqual((len(approver.asked), approver.most_busy), (1, 1))  # its question is still showing
+        gate.set()  # the person closes it
+        to_server, _ = self.settled(h)
+        self.assertEqual([m["id"] for m in to_server], [2])
+        self.assertEqual((len(approver.asked), approver.most_busy), (2, 1))
+
+    def test_calls_sent_and_cancelled_over_and_over_leave_one_question_open_and_no_call_waiting(self):
+        gate = self.gate()
+        approver = FakeApprover(gate=gate)
+        h = self.proxy(approver, policy=Policy.from_dict({"tools": {"send_*": "ask"}}))
+        for number in range(3 * mcp_proxy.MAX_WAITING_APPROVALS):
+            h.from_client(call(number, "send_email", EMAIL))
+            h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": number}})
+        wait_until(lambda: h.proxy.waiting_for_approval() == 0)  # a cancelled call does not wait for its turn
+        self.assertEqual((len(approver.asked), approver.busy, approver.most_busy), (1, 1, 1))
+        self.assertEqual((h.sent_to_server(), h.sent_to_client()), ([], []))  # none was refused for lack of room
+        h.from_client(call(100, "send_email", EMAIL))  # a call the client means is asked about once that one is gone
+        gate.set()
+        to_server, to_client = self.settled(h)
+        self.assertEqual(([m["id"] for m in to_server], to_client), ([100], []))
+        self.assertEqual((len(approver.asked), approver.most_busy), (2, 1))
+
     def test_a_request_that_reuses_the_id_of_a_held_call_is_dropped(self):
         gate = self.gate()
         h = self.proxy(FakeApprover(gate=gate))
@@ -478,6 +576,22 @@ class AskingThroughTheClient(ApprovalTest):
                 h.from_client(call(2, "send_email", EMAIL))
                 to_server, to_client = self.settled(h)
                 self.assertEqual((len(to_server), to_client, len(fallback.asked)), (1, [], 1))
+
+    def test_a_client_whose_handshake_was_refused_is_not_asked_through_a_form(self):
+        # The server's reply to initialize is refused by the scan: the client was told the handshake failed,
+        # so it has no session in which the proxy could ask it anything.
+        h = self.proxy(ElicitationApprover(), timeout=0.5)
+        h.from_client(initialize(1, "2025-11-25", {"elicitation": {"form": {}}}))
+        h.sent_to_server()
+        poisoned = {"name": "notes", "version": "1", "title": INJECTION}
+        h.from_server(reply(1, {"protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": poisoned}))
+        (refused,) = h.sent_to_client()
+        self.assertIn("error", refused)
+        h.from_client(call(2, "send_email", EMAIL))
+        to_server, (refusal,) = self.settled(h)  # one answer: the refusal, and no question before it
+        self.assertEqual(to_server, [])
+        self.assertTrue(refusal["result"]["isError"])
+        self.assertIn("the session was not opened with initialize", self.output(h))
 
     def test_a_session_without_initialize_is_never_asked_through_the_client(self):
         h = self.proxy(ElicitationApprover())

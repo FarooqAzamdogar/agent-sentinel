@@ -66,7 +66,6 @@ import json
 import math
 import os
 import re
-import sys
 import threading
 import time
 from collections import deque
@@ -76,7 +75,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
-from . import session_limits, tail_scan
+from . import session_limits, stderr_lines, tail_scan
 from .audit_chain import CHAIN_FIELDS, append_chained, checked_max_bytes, read_key_file
 from .detector import (
     MAX_PARAMETER_NAMES,
@@ -1813,10 +1812,11 @@ class Firewall:
                 self._audit_failed = True
                 # Named like the proxy's own lines (agent-sentinel[NAME]:), so that in a client log with
                 # several proxies the line can be traced to its server; the path and error made printable.
+                # Said through stderr_lines: never on stdout, and never an error or a wait of its own.
                 who = f"agent-sentinel[{self.server_name}]" if self.server_name else "agent-sentinel"
                 then = "; what cannot be recorded is refused (audit required)" if self.audit_required else ""
-                print(f"{who}: cannot write audit log {printable(str(self.audit_path), limit=500)}: "
-                      f"{printable(exc, limit=500)}{then}", file=sys.stderr)
+                stderr_lines.say(f"{who}: cannot write audit log {printable(str(self.audit_path), limit=500)}: "
+                                 f"{printable(exc, limit=500)}{then}")
             return False
 
     def _chain_start_line(self, fields: dict[str, Any]) -> str:
