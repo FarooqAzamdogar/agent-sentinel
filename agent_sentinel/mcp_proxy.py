@@ -405,6 +405,14 @@ MAX_OPEN_CURSORS = 8
 # refused after that is not forwarded at all.
 MAX_BOUNDARY_ROUNDS = 8
 
+# Messages dropped for their shape (_DroppedCounts): in each stretch of this many seconds the first of a
+# kind gets an audit record and a line of its own, and the others are counted. A peer can send such
+# messages without end, and each record is a line in the audit log.
+DROPPED_WINDOW_SECONDS = 10.0
+# The kinds of dropped message told apart in one such stretch; a message of yet another kind is counted
+# with "other kinds". There are a dozen fixed kinds; the kind of a late reply names the request it answers.
+MAX_DROPPED_KINDS = 16
+
 # limits.call_timeout_seconds: the messages that wait in memory for a server that has stopped reading its
 # input (_ServerWriter), at most; and, in bytes, at most --max-message-bytes besides the first.
 MAX_UNSENT_MESSAGES = 1_000
@@ -1086,6 +1094,61 @@ class _NameRegistry:
         return refused
 
 
+# ---- messages dropped for their shape, counted -------------------------------------
+
+class _DroppedCounts:
+    """Which dropped messages get an audit record of their own, and how many did not (Proxy._dropped).
+
+    A stretch of DROPPED_WINDOW_SECONDS begins with the first message that
+    is dropped after the stretch before it was handed out. In it the first
+    message of each kind is to be recorded in full, and the later ones are
+    only counted. At most MAX_DROPPED_KINDS kinds are told apart; a message
+    of yet another kind is counted with "other kinds". Nothing waits on a
+    timer: the counts are handed out (counted) to whoever asks once the
+    stretch is over, or when the proxy stops.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()  # guards everything below
+        self._since: float | None = None  # when the stretch began; None: nothing was dropped since the last
+        self._kinds: dict[str, int] = {}  # each kind met in it -> how many of it have no record of their own
+        self._others = 0
+
+    def first(self, what: str) -> bool:
+        """Count one dropped message; True when it is the first of its kind in this stretch (record it in full)."""
+        with self._lock:
+            if self._since is None:
+                self._since = self._clock()
+            if what in self._kinds:
+                self._kinds[what] += 1
+            elif len(self._kinds) < MAX_DROPPED_KINDS:
+                self._kinds[what] = 0
+                return True
+            else:
+                self._others += 1
+            return False
+
+    def counted(self, stopping: bool = False) -> list[str]:
+        """What to record of the messages that were only counted: one text for each kind that has any.
+
+        Nothing while the stretch lasts (unless the proxy is `stopping`),
+        and nothing when no message was counted. What is returned is
+        forgotten, and the next dropped message begins a new stretch.
+        """
+        if self._since is None:  # the usual case, read without the lock: nothing was dropped lately
+            return []
+        with self._lock:
+            if self._since is None or not (stopping or self._clock() - self._since >= DROPPED_WINDOW_SECONDS):
+                return []
+            texts = [f"dropped {count} more message(s) of this kind without a record of each: {what}"
+                     for what, count in self._kinds.items() if count]
+            if self._others:
+                texts.append(f"dropped {self._others} more message(s) of other kinds without a record of each")
+            self._since, self._kinds, self._others = None, {}, 0
+            return texts
+
+
 # ---- writing to a server that may have stopped reading ---------------------------
 
 class _ServerWriter:
@@ -1320,6 +1383,8 @@ class Proxy:
         # client that lists its tools often gets each line once. Each maps to whether its line was printed
         # yet (the line budget may have left it out). At most MAX_REPORTED. Guarded by `_state`.
         self._reported: dict[tuple[str, ...], bool] = {}
+        # The messages dropped for their shape that got no audit record of their own (_dropped).
+        self._drops = _DroppedCounts()
 
         # Approvals (see "Approvals" above). The approvers themselves never change.
         self._approvers = tuple(approvers)
@@ -1395,6 +1460,7 @@ class Proxy:
                 return
 
     def handle_client_line(self, line: bytes) -> None:
+        self._record_dropped_counts()
         try:
             message = _parse(line)
         except (ValueError, RecursionError):
@@ -1408,6 +1474,7 @@ class Proxy:
         self._send(outcome)
 
     def handle_server_line(self, line: bytes) -> None:
+        self._record_dropped_counts()
         try:
             message = _parse(line)
         except (ValueError, RecursionError):
@@ -1423,10 +1490,33 @@ class Proxy:
     # ---- refusing -----------------------------------------------------------
 
     def _dropped(self, what: str) -> _Outcome:
-        """Record and report a message that is being dropped for its shape."""
-        decision = self._firewall.refuse("?", f"dropped {what}", event="dropped", rule=RULE_MALFORMED)
-        self._report(f"dropped {what} {proxy_report.rule_and_ref(decision)}")
+        """Record and report a message that is being dropped for its shape.
+
+        A peer can send such messages without end (a server that writes its
+        log to stdout sends one for every line), and each record is a line
+        in the audit log's chain. So in each stretch of DROPPED_WINDOW_SECONDS
+        only the first message of a kind (`what`) gets a record and a line of
+        its own. The later ones are counted, and one record for each kind
+        says how many there were once that time is over
+        (_record_dropped_counts).
+        """
+        self._record_dropped_counts()
+        if self._drops.first(what):
+            decision = self._firewall.refuse("?", f"dropped {what}", event="dropped", rule=RULE_MALFORMED)
+            self._report(f"dropped {what} {proxy_report.rule_and_ref(decision)}")
         return _DROP
+
+    def _record_dropped_counts(self, stopping: bool = False) -> None:
+        """Record and report how many dropped messages got no record of their own (_dropped), when that is due.
+
+        Due once the stretch they were counted in is over. Asked before each
+        message the proxy handles, so the count follows the first message
+        after that time; and when the proxy stops (`stopping`), whatever was
+        counted is recorded.
+        """
+        for reason in self._drops.counted(stopping):
+            decision = self._firewall.refuse("?", reason, event="dropped", rule=RULE_MALFORMED)
+            self._report(f"{reason} {proxy_report.rule_and_ref(decision)}")
 
     def _refusal(
         self, label: str, reason: str, rule: str = RULE_MALFORMED, public_reason: str = "", call_id: str | None = None,
@@ -1467,7 +1557,9 @@ class Proxy:
             self._report(proxy_report.allowed_line(what, decision), limit=1000)
 
     def close_report(self) -> None:
-        """Say how many lines the line budget left out, if any. The proxy calls this when it stops."""
+        """What is still owed when the proxy stops: the count of the dropped messages that got no record of
+        their own (with --quiet too: it goes to the audit log), and how many lines the line budget left out."""
+        self._record_dropped_counts(stopping=True)
         if self._report_level != proxy_report.QUIET:
             self._lines.flush()
 

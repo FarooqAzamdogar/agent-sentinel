@@ -321,6 +321,7 @@ The proxy checks what a server sends. It does not, by default, limit what the se
 - **`--audit-required` covers decisions, not notes.** A call, an ask, an approval and a result need their record. Notes that cannot be written are dropped, with one line on stderr: a cleaned output, a settings change under `"config_changes": "audit"`, a policy change under `"policy_changes": "audit"`, a session group joined, a schema mismatch under `"warn"`. While the log cannot be written, the refusals themselves cannot be logged either; they are written when the log works again. In the library, `audit_required` takes only `True` or `False`: any other value is refused, so it cannot be left silently off.
 - **The user and host in `session_start` are what the system reports.** They are not authenticated. The hash of the pins file is taken before the run changes the file.
 - **Hook mode writes no `session_end`.**
+- **A flood of malformed messages is counted, not recorded one by one.** In every 10 seconds the first dropped message of each kind (not JSON, a reply that answers no request, and so on; 16 kinds are told apart) has an audit record and a line on stderr, and one record per kind then says how many more there were. That record is written when the proxy handles its next message after those 10 seconds, or when it stops: a proxy that is killed loses the count. Messages that are refused for what they say, such as a blocked notification, still get a record each, so a server can still grow the audit log with those.
 
 ## What has not been run on a real system
 

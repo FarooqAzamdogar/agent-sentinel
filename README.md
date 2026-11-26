@@ -1655,7 +1655,7 @@ The events:
 | `policy_change` | Hook mode: the policy file is no longer the one the session began with. The tool is `policy`, and the reason gives both SHA-256 values. Under `"policy_changes": "audit"` it is written once per change; under `block` it is written when the session is told, and each refused event afterwards is logged with the rule `hook.policy_changes`. |
 | `cleaned` | Hook mode: an MCP tool's output was passed on without escape codes and hidden characters. |
 | `tool_hidden` and the name checks | A tool was left out of the list. |
-| `dropped` | A message was discarded for its shape, or a reply came after its call timed out. |
+| `dropped` | A message was discarded for its shape, or a reply came after its call timed out. In every 10 seconds the first such message of a kind has a record of its own; a record whose reason begins `dropped 499 more message(s)` then counts the others. |
 | `chain_start` | The first record of a log, of a rotated log, or after a line the chain could not continue from. |
 | `session_start` | A proxy started, or a Claude Code session started. It records the agent-sentinel version, the SHA-256 of the policy file, whether monitor mode is on, whether the log is signed, the operating system's user and host name and, for a proxy, the server's program name, a hash of its command line, the hash of the pins file and how the server is contained. |
 | `session_group` | How a proxy joined its [session group](#sessions-shared-across-servers). |
@@ -1666,7 +1666,7 @@ The events:
 
 One run of a proxy looks like this in the log: `chain_start` (in a new file), `session_start`, `server_changed` (if the launch differs from its pin), `session_group` (if it joined one), `protocol`, the calls and results, `session_end`.
 
-- **What is not logged:** list entries and server notifications that pass their check. Tool calls, replies to them, and everything that is blocked or dropped are always logged.
+- **What is not logged:** list entries and server notifications that pass their check. Tool calls, replies to them, and everything that is blocked are always logged. Messages dropped for their shape are logged as the first of each kind in every 10 seconds and a count of the rest, so that a server that floods the proxy with them cannot fill the log.
 - **Secrets are redacted.** Recognisable keys and tokens, known values and canaries are replaced with a marker such as `[redacted GitHub token]`. Other argument values are logged as they are; pass `log_args=False` to `Firewall`, or `--no-log-args` to the proxy, to leave arguments out. Arguments over 100,000 characters are not logged.
 - **Several writers are safe.** Proxies and hooks may share one log file; each record is written under a file lock, and they form one chain.
 - **Control characters are escaped**, so a hostile tool name cannot rewrite your terminal or split a record.
