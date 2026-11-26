@@ -333,7 +333,8 @@ class LineBudget:
         self._shown = 0
         self._left_out = 0
 
-    def line(self, text: str, limit: int = 300) -> None:
+    def line(self, text: str, limit: int = 300) -> bool:
+        """Print one line if the window has room for it; whether it was printed (False: left out, and counted)."""
         with self._lock:
             now = self._clock()
             if self._window_started is None or now - self._window_started >= self._window:
@@ -342,11 +343,12 @@ class LineBudget:
             if self._shown < self._limit:
                 self._shown += 1
                 self._write(text, limit)
-                return
+                return True
             if self._left_out == 0:
                 self._write(f"more than {self._limit} lines in {self._window:g} seconds: the next ones are left out "
                             f"for the rest of that time; {self._where}", 300)
             self._left_out += 1
+            return False
 
     def flush(self) -> None:
         """Say how many lines were left out, if any (the proxy calls this when it stops)."""

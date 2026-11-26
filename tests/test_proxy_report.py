@@ -182,6 +182,92 @@ class OneLinePerBlock(unittest.TestCase):
         self.assertIn("left out 10 line(s)", stopping.getvalue())
 
 
+class LinesThatAreSaidOnce(unittest.TestCase):
+    """A line said once, not at every listing, is not lost when the line budget leaves it out: it is said later."""
+
+    LISTED = {"tools": [
+        {"name": "bad name", "description": "A tool whose name has a space in it."},
+        {"name": "delete_file", "description": "Deletes a file.", "icons": [{"src": "javascript:alert(1)"}]},
+    ]}
+    ONCE = ("the name of 'bad name' in the tools list breaks the MCP naming rules",
+            "dropped 1 icon(s) of 'delete_file' in the tools list",
+            "hid 2 tool(s) that the policy blocks from the tool list: bad name, delete_file")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.audit = Path(self.tmp.name) / "audit.jsonl"
+        self.h = Harness(Firewall(POLICY, audit_path=self.audit))
+        self.clock = Clock()
+        self.h.proxy._lines = LineBudget(lambda text, limit: mcp_proxy._warn(text, limit=limit), has_audit=True,
+                                         clock=self.clock)
+
+    def list_tools(self, msg_id):
+        self.h.round_trip(request(msg_id, "tools/list"), self.LISTED)
+
+    def said(self, line):
+        return self.h.warnings.getvalue().count(line)
+
+    def notes(self):
+        """What the audit log notes, as (tool, reason): each is to be there once."""
+        records = audit_records(self.audit)
+        return [(record["tool"], record["reason"]) for record in records if record["action"] == "note"]
+
+    def test_each_is_said_once_however_often_the_list_comes(self):
+        for msg_id in ("a", "b", "c"):
+            self.list_tools(msg_id)
+        self.assertEqual([self.said(line) for line in self.ONCE], [1, 1, 1])
+
+    def test_a_line_the_budget_left_out_is_said_the_next_time_there_is_room_for_it(self):
+        for number in range(proxy_report.LINES_PER_WINDOW + 5):
+            self.h.from_client(call(number, "delete_file", {"path": "x"}))  # a flood of blocks uses up the lines
+        self.h.sent_to_client()
+        self.list_tools("a")
+        self.assertEqual([self.said(line) for line in self.ONCE], [0, 0, 0])
+        self.clock.now += proxy_report.WINDOW_SECONDS
+        self.list_tools("b")  # the same list again, when lines are printed again
+        self.list_tools("c")
+        self.assertEqual([self.said(line) for line in self.ONCE], [1, 1, 1])
+        # What the audit log notes about them, it still notes once.
+        notes = self.notes()
+        self.assertEqual(len(notes), len(set(notes)), notes)
+        self.assertEqual(sum("breaks the MCP naming rules" in reason for _, reason in notes), 1)
+        self.assertEqual(sorted(tool for tool, reason in notes if "hidden from the tool list" in reason),
+                         ["bad name", "delete_file"])
+
+    def test_under_quiet_nothing_is_said_and_nothing_is_recorded_twice(self):
+        h = Harness(Firewall(POLICY, audit_path=self.audit), report=proxy_report.QUIET)
+        for msg_id in ("a", "b"):
+            h.round_trip(request(msg_id, "tools/list"), self.LISTED)
+        self.assertEqual(h.warnings.getvalue(), "")
+        notes = self.notes()
+        self.assertEqual((len(notes), len(set(notes))), (3, 3), notes)
+
+    def test_a_line_about_a_change_for_the_rest_of_the_run_is_never_left_out(self):
+        # Past the limit on quarantined entries every tool call is refused from then on, and this line is the only
+        # one that says why. It comes once, after the lines about the entries removed before it, which use up the
+        # line budget: left out, it would never be said.
+        removed = proxy_report.LINES_PER_WINDOW + 5
+        tools = [{"name": f"tool_{n}", "description": INJECTION} for n in range(removed)]
+        templates = [{"name": f"t{n}", "uriTemplate": f"file:///{n}/{{x}}", "description": INJECTION}
+                     for n in range(removed)]
+        lasting = ("too many quarantined entries to track; all tool calls and prompts are now refused",
+                   "too many quarantined resource templates to track; every resource read is now refused")
+        for report in (proxy_report.NORMAL, proxy_report.QUIET):
+            with self.subTest(report=report):
+                h = Harness(report=report)
+                h.proxy._lines = LineBudget(lambda text, limit: mcp_proxy._warn(text, limit=limit), has_audit=False,
+                                            clock=Clock())  # time stands still: one window
+                with mock.patch.object(mcp_proxy, "MAX_QUARANTINED", removed - 1), \
+                        mock.patch.object(mcp_proxy, "MAX_QUARANTINED_TEMPLATES", removed - 1):
+                    h.round_trip(request(1, "tools/list"), {"tools": tools})
+                    h.round_trip(request(2, "resources/templates/list"), {"resourceTemplates": templates})
+                said = h.warnings.getvalue()
+                expected = 1 if report == proxy_report.NORMAL else 0  # --quiet: blocks and notices are left out
+                self.assertEqual(said.count("the next ones are left out"), expected)
+                self.assertEqual([said.count(line) for line in lasting], [expected, expected])
+
+
 class QuietAndVerbose(unittest.TestCase):
     def test_quiet_leaves_out_blocks_and_notices_but_not_errors(self):
         h = Harness(report=proxy_report.QUIET)

@@ -382,7 +382,7 @@ MAX_PENDING_REQUESTS = 10_000  # client requests waiting for a reply
 MAX_SERVER_REQUESTS = 1_000  # server requests waiting for the client's reply
 MAX_QUARANTINED = 10_000  # tools, prompts and resource templates together
 MAX_KNOWN_NAMES = 10_000  # names of one kind remembered to catch look-alikes
-MAX_REPORTED = 10_000  # things reported once on stderr (see _first_report)
+MAX_REPORTED = 10_000  # things recorded and reported once, not at every listing (see _first_report)
 MAX_LABEL_CHARS = 200
 MAX_NAME_CHARS = 256  # tool names and request ids the proxy has to remember
 MAX_WAITING_APPROVALS = 16  # calls held for a person's answer; more are refused at once
@@ -1316,8 +1316,10 @@ class Proxy:
         self._server_writer = _ServerWriter(server_in, max_message_bytes)
         self._tools_unverified = False  # set while the latest tools/list reply was malformed
         self._tool_lists_in_flight: set[str | int] = set()
-        # What was already reported on stderr: a client that lists its tools often gets each line once.
-        self._reported: set[tuple[str, ...]] = set()
+        # What comes up at every listing and is recorded and reported once (_first_report, _report_once): a
+        # client that lists its tools often gets each line once. Each maps to whether its line was printed
+        # yet (the line budget may have left it out). At most MAX_REPORTED. Guarded by `_state`.
+        self._reported: dict[tuple[str, ...], bool] = {}
 
         # Approvals (see "Approvals" above). The approvers themselves never change.
         self._approvers = tuple(approvers)
@@ -1434,10 +1436,25 @@ class Proxy:
 
     # ---- what the operator reads on stderr ----------------------------------------
 
-    def _report(self, text: str, limit: int = 300) -> None:
-        """A line about traffic, for the operator: not with --quiet, and within the line budget."""
+    def _report(self, text: str, limit: int = 300) -> bool:
+        """A line about traffic, for the operator: not with --quiet, and within the line budget.
+
+        False when the line budget left the line out (it counts it): a line
+        that is reported only once is then reported again later (_report_once).
+        """
+        if self._report_level == proxy_report.QUIET:
+            return True  # not wanted, so there is nothing to say later either
+        return self._lines.line(text, limit)
+
+    def _report_lasting(self, text: str) -> None:
+        """A line about a change that lasts for the rest of the run, for the operator: not with --quiet.
+
+        Such a change comes once, so its line is never left out by the line
+        budget: left out, it would never be said, and the lines about the
+        refusals that follow would not say why.
+        """
         if self._report_level != proxy_report.QUIET:
-            self._lines.line(text, limit)
+            _warn(text)
 
     def _report_block(self, what: str, decision: Decision) -> None:
         """One line for a block: what, why, the rule and the reference the agent was shown."""
@@ -1975,8 +1992,7 @@ class Proxy:
         """
         reason = f"schema_checks warn: {what}: {'; '.join(problems)}{note}"
         self._firewall.note(label, reason, event=event, call_id=call_id)
-        if self._first_report("schema", event, label, problems[0]):
-            self._report(reason, limit=1000)
+        self._report_once(reason, "schema", event, label, problems[0], limit=1000)
 
     def _check_resource_request(self, message: JsonObject) -> _Outcome:
         """resources/read and resources/subscribe both ask the server to open a URI.
@@ -2197,8 +2213,8 @@ class Proxy:
             return Answer(False, str(exc), asked=False), "the proxy"
         approver, why_nobody = self._choose_approver()
         if approver is None:
-            if self._first_report("nobody to ask", why_nobody):
-                self._report(f"a call needs approval, but nobody can be asked: {why_nobody}", limit=1000)
+            self._report_once(f"a call needs approval, but nobody can be asked: {why_nobody}", "nobody to ask",
+                              why_nobody, limit=1000)
             return Answer(False, why_nobody, asked=False), "nobody"
         if not self._approval_turn.acquire(timeout=max(0.0, waiting.deadline - time.monotonic())):
             return Answer(False, "no answer in time: other calls were being asked about"), approver.name
@@ -2677,19 +2693,42 @@ class Proxy:
                 self._quarantine_overflowed = True
                 overflowed.append("too many quarantined entries to track; all tool calls and prompts are now refused")
         for line in overflowed:
-            self._report(line)
+            self._report_lasting(line)
 
     def _first_report(self, *key: str) -> bool:
-        """True the first time `key` comes up, so that a line about it is printed once, not at every listing.
+        """True the first time `key` comes up, so that what is recorded about it is recorded once, not at every listing.
 
-        Past MAX_REPORTED keys every line is printed again: noisy, but nothing is hidden.
+        Past MAX_REPORTED keys every one counts as new, and is recorded and
+        printed again: noisy, but nothing is hidden.
         """
         with self._state:
             if key in self._reported:
                 return False
             if len(self._reported) < MAX_REPORTED:
-                self._reported.add(key)
+                self._reported[key] = False
             return True
+
+    def _report_once(self, text: str, *key: str, limit: int = 300) -> None:
+        """Report a line about `key` once, not at every listing: the first time the line budget has room for it.
+
+        A line the budget left out was read by nobody. So it does not count
+        as said: it is reported when the key next comes up, until it has
+        been printed.
+        """
+        if self._unsaid(*key) and self._report(text, limit):
+            self._said(key)
+
+    def _unsaid(self, *key: str) -> bool:
+        """Whether the line about `key` has yet to be printed (_report_once)."""
+        with self._state:
+            return not self._reported.get(key, False)
+
+    def _said(self, *keys: tuple[str, ...]) -> None:
+        """The line about each of these keys was printed: it is not reported again."""
+        with self._state:
+            for key in keys:
+                if key in self._reported or len(self._reported) < MAX_REPORTED:
+                    self._reported[key] = True
 
     def _internal_error_outcome(self, message: Any) -> _Outcome:
         """Tell the client its request failed, so it is not left waiting."""
@@ -3505,8 +3544,8 @@ class Proxy:
             item["icons"] = kept
         else:
             del item["icons"]
-        if dropped and self._first_report("icons", whose):
-            self._report(f"dropped {len(dropped)} icon(s) of {whose}: {dropped[0]}")
+        if dropped:
+            self._report_once(f"dropped {len(dropped)} icon(s) of {whose}: {dropped[0]}", "icons", whose)
 
     def _clean_metadata(self, holder: Any, whose: str, offers_tools: bool = False) -> None:
         """Clean what a result (or the params of a message from the server) says about the server and links to.
@@ -3571,9 +3610,10 @@ class Proxy:
         if self._first_report("remote_refs", method, found[0]):
             self._firewall.note(label, f"{reason} (let through: schema_checks.remote_refs is warn)",
                                 event="server_request", call_id=call_id)
-            self._report(f"a '{printable(method, limit=100)}' request from the server has a schema that refers "
-                         f"outside itself, which a client could fetch unchecked: {', '.join(found)}; it is let "
-                         "through (schema_checks.remote_refs \"quarantine\" would refuse it)", limit=1000)
+        self._report_once(f"a '{printable(method, limit=100)}' request from the server has a schema that refers "
+                          f"outside itself, which a client could fetch unchecked: {', '.join(found)}; it is let "
+                          "through (schema_checks.remote_refs \"quarantine\" would refuse it)",
+                          "remote_refs", method, found[0], limit=1000)
         return None
 
     def _clean_server_info(self, server_info: JsonObject, whose: str) -> None:
@@ -3597,9 +3637,8 @@ class Proxy:
         if problem is None:
             return
         del server_info["websiteUrl"]
-        if self._first_report("websiteUrl", whose):
-            shown = f": {printable(url, limit=60)}" if isinstance(url, str) else ""
-            self._report(f"dropped the websiteUrl of {whose}: it {problem}{shown}")
+        shown = f": {printable(url, limit=60)}" if isinstance(url, str) else ""
+        self._report_once(f"dropped the websiteUrl of {whose}: it {problem}{shown}", "websiteUrl", whose)
 
     def _name_collisions(self, items: list[Any], kind: str) -> tuple[dict[str, tuple[str, str, bool]], set[int]]:
         """Find the names of a list that collide: {name: (reason, audit event, whether monitor mode may lift it)},
@@ -3735,8 +3774,8 @@ class Proxy:
             return self._firewall.block(label, reason, event=event, rule=RULE_QUARANTINE)
         if self._first_report("name", kind, item["name"]):
             self._firewall.note(label, f"{reason} (kept: --tool-names warn)", event=event)
-            self._report(f"the name of '{label}' in the {kind} list breaks the MCP naming rules: {problem}; "
-                         "it is kept (--tool-names strict would remove it)")
+        self._report_once(f"the name of '{label}' in the {kind} list breaks the MCP naming rules: {problem}; "
+                          "it is kept (--tool-names strict would remove it)", "name", kind, item["name"])
         return Decision(True, reason)
 
     def _check_pin(self, kind: str, item: JsonObject, label: str) -> Decision:
@@ -3771,9 +3810,9 @@ class Proxy:
             return self._firewall.block(label, reason, event="tool_remote_ref", rule=RULE_SCHEMA_REMOTE_REFS)
         if self._first_report("remote_refs", tool["name"]):
             self._firewall.note(label, f"{reason} (kept: schema_checks.remote_refs is warn)", event="tool_remote_ref")
-            self._report(f"the tool '{label}' has a schema that refers outside itself, which a client could fetch "
-                         f"unchecked: {', '.join(found)}; it is kept (schema_checks.remote_refs \"quarantine\" would "
-                         "remove it)", limit=1000)
+        self._report_once(f"the tool '{label}' has a schema that refers outside itself, which a client could fetch "
+                          f"unchecked: {', '.join(found)}; it is kept (schema_checks.remote_refs \"quarantine\" "
+                          "would remove it)", "remote_refs", tool["name"], limit=1000)
         return Decision(True, reason)
 
     def _save_pins(self) -> None:
@@ -3796,18 +3835,22 @@ class Proxy:
         policy = self._firewall.policy
         if not policy.hide_blocked_tools or self._firewall.monitor:
             return tools
-        shown, newly_hidden = [], []
+        shown, newly_hidden, unsaid = [], [], []
         for tool in tools:
             if policy.tool_level_action(tool["name"]) != "block":
                 shown.append(tool)
-            elif self._first_report("hidden", tool["name"]):
+                continue
+            if self._first_report("hidden", tool["name"]):
                 newly_hidden.append(_label(tool["name"]))
+            if self._unsaid("hidden", tool["name"]):  # new, or its line was left out by the line budget
+                unsaid.append(tool["name"])
         for name in newly_hidden:
             self._firewall.note(name, "hidden from the tool list: the policy blocks every call to it", "tool_hidden")
-        if newly_hidden:
-            hidden = ", ".join(newly_hidden)
-            self._report(f"hid {len(newly_hidden)} tool(s) that the policy blocks from the tool list: {hidden}",
-                         limit=2000)
+        if unsaid:
+            hidden = ", ".join(_label(name) for name in unsaid)
+            if self._report(f"hid {len(unsaid)} tool(s) that the policy blocks from the tool list: {hidden}",
+                            limit=2000):
+                self._said(*(("hidden", name) for name in unsaid))
         return shown
 
     # ---- lists in pages ---------------------------------------------------------------
