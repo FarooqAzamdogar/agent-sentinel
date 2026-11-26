@@ -74,14 +74,14 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `auditlog.py` | Reading audit logs with bounded lines; times and filters; which records describe the log and the session and not a call (`META_EVENTS`). |
 | `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. |
 | `home.py` | The agent-sentinel home folder (`~/.agent-sentinel`, or `AGENT_SENTINEL_HOME`). |
-| `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration and control settings. |
+| `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration, control settings and agent-sentinel's own installed code. |
 | `server_probe.py` | Start a server, list its tools through a real `Proxy`, stop it (inspect, init --). |
 | `clients.py` | The MCP clients and where their configurations are; snippets for the others. |
 | `config_file.py` | Reading a client's configuration strictly, and changing entries in it without disturbing the rest (backup, atomic write). |
 | `wrapping.py` | One server entry: its kind, wrapping and unwrapping it, reading a wrapped command line. Lists every option of the proxy (`VALUE_OPTIONS`, `FLAG_OPTIONS`). |
 | `launch.py` | What a server's launch command runs, behind wrappers too: its packages, what is risky about it (doctor, clients, wrap, inspect), and what a server pin records. |
 | `advisories.py` | Known-bad MCP packages and well-known package names. Data only, with a date. |
-| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files (doctor's "Control plane" section; the warnings of wrap and hook install). |
+| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files and the installation it runs from (doctor's "Control plane" section; the warnings of wrap and hook install). |
 | `doctor_baseline.py` | `doctor --save-baseline` and `--baseline`: what was added, changed or removed since. |
 | `demo_server.py` | The deliberately poisoned server of `agent-sentinel demo`. |
 

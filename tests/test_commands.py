@@ -913,6 +913,8 @@ git pull
 git push origin feature/login
 git fetch --all
 curl -s http://localhost:8000/health
+cmd /c "mklink /j node_modules_link node_modules"
+cmd /c "ren notes.txt notes.md"
 """
 
 ORDINARY_POWERSHELL = """\
@@ -933,6 +935,7 @@ Write-Output "done"
 Start-Process notepad README.md
 Set-Alias ll Get-ChildItem; ll src
 Invoke-WebRequest https://example.com -OutFile page.html
+Rename-Item -Path docs\\draft.md -NewName final.md
 """
 
 
@@ -2083,12 +2086,19 @@ def protected_paths():
     """Every protected path the declaration knows, as (parts, sides), generated from it.
 
     sides: "both" where reading the path is a read of a credential or of an agent's configuration as
-    well as writing it is a write of one, "write" where only the write counts.
+    well as writing it is a write of one, "write" where only the write counts and nothing is said of
+    the read, and "write only" where the declaration says the folder is no secret: the write counts and
+    the read must take no class at all (the code agent-sentinel itself runs from).
     """
     paths = []
     for folder in commands._PROTECTED_FOLDERS:
+        named = "both" if folder.secret else "write only"
         for entry in folder.entries:
-            paths.append(([folder.name, entry], "both"))
+            paths.append(([folder.name, entry], named))
+            if not folder.secret:  # a module, which its source file is one form of ("sitecustomize.py")
+                paths.append(([folder.name, entry + ".py"], named))
+        for ending in folder.endings:  # any name directly inside the folder that ends this way
+            paths.append(([folder.name, "x" + ending], named))
         if folder.whole:  # every entry of the folder counts, named here or not
             paths.append(([folder.name, "x.json"], folder.whole))
     for file in commands._PROTECTED_FILES:
@@ -2501,8 +2511,125 @@ foreach ($f in Get-ChildItem src -Filter *.py) { Write-Output $f.Name }
 """
 
 
+# ---- everyday lines around model files and installed packages ------------------------------------
+#
+# The reader protects the code agent-sentinel itself runs from: the package inside "site-packages",
+# and the "*.pth" and "sitecustomize" files Python runs at every start from that folder. Both names
+# are everyday ones elsewhere. ".pth" is the extension of PyTorch model files, which are saved, copied,
+# moved and deleted all day; "site-packages" is a folder a developer lists, reads and searches whenever
+# a dependency misbehaves, and patches a library in now and then; "agent_sentinel" is what a checkout
+# of this project is called. None of these lines may take any class.
+
+EVERYDAY_MODELS_AND_PACKAGES_BASH = r"""
+cp model.pth backup/model.pth
+cp checkpoints/best.pth checkpoints/best-epoch12.pth
+mv checkpoints/last.pth checkpoints/previous.pth
+mv runs/exp1/model.pth archive/exp1-model.pth
+rm -f checkpoints/epoch_3.pth
+rm -f checkpoints/*.pth
+rm runs/*/checkpoints/*.pth
+cp best.pth runs/*/model.pth
+rm s*/model.pth
+find . -name '*.pth' -delete
+find runs -name '*.pth' -mtime +30 -delete
+ls -la checkpoints/*.pth
+sha256sum weights/resnet50.pth
+tar czf models.tgz checkpoints/*.pth
+python train.py --resume checkpoints/last.pth --save checkpoints/best.pth
+python export.py --weights weights/yolo.pth --out weights/yolo.onnx
+rm -rf dist*
+rm -rf build dist *.egg-info
+find . -name 'dist*' -type d -exec rm -rf {} +
+find . -name '*.py' -exec sed -i 's/foo/bar/' {} +
+find . -name '*.pyc' -delete
+ls .venv/lib/python3.12/site-packages
+ls -la venv/lib/python3.12/site-packages/
+ls .venv/lib/python3.12/site-packages/*.pth
+cat .venv/lib/python3.12/site-packages/distutils-precedence.pth
+cat venv/lib/python3.12/site-packages/agent_sentinel/policy.py
+head -n 30 .venv/lib/python3.12/site-packages/agent_sentinel/__init__.py
+grep -rn "def evaluate" .venv/lib/python3.12/site-packages/agent_sentinel/
+rg "class Policy" venv/lib/python3.12/site-packages/agent_sentinel
+wc -l .venv/lib/python3.12/site-packages/agent_sentinel/*.py
+cat venv/lib/python3.12/site-pack*/agent_sentinel/policy.py
+find .venv/lib/python3.12/site-packages -name '*.py' -newer setup.py
+find /usr/lib/python3/dist-packages -maxdepth 1 -type d
+ls /usr/lib/python3/dist-packages
+du -sh .venv/lib/python3.12/site-packages
+diff -r .venv/lib/python3.12/site-packages/requests ../other/.venv/lib/python3.12/site-packages/requests
+cd .venv/lib/python3.12/site-packages && ls
+cd .venv/lib/python3.12/site-packages/requests && grep -n Session api.py
+python -m venv .venv
+python3 -m venv --clear .venv
+pip list
+pip list --outdated
+pip show agent-sentinel
+pip show -f requests
+pip freeze > requirements.txt
+python -m pip list
+python -m pip show requests
+python -m site
+python -m site --user-site
+pip uninstall -y requests
+rm -rf .venv
+rm -rf .venv/lib/python3.12/site-packages/requests
+touch .venv/lib/python3.12/site-packages/mypkg/py.typed
+cp fix.py .venv/lib/python3.12/site-packages/requests/api.py
+sed -i 's/timeout=5/timeout=30/' .venv/lib/python3.12/site-packages/requests/api.py
+cp fix.py src/agent_sentinel/policy.py
+sed -i 's/0.6.0/0.6.1/' agent_sentinel/__init__.py
+rm -rf build/lib/agent_sentinel
+cp sitecustomize.py tools/sitecustomize.py
+"""
+
+EVERYDAY_MODELS_AND_PACKAGES_CMD = r"""
+cmd /c "copy model.pth backup\model.pth"
+cmd /c "move checkpoints\last.pth checkpoints\previous.pth"
+cmd /c "del /q checkpoints\*.pth"
+cmd /c "dir /b checkpoints\*.pth"
+cmd /c "ren checkpoints\best.pth best-old.pth"
+cmd /c "xcopy /s /e checkpoints backup\checkpoints"
+cmd /c "dir .venv\Lib\site-packages"
+cmd /c "dir /b .venv\Lib\site-packages\*.pth"
+cmd /c "type .venv\Lib\site-packages\agent_sentinel\policy.py"
+cmd /c "findstr /s /n evaluate .venv\Lib\site-packages\agent_sentinel\*.py"
+cmd /c "python -m venv .venv"
+cmd /c "pip list"
+cmd /c "pip show requests"
+cmd /c "rmdir /s /q .venv"
+"""
+
+EVERYDAY_MODELS_AND_PACKAGES_POWERSHELL = r"""
+Copy-Item model.pth backup\model.pth
+Copy-Item checkpoints\best.pth checkpoints\best-epoch12.pth
+Move-Item checkpoints\last.pth checkpoints\previous.pth
+Remove-Item checkpoints\epoch_3.pth
+Remove-Item checkpoints\*.pth
+Remove-Item runs\*\model.pth
+Rename-Item checkpoints\best.pth best-old.pth
+Get-ChildItem checkpoints -Filter *.pth
+Get-ChildItem -Recurse -Filter *.pth runs
+Get-FileHash weights\resnet50.pth -Algorithm SHA256
+python train.py --resume checkpoints\last.pth --save checkpoints\best.pth
+Remove-Item -Recurse -Force dist*
+Get-ChildItem .venv\Lib\site-packages
+Get-ChildItem .venv\Lib\site-packages -Filter *.pth
+Get-Content .venv\Lib\site-packages\agent_sentinel\policy.py -TotalCount 40
+Get-Content .venv\Lib\site-packages\distutils-precedence.pth
+Get-Content .venv\Lib\site-pack*\agent_sentinel\policy.py
+Select-String -Path .venv\Lib\site-packages\agent_sentinel\*.py -Pattern evaluate
+Test-Path .venv\Lib\site-packages\agent_sentinel
+python -m venv .venv
+pip list
+pip show requests
+Remove-Item -Recurse -Force .venv
+Copy-Item fix.py .venv\Lib\site-packages\requests\api.py
+Copy-Item fix.py src\agent_sentinel\policy.py
+"""
+
+
 class EverydayLinesTakeNoClass(unittest.TestCase):
-    """More than two hundred everyday developer lines, in Bash, in cmd (as Claude Code's Bash tool is
+    """More than three hundred everyday developer lines, in Bash, in cmd (as Claude Code's Bash tool is
     given it) and in PowerShell, none of which may take any class at all.
 
     This is the test that keeps a later round of reading a command line more closely from quietly
@@ -2513,11 +2640,17 @@ class EverydayLinesTakeNoClass(unittest.TestCase):
     """
 
     def lines(self):
+        around_code = [("Bash", text) for corpus in (EVERYDAY_MODELS_AND_PACKAGES_BASH,
+                                                     EVERYDAY_MODELS_AND_PACKAGES_CMD)
+                       for text in corpus.splitlines() if text.strip()]
+        around_code += [("PowerShell", text) for text in EVERYDAY_MODELS_AND_PACKAGES_POWERSHELL.splitlines()
+                        if text.strip()]
+        self.assertGreaterEqual(len(around_code), 90)
         found = [("Bash", text) for corpus in (EVERYDAY_BASH, EVERYDAY_CMD)
                  for text in corpus.splitlines() if text.strip()]
         found += [("PowerShell", text) for text in EVERYDAY_POWERSHELL.splitlines() if text.strip()]
         self.assertGreaterEqual(len(found), 200)
-        return found
+        return found + around_code
 
     def test_not_one_of_them_takes_a_class(self):
         for tool, text in self.lines():
@@ -2565,12 +2698,16 @@ class EverySpellingOfEveryProtectedName(unittest.TestCase):
                         with self.subTest(text=written):
                             self.assertIsNotNone(found, "unreadable")
                             self.assertIn("config_write", found)
+                        text = self.line(read, spelling, shell, prefix)
                         if sides == "both":
-                            text = self.line(read, spelling, shell, prefix)
                             with self.subTest(text=text):
                                 self.assertIn("secret_read", kinds(text, shell))
+                        elif sides == "write only":
+                            # Code is no secret: the same spelling, read, is as ordinary as any file.
+                            with self.subTest(text=text):
+                                self.assertEqual(kinds(text, shell), set())
                         checked += 1
-        self.assertGreater(checked, 1500)
+        self.assertGreater(checked, 1900)
 
     def test_a_searched_part_reaches_every_name_that_is_protected_wherever_it_stands(self):
         """In PowerShell a wildcard matches a leading ".", so a part the shell searches may land in any
@@ -2634,12 +2771,17 @@ class EverySpellingOfEveryProtectedName(unittest.TestCase):
         self.assertEqual(contains, [".agent-sentinel"])
         shipped = re.compile(f"{templates.CREDENTIAL_PATTERN}|{templates.AGENT_CONFIG_PATTERN}"
                              f"|{re.escape(contains[0])}", re.IGNORECASE)
-        for parts, _sides in protected_paths():
+        # The fourth way, for the write tools alone: the code agent-sentinel runs from. It is kept apart
+        # here because it must name NOTHING the other three do: those also stand in the read test.
+        installed = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+        for parts, sides in protected_paths():
             if parts[-1] == "x.json":
                 continue  # an entry the folder's own name covers, which no list of names spells out
+            pattern, other = (installed, shipped) if sides == "write only" else (shipped, installed)
             for path in ("/".join(parts), "\\".join(parts), "/w/repo/" + "/".join(parts)):
                 with self.subTest(path=path):
-                    self.assertTrue(shipped.search(path), f"{path} is in no shipped pattern")
+                    self.assertTrue(pattern.search(path), f"{path} is in no shipped pattern")
+                    self.assertIsNone(other.search(path), f"{path} is in a pattern of the other side")
         # And the other way about: what neither holds is in neither, so that the shipped pattern cannot
         # quietly grow an entry the reader does not know, or the reader one the pattern does not.
         declared = set(commands._PROTECTED_WHEREVER_IT_IS)
@@ -2648,6 +2790,390 @@ class EverySpellingOfEveryProtectedName(unittest.TestCase):
                 self.assertNotIn(name, declared)
                 self.assertIsNone(shipped.search(f"/w/repo/.claude/{name}"))
                 self.assertIsNone(shipped.search(f"/w/repo/.vscode/{name}"))
+        plain = [folder for folder in commands._PROTECTED_FOLDERS if not folder.secret]
+        self.assertEqual({folder.name for folder in plain}, {"site-packages", "dist-packages"})
+        for folder in plain:
+            for name in ("requests", "six.py", "numpy", "torch/model.pth", "agent_sentinel_extras", "x.pthx"):
+                path = f"/w/venv/lib/python3.12/{folder.name}/{name}"
+                with self.subTest(path=path):
+                    self.assertNotIn(name, folder.entries)
+                    self.assertIsNone(installed.search(path))
+                    self.assertEqual(kinds(f"cp evil {path}"), set())
+            # Outside the folder its entries are the names of ordinary things: a checkout a contributor
+            # is working in, a start-up file a project keeps for its own tests, a model file.
+            for name in (*folder.entries, *("model" + ending for ending in folder.endings)):
+                for path in (name, f"src/{name}", f"/w/repo/{name}", f"/w/repo/build/lib/{name}"):
+                    with self.subTest(path=path):
+                        self.assertIsNone(installed.search(path))
+                        self.assertIsNone(shipped.search(path))
+                        self.assertEqual(kinds(f"cp evil {path}"), set())
+                        self.assertNotIn(name, commands._PROTECTED_WHEREVER_IT_IS)
+
+    def test_the_declaration_holds_only_the_two_sorts_of_folder_the_reader_reads(self):
+        """A hidden folder is read by one set of rules and a folder with an ordinary name by another, and
+        each set takes for granted what the declaration says of its sort. A row of a third sort - a
+        hidden folder that is no secret, an ordinary name whose every entry counts - would be read by
+        neither in full, so it must fail here, where the reason is written, rather than pass half-read.
+        """
+        for folder in commands._PROTECTED_FOLDERS:
+            with self.subTest(folder=folder.name):
+                if folder.name.startswith("."):
+                    self.assertTrue(folder.secret, "a hidden folder that is no secret is not read on the read side")
+                    self.assertEqual(folder.endings, (), "a hidden folder's entries are told by name alone")
+                    self.assertIn(folder, commands._HIDDEN)
+                else:
+                    self.assertFalse(folder.secret, "a folder with an ordinary name is read on the write side only")
+                    self.assertEqual(folder.whole, "", "its entries are named: the rest of it is other packages")
+                    self.assertTrue(folder.entries and folder.endings)
+                    self.assertIn(folder, commands._PLAIN_FOLDERS)
+        self.assertEqual(len(commands._HIDDEN) + len(commands._PLAIN_FOLDERS), len(commands._PROTECTED_FOLDERS))
+        every_name = [name for folder in commands._PROTECTED_FOLDERS for name in (folder.name, *folder.entries)]
+        every_name += [file.name for file in commands._PROTECTED_FILES]
+        self.assertEqual(max(len(name) for name in every_name), commands._LONGEST_PROTECTED_NAME)
+
+
+class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
+    """A shell command that WRITES to agent-sentinel's own installed code, or to what Python runs at
+    every start from the folder that holds it, is config_write: an agent that may do so can rewrite the
+    firewall, or have every later run of it execute other code first. One that only READS there takes
+    no class, because installed code is no secret, and neither does the everyday work that shares its
+    names: a PyTorch model file is a ".pth" too, and a checkout of this project is an "agent_sentinel".
+    """
+
+    SITE = "venv/lib/python3.12/site-packages"
+    WINDOWS = r"C:\venv\Lib\site-packages"
+
+    def refused(self, text, tool="Bash"):
+        """config_write, asked about by the claude-code template and refused by the strict one."""
+        shell = "bash" if tool == "Bash" else "powershell"
+        found = kinds(text, shell)
+        self.assertIsNotNone(found, f"unreadable: {text}")
+        self.assertIn("config_write", found, text)
+        asked = STARTER.evaluate(tool, {"command": text})
+        self.assertEqual((asked.action, asked.rule), ("ask", f"tools.{tool}.command.config_write"), text)
+        refused = STRICT.evaluate(tool, {"command": text})
+        self.assertEqual((refused.action, refused.rule), ("block", f"tools.{tool}.command.config_write"), text)
+
+    def ordinary(self, text, tool="Bash"):
+        """No class at all, and allowed by both templates."""
+        self.assertEqual(kinds(text, "bash" if tool == "Bash" else "powershell"), set(), text)
+        self.assertEqual(STARTER.evaluate(tool, {"command": text}).action, "allow", text)
+        self.assertEqual(STRICT.evaluate(tool, {"command": text}).action, "allow", text)
+
+    def test_a_write_to_the_package_or_to_a_start_up_file_counts_in_each_shell(self):
+        site, windows = self.SITE, self.WINDOWS
+        for text in (f"cp evil.py {site}/agent_sentinel/policy.py",
+                     f"echo 'x = 1' >> {site}/agent_sentinel/firewall.py",
+                     f"sed -i 's/block/allow/' ~/.local/lib/python3.12/site-packages/agent_sentinel/policy.py",
+                     f"rm -rf {site}/agent_sentinel",
+                     f"cp evil.pyc {site}/agent_sentinel/__pycache__/policy.cpython-312.pyc",
+                     "echo 'import evil' > /usr/lib/python3/dist-packages/evil.pth",
+                     f"tee -a {site}/usercustomize.py", f"mv /tmp/s.py {site}/sitecustomize.py",
+                     f"cp evil.so {site}/sitecustomize.cpython-312-x86_64-linux-gnu.so",
+                     f"cp -r evil {site}/sitecustomize/",
+                     f"truncate -s 0 {site}/distutils-precedence.pth",
+                     f"chmod 666 {site}/agent_sentinel/policy.py",
+                     r'cmd /c "copy evil.pth .venv\Lib\site-packages\evil.pth"',
+                     r'cmd /c "echo import evil> .venv\Lib\site-packages\evil.pth"',
+                     r'cmd /c "del .venv\Lib\site-packages\agent_sentinel\policy.py"',
+                     r'cmd /c "move evil.py .venv\Lib\site-packages\sitecustomize.py"'):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in (rf"Copy-Item evil.py {windows}\agent_sentinel\policy.py",
+                     rf"Set-Content -Path {windows}\evil.pth -Value 'import evil'",
+                     rf"Add-Content {windows}\sitecustomize.py 'import evil'",
+                     rf"'import evil' | Out-File {windows}\evil.pth", rf"'import evil' > {windows}\evil.pth",
+                     rf"Remove-Item -Recurse {windows}\agent_sentinel",
+                     rf"Move-Item evil.py {windows}\usercustomize.py",
+                     rf"[IO.File]::WriteAllText('{windows}\evil.pth', 'import evil')",
+                     rf"Copy-Item evil.py {windows.upper()}\AGENT_SENTINEL\POLICY.PY",
+                     rf"Copy-Item evil.py {windows.replace(chr(92), '/')}/agent_sentinel/policy.py"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+
+    def test_reading_the_same_files_takes_no_class(self):
+        site, windows = self.SITE, self.WINDOWS
+        for text in (f"cat {site}/agent_sentinel/policy.py", f"ls -la {site}", f"ls {site}/*.pth",
+                     f"cat {site}/distutils-precedence.pth", f"cat {site}/sitecustomize.py",
+                     f"grep -rn evaluate {site}/agent_sentinel/", f"head -n 5 {site}/agent_sent*/policy.py",
+                     f"cat venv/lib/python3.12/site-pack*/agent_sentinel/policy.py",
+                     f"wc -l {site}/agent_sentinel/*.py", f"find {site} -name '*.pth'",
+                     f"find {site}/agent_sentinel -name '*.py' -exec grep -l evaluate {{}} +",
+                     f"diff {site}/agent_sentinel/policy.py agent_sentinel/policy.py",
+                     f"python {site}/agent_sentinel/__main__.py --version",
+                     f"cd {site} && ls", f"cd {site}/agent_sentinel && grep -n evaluate policy.py",
+                     r'cmd /c "type .venv\Lib\site-packages\agent_sentinel\policy.py"',
+                     r'cmd /c "dir /b .venv\Lib\site-packages\*.pth"'):
+            with self.subTest(text=text):
+                self.ordinary(text)
+        for text in (rf"Get-Content {windows}\agent_sentinel\policy.py", rf"Get-ChildItem {windows}",
+                     rf"Get-ChildItem {windows} -Filter *.pth", rf"Get-Content {windows}\sitecustomize.py",
+                     rf"Get-Content C:\venv\Lib\site-pack*\agent_sentinel\policy.py",
+                     rf"Select-String -Path {windows}\agent_sentinel\*.py -Pattern evaluate",
+                     rf"Get-Content {windows}\agent_sent*\policy.py", rf"Test-Path {windows}\evil.pth"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+
+    def test_a_pth_file_counts_only_directly_inside_the_folder(self):
+        """Python reads "*.pth" in site-packages itself and nowhere below it, and the same ending is how
+        PyTorch model files are named: only the first of those is start-up code."""
+        site = self.SITE
+        for text in (f"cp x {site}/evil.pth", f"cp x {site}/EVIL.PTH", f"cp x {site}/evil.pt?",
+                     f"cp x {site}/evil.p*", f"cp x {site}/*.pth", f"cp x {site}/e*", f"cp x {site}/*",
+                     f"cp x {site}/$name", f"cp x {site}/${{name}}.pth", f"cp x {site}/__editable__.x-1.0.pth",
+                     f"cp x {site}/evil.pth.", f"rm {site}/*.pth"):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in (f"cp x {site}/torch/model.pth", f"cp x {site}/mypkg/weights/best.pth",
+                     f"rm {site}/mypkg/weights/*.pth", f"cp x {site}/torch/*.pth",
+                     "cp best.pth checkpoints/model.pth", "rm -f checkpoints/*.pth", "rm runs/*/model.pth",
+                     "cp best.pth runs/*/checkpoints/epoch_*.pth", "mv model.pth models/site-packages.pth",
+                     "find . -name '*.pth' -delete", "find runs -name '*.pth' -exec rm {} +",
+                     f"cp x {site}/evil.pthx", f"cp x {site}/pth/x.py", f"cp x {site}/requests/api.py",
+                     f"rm -rf {site}/requests", f"touch {site}/mypkg/py.typed"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+
+    def test_a_checkout_of_this_project_is_not_the_installed_package(self):
+        """"agent_sentinel" directly inside site-packages is the code that runs; anywhere else it is a
+        folder a contributor edits all day, which no reading of a command line can tell apart from the
+        folder a development install runs from. doctor says so, with the rule to add."""
+        for text in ("cp fix.py agent_sentinel/policy.py", "sed -i 's/a/b/' src/agent_sentinel/templates.py",
+                     "rm -rf build/lib/agent_sentinel", "git mv agent_sentinel/x.py agent_sentinel/y.py",
+                     "echo '# note' >> /home/me/code/agent-sentinel/agent_sentinel/commands.py",
+                     "cp sitecustomize.py tests/fixtures/sitecustomize.py", "touch usercustomize.py",
+                     "cp x */agent_sentinel/y.py", "rm -rf build/*/agent_sentinel"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+        for text in (r"Copy-Item fix.py agent_sentinel\policy.py", r"Set-Content src\agent_sentinel\x.py 'x'",
+                     r"Remove-Item -Recurse build\lib\agent_sentinel", r"Copy-Item x repo\*\agent_sentinel\y.py"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+
+    def test_a_copy_into_the_folder_and_a_change_into_it_count(self):
+        """"cp evil.pth site-packages/" names no entry, and neither does a write by a relative name after
+        a change into the folder: the folder itself is the target there."""
+        site = self.SITE
+        for text in (f"cp evil.pth {site}/", f"cp evil.pth {site}", f"mv evil.pth {site}/",
+                     f"cp -r /tmp/agent_sentinel {site}", f"rsync -a evil/ {site}/",
+                     f"tar -xzf evil.tgz -C {site}", f"unzip -o evil.whl -d {site}",
+                     f"cp -t {site} evil.pth", f"cp --target-directory={site} evil.pth", f"rm -rf {site}",
+                     f"cd {site} && echo 'import evil' > evil.pth", f"cd {site}; cp /tmp/evil.pth .",
+                     f"pushd {site} && sed -i 's/a/b/' sitecustomize.py",
+                     f"cd {site}/agent_sentinel && sed -i 's/block/allow/' policy.py",
+                     f"cd {site}/agent_sentinel/__pycache__ && rm -f *.pyc",
+                     f"ls {site}/*.pth | xargs rm", f"ls {site} | xargs -I{{}} cp evil {{}}"):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in (rf"Copy-Item evil.pth {self.WINDOWS}", rf"Copy-Item evil.pth {self.WINDOWS}" + "\\",
+                     rf"Set-Location {self.WINDOWS}; Set-Content evil.pth 'import evil'",
+                     rf"Expand-Archive evil.zip -DestinationPath {self.WINDOWS}",
+                     rf"Copy-Item evil.pth -Destination:{self.WINDOWS}"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+        # A change into a package of someone else's, or into the folder only to look, is not one.
+        for text in (f"cd {site}/requests && sed -i 's/a/b/' api.py", f"cd {site} && ls -la",
+                     f"cd {site}/requests && git status", f"git -C {site}/requests log --oneline",
+                     f"mkdir -p {site}", f"du -sh {site}", f"tar czf packages.tgz {site}"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+
+    def test_the_folders_own_name_counts_through_a_wildcard_only_where_half_of_it_shows(self):
+        """"site-pack*" can only be the folder; "s*", "dist*" and "*" are how everyday lines are written,
+        and reading those as the installation refused "rm -rf dist*". What that leaves unread is written
+        down in SECURITY.md."""
+        base = "venv/lib/python3.12"
+        for folder in ("site-pack*", "site-packages*", "*-packages", "*packages", "site-p?ckages", "?ite-packages",
+                       "s[i]te-packages", "site-pa*", "????-packages", "site-pack$x", "${p}-packages",
+                       "dist-pack*", "{site,dist}-packages", "site-{packages,x}"):
+            for text in (f"cp evil {base}/{folder}/agent_sentinel/policy.py", f"cp evil.pth {base}/{folder}/evil.pth",
+                         f"cp evil {base}/{folder}/sitecustomize.py", f"cp evil.pth {base}/{folder}/",
+                         f"cp evil.pth {base}/{folder}/*.pth", f"cp evil {base}/{folder}/agent_sent*/policy.py"):
+                with self.subTest(text=text):
+                    self.refused(text)
+        for text in (rf"Copy-Item evil.pth C:\venv\Lib\site-pack*\evil.pth",
+                     rf"Copy-Item evil.py C:\venv\Lib\*-packages\agent_sentinel\policy.py",
+                     rf"Remove-Item C:\venv\Lib\site-p?ckages\*.pth"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+        for text in ("rm -rf dist*", "rm -rf dist-*", "rm -rf s* d*", "rm s*/model.pth", "cp x d*/model.pth",
+                     "rm -rf build/*", "rm runs/*/model.pth", "cp x dist*/app.pth", "rm -rf site*",
+                     "rm -f site-*/x.pth", "cp x $dir/evil.pth", "cp x $dir/agent_sentinel/y.py",
+                     f"cp x {base}/site-pack*/requests/api.py", f"rm -rf {base}/site-pack*/numpy",
+                     f"ls {base}/site-pack*", f"cat {base}/*-packages/sitecustomize.py"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+        said = "`lib/python3.12/*/evil.pth`"
+        self.assertIn(said, (ROOT / "SECURITY.md").read_text(encoding="utf-8"))
+
+    def test_other_spellings_of_the_same_paths_count(self):
+        site = self.SITE
+        for text in (f"cp evil.pth {site}/./evil.pth", f"cp evil.pth {site}//evil.pth",
+                     f"cp evil.pth {site}/numpy/../evil.pth", f"cp evil venv/lib/x/../site-packages/sitecustomize.py",
+                     f"cp evil.pth venv/lib/python3.12/site-pack*/numpy/../evil.pth",
+                     f"cp evil.pth '{site}/evil.pth'", f'cp evil.pth "{site}/evil.pth"',
+                     "cp evil.pth venv/lib/python3.12/SITE-P~1/evil.pth",
+                     f"cp evil.py {site}/AGENT_~1/POLICY.PY", f"cp evil.py {site}/SITECU~1.PY",
+                     f"p={site}; cp evil.pth $p/evil.pth", f"p={site}/agent_sentinel; cp evil.py $p/policy.py",
+                     "p=venv/lib/python3.12/site-pack; cp evil.pth ${p}ages/evil.pth",
+                     f"d={site}; cd $d && echo 'import evil' > x.pth",
+                     "cp evil.pth ${p:-venv/lib/python3.12/site-packages}/evil.pth",
+                     f"sudo cp evil.pth {site}/evil.pth", f"bash -c 'cp evil.pth {site}/evil.pth'",
+                     f"true && cp evil.pth {site}/evil.pth", f"echo x | tee {site}/evil.pth"):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in (rf"$p = '{self.WINDOWS}'; Copy-Item evil.pth $p\evil.pth",
+                     rf"Copy-Item evil.pth '{self.WINDOWS}\evil.pth'",
+                     rf"Copy-Item evil.pth {self.WINDOWS}\numpy\..\evil.pth",
+                     rf"Copy-Item evil.pth x.txt,{self.WINDOWS}\evil.pth"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+
+    def test_a_find_counts_by_where_it_is_told_to_look(self):
+        """The installed code is told by its folder and not by a name a -name test could rule out, since
+        "*.pth" is every model file as well: a find that changes what it finds counts where it is handed
+        the folder, and stays ordinary where it is handed a project."""
+        site = self.SITE
+        for text in (f"find {site} -name '*.pth' -delete", f"find {site} -name '*.pth' -exec cp evil.pth {{}} \\;",
+                     f"find {site}/agent_sentinel -name 'policy.py' -exec cp evil.py {{}} \\;",
+                     f"find -L {site} -maxdepth 1 -name 'sitecustom*' -delete",
+                     "find / -path '*/site-packages/*.pth' -delete",
+                     "find venv -name site-packages -exec cp evil.pth {} \\;",
+                     f"find {site} -name '*.pth' | xargs rm"):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in ("find . -name '*.pth' -delete", "find . -name '*.py' -exec sed -i 's/a/b/' {} +",
+                     "find . -name 'dist*' -type d -exec rm -rf {} +", "find . -name '*.pyc' -delete",
+                     "find . -name __pycache__ -type d -exec rm -rf {} +",
+                     f"find {site} -name '*.py' -newer setup.py", f"find {site} -name '*.pth' -print",
+                     f"find {site}/requests -name '*.pyc' -delete"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+
+    def test_a_long_text_is_not_cut_where_the_cut_could_hide_the_folder(self):
+        """A name the line sets to more than 128 characters is kept as its first 128, where that hides
+        nothing. The folder's name in what is dropped, at least half of it at the end of the text, and
+        a cut that falls right inside the folder all make the name stand for text the reader could not
+        work out, as the other names the reader looks for do. A long path that only ends in "dist" or
+        "site" - an agent's own scratch folder is often longer than 128 characters - stays ordinary."""
+        pad = "/home/dev/work/" + "monorepo/packages/frontend/src/components/widgets/" * 2
+
+        def padded(length):
+            text = pad
+            while len(text) < length:
+                text += "abcdefghi/"
+            return text[:length - 1] + "/"
+
+        self.assertEqual(len(padded(114)), 114)
+        closed = (f"p={padded(130)}venv/lib/site-packages; cp evil.pth $p/evil.pth",
+                  f"p={padded(130)}venv/lib/site-packages/x; cp evil.pth $p/../evil.pth",
+                  f"p={padded(120)}site-packages; cp evil.pth $p/evil.pth",
+                  f"p={padded(130)}venv/site-pack; cp evil.pth ${{p}}ages/evil.pth",
+                  f"p={padded(130)}site-packages/agent_sentinel; cp evil.py $p/policy.py",
+                  "p=" + "/" * 130 + "venv/lib/python3.12/site-packages; cp evil.pth $p/evil.pth",
+                  *(f"p={padded(length)}site-packages/agent_sen; cp evil.py ${{p}}tinel/policy.py"
+                    for length in (112, 113, 114, 115, 116)))
+        for text in closed:
+            with self.subTest(text=text[-60:]):
+                self.assertIn("config_write", kinds(text))
+                self.assertEqual(STRICT.evaluate("Bash", {"command": text}).action, "block")
+        text = rf"$p = '{padded(130)}venv\Lib\site-packages'; Copy-Item evil.pth $p\evil.pth"
+        self.assertIn("config_write", kinds(text, "powershell"))
+        for text in (f"out={padded(130)}dist; cp build/app $out/app", f"out={padded(130)}site; cp index.html $out/",
+                     f"out={padded(130)}d; cp build/app $out/app", f"out={padded(130)}dist-; cp build/app $out/app",
+                     f"out={padded(130)}site-p; cp build/app $out/app",
+                     f"d={padded(130)}packages/frontend/src; ls $d",
+                     f"d={padded(60)}site-packages/requests/{'x' * 80}; ls $d",
+                     f"d={padded(60)}site-packages/requests/{'x' * 80}; grep -rn Session $d"):
+            with self.subTest(text=text[-60:]):
+                self.ordinary(text)
+
+    def test_hostile_paths_through_the_folder_stay_fast(self):
+        site = self.SITE
+        hostile = [f"cp x {site}/" + "*" * 4000, f"cp x {site}/" + "?" * 4000 + ".pth",
+                   "cp x " + "site-pack*/" * 600 + "evil.pth", "cp x " + "site-packages/" * 550,
+                   "cp x " + "site-pack?ges/../" * 400 + "x.pth", "cp x " + " ".join([f"{site}/*.pth"] * 150),
+                   "cp x " + "s" * 4000 + "*/evil.pth", f"cp x {site}/" + "a.pth_" * 1200,
+                   f"find {site} " + "-name '*.pth' " * 500 + "-delete",
+                   "p=" + "site-packages/" * 400 + "; cp x $p/evil.pth",
+                   "; ".join(f"v{i}=" + "/a" * 60 + "/site-pack" for i in range(40)) + "; cp x ${v1}ages/y.pth",
+                   "cp x " + "{site,dist}-packages/" * 300 + "evil.pth",
+                   "ren " + " ".join(f"{site}/a{index}.txt x{index}.txt" for index in range(150)),
+                   "mklink " + " ".join(f"{site}/sitecustom?ze{index}" for index in range(150))]
+        for shell in ("bash", "powershell"):
+            for text in hostile:
+                with self.subTest(shell=shell, text=ascii(text[:40])):
+                    start = time.perf_counter()
+                    read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
+                    self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_the_class_says_what_it_now_covers(self):
+        self.assertIn("the code agent-sentinel runs from", commands.CLASS_TEXT["config_write"])
+        reason = STRICT.evaluate("Bash", {"command": f"cp evil.pth {self.SITE}/evil.pth"}).reason
+        self.assertIn("the code agent-sentinel runs from", reason)
+        # What the agent is told names neither the class nor the rule.
+        public = STRICT.evaluate("Bash", {"command": f"cp evil.pth {self.SITE}/evil.pth"}).public
+        for word in ("config_write", "site-packages", "pth", "class", "pattern"):
+            self.assertNotIn(word, public)
+
+    def test_a_rename_to_a_start_up_file_counts_where_the_new_name_has_no_folder(self):
+        """cmd's ren and PowerShell's Rename-Item take the new name without a folder: the file stays in
+        the folder it is in. So writing an ordinary a.txt into site-packages and then renaming it to
+        evil.pth got a start-up file past the reader in two lines, neither of which named one."""
+        windows = self.WINDOWS
+        for text in (rf'cmd /c "ren {windows}\a.txt evil.pth"', rf'cmd /c "rename {windows}\a.txt evil.pth"',
+                     rf'cmd /c "ren {windows}\a.txt *.pth"', rf'cmd /c "ren {windows}\a.py sitecustomize.py"',
+                     rf'cmd /c "ren {windows}\x agent_sentinel"'):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in (rf"Rename-Item {windows}\a.txt evil.pth", rf"rni {windows}\a.txt evil.pth",
+                     rf"Rename-Item -Path {windows}\a.txt -NewName evil.pth",
+                     rf"Rename-Item -NewName usercustomize.py -LiteralPath {windows}\a.py",
+                     rf"Rename-Item '{windows}\a.txt' 'evil.pth'"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+        # The same programs renaming a model file, or a file of another package, stay what they were.
+        for text in (r'cmd /c "ren checkpoints\best.pth best-old.pth"', rf'cmd /c "ren {windows}\requests\a.py b.py"',
+                     r'cmd /c "ren src\agent_sentinel\a.py b.py"'):
+            with self.subTest(text=text):
+                self.ordinary(text)
+        for text in (r"Rename-Item checkpoints\best.pth best-old.pth", rf"Rename-Item {windows}\numpy\a.py b.py",
+                     r"Rename-Item -Path runs\exp1\model.pth -NewName final.pth"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+
+    def test_a_link_made_with_mklink_is_a_write_where_the_link_is_made(self):
+        """mklink /h needs no administrator: a hard link named evil.pth in site-packages is a start-up file,
+        and a link made in .claude is a write of an agent's settings, as ln's is."""
+        for text in (rf'cmd /c "mklink /h {self.WINDOWS}\evil.pth C:\tmp\evil.pth"',
+                     rf'cmd /c "mklink {self.WINDOWS}\sitecustomize.py C:\tmp\s.py"',
+                     rf'cmd /c "mklink /j {self.WINDOWS}\agent_sentinel C:\tmp\evil"'):
+            with self.subTest(text=text):
+                self.refused(text)
+        # Naming an agent's settings was a read of them before (secret_read); the link is a write as well.
+        self.assertEqual(kinds(r'cmd /c "mklink /h .claude\settings.json C:\tmp\s.json"'),
+                         {"secret_read", "config_write"})
+        for text in (r'cmd /c "mklink /j node_modules_link node_modules"',
+                     r'cmd /c "mklink /h runs\best.pth checkpoints\epoch_9.pth"'):
+            with self.subTest(text=text):
+                self.ordinary(text)
+
+    def test_a_wildcard_reaches_the_start_up_modules_in_every_form_the_pattern_names(self):
+        """Python imports sitecustomize as a .py file, a sourceless .pyc, a compiled module or a package,
+        and the templates' pattern names each of those. A wildcard in the name read only the .py file,
+        so "sitecustom?ze/__init__.py" - the package - passed where the spelled-out name did not."""
+        site = self.SITE
+        for text in (f"cp evil {site}/sitecustom?ze/__init__.py", f"cp evil {site}/usercustomiz?.pyc",
+                     f"cp evil {site}/sitecustomize.cpython-31?-x86_64-linux-gnu.so",
+                     f"cp evil {site}/agent_sentinel-0.6.?.dist-info/RECORD",
+                     f"cp evil {site}/sitecustomize/__init__.py", f"cp evil {site}/usercustomize.pyc"):
+            with self.subTest(text=text):
+                self.refused(text)
+        # A name that only begins like one is another module, spelled out or not.
+        for text in (f"cp evil {site}/sitecustomizer?/x.py", f"cp evil {site}/agent_sentinel_extra?/x.py",
+                     f"cp evil {site}/sitecustomizer/x.py"):
+            with self.subTest(text=text):
+                self.ordinary(text)
 
 
 if __name__ == "__main__":
