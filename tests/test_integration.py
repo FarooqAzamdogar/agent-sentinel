@@ -453,6 +453,15 @@ class TheWorkflows(unittest.TestCase):
                     with self.subTest(workflow=workflow.name, line=line.strip()):
                         self.assertRegex(line, r"uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+(\.\d+)*$")
 
+    def test_the_workflows_pin_the_same_commit_of_an_action_they_share(self):
+        pinned = {}
+        for workflow in self.WORKFLOWS.glob("*.yml"):
+            for action, commit, version in re.findall(r"uses: ([\w./-]+)@([0-9a-f]{40}) # (v[\d.]+)$",
+                                                      workflow.read_text(encoding="utf-8"), re.MULTILINE):
+                pinned.setdefault(action, set()).add((commit, version))
+        self.assertGreaterEqual(len(pinned), 5)  # the search works
+        self.assertEqual({action: sorted(pins) for action, pins in pinned.items() if len(pins) > 1}, {})
+
 
 if __name__ == "__main__":
     unittest.main()
