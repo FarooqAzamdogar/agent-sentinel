@@ -26,7 +26,9 @@ name: release
 # Two builds of one tag give the same two files: the times in them are the
 # time of the tagged commit (SOURCE_DATE_EPOCH), the source archive names no
 # owner, and the tools that make them have exact versions. Byte for byte this
-# holds for builds with the same Python and the same zlib, which compress alike.
+# holds for builds on the same system with the same Python and the same zlib,
+# which compress alike: setuptools writes the metadata with the system's line
+# endings (CRLF on Windows), and the wheel keeps each file's mode.
 
 on:
   push:
