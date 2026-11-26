@@ -1164,14 +1164,44 @@ def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
     for advisory in advisories.VULNERABLE:
         if not _same_package(ref, advisory):
             continue
-        if ref.version and version_before(ref.version, advisory.fixed or ""):
-            found.append(("warn", f"{shown} has a known vulnerability, fixed in {advisory.fixed}: {advisory.summary} "
-                                  f"({advisory.ids}; {advisory.source}). Update it to {advisory.fixed} or later"))
-        elif not ref.version and ref.highest is not None and _all_before(ref.highest, advisory.fixed or ""):
-            found.append(("warn", f"{shown} can only fetch versions before {advisory.fixed}, which have a known "
-                                  f"vulnerability: {advisory.summary} ({advisory.ids}; {advisory.source}). Allow "
-                                  f"{advisory.fixed} or later"))
+        fixed, about = advisory.fixed, f"{advisory.summary} ({advisory.ids}; {advisory.source})"
+        if ref.version and _counts(advisory, ref.version):
+            if advisory.last_affected:  # a release line numbered above the fix: "or later" would name it again
+                found.append(("warn", f"{shown} has a known vulnerability, and its release line ended at "
+                                      f"{advisory.last_affected} without the fix, which is in {fixed}: {about}. "
+                                      f"Change it to {fixed}, or to a later version numbered like that one"))
+            else:
+                found.append(("warn", f"{shown} has a known vulnerability, fixed in {fixed}: {about}. Update it to "
+                                      f"{fixed} or later"))
+        elif not ref.version and ref.highest is not None and _only_before_the_fix(ref.highest, advisory):
+            which = f"and those from {advisory.introduced} on" if advisory.introduced else "which"
+            found.append(("warn", f"{shown} can only fetch versions before {fixed}, {which} have a known "
+                                  f"vulnerability: {about}. Allow {fixed} or later"))
     return found
+
+
+def _counts(advisory: advisories.Advisory, version: str) -> bool:
+    """Whether a VULNERABLE entry counts this exact version (advisories.py says which versions an entry counts).
+
+    A version that cannot be read is not counted.
+    """
+    if advisory.introduced and version_before(version, advisory.introduced) is not False:
+        return False  # from before the first version the advisories count
+    if advisory.last_affected:  # a release line that ended without the fix: up to its last version
+        return version_before(advisory.last_affected, version) is False
+    return version_before(version, advisory.fixed or "") is True
+
+
+def _only_before_the_fix(highest: tuple[tuple[int, ...], bool], advisory: advisories.Advisory) -> bool:
+    """Whether a range (its highest version: PackageRef.highest) can fetch nothing from the entry's fix on, and
+    does not end below the first version the entry counts. A runner takes the highest version a range allows.
+
+    No range is read for a release line numbered above its fix (`last_affected`): only the upper end of a range
+    is known here, and a range that reaches into such a line may start below it, where the newest release is.
+    """
+    if advisory.last_affected or not _all_before(highest, advisory.fixed or ""):
+        return False
+    return not advisory.introduced or not _all_before(highest, advisory.introduced)
 
 
 def _all_before(highest: tuple[tuple[int, ...], bool], fixed: str) -> bool:

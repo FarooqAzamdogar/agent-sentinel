@@ -137,6 +137,40 @@ class LaunchChecks(DoctorTest):
         self.assertEqual(found["remote"]["status"], "protected")
         self.assertIn("npx mcp-remote@0.1.15 has a known vulnerability, fixed in 0.1.16", texts(found["remote"]))
 
+    def test_a_reference_server_is_judged_by_its_release_line(self):
+        # The npm reference servers were numbered by date and went back to 1.0.0: 2.4.0 is the fixed release,
+        # and the dated ones, which a package manager ranks above it, never got the fix.
+        for program in ("npx", "uvx"):
+            self.program_on_path(program)  # the advisories are what is checked here, not the PATH lookup
+        files = "@modelcontextprotocol/server-filesystem"
+        code, servers, _ = self.statuses(self.config({
+            "dated": self.wrapped("dated", server=["npx", "-y", f"{files}@2026.8.31"]),
+            "early": self.wrapped("early", server=["npx", "-y", f"{files}@2.3.0"]),
+            "fixed": self.wrapped("fixed", server=["npx", "-y", f"{files}@2.4.0"]),
+            "git": self.wrapped("git", server=["uvx", "mcp-server-git==2026.11.11"]),
+            "git-fixed": self.wrapped("git-fixed", server=["uvx", "mcp-server-git==2026.11.18"]),
+            "fetch": self.wrapped("fetch", server=["uvx", "mcp-server-fetch==2025.4.7"]),
+            "inspector": self.wrapped("inspector", server=["npx", "-y", "@modelcontextprotocol/inspector@2.15.0"]),
+        }))
+        self.assertEqual(code, 0)  # a known vulnerability warns: only malware fails
+        self.assertEqual({server["status"] for server in servers.values()}, {"protected"})
+        for name, said in (
+            ("dated", f"npx {files}@2026.8.31 has a known vulnerability, and its release line ended at 2026.8.31 "
+                      "without the fix, which is in 2.4.0: "),
+            ("dated", "Change it to 2.4.0, or to a later version numbered like that one"),
+            ("early", f"npx {files}@2.3.0 has a known vulnerability, fixed in 2.4.0: "),
+            ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.11.18: "),
+            ("git", "Update it to 2026.11.18 or later"),
+            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.11.11: "),
+            ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.16.0: "),
+        ):
+            with self.subTest(name=name, said=said[:40]):
+                levels = {finding["level"] for finding in servers[name]["findings"] if said in finding["text"]}
+                self.assertEqual(levels, {"warn"}, texts(servers[name]))
+        for name in ("fixed", "git-fixed"):
+            with self.subTest(name=name):
+                self.assertNotIn("known vulnerability", texts(servers[name]))
+
 
 class FilesInsideTheProject(DoctorTest):
     """DET-9: an approver program or an env file in the project the agent works on is broken, not merely noted."""
@@ -482,6 +516,28 @@ class WhatDoctorSaysOfALaunch(DoctorTest):
         _, _, report = self.statuses(self.config({"s": self.wrapped("s")}))
         self.assertEqual(report["advisories"]["last_updated"], advisories.LAST_UPDATED)
         self.assertEqual(report["advisories"]["entries"], len(advisories.MALICIOUS) + len(advisories.VULNERABLE))
+
+    def test_the_readme_gives_the_date_the_size_and_the_packages_of_the_list(self):
+        from agent_sentinel import advisories, cli_doctor, launch
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        entries = advisories.MALICIOUS + advisories.VULNERABLE
+        packages = {(entry.ecosystem, entry.name) for entry in entries}
+        # the sample of doctor's own line, and the paragraph under "Known bad packages"
+        self.assertIn(f"\n  [info] {cli_doctor.advisories_line().text}\n", readme)
+        self.assertIn(f"**The list is a snapshot, dated {advisories.LAST_UPDATED}, and it goes stale between "
+                      f"releases.** It holds {len(entries)} entries about {len(packages)} packages, not a database: ",
+                      readme)
+        (paragraph,) = [line for line in readme.splitlines() if line.startswith("**The list is a snapshot, dated ")]
+        for _, name in sorted(packages):
+            with self.subTest(name=name):
+                self.assertIn(f"`{name}`", paragraph)
+        # the sample warnings: what doctor says of those versions, with the entry's own sentence left out
+        for label, words in (("remote", ["npx", "mcp-remote@0.1.10"]),
+                             ("files", ["npx", "@modelcontextprotocol/server-filesystem@2026.8.31"])):
+            with self.subTest(words=words):
+                ((level, text),) = launch.advisory_findings(launch.runner_package(words))
+                start, end = text.split(": ", 1)[0], text.rsplit("). ", 1)[1]
+                self.assertIn(f"\n  [{level}] {label.ljust(7)} {start}: ... {end}\n", readme)
 
 
 class ThePinsFileOfAPinnedServer(DoctorTest):
