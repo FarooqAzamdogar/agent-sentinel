@@ -1646,6 +1646,8 @@ The events:
 | `timeout` | The server did not answer a call within `limits.call_timeout_seconds`. |
 | `tool_description`, `list_item`, `server_instructions` | A list entry or the server's instructions were refused. |
 | `tool_changed`, `prompt_changed`, `resource_template_changed`, `instructions_changed` | A rug pull. |
+| `tool_pins_full`, `prompt_pins_full`, `resource_template_pins_full` | An entry seen for the first time could not be pinned, so it was removed: 10,000 of its kind are pinned already, or the pins file has no room for another. |
+| `pins_not_saved` | The proxy could not save its pins file: the folder cannot be written, another writer held the file's lock for more than 5 seconds, or the file would have been one the proxy cannot read back. Written once per run. What was pinned since the last save is still compared while the proxy runs, and counts as first seen at its next start. |
 | `server_changed` | With `--pin-server`: the server's launch or reported identity differs from its pin. |
 | `tool_remote_ref`, `schema_arguments`, `schema_result` | A [schema check](#schema-checks) reported something. |
 | `server_request`, `client_request`, `client_reply` | Another message between server and client was refused; in hook mode, an MCP server's request for input and the answer. |

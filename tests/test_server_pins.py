@@ -21,11 +21,15 @@ from test_proxy import Harness, call, initialize, request
 from agent_sentinel import Firewall, Policy, cli_pins, launch, mcp_proxy, wrapping
 from agent_sentinel.pins import (
     LAUNCH_FIELDS,
+    Pin,
     PinsFileError,
+    ServerPin,
     ToolPins,
+    fingerprint,
     pending_path,
     read_pins_file,
     server_info_value,
+    write_pins_file,
 )
 
 LAUNCH = {"executable": "C:/nodejs/node.exe", "package": None, "script": "C:/srv/server.js",
@@ -681,6 +685,41 @@ class PinsServerCommand(TempFolderTest):
                                    "read_note", stdin=b"y\n")
         self.assertEqual(code, 0, out)
         self.assertIsNotNone(read_pins_file(pending_path(self.pins)).server)
+
+    def test_what_the_proxy_noted_while_the_person_decided_about_the_server_still_waits(self):
+        self.change()
+        again = dict(LAUNCH, package="npx evil@7.7.7", script=None, script_sha256=None)
+
+        def proxy_notes(change):
+            """An answer of "y" before which a proxy changes the file of changes that wait."""
+            def answer(_question):
+                waiting = read_pins_file(pending_path(self.pins))
+                change(waiting)
+                write_pins_file(pending_path(self.pins), waiting)
+                return "y"
+
+            return mock.patch("builtins.input", answer)
+
+        def a_changed_tool(waiting):
+            waiting.lists["tools"]["read_note"] = Pin(sha256=fingerprint(TOOL), definition=TOOL)
+
+        def another_launch(waiting):
+            waiting.server = ServerPin(launch=again, first_seen=waiting.server.first_seen)
+
+        with terminal(), proxy_notes(a_changed_tool):
+            code, out, _ = self.command("accept")
+        self.assertEqual(code, 0, out)
+        waiting = read_pins_file(pending_path(self.pins))
+        self.assertEqual((waiting.server, list(waiting.lists["tools"])), (None, ["read_note"]))
+        pins = ToolPins(self.pins)
+        pins.check_server_launch(dict(again, package="npx evil@6.6.7"))
+        pins.save()
+        with terminal(), proxy_notes(another_launch):  # the server changes once more while the person decides
+            code, out, _ = self.command("accept")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(read_pins_file(self.pins).server.launch["package"], "npx evil@6.6.7")  # what was shown
+        self.assertEqual(read_pins_file(pending_path(self.pins)).server.launch["package"], "npx evil@7.7.7")
+        self.assertEqual(self.command("diff")[0], 1)
 
 
 class ThroughTheRealProxy(EndToEndTest):
