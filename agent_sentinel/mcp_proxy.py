@@ -1393,8 +1393,9 @@ class Proxy:
         # the client (elicitation), by their request id. Both guarded by `_state`.
         self._waiting: dict[str, _WaitingCall] = {}
         self._questions: dict[str, _WaitingCall] = {}
-        # One question at a time: a person facing several at once could answer the wrong one.
-        self._approval_turn = threading.Lock()
+        # One question at a time: a person facing several at once could answer the wrong one. True while
+        # a question is showing, or may still be (_take_turn, _ask_on_this_machine). Guarded by `_state`.
+        self._asking = False
         # What the client said in initialize, and the version the server chose: whether
         # the client can be asked through an elicitation form. Guarded by `_state`.
         self._client_shows_forms = False
@@ -2308,19 +2309,40 @@ class Proxy:
             self._report_once(f"a call needs approval, but nobody can be asked: {why_nobody}", "nobody to ask",
                               why_nobody, limit=1000)
             return Answer(False, why_nobody, asked=False), "nobody"
-        if not self._approval_turn.acquire(timeout=max(0.0, waiting.deadline - time.monotonic())):
+        if not self._take_turn(waiting):
+            if waiting.cancelled:  # withdrawn while it waited for its turn: nobody is asked
+                return self._await_answer(waiting), "the client"
             return Answer(False, "no answer in time: other calls were being asked about"), approver.name
-        try:
-            if waiting.cancelled:
-                answer = self._await_answer(waiting)
-            elif isinstance(approver, ElicitationApprover):
+        if isinstance(approver, ElicitationApprover):
+            try:
                 answer = self._ask_client(waiting)
-            else:
-                answer = self._ask_on_this_machine(approver, waiting)
-        finally:
-            self._approval_turn.release()
+            finally:
+                self._give_up_turn()
+        else:
+            answer = self._ask_on_this_machine(approver, waiting)  # gives the turn up once its question has gone
         # Nobody refused a call the client withdrew: the record names the client, not the approver.
         return answer, ("the client" if answer is _CANCELLED else approver.name)
+
+    def _take_turn(self, waiting: _WaitingCall) -> bool:
+        """Wait for this call's turn to be asked about; False when its deadline comes first, or the client cancels it.
+
+        A call the client cancels leaves at once (_forget_cancelled_request
+        wakes it): it does not keep one of the MAX_WAITING_APPROVALS places
+        while the question before it is still showing.
+        """
+        with self._state:
+            self._state.wait_for(lambda: waiting.cancelled or not self._asking,
+                                 timeout=max(0.0, waiting.deadline - time.monotonic()))
+            if waiting.cancelled or self._asking:
+                return False
+            self._asking = True
+            return True
+
+    def _give_up_turn(self) -> None:
+        """The question that was showing has gone: the next call may be asked about."""
+        with self._state:
+            self._asking = False
+            self._state.notify_all()
 
     def _choose_approver(self) -> tuple[ApprovalBackend | None, str]:
         """The first approver that can ask now, or None and why none can."""
@@ -2357,19 +2379,36 @@ class Proxy:
 
         The answer is awaited only until the deadline, so a dialog or program
         that ignores its timeout cannot hold the call past it.
+
+        The turn (_take_turn), which the caller holds, is given up by the
+        thread that asks, once the dialog or program has gone: not when the
+        wait for its answer ends. A window on the screen cannot be taken
+        back. When the client cancels the call, or its time runs out, the
+        window stays until it is answered or closes by itself, and the next
+        question waits for that. Otherwise a person would face two
+        questions at once, and a client that sends and cancels calls over
+        and over would open a window, and keep a thread, for each of them.
         """
         timeout = waiting.deadline - time.monotonic()
         if timeout <= 0 or waiting.cancelled:
+            self._give_up_turn()
             return self._await_answer(waiting)
 
         def ask() -> None:
             try:
-                answer = approver.ask(waiting.request, timeout)
-            except Exception as exc:  # a broken approver refuses
-                answer = Answer(False, f"it failed: {printable(exc, limit=100)}", asked=False)
-            self._take_answer(waiting, answer)
+                try:
+                    answer = approver.ask(waiting.request, timeout)
+                except Exception as exc:  # a broken approver refuses
+                    answer = Answer(False, f"it failed: {printable(exc, limit=100)}", asked=False)
+                self._take_answer(waiting, answer)
+            finally:
+                self._give_up_turn()
 
-        threading.Thread(target=ask, name="agent-sentinel approver", daemon=True).start()
+        try:
+            threading.Thread(target=ask, name="agent-sentinel approver", daemon=True).start()
+        except BaseException:  # no thread, so no question: the turn is not kept for one
+            self._give_up_turn()
+            raise
         return self._await_answer(waiting)
 
     def _ask_client(self, waiting: _WaitingCall) -> Answer:
@@ -2415,7 +2454,8 @@ class Proxy:
         An approved call is checked once more for what may have changed while
         it waited: a tool list that removed the tool, or the prompt (the
         firewall already checked the flow rules again). Then it is forwarded
-        like any allowed request.
+        like any allowed request, unless the client cancelled it in the
+        meantime (_forward_request): nothing is sent for it then.
         """
         message = waiting.message
         if waiting.cancelled:
@@ -2427,7 +2467,12 @@ class Proxy:
             return self._refused(message, refusal)
         self._report(f"approved {waiting.description} {proxy_report.rule_and_ref(waiting.pending)}: {final.reason}",
                      limit=1000)
-        return self._forward_request(message, waiting.label, marks=self._marks_of(message), call_id=final.call_id)
+        outcome = self._forward_request(message, waiting.label, marks=self._marks_of(message), call_id=final.call_id,
+                                        held=waiting)
+        if outcome is _DROP:  # cancelled while the checks above waited (a tool list may still have been on its way)
+            self._report(f"did not send {waiting.description} on: the client cancelled the request after it was "
+                         f"approved {proxy_report.rule_and_ref(waiting.pending)}", limit=1000)
+        return outcome
 
     def _removed_while_waiting(self, message: JsonObject, label: str, call_id: str | None) -> Decision | None:
         """The refusal of an approved call whose tool, prompt, resource template or whole server (--pin-server)
@@ -2451,8 +2496,20 @@ class Proxy:
 
     def _forward_request(
         self, message: JsonObject, label: str, marks: frozenset[str] = frozenset(), call_id: str | None = None,
+        held: _WaitingCall | None = None,
     ) -> _Outcome:
-        """Forward a client message, remembering a request so its reply can be matched and scanned."""
+        """Forward a client message, remembering a request so its reply can be matched and scanned.
+
+        held: the request was held for approval, and is let through now. If
+        the client cancelled it meanwhile, nothing is remembered and nothing
+        is to be sent (_DROP). That is decided with `_state` held, as the
+        cancellation is (_forget_cancelled_request): so a cancellation
+        either comes first, and the request is dropped here, or finds a
+        request that was forwarded. Remembered all the same, the request
+        would wait for a reply the server was never asked for: its id would
+        stay taken, the call would time out, and once the client used the id
+        again, that request's reply would be checked as this one's.
+        """
         if "id" not in message:
             return _Outcome(to_server=message)  # a notification: no reply will come
         modern = _is_modern_request(message)
@@ -2463,6 +2520,8 @@ class Proxy:
         timeout = self._firewall.policy.call_timeout_seconds
         deadline = time.monotonic() + timeout if timeout is not None and method in _TIMED_METHODS else None
         with self._state:
+            if held is not None and held.cancelled:
+                return _DROP
             # A request that reuses an id still in flight never gets here (_id_in_flight). The calls that
             # timed out are held apart, with a limit of their own (_hold_timed_out).
             waiting = len(self._pending) - len(self._timed_out)
@@ -2571,10 +2630,12 @@ class Proxy:
     def _forget_cancelled_request(self, message: JsonObject) -> bool:
         """Forget a request the client cancelled. True when it was only held for approval, never forwarded.
 
-        A held call that is cancelled is refused (its question, if one is
-        showing, is left to time out) and no answer is sent for it. A call
-        that timed out stays remembered: its id is not free until the server's
-        late reply came (see _time_out).
+        A held call that is cancelled is refused and no answer is sent for
+        it. A form the client is showing for it is withdrawn (_ask_client); a
+        dialog or program on this machine cannot be, and keeps its turn until
+        it has gone (_ask_on_this_machine). A call that timed out stays
+        remembered: its id is not free until the server's late reply came
+        (see _time_out).
         """
         params = message.get("params")
         request_id = params.get("requestId") if isinstance(params, dict) else None
