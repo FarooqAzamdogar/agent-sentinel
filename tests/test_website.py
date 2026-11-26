@@ -6,7 +6,9 @@ origin, and the pages and site.js keep to the policy, which allows no inline cod
 enforces Trusted Types. site.js asks GitHub's API and Open-Meteo for data, the only origins
 the home page's policy lets it connect to, and reads the visitor's location, and asks for
 the weather, only once they click. styles.css loads only files in docs/, blurs nothing, and
-declares exactly the fonts docs/fonts holds. Without docs/ the whole module is skipped.
+declares exactly the fonts docs/fonts holds. The animations move only transform and opacity, only
+where motion is allowed, stop with a real "Pause animations" button and for reduced motion, and
+the words they illustrate stay readable to everyone. Without docs/ the whole module is skipped.
 """
 
 import functools
@@ -212,6 +214,35 @@ def stylesheet():
     return re.sub(r"/\*.*?\*/", " ", (DOCS / "styles.css").read_text(encoding="utf-8"), flags=re.DOTALL)
 
 
+def css_rules(css):
+    """(enclosing at-rules, selector, declarations) for every block of the stylesheet that holds declarations.
+
+    The enclosing at-rules are outermost first, with their white space collapsed. A rough reader, enough for
+    styles.css, whose strings hold no braces.
+    """
+    rules, stack, mark = [], [], 0
+    for i, char in enumerate(css):
+        if char == "{":
+            stack.append(" ".join(css[mark:i].split()))
+            mark = i + 1
+        elif char == "}":
+            body, prelude = css[mark:i], stack.pop() if stack else ""
+            if body.strip():
+                rules.append((tuple(stack), prelude, body))
+            mark = i + 1
+    return rules
+
+
+def declarations(body):
+    """{property: value} of a block's declarations."""
+    found = {}
+    for part in body.split(";"):
+        name, colon, value = part.partition(":")
+        if colon:
+            found[name.strip().lower()] = " ".join(value.split())
+    return found
+
+
 def without_comments(source):
     """JavaScript source without its comments; strings are kept. A rough scanner, enough for site.js."""
     out, i, quote = [], 0, None
@@ -276,6 +307,14 @@ def weather_handler(code):
 def marked(name, attribute):
     """The elements of a page that carry the attribute."""
     return [element for element in page(name) if attribute in element.attrs]
+
+
+def parents(element):
+    """The element's ancestors, nearest first."""
+    element = element.parent
+    while element is not None:
+        yield element
+        element = element.parent
 
 
 class TheVersionTheSiteGives(unittest.TestCase):
@@ -451,6 +490,76 @@ class TheStylesheet(unittest.TestCase):
                 self.assertTrue(preloaded)  # the search works
                 self.assertEqual([href for href in preloaded
                                   if re.sub("^" + re.escape(SITE_PATH), "", href) not in declared], [])
+
+
+class TheAnimations(unittest.TestCase):
+    """The animations that show how the tool works may be stopped, and are never needed to read the page."""
+
+    def test_the_reduced_motion_block_switches_every_animation_and_transition_off(self):
+        blocks = [declarations(body) for enclosing, selector, body in css_rules(stylesheet())
+                  if enclosing == ("@media (prefers-reduced-motion: reduce)",) and selector == "*, *::before, *::after"]
+        self.assertEqual(len(blocks), 1, "one reduced-motion rule for every element")
+        self.assertEqual(blocks[0].get("animation"), "none !important")
+        self.assertEqual(blocks[0].get("transition"), "none !important")
+
+    def test_every_animation_lives_where_motion_is_allowed_and_moves_only_transform_and_opacity(self):
+        allowed = "@media screen and (prefers-reduced-motion: no-preference)"
+        rules = css_rules(stylesheet())
+        keyframes = [(enclosing, body) for enclosing, _, body in rules if any(at.startswith("@keyframes") for at in enclosing)]
+        self.assertTrue(keyframes)  # the search works
+        for enclosing, body in keyframes:
+            with self.subTest(keyframes=enclosing[-1]):
+                self.assertIn(allowed, enclosing)
+                self.assertLessEqual(set(declarations(body)), {"transform", "opacity", "animation-timing-function"})
+        started = [(enclosing, selector) for enclosing, selector, body in rules
+                   if any(name in ("animation", "animation-name") and value != "none !important"
+                          for name, value in declarations(body).items())]
+        self.assertTrue(started)  # the search works
+        self.assertEqual([selector for enclosing, selector in started if allowed not in enclosing], [])
+
+    def test_the_pause_control_is_a_real_button_in_the_header_and_on_the_checkpoint(self):
+        toggles = marked(HOME, "data-motion-toggle")
+        self.assertEqual([(element.tag, element.attr("type")) for element in toggles], [("button", "button")] * 2)
+        self.assertEqual([" ".join(element.text().split()) for element in toggles], ["Pause animations"] * 2)
+        places = [next((ancestor for ancestor in parents(element) if ancestor.tag in ("header", "figure")), None)
+                  for element in toggles]
+        self.assertEqual([place.tag if place else None for place in places], ["header", "figure"])
+        self.assertIn("data-checkpoint", places[1].attrs)
+        # Without JavaScript nothing moves, and there is nothing to pause.
+        self.assertRegex(stylesheet(), r"html:not\(\.js\)\s+\.motion-toggle\s*\{\s*display:\s*none;\s*\}")
+
+    def test_the_pause_is_remembered_for_the_visit_only_and_never_breaks_the_page(self):
+        code = without_comments(script())
+        for name, writes in (("readMotionPaused", "getItem"), ("storeMotionPaused", "setItem")):
+            with self.subTest(function=name):
+                start = code.index("function %s(" % name)
+                first, last = braces(code, start)
+                body = code[first:last]
+                self.assertIn("sessionStorage." + writes + "(MOTION_KEY", body)
+                self.assertIn("try {", body)
+        self.assertNotIn("localStorage.setItem(MOTION_KEY", code)
+
+    def test_the_script_animates_only_transform_and_opacity(self):
+        code = without_comments(script())
+        self.assertEqual(len(re.findall(r"\.animate\(", code)), 1, "one place makes every animation")
+        first, last = braces(code, code.index("function frame("))
+        self.assertEqual(sorted(set(re.findall(r"\bkey\.(\w+)\s*=", code[first:last]))), ["easing", "opacity", "transform"])
+
+    def test_the_drawings_are_hidden_from_screen_readers_and_their_words_are_not(self):
+        figure = marked(HOME, "data-checkpoint")[0]
+        stage = [element for element in figure.walk() if "cp__stage" in element.classes()]
+        self.assertEqual([element.attr("aria-hidden") for element in stage], ["true"])
+        for words in ("cp__steps", "cp__log"):
+            with self.subTest(words=words):
+                found = [element for element in figure.walk() if words in element.classes()]
+                self.assertEqual(len(found), 1)
+                self.assertEqual([element.tag for element in [found[0], *parents(found[0])]
+                                  if element.attr("aria-hidden") == "true"], [])
+        self.assertEqual(len([element for element in figure.walk() if "cp__step" in element.classes()]), 6)
+        for decoration in ("band", "led"):
+            with self.subTest(decoration=decoration):
+                self.assertEqual([element.attr("aria-hidden") for element in page(HOME) if decoration in element.classes()],
+                                 ["true"])
 
 
 class WhatThePageFetchesAndWhen(unittest.TestCase):

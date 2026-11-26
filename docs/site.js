@@ -1,7 +1,8 @@
 /* agent-sentinel site script: theme toggle, mobile menu, tabs, copy buttons,
    current-section highlight, reading progress, back to top, code-block fades,
-   and the live panel under the hero. No dependencies. The page works
-   without it.
+   the live panel under the hero, and the animations that show how the tool
+   works, with their pause control. No dependencies. The page works without
+   it, and is then complete and still.
    What it requests, and when: on the home page, as it loads, two GET
    requests to api.github.com, one for the repository's stars, forks and last
    push and one for the latest run of the tests on main, and none while this
@@ -64,6 +65,54 @@
     root.setAttribute('data-theme', stored);
     syncThemeColor(stored);
   }
+
+  // ---------- Motion: whether anything may move ----------
+  //
+  // html.motion is on while animations may run: the visitor has not asked for
+  // reduced motion, and has not pressed "Pause animations" during this visit
+  // (the choice is kept in sessionStorage). Without it every picture is whole
+  // and still. motion-paused marks the visitor's pause, motion-hidden a hidden
+  // tab, in which everything holds still.
+  var MOTION_KEY = 'agent-sentinel-motion';
+  var reducedMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var motion = {
+    reduced: !!(reducedMotion && reducedMotion.matches),
+    paused: readMotionPaused(),
+    hidden: document.visibilityState === 'hidden'
+  };
+
+  function readMotionPaused() {
+    try {
+      return window.sessionStorage.getItem(MOTION_KEY) === 'paused';
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function storeMotionPaused(paused) {
+    try {
+      if (paused) {
+        window.sessionStorage.setItem(MOTION_KEY, 'paused');
+      } else {
+        window.sessionStorage.removeItem(MOTION_KEY);
+      }
+    } catch (err) {
+      /* Storage can be blocked. The choice then lasts for this page only. */
+    }
+  }
+
+  function motionAllowed() {
+    return !motion.reduced && !motion.paused;
+  }
+
+  function showMotionState() {
+    root.classList.toggle('motion', motionAllowed());
+    root.classList.toggle('motion-paused', motion.paused && !motion.reduced);
+    root.classList.toggle('motion-hidden', motion.hidden);
+  }
+
+  // Before first paint too, so no picture is drawn still and then taken apart.
+  showMotionState();
 
   function initTheme() {
     var button = document.querySelector('[data-theme-toggle]');
@@ -1042,6 +1091,367 @@
     observer.observe(panel);
   }
 
+  // ---------- Motion: the animations that show how it works ----------
+
+  // The checkpoint in the hero, in milliseconds of one 19 s loop. Each line
+  // names a part (its data-cp) and what it does: a chip goes "down" or "up"
+  // its lane (a "burst" one breaks into squares where it stops), a light or a
+  // caption mark "show"s for a while, a tag or a bubble "pop"s in and out, an
+  // audit line is "uncover"ed, and a "burst" scatters its squares. Its words
+  // are in the page: the six captions under the drawing say what each beat
+  // shows, and the drawing itself is aria-hidden.
+  var CP_LOOP = 19000;
+  var CP_RECOVER = 18600;
+  var CP_SCRIPT = [
+    // 1. allow: read_file goes on to the tool server.
+    ['s1', 'show', 0, 2700],
+    ['c1a', 'down', 300, 1000],
+    ['lit1', 'show', 1000, 1700],
+    ['t1', 'pop', 1050, 2400],
+    ['l1', 'uncover', 1150],
+    ['lit3', 'show', 1150, 1650],
+    ['c1b', 'down', 1300, 2000],
+    ['ping-server', 'show', 2000, 2450],
+    // 2. Its result comes back and is scanned before the agent reads it.
+    ['s2', 'show', 2700, 5300],
+    ['r1a', 'up', 2700, 3400],
+    ['lit2', 'show', 3400, 4100],
+    ['t5', 'pop', 3450, 4800],
+    ['r1b', 'up', 3700, 4400],
+    ['ping-agent', 'show', 4400, 4850],
+    // 3. ask: send_email waits until a person approves it, then goes on.
+    ['s3', 'show', 5300, 9300],
+    ['c2a', 'down', 5500, 6200],
+    ['lit1', 'show', 6200, 6700],
+    ['t2', 'pop', 6250, 9000],
+    ['person', 'pop', 6400, 8900],
+    ['wait', 'pop', 6400, 7700],
+    ['ok', 'pop', 7700, 8900],
+    ['l2', 'uncover', 7800],
+    ['lit3', 'show', 7800, 8300],
+    ['c2b', 'down', 7900, 8600],
+    ['ping-server', 'show', 8600, 9050],
+    // 4. block: delete_file stops here, and the agent is refused.
+    ['s4', 'show', 9300, 12300],
+    ['c3a', 'down burst', 9500, 10200],
+    ['burst-in', 'burst', 10200],
+    ['lit1-bad', 'show', 10200, 10900],
+    ['t3', 'pop', 10250, 12000],
+    ['l3', 'uncover', 10400],
+    ['lit3', 'show', 10400, 10900],
+    ['r3', 'up', 10900, 11600],
+    ['ping-agent', 'show', 11600, 12050],
+    // 5. fetch_page's result hides an instruction: it is withheld, and the
+    //    agent gets a notice instead.
+    ['s5', 'show', 12300, 17400],
+    ['c4a', 'down', 12500, 13200],
+    ['lit1', 'show', 13200, 13700],
+    ['t4', 'pop', 13250, 14200],
+    ['c4b', 'down', 13500, 14200],
+    ['ping-server', 'show', 14200, 14650],
+    ['r4a', 'up burst', 14700, 15400],
+    ['burst-out', 'burst', 15400],
+    ['lit2-bad', 'show', 15400, 16100],
+    ['t6', 'pop', 15450, 17200],
+    ['l4', 'uncover', 15600],
+    ['lit3', 'show', 15600, 16100],
+    ['r4b', 'up', 16100, 16800],
+    ['ping-agent', 'show', 16800, 17250],
+    // 6. Every decision is a line in the audit log. Then the lines are covered
+    //    again (CP_RECOVER) and the loop starts over.
+    ['s6', 'show', 17400, 18900],
+    ['lit3', 'show', 17400, 18600]
+  ];
+  // Where the squares of a burst fly, in px: eight directions.
+  var BURST = [[-24, -16], [0, -26], [24, -16], [-30, 0], [30, 0], [-20, 16], [20, 16], [0, 24]];
+  var EASE_MOVE = 'cubic-bezier(0.45, 0, 0.55, 1)';
+
+  // One keyframe of a loop: only transform and opacity are ever animated.
+  function frame(at, transform, opacity, easing) {
+    var key = { offset: Math.min(1, Math.max(0, at / CP_LOOP)) };
+    if (transform !== null) {
+      key.transform = transform;
+    }
+    if (opacity !== null) {
+      key.opacity = opacity;
+    }
+    if (easing) {
+      key.easing = easing;
+    }
+    return key;
+  }
+
+  // A value that is "off" except in the given windows ([from, to] in ms),
+  // where it eases to "on" and back.
+  function windows(spans, on, off, rise, fall, isOpacity) {
+    var keys = [];
+    function add(at, value) {
+      keys.push(isOpacity ? frame(at, null, value) : frame(at, value, null));
+    }
+    add(0, off);
+    spans.sort(function (a, b) {
+      return a[0] - b[0];
+    }).forEach(function (span) {
+      add(span[0], off);
+      add(Math.min(span[0] + rise, span[1]), on);
+      add(Math.max(span[1] - fall, span[0] + rise), on);
+      add(span[1], off);
+    });
+    add(CP_LOOP, off);
+    return keys;
+  }
+
+  // A chip's lane runs the length of its wire; the chip rides at its top end.
+  function travel(down, from, to) {
+    var start = down ? 'translateY(8%)' : 'translateY(92%)';
+    var end = down ? 'translateY(92%)' : 'translateY(8%)';
+    return [frame(0, start, null), frame(from, start, null, EASE_MOVE), frame(to, end, null), frame(CP_LOOP, end, null)];
+  }
+
+  function cover(at) {
+    return [frame(0, 'scaleX(1)', null), frame(at, 'scaleX(1)', null, 'steps(10, end)'), frame(at + 420, 'scaleX(0)', null),
+      frame(CP_RECOVER, 'scaleX(0)', null), frame(CP_RECOVER + 250, 'scaleX(1)', null), frame(CP_LOOP, 'scaleX(1)', null)];
+  }
+
+  function scatter(at, dx, dy) {
+    var gone = 'translate(' + dx + 'px, ' + dy + 'px) scale(0.4)';
+    return [frame(0, 'translate(0px, 0px) scale(0)', 1), frame(at, 'translate(0px, 0px) scale(0)', 1),
+      frame(at + 40, 'translate(0px, 0px) scale(1)', 1, 'cubic-bezier(0.2, 0.7, 0.3, 1)'), frame(at + 700, gone, 0),
+      frame(CP_LOOP, gone, 0)];
+  }
+
+  // Builds the checkpoint's animations, all on one clock. Returns them.
+  function buildCheckpoint(figure) {
+    var parts = {};
+    Array.prototype.forEach.call(figure.querySelectorAll('[data-cp]'), function (part) {
+      parts[part.getAttribute('data-cp')] = part;
+    });
+    var shows = {};
+    var pops = {};
+    var made = [];
+    var timing = { duration: CP_LOOP, iterations: Infinity, easing: 'linear' };
+
+    function animate(element, keys) {
+      if (element && keys.length) {
+        made.push(element.animate(keys, timing));
+      }
+    }
+
+    CP_SCRIPT.forEach(function (step) {
+      var name = step[0];
+      var kind = step[1];
+      var part = parts[name];
+      if (!part) {
+        return;
+      }
+      if (kind === 'show') {
+        (shows[name] = shows[name] || []).push([step[2], step[3]]);
+      } else if (kind === 'pop') {
+        (pops[name] = pops[name] || []).push([step[2], step[3]]);
+      } else if (kind === 'uncover') {
+        animate(part, cover(step[2]));
+      } else if (kind === 'burst') {
+        Array.prototype.forEach.call(part.children, function (square, i) {
+          var to = BURST[i % BURST.length];
+          animate(square, scatter(step[2], to[0], to[1]));
+        });
+      } else {
+        // A chip: its lane moves, and the chip pops in before and out after.
+        var burst = kind.indexOf('burst') !== -1;
+        animate(part, travel(kind.indexOf('down') === 0, step[2], step[3]));
+        animate(part.firstElementChild, windows([[step[2] - 160, step[3] + (burst ? 60 : 170)]], 'scale(1)', 'scale(0)',
+          160, burst ? 60 : 170, false));
+      }
+    });
+    Object.keys(shows).forEach(function (name) {
+      animate(parts[name], windows(shows[name], 1, 0, 160, 260, true));
+    });
+    Object.keys(pops).forEach(function (name) {
+      animate(parts[name], windows(pops[name], 'scale(1)', 'scale(0)', 150, 150, false));
+    });
+    // One clock for all: the same start time keeps every part in step.
+    var start = document.timeline ? document.timeline.currentTime : null;
+    if (start !== null) {
+      made.forEach(function (animation) {
+        animation.startTime = start;
+      });
+    }
+    return made;
+  }
+
+  // The checkpoint: built the first time it is seen with motion allowed, held
+  // while it is off screen or the tab is hidden, and removed when the visitor
+  // pauses, which leaves the still picture whole.
+  function checkpointPlayer(figure) {
+    var animations = [];
+    function stop() {
+      animations.forEach(function (animation) {
+        animation.cancel();
+      });
+      animations = [];
+    }
+    function update() {
+      if (!figure || typeof figure.animate !== 'function') {
+        return;
+      }
+      if (!motionAllowed()) {
+        stop();
+        return;
+      }
+      if (!figure.classList.contains('is-revealed')) {
+        return;
+      }
+      if (!animations.length) {
+        animations = buildCheckpoint(figure);
+      }
+      var hold = motion.hidden || figure.classList.contains('is-offscreen');
+      animations.forEach(function (animation) {
+        if (hold) {
+          animation.pause();
+        } else {
+          animation.play();
+        }
+      });
+    }
+    return update;
+  }
+
+  // The band: each line's run is doubled inside a track, which slides by
+  // half its width, one run, and starts again where it began.
+  function prepareBand() {
+    Array.prototype.forEach.call(document.querySelectorAll('.band__line'), function (line) {
+      var run = line.querySelector('.band__run');
+      if (!run || line.querySelector('.band__track')) {
+        return;
+      }
+      var track = element('span', 'band__track');
+      line.insertBefore(track, run);
+      track.appendChild(run);
+      track.appendChild(run.cloneNode(true));
+    });
+  }
+
+  // The demo terminal: each line is typed in turn, about 18 ms a character,
+  // and its verdict stamped when it is done; in all, about 8 s.
+  function prepareTyping() {
+    var start = 300;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-typing] .tline'), function (line) {
+      var call = line.querySelector('.tline__call');
+      if (!call) {
+        return;
+      }
+      var chars = call.textContent.length;
+      var typing = Math.max(450, Math.min(900, chars * 18));
+      line.style.setProperty('--n', String(chars));
+      line.style.setProperty('--t0', start + 'ms');
+      line.style.setProperty('--td', typing + 'ms');
+      start += typing + 420;
+    });
+  }
+
+  // The sign: column by column from the left, with a little scatter, so it
+  // lights dot by dot in about 1.6 s. Each dot changes once: no flashing.
+  function prepareSign() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-led] .led__on circle'), function (dot, i) {
+      var column = parseFloat(dot.getAttribute('cx')) || 0;
+      dot.style.setProperty('--d', Math.round(column * 34 + (i * 37 % 11) * 18) + 'ms');
+    });
+  }
+
+  function initMotion() {
+    var groups = Array.prototype.slice.call(document.querySelectorAll('[data-motion]'));
+    var toggles = Array.prototype.slice.call(document.querySelectorAll('[data-motion-toggle]'));
+    var checkpoint = checkpointPlayer(document.querySelector('[data-checkpoint]'));
+    prepareBand();
+    prepareTyping();
+    prepareSign();
+
+    function describe() {
+      toggles.forEach(function (button) {
+        var word = button.querySelector('[data-motion-word]');
+        if (word) {
+          word.textContent = motion.paused ? 'Play' : 'Pause';
+        }
+      });
+    }
+
+    // A pause, or a reduced-motion request, leaves every "once" group that
+    // has started finished: its still picture, whole.
+    function update() {
+      showMotionState();
+      if (!motionAllowed()) {
+        groups.forEach(function (group) {
+          if (group.getAttribute('data-motion') === 'once' && group.classList.contains('is-revealed')) {
+            group.classList.add('is-done');
+          }
+        });
+      }
+      checkpoint();
+    }
+
+    toggles.forEach(function (button) {
+      button.addEventListener('click', function () {
+        motion.paused = !motion.paused;
+        storeMotionPaused(motion.paused);
+        describe();
+        update();
+      });
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      motion.hidden = document.visibilityState === 'hidden';
+      update();
+    });
+
+    if (reducedMotion) {
+      var onReduced = function (event) {
+        motion.reduced = event.matches;
+        update();
+      };
+      if (reducedMotion.addEventListener) {
+        reducedMotion.addEventListener('change', onReduced);
+      } else if (reducedMotion.addListener) {
+        reducedMotion.addListener(onReduced);
+      }
+    }
+
+    describe();
+
+    // Without IntersectionObserver everything starts at once and nothing
+    // pauses off screen.
+    if (!('IntersectionObserver' in window)) {
+      groups.forEach(function (group) {
+        group.classList.add('is-revealed');
+      });
+      update();
+      return;
+    }
+
+    // Off screen until seen. A group counts as seen when a fifth of it, or
+    // two fifths of the window, is in view; it pauses once none of it is.
+    groups.forEach(function (group) {
+      group.classList.add('is-offscreen');
+    });
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var group = entry.target;
+        group.classList.toggle('is-offscreen', !entry.isIntersecting);
+        var seen = entry.intersectionRatio >= 0.2 ||
+          entry.intersectionRect.height >= 0.4 * (window.innerHeight || document.documentElement.clientHeight);
+        if (seen && !group.classList.contains('is-revealed')) {
+          group.classList.add('is-revealed');
+          if (!motionAllowed() && group.getAttribute('data-motion') === 'once') {
+            group.classList.add('is-done');
+          }
+        }
+      });
+      update();
+    }, { threshold: [0, 0.2, 0.4] });
+    groups.forEach(function (group) {
+      observer.observe(group);
+    });
+  }
+
   function init() {
     initTheme();
     initMenu();
@@ -1051,6 +1461,7 @@
     initScrollCues();
     initCodeScroll();
     initLive();
+    initMotion();
   }
 
   if (document.readyState === 'loading') {

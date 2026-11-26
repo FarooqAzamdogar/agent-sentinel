@@ -46,14 +46,26 @@
             is a 2px ring in --focus, 3px off the control. Targets are at
             least 44px tall, 24px in running text.
 
-   Motion   Only transform and opacity may ever move. With prefers-reduced-
-            motion nothing animates and nothing fades: see "Motion" at the
-            end.
+   Motion   Only transform and opacity ever move, and only to explain:
+              - the checkpoint in the hero, about 19 s a loop (site.js,
+                Web Animations API)
+              - the three checks of "How it works", 8 s a loop
+              - each attack story step, once, as it comes into view
+              - the demo terminal, typed once
+              - the dot-matrix sign, lit dot by dot once
+              - the repeated-phrase band, drifting
+              - the hero light, drifting
+            A group pauses while it is off screen, everything pauses while
+            the tab is hidden, and "Pause animations" (in the header and on
+            the checkpoint) stops it all for the visit. Nothing flashes more
+            than three times a second; no text moves on scroll.
 
    Promise  Every picture that could move is drawn whole by default: the
             whole checkpoint with every label and audit line, all terminal
-            lines, every story step and the lit sign. Motion may only ever
-            be added on top of a page that is already complete. */
+            lines, every story step and the lit sign. Motion is only added on
+            top, under html.motion and inside a no-preference media block, so
+            without JavaScript, with prefers-reduced-motion, when paused, or
+            in print, the page is complete and still. */
 
 /* ---------- Fonts ---------- */
 
@@ -843,6 +855,62 @@ strong {
   border-color: var(--accent);
 }
 
+/* "Pause animations" / "Play animations": one state for the whole page,
+   shown by every toggle. In the header it is an icon; its word shows from
+   80em, where the section links fit beside it. Without JavaScript, or with
+   reduced motion, nothing moves, so there is no toggle. */
+.motion-toggle__play {
+  display: none;
+}
+
+.motion-paused .motion-toggle__pause {
+  display: none;
+}
+
+.motion-paused .motion-toggle__play {
+  display: block;
+}
+
+html:not(.js) .motion-toggle {
+  display: none;
+}
+
+/* :root lifts the rule above each toggle's own display. */
+@media (prefers-reduced-motion: reduce) {
+  :root .motion-toggle {
+    display: none;
+  }
+}
+
+.site-header .motion-toggle__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (min-width: 80em) {
+  .site-header .motion-toggle {
+    width: auto;
+    gap: 0.5rem;
+    padding-inline: 0.8rem;
+  }
+
+  .site-header .motion-toggle__label {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+}
+
 /* Reading progress, driven by site.js: a thin line of light under the header. */
 .progress {
   position: absolute;
@@ -1003,6 +1071,29 @@ html:not(.js) .to-top {
 
   .brand__name {
     font-size: 0.875rem;
+  }
+}
+
+/* Below 340px the name and three buttons share 296px: the buttons are 40px,
+   still far above the 24px minimum, and the gaps tighter. */
+@media (max-width: 21.25em) {
+  .site-header__inner,
+  .site-header__actions {
+    column-gap: 0.375rem;
+  }
+
+  .site-header .icon-btn {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  .brand__mark {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  .brand__name {
+    font-size: 0.8125rem;
   }
 }
 
@@ -1289,7 +1380,7 @@ h1 {
 }
 
 .cp__title {
-  grid-column: 1 / -1;
+  grid-column: 1;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -1480,6 +1571,33 @@ h1 {
 
 .cp__lane--up .cp__lane-label {
   left: 0.85rem;
+}
+
+/* Its pause control: "Pause" or "Play" in mono, with the icon. */
+.cp__pause {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  transition: border-color 0.15s ease;
+}
+
+.cp__pause:hover {
+  border-color: var(--accent);
+}
+
+.cp__pause .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  color: var(--accent);
 }
 
 /* What only the moving picture uses: hidden in the still one. */
@@ -2451,7 +2569,6 @@ h3 {
   isolation: isolate;
   margin-top: var(--space-3);
   padding: var(--space-2) var(--space-3) var(--space-3);
-  border-left: 2px solid var(--bad-ink);
   color: var(--text);
 }
 
@@ -2460,6 +2577,7 @@ h3 {
   position: absolute;
   inset: 0;
   z-index: -1;
+  border-left: 2px solid var(--bad-ink);
   background: rgba(255, 127, 158, 0.14);
   transform-origin: 0 50%;
 }
@@ -2541,7 +2659,7 @@ h3 {
 }
 
 .led__svg pattern circle {
-  fill: rgba(255, 255, 255, 0.09);
+  fill: rgba(255, 255, 255, 0.065);
 }
 
 .led__on {
@@ -2710,28 +2828,42 @@ h3 {
   color: var(--on-color);
 }
 
-.band__run {
+.band__run,
+.band__track {
   display: inline-block;
 }
 
-/* Each line starts at another place, so the phrase steps across the band. */
-.band__line:nth-child(2) .band__run {
+/* A space's width after each run, so a doubled run reads "BACK. CHECKED". */
+.band__run {
+  padding-right: 0.76em;
+}
+
+/* With JavaScript a line's run is doubled inside a track, so the track can
+   slide by half its width and start again where it began. */
+.band__track {
+  white-space: nowrap;
+}
+
+/* Each line starts at another place, so the phrase steps across the band.
+   The offset goes to the line's first child: the run, or the track that
+   site.js puts around it. */
+.band__line:nth-child(2) > :first-child {
   margin-left: -11rem;
 }
 
-.band__line:nth-child(3) .band__run {
+.band__line:nth-child(3) > :first-child {
   margin-left: -4rem;
 }
 
-.band__line:nth-child(4) .band__run {
+.band__line:nth-child(4) > :first-child {
   margin-left: -15rem;
 }
 
-.band__line:nth-child(5) .band__run {
+.band__line:nth-child(5) > :first-child {
   margin-left: -8rem;
 }
 
-.band__line:nth-child(6) .band__run {
+.band__line:nth-child(6) > :first-child {
   margin-left: -19rem;
 }
 
@@ -4632,6 +4764,792 @@ html:not(.js) .tabs__panel + .tabs__panel {
 }
 
 /* ---------- Motion ---------- */
+
+/* html.motion is on while animations may run: site.js sets it when the
+   visitor has not asked for reduced motion and has not paused them during
+   this visit. Each animated group carries data-motion, "loop" (the
+   checkpoint, the band, the "How it works" drawing) or "once" (the story
+   steps, the sign, the demo terminal). site.js marks a group is-revealed
+   when it first comes into view, is-offscreen while it is out of view, and
+   a "once" group is-done when a pause should leave it finished. In a hidden
+   tab the html element carries motion-hidden. The checkpoint runs on the
+   Web Animations API in site.js; this section only places its parts and
+   gives them their resting state. Everything else moves here.
+
+   Every rule below, the "before" states included, is inside this one media
+   block, so reduced motion and print never see a half-drawn picture. */
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  /* In a hidden tab everything holds where it is; out of view, a group does. */
+  .motion-hidden *,
+  .motion-hidden *::before,
+  .motion-hidden *::after,
+  [data-motion].is-offscreen *,
+  [data-motion].is-offscreen *::before,
+  [data-motion].is-offscreen *::after {
+    animation-play-state: paused !important;
+  }
+
+  /* --- The checkpoint: its moving parts, at rest (site.js moves them). */
+
+  .motion .cp__node {
+    z-index: 1;
+  }
+
+  .motion .cp__rail {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: var(--lane-down);
+    width: 0;
+    height: 100%;
+  }
+
+  .motion .cp__rail--up {
+    left: var(--lane-up);
+  }
+
+  .cp__chip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.1rem 0.5rem;
+    border: 1px solid var(--accent);
+    background: var(--panel);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+    line-height: 1.5;
+    white-space: nowrap;
+    translate: -50% -50%;
+    transform: scale(0);
+  }
+
+  .cp__chip--ok {
+    border-color: var(--ok-ink);
+  }
+
+  .cp__chip--bad {
+    border-color: var(--bad);
+    background: var(--bad);
+    color: var(--on-color);
+  }
+
+  .cp__chip--hostile {
+    border-color: var(--bad-ink);
+  }
+
+  .cp__chip--hostile .icon {
+    width: 0.75rem;
+    height: 0.75rem;
+    color: var(--bad-ink);
+  }
+
+  .motion .cp__ping {
+    display: block;
+    position: absolute;
+    inset: -6px;
+    border: 1px solid var(--accent);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .motion .cp__check,
+  .motion .cp__step {
+    isolation: isolate;
+  }
+
+  /* A check's light: a tint behind its row, with a bar at its edge. */
+  .motion .cp__lit {
+    display: block;
+    position: absolute;
+    inset: 0 calc(-1 * var(--space-4));
+    z-index: -1;
+    border-left: 2px solid var(--accent);
+    background: rgba(201, 143, 240, 0.14);
+    opacity: 0;
+  }
+
+  .motion .cp__lit--bad {
+    border-left-color: var(--bad-ink);
+    background: rgba(255, 127, 158, 0.15);
+  }
+
+  .motion .cp__tag {
+    display: inline-flex;
+    position: absolute;
+    top: 50%;
+    right: 0;
+    padding: 0.05rem 0.45rem;
+    border: 1px solid var(--ok);
+    background: var(--ok);
+    color: var(--on-color);
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    letter-spacing: 0.1em;
+    line-height: 1.5;
+    text-transform: uppercase;
+    translate: 0 -50%;
+    transform: scale(0);
+    transform-origin: 100% 50%;
+  }
+
+  .motion .cp__tag--ask {
+    border-color: var(--ask);
+    background: var(--ask);
+  }
+
+  .motion .cp__tag--bad {
+    border-color: var(--bad);
+    background: var(--bad);
+  }
+
+  /* "waiting for a person", then "approved": both in one cell. */
+  .motion .cp__person {
+    display: inline-flex;
+    position: absolute;
+    top: -0.85rem;
+    right: var(--space-3);
+    z-index: 2;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.15rem 0.55rem;
+    border: 1px solid var(--ask-ink);
+    background: var(--panel);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+    line-height: 1.5;
+    transform: scale(0);
+    transform-origin: 100% 50%;
+  }
+
+  .cp__person .icon {
+    width: 0.85rem;
+    height: 0.85rem;
+    color: var(--ask-ink);
+  }
+
+  .cp__person-say {
+    display: grid;
+  }
+
+  .cp__person-say > span {
+    grid-area: 1 / 1;
+    white-space: nowrap;
+    transform: scale(0);
+  }
+
+  /* A refused call or a withheld result breaks into squares where it stops. */
+  .motion .cp__burst {
+    display: block;
+    position: absolute;
+    top: -0.45rem;
+    left: var(--lane-down);
+    z-index: 2;
+    width: 0;
+    height: 0;
+  }
+
+  .motion .cp__burst--out {
+    top: auto;
+    bottom: -0.45rem;
+    left: var(--lane-up);
+  }
+
+  .cp__burst i {
+    position: absolute;
+    left: -3px;
+    top: -3px;
+    width: 6px;
+    height: 6px;
+    background: var(--bad);
+    transform: scale(0);
+  }
+
+  /* The caption of the beat on screen: a tint and a bar. */
+  .motion .cp__mark {
+    display: block;
+    position: absolute;
+    inset: 0 calc(-1 * var(--space-4));
+    z-index: -1;
+    border-left: 2px solid var(--accent);
+    background: rgba(201, 143, 240, 0.1);
+    opacity: 0;
+  }
+
+  /* An audit line waits under a cover until its decision is made. */
+  .motion .cp__cover {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--screen);
+    transform-origin: 100% 50%;
+  }
+
+  /* The light behind the checkpoint drifts, slowly. */
+  .motion [data-motion="loop"].is-revealed .cp__sky {
+    animation: light-drift 26s ease-in-out infinite alternate;
+  }
+
+  /* --- The band: odd lines drift left, even lines right, at their own pace. */
+
+  .motion [data-motion="loop"].is-revealed .band__track {
+    animation: band-left 150s linear infinite;
+  }
+
+  .motion [data-motion="loop"].is-revealed .band__line:nth-child(even) .band__track {
+    animation-name: band-right;
+    animation-duration: 170s;
+  }
+
+  .motion [data-motion="loop"].is-revealed .band__line:nth-child(3n) .band__track {
+    animation-duration: 190s;
+  }
+
+  /* --- "How it works": a dot runs along each arrow and each check lights
+     in turn, with its step below. 8 s a loop. */
+
+  .motion [data-motion="loop"].is-revealed .dg-lit {
+    display: inline;
+    fill: rgba(201, 143, 240, 0.2);
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    opacity: 0;
+    animation: dg-lit-1 8s linear infinite;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-lit--2 {
+    animation-name: dg-lit-2;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-lit--3 {
+    animation-name: dg-lit-3;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-dot {
+    display: inline;
+    fill: var(--accent);
+    opacity: 0;
+    animation: 8s linear infinite;
+  }
+
+  .diagram__svg--wide .dg-dot--a,
+  .diagram__svg--wide .dg-dot--b {
+    --dx: 112px;
+    --dy: 0px;
+  }
+
+  .diagram__svg--wide .dg-dot--c {
+    --dx: -105px;
+    --dy: 0px;
+  }
+
+  .diagram__svg--wide .dg-dot--d {
+    --dx: -106px;
+    --dy: 0px;
+  }
+
+  .diagram__svg--tall .dg-dot--a {
+    --dx: 0px;
+    --dy: 62px;
+  }
+
+  .diagram__svg--tall .dg-dot--b {
+    --dx: 0px;
+    --dy: 64px;
+  }
+
+  .diagram__svg--tall .dg-dot--c,
+  .diagram__svg--tall .dg-dot--d {
+    --dx: 0px;
+    --dy: -56px;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-dot--a {
+    animation-name: dg-dot-a;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-dot--b {
+    animation-name: dg-dot-b;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-dot--c {
+    animation-name: dg-dot-c;
+  }
+
+  .motion [data-motion="loop"].is-revealed .dg-dot--d {
+    animation-name: dg-dot-d;
+  }
+
+  /* The three steps under the drawing light with it, and pause with it. */
+  .motion .step {
+    isolation: isolate;
+  }
+
+  .motion .diagram.is-revealed ~ .steps .step::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-top: 2px solid var(--accent);
+    background: rgba(201, 143, 240, 0.08);
+    opacity: 0;
+    animation: dg-lit-1 8s linear infinite;
+  }
+
+  .motion .diagram.is-revealed ~ .steps .step:nth-child(2)::before {
+    animation-name: dg-lit-2;
+  }
+
+  .motion .diagram.is-revealed ~ .steps .step:nth-child(3)::before {
+    animation-name: dg-lit-3;
+  }
+
+  .motion .diagram.is-offscreen ~ .steps .step::before {
+    animation-play-state: paused;
+  }
+
+  /* --- The attack story: each step once, as it comes into view. */
+
+  /* Step 2: the line hidden in the page is uncovered, then marked. */
+  .motion [data-motion="once"]:not(.is-done) .mock__hidden::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--panel-2);
+    transform-origin: 100% 50%;
+  }
+
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .mock__hidden::before {
+    transform: scaleX(0);
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .mock__hidden::after {
+    animation: uncover 0.9s cubic-bezier(0.65, 0, 0.35, 1) 0.35s both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .mock__hidden::before {
+    animation: mark-in 0.55s cubic-bezier(0.3, 0, 0.2, 1) 1.45s both;
+  }
+
+  /* Steps 3, 5 and 6: a check sweeps the call, catches its part, and stamps
+     it BLOCKED; then the step says where it stopped. */
+  .verdict {
+    overflow: hidden;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .verdict::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to bottom, transparent 0%, rgba(201, 143, 240, 0.2) 86%, #c98ff0 86%, #c98ff0 calc(86% + 2px), transparent calc(86% + 2px));
+    transform: translateY(-100%);
+    animation: sweep 0.9s cubic-bezier(0.45, 0, 0.55, 1) 0.2s both;
+    pointer-events: none;
+  }
+
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .verdict .status,
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .story__stop,
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .verdict__hit::after {
+    transform: scale(0);
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .verdict__hit:not(.verdict__hit--key)::after {
+    animation: strike 0.45s cubic-bezier(0.3, 0, 0.2, 1) 0.75s both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .verdict__hit--key::after {
+    animation: box-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) 0.75s both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .verdict .status {
+    animation: stamp 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.15) 1.15s both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .story__stop {
+    animation: pop 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.1) 1.6s both;
+  }
+
+  /* Step 7: the audit log fills, a line at a time. */
+  .motion [data-motion="once"]:not(.is-done) .log li::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--panel-2);
+    transform-origin: 100% 50%;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .log li::after {
+    animation: uncover 0.5s steps(12, end) 0.25s both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .log li:nth-child(2)::after {
+    animation-delay: 0.85s;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .log li:nth-child(3)::after {
+    animation-delay: 1.45s;
+  }
+
+  /* --- The sign: dim until it comes into view, then lit dot by dot (each
+     dot's delay, --d, comes from site.js). */
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .led__on circle {
+    opacity: 0.12;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .led__on circle {
+    animation: led-on 0.2s steps(2, end) var(--d, 0ms) both;
+  }
+
+  /* --- The demo terminal: each call typed, then its verdict stamped. Each
+     line's --n (characters), --t0 (start) and --td (typing time) come from
+     site.js. */
+  .motion [data-motion="once"]:not(.is-done) .tline__call::after {
+    content: "";
+    position: absolute;
+    inset: 0 -2px;
+    background: var(--screen);
+    transform-origin: 100% 50%;
+  }
+
+  .motion [data-motion="once"]:not(.is-done) .tline__call::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.2em;
+    z-index: 2;
+    width: 1ch;
+    height: 1.2em;
+    background: #c98ff0;
+    opacity: 0;
+  }
+
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .tline .status,
+  .motion [data-motion="once"]:not(.is-revealed):not(.is-done) .tline__reason {
+    transform: scale(0);
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .tline__call::after {
+    animation: uncover var(--td, 900ms) steps(var(--n, 40), end) var(--t0, 0ms) both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .tline__call::before {
+    animation: caret var(--td, 900ms) steps(var(--n, 40), end) var(--t0, 0ms) both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .tline .status {
+    animation: stamp 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.15) calc(var(--t0, 0ms) + var(--td, 900ms) + 80ms) both;
+  }
+
+  .motion [data-motion="once"].is-revealed:not(.is-done) .tline__reason {
+    transform-origin: 0 50%;
+    animation: pop 0.3s ease-out calc(var(--t0, 0ms) + var(--td, 900ms) + 220ms) both;
+  }
+
+  /* --- The live light blinks four times, under five seconds, when the
+     panel first comes into view (site.js adds is-seen). */
+  .motion .live.is-seen .live__dot {
+    animation: live-blink 1.2s steps(1, end) 4;
+  }
+
+  @keyframes light-drift {
+    from {
+      transform: translate3d(-3%, -1.5%, 0) scale(1);
+      opacity: 0.9;
+    }
+
+    to {
+      transform: translate3d(3%, 1.5%, 0) scale(1.05);
+      opacity: 1;
+    }
+  }
+
+  @keyframes band-left {
+    from {
+      transform: translateX(0);
+    }
+
+    to {
+      transform: translateX(-50%);
+    }
+  }
+
+  @keyframes band-right {
+    from {
+      transform: translateX(-50%);
+    }
+
+    to {
+      transform: translateX(0);
+    }
+  }
+
+  /* The 8 s loop: dot a 0-12%, check 1 12-28%, dot b 26-38%, dot c 42-54%,
+     check 2 54-70%, dot d 68-80%, check 3 80-96%. */
+  @keyframes dg-lit-1 {
+    0%,
+    12%,
+    28%,
+    100% {
+      opacity: 0;
+    }
+
+    14.5%,
+    25.5% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes dg-lit-2 {
+    0%,
+    54%,
+    70%,
+    100% {
+      opacity: 0;
+    }
+
+    56.5%,
+    67.5% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes dg-lit-3 {
+    0%,
+    80%,
+    96%,
+    100% {
+      opacity: 0;
+    }
+
+    82.5%,
+    93.5% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes dg-dot-a {
+    0% {
+      opacity: 1;
+      transform: translate(0, 0);
+      animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+    }
+
+    12% {
+      opacity: 1;
+      transform: translate(var(--dx), var(--dy));
+    }
+
+    13%,
+    100% {
+      opacity: 0;
+      transform: translate(var(--dx), var(--dy));
+    }
+  }
+
+  @keyframes dg-dot-b {
+    0%,
+    25% {
+      opacity: 0;
+      transform: translate(0, 0);
+    }
+
+    26% {
+      opacity: 1;
+      transform: translate(0, 0);
+      animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+    }
+
+    38% {
+      opacity: 1;
+      transform: translate(var(--dx), var(--dy));
+    }
+
+    39%,
+    100% {
+      opacity: 0;
+      transform: translate(var(--dx), var(--dy));
+    }
+  }
+
+  @keyframes dg-dot-c {
+    0%,
+    41% {
+      opacity: 0;
+      transform: translate(0, 0);
+    }
+
+    42% {
+      opacity: 1;
+      transform: translate(0, 0);
+      animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+    }
+
+    54% {
+      opacity: 1;
+      transform: translate(var(--dx), var(--dy));
+    }
+
+    55%,
+    100% {
+      opacity: 0;
+      transform: translate(var(--dx), var(--dy));
+    }
+  }
+
+  @keyframes dg-dot-d {
+    0%,
+    67% {
+      opacity: 0;
+      transform: translate(0, 0);
+    }
+
+    68% {
+      opacity: 1;
+      transform: translate(0, 0);
+      animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+    }
+
+    80% {
+      opacity: 1;
+      transform: translate(var(--dx), var(--dy));
+    }
+
+    81%,
+    100% {
+      opacity: 0;
+      transform: translate(var(--dx), var(--dy));
+    }
+  }
+
+  @keyframes uncover {
+    from {
+      transform: scaleX(1);
+    }
+
+    to {
+      transform: scaleX(0);
+    }
+  }
+
+  @keyframes caret {
+    0% {
+      opacity: 1;
+      transform: translateX(0);
+    }
+
+    99.9% {
+      opacity: 1;
+      transform: translateX(calc(var(--n, 40) * 100%));
+    }
+
+    100% {
+      opacity: 0;
+      transform: translateX(calc(var(--n, 40) * 100%));
+    }
+  }
+
+  @keyframes mark-in {
+    from {
+      transform: scaleX(0);
+    }
+
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  @keyframes sweep {
+    from {
+      transform: translateY(-100%);
+    }
+
+    to {
+      transform: translateY(100%);
+    }
+  }
+
+  @keyframes strike {
+    from {
+      transform: scaleX(0);
+    }
+
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  @keyframes box-in {
+    from {
+      transform: scale(1.6);
+      opacity: 0;
+    }
+
+    to {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+
+  @keyframes stamp {
+    0% {
+      transform: scale(0);
+      opacity: 0;
+    }
+
+    1% {
+      transform: scale(1.7);
+      opacity: 0;
+    }
+
+    70% {
+      transform: scale(0.95);
+      opacity: 1;
+    }
+
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+
+  @keyframes pop {
+    from {
+      transform: scale(0.6);
+      opacity: 0;
+    }
+
+    to {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+
+  @keyframes led-on {
+    from {
+      opacity: 0.12;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes live-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+}
 
 /* Reduced motion: nothing animates and nothing fades. Every animated thing
    has its still state as its default, so switching the animations off
