@@ -80,7 +80,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `wrapping.py` | One server entry: its kind, wrapping and unwrapping it, reading a wrapped command line. Lists every option of the proxy (`VALUE_OPTIONS`, `FLAG_OPTIONS`). |
 | `launch.py` | What a server's launch command runs, behind wrappers too: its packages, what is risky about it (doctor, clients, wrap, inspect), and what a server pin records. |
 | `advisories.py` | Known-bad MCP packages and well-known package names. Data only, with a date. |
-| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files (doctor's "Control plane" section; the warnings of wrap and hook install). |
+| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files and the installation it runs from (doctor's "Control plane" section; the warnings of wrap and hook install). |
 | `doctor_baseline.py` | `doctor --save-baseline` and `--baseline`: what was added, changed or removed since. |
 | `demo_server.py` | The deliberately poisoned server of `agent-sentinel demo`. |
 

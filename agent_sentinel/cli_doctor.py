@@ -60,7 +60,15 @@ agent-sentinel's own files (policies, pins, audit logs and their key files,
 the hook's state, the session groups, env files, approver programs); and on
 POSIX whether other users can read or change them. In a project's
 configuration, an approver program or an env file inside the project folder
-is broken (the agent's own tools could rewrite them).
+is broken (the agent's own tools could rewrite them). The installation this
+doctor runs from is checked the same four ways, by its real paths (the
+package folder, the site-packages folder and its start-up files, a virtual
+environment's pyvenv.cfg, the folders of the Python installation, its
+standard library and its program): a policy that lets a write tool change
+them where this account can write, a write tool's root that holds them, a
+server given a folder that holds them, other users who can change them; and
+a development install, which the templates' rule cannot see, is said so. All
+of these are warnings, as the same findings about the policy file are.
 
 --save-baseline FILE records what the configurations, Claude Code's
 settings and the servers of its ~/.claude.json hold; --baseline FILE fails
@@ -133,7 +141,7 @@ DESCRIPTION = (
     "Check every MCP client configuration (or the files given with --config): is each server protected, would "
     "the proxy start, do the policies load, can the logs and pins be written, are packages pinned, is a server "
     "launched in a risky way or from a package with a known problem, and could the agent reach agent-sentinel's "
-    "own files. Read-only (--save-baseline writes its one file)."
+    "own files or the installation it runs from. Read-only (--save-baseline writes its one file)."
 )
 EPILOG = """\
 exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, or differs
@@ -1178,7 +1186,11 @@ def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyR
     """
     hooks = control_plane.hook_paths(settings)
     files, too_many = control_plane.unique(control_files(reports, hooks))
-    index = control_plane.FolderIndex(files)
+    # The installation this doctor itself runs from: a handful of real folders, kept apart from the files
+    # above so that a configuration naming a thousand of those cannot crowd it out.
+    installation = control_plane.running_installation()
+    code, _ = control_plane.unique(control_plane.installation_files(installation))
+    index = control_plane.FolderIndex([*files, *code])
     for report in reports:
         for server in report.servers:
             server.lines += [Line("warn", text) for text in control_plane.server_reaches(server.command[1:], index)]
@@ -1189,10 +1201,12 @@ def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyR
         if what == "hook policy" and os.path.normcase(os.path.normpath(path)) not in policies:
             loaded += _hook_policy(path, lines)
     for label, policy in dict(loaded).items():
-        lines += [Line("warn", text) for text in control_plane.policy_lines(label, policy, files, budget)]
+        lines += [Line("warn", text) for text in control_plane.policy_lines(label, policy, files, budget, code)]
     # The audit log's own permissions are the audit log's business (auditlog/firewall), not reported here.
     lines += [Line("warn", text) for text in control_plane.permission_lines(
         [found for found in files if found.what not in ("audit log", "hook audit log")])]
+    lines += [Line("warn", text) for text in control_plane.installation_permission_lines(code)]
+    lines += [Line("warn", text) for text in control_plane.development_install_lines(installation)]
     lines += [Line("warn", text) for text in control_plane.windows_home_lines()]
     lines += [Line("warn", text) for text in control_plane.home_name_lines()]
     if too_many or budget.exceeded:
@@ -1292,7 +1306,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
 def _print_extras(extras: Extras) -> None:
     """The control plane, and what differs from the --baseline (or where --save-baseline wrote it)."""
     if extras.control_plane:
-        print("\nControl plane (agent-sentinel's own files: policies, pins, audit logs, hook state, approvers):")
+        print("\nControl plane (agent-sentinel's own files: policies, pins, audit logs, hook state, approvers; and "
+              "the installation it runs from):")
         for line in extras.control_plane:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
