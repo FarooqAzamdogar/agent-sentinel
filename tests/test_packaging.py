@@ -1,0 +1,337 @@
+"""What the source archive (the sdist) holds: MANIFEST.in against the files git tracks.
+
+setuptools puts the package, README.md, LICENSE, pyproject.toml and MANIFEST.in
+into the archive by itself. Everything else gets in through a rule of
+MANIFEST.in: the helpers and fixtures of the tests, the examples, the documents,
+the website and the workflows, all of which the tests read. A rule that is
+misspelled, or that finds nothing, is only a warning in the output of a build,
+and the archive then lacks files without anyone noticing: the archive of 0.6.0
+held the 85 test modules and none of the helpers that 78 of them import.
+
+So this module reads MANIFEST.in as setuptools does, and checks that
+
+* every line is one this module can read;
+* every file git tracks goes into the archive;
+* every pattern that takes files in finds a tracked file;
+* no rule takes in a file that .gitignore keeps out.
+
+Nothing is built and setuptools is not needed. Where setuptools is installed,
+one more test asks it which files the rules name and compares the answer with
+this module's own.
+
+The checks against git need git's list of tracked files. A copy of the
+project without .git (an unpacked source archive) has none, and they are
+skipped there: the release workflow compares the archive's list of files with
+git's before it runs the tests from the unpacked archive.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "MANIFEST.in"
+
+# The commands of MANIFEST.in: whether a folder comes before the patterns, and whether the command takes
+# files in (True) or takes them out again (False).
+COMMANDS = {
+    "include": (False, True), "exclude": (False, False),
+    "recursive-include": (True, True), "recursive-exclude": (True, False),
+    "global-include": (False, True), "global-exclude": (False, False),
+    "graft": (False, True), "prune": (False, False),
+}
+WILDCARDS = re.compile(r"[*?\[]")
+
+# One line of .gitignore, and paths it keeps out of the repository in the folders the rules name. None of
+# them may get into the archive: a build from a folder in use must give what a build from a clean one gives.
+KEPT_OUT = {
+    "__pycache__/": ("tests/__pycache__/support.cpython-313.pyc", "examples/__pycache__/demo.cpython-312.pyc",
+                     "tests/attack_corpus/__pycache__/make_published.cpython-310.pyc",
+                     "agent_sentinel/__pycache__/policy.cpython-313.pyc"),
+    "*.pyc": ("tests/support.pyc", "examples/demo.pyc", "docs/site.pyc"),
+    "build/": ("build/lib/agent_sentinel/policy.py", "build/bdist.linux-x86_64/wheel/agent_sentinel/policy.py"),
+    "dist/": ("dist/agent_sentinel-0.6.0.tar.gz", "dist/agent_sentinel-0.6.0-py3-none-any.whl"),
+    "*.egg-info/": ("agent_sentinel.egg-info/SOURCES.txt",),
+    "audit.jsonl": ("audit.jsonl", "tests/audit.jsonl", "examples/audit.jsonl", "docs/audit.jsonl"),
+    "pins.json": ("pins.json", "tests/pins.json", "tests/claude_code_events/pins.json", "examples/pins.json"),
+}
+
+# What setuptools is asked in a process of its own, so that importing it changes nothing in this one: the
+# files that the lines of MANIFEST.in name in the folder given, as JSON. Exit code 3: there is no setuptools.
+ASK_SETUPTOOLS = r"""
+import json, logging, os, sys
+try:
+    from setuptools.command.egg_info import FileList
+except Exception:
+    sys.exit(3)
+logging.disable(logging.CRITICAL)  # a pattern that finds nothing is a warning, not news for this test
+os.chdir(sys.argv[1])
+files = FileList()
+for line in json.loads(sys.stdin.read()):
+    files.process_template_line(line)
+print(json.dumps(sorted({name.replace(os.sep, "/") for name in files.files})))
+"""
+
+
+class Rule:
+    """One pattern of one line of MANIFEST.in: which files it names, and whether it takes them in or out."""
+
+    def __init__(self, command, folder, pattern):
+        self.command = command
+        self.takes_in = COMMANDS[command][1]
+        self.folder = folder.split("/") if folder else []
+        self.pattern = pattern.split("/") if pattern else []
+        self.text = " ".join(word for word in (command, folder, pattern) if word)
+
+    def names(self, path):
+        """Whether the rule names the file at `path` (relative to the project folder, with "/" between parts).
+
+        As setuptools reads the commands: "*" and "?" stay inside one part of
+        a path. `include` and `exclude` name files by their whole path; the
+        recursive commands name files at any depth of their folder, and the
+        global ones at any depth of the project, by the end of the path;
+        `graft` and `prune` name everything inside a folder. Capital and
+        small letters differ, which is the strict reading: setuptools on
+        Windows takes them for the same.
+        """
+        parts = path.split("/")
+        if self.command in ("graft", "prune"):
+            return len(parts) > len(self.folder) and parts[:len(self.folder)] == self.folder
+        if self.command in ("include", "exclude"):
+            return _alike(parts, self.pattern)
+        if parts[:len(self.folder)] != self.folder or len(parts) < len(self.folder) + len(self.pattern):
+            return False
+        return _alike(parts[-len(self.pattern):], self.pattern)
+
+
+def _alike(parts, patterns):
+    return len(parts) == len(patterns) and all(fnmatch.fnmatchcase(part, pattern)
+                                               for part, pattern in zip(parts, patterns))
+
+
+def lines_of(text):
+    """The lines of a MANIFEST.in that say something: no comments (from a "#" to the end of a line), no blanks."""
+    lines = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def rules_of(text):
+    """The rules of a MANIFEST.in, in order. ValueError for a line this module does not read as setuptools would.
+
+    setuptools prints a warning for a line it cannot use and builds the
+    archive without it, so a line is an error here when it has a command
+    setuptools does not know or too few words. So is what this module does
+    not model: a backslash (a line that goes on, or an escaped "#"), "**",
+    and a wildcard in the folder of a command that takes one.
+    """
+    rules = []
+    for line in lines_of(text):
+        command, *words = line.split()
+        if command not in COMMANDS:
+            raise ValueError(f"{line!r}: {command!r} is not a command of MANIFEST.in")
+        if "\\" in line or "**" in line:
+            raise ValueError(f"{line!r}: a backslash or '**' is not read by tests/test_packaging.py; write the "
+                             "line without it")
+        takes_folder = COMMANDS[command][0]
+        if command in ("graft", "prune"):
+            if len(words) != 1:
+                raise ValueError(f"{line!r}: {command} takes one folder")
+            folders, patterns = words, [""]
+        elif takes_folder:
+            if len(words) < 2:
+                raise ValueError(f"{line!r}: {command} takes a folder and at least one pattern")
+            folders, patterns = words[:1], words[1:]
+        else:
+            if not words:
+                raise ValueError(f"{line!r}: {command} takes at least one pattern")
+            folders, patterns = [""], words
+        if WILDCARDS.search(folders[0]):
+            raise ValueError(f"{line!r}: a wildcard in the folder is not read by tests/test_packaging.py; name "
+                             "the folder")
+        rules += [Rule(command, folders[0].rstrip("/"), pattern) for pattern in patterns]
+    return rules
+
+
+def taken_in(rules, paths, already=()):
+    """The files that end up in the archive: `already` and those of `paths` that a rule takes in, less those
+    a later rule takes out again. The rules apply in order, as setuptools applies them."""
+    chosen = set(already)
+    for rule in rules:
+        if rule.takes_in:
+            chosen |= {path for path in paths if rule.names(path)}
+        else:
+            chosen = {path for path in chosen if not rule.names(path)}
+    return chosen
+
+
+def tracked_files():
+    """The files git tracks, or None when this copy of the project is not the top of a git work tree."""
+    if not (ROOT / ".git").exists():
+        return None
+    try:
+        listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    return [name for name in listed.stdout.decode("utf-8", errors="surrogateescape").split("\0") if name]
+
+
+def files_here():
+    """Every file in this copy of the project, tracked or not, apart from git's own folder."""
+    found = []
+    for folder, folders, names in os.walk(ROOT):
+        folders[:] = [name for name in folders if name != ".git" or Path(folder) != ROOT]
+        found += [(Path(folder) / name).relative_to(ROOT).as_posix() for name in names]
+    return found
+
+
+def added_by_setuptools():
+    """A function that says whether setuptools puts a file into the archive with no rule, from pyproject.toml.
+
+    Those files are the build's own two, the readme, the license files, and
+    the modules of the packages (a folder inside a package is not one of them).
+    """
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    packages = re.search(r"^packages = \[(.*)\]$", text, re.MULTILINE)
+    readme = re.search(r'^readme = "([^"]+)"$', text, re.MULTILINE)
+    licenses = re.search(r"^license-files = \[(.*)\]$", text, re.MULTILINE)
+    if not (packages and readme and licenses):
+        raise AssertionError("pyproject.toml no longer names its packages, readme and license-files on one line each")
+    named = {"pyproject.toml", "MANIFEST.in", readme.group(1), *re.findall(r'"([^"]+)"', licenses.group(1))}
+    modules = [f"{package}/*.py" for package in re.findall(r'"([^"]+)"', packages.group(1))]
+
+    def added(path):
+        return path in named or any(_alike(path.split("/"), pattern.split("/")) for pattern in modules)
+
+    return added
+
+
+class ReadingTheManifest(unittest.TestCase):
+    """The reader itself, on rules written here."""
+
+    def names(self, text, paths):
+        return sorted(taken_in(rules_of(text), paths))
+
+    def test_a_pattern_stays_inside_one_folder(self):
+        paths = ["notes.md", "docs/notes.md", "docs/deep/notes.md", "notes.mdx", ".notes.md"]
+        self.assertEqual(self.names("include *.md", paths), [".notes.md", "notes.md"])
+        self.assertEqual(self.names("include docs/*.md", paths), ["docs/notes.md"])
+        self.assertEqual(self.names("include docs/*/n?tes.md", paths), ["docs/deep/notes.md"])
+
+    def test_a_recursive_rule_reaches_every_depth_of_its_folder_and_no_other_folder(self):
+        paths = ["tests/a.py", "tests/deep/er/b.py", "tests/c.json", "tests2/d.py", "tests.py", "x/tests/e.py"]
+        self.assertEqual(self.names("recursive-include tests *.py", paths), ["tests/a.py", "tests/deep/er/b.py"])
+        self.assertEqual(self.names("recursive-include tests *.py *.json", paths),
+                         ["tests/a.py", "tests/c.json", "tests/deep/er/b.py"])
+        self.assertEqual(self.names("graft tests", paths), ["tests/a.py", "tests/c.json", "tests/deep/er/b.py"])
+        self.assertEqual(self.names("global-include *.py", paths),
+                         ["tests.py", "tests/a.py", "tests/deep/er/b.py", "tests2/d.py", "x/tests/e.py"])
+
+    def test_the_rules_apply_in_order(self):
+        paths = ["tests/a.py", "tests/a.pyc", "tests/pins.json", "tests/deep/pins.json", "tests/b.json"]
+        self.assertEqual(self.names("graft tests\nglobal-exclude *.py[cod] pins.json", paths),
+                         ["tests/a.py", "tests/b.json"])
+        self.assertEqual(self.names("global-exclude pins.json\ngraft tests", paths), sorted(paths))
+        self.assertEqual(self.names("graft tests\nprune tests/deep\nexclude tests/a.pyc", paths),
+                         ["tests/a.py", "tests/b.json", "tests/pins.json"])
+        self.assertEqual(self.names("graft tests\nrecursive-exclude tests *.json", paths),
+                         ["tests/a.py", "tests/a.pyc"])
+
+    def test_a_rule_takes_out_what_setuptools_added_too(self):
+        rules = rules_of("global-exclude *.md")
+        self.assertEqual(taken_in(rules, ["README.md", "x.py"], already=["README.md", "x.py"]), {"x.py"})
+
+    def test_capital_and_small_letters_differ(self):
+        self.assertEqual(self.names("include *.md", ["README.MD", "notes.md"]), ["notes.md"])
+
+    def test_comments_and_blank_lines_say_nothing(self):
+        text = "# a comment\n\n   \ninclude a.md   # and one after a rule\n  # indented\ninclude b.md\n"
+        self.assertEqual(lines_of(text), ["include a.md", "include b.md"])
+        self.assertEqual([rule.text for rule in rules_of(text)], ["include a.md", "include b.md"])
+
+    def test_a_line_setuptools_would_only_warn_about_is_an_error(self):
+        for line, expected in (("inclde *.md", "is not a command"), ("recursive-include tests", "a folder and"),
+                               ("include", "at least one pattern"), ("graft", "takes one folder"),
+                               ("graft a b", "takes one folder"), ("prune", "takes one folder"),
+                               ("include a.md \\", "a backslash or '**'"), ("include docs/**/*.md", "a backslash"),
+                               ("recursive-include test* *.py", "a wildcard in the folder")):
+            with self.subTest(line=line), self.assertRaises(ValueError) as caught:
+                rules_of(line)
+            self.assertIn(expected, str(caught.exception))
+
+
+class TheSourceArchive(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = MANIFEST.read_text(encoding="utf-8")
+
+    def tracked(self):
+        files = tracked_files()
+        if files is None:
+            self.skipTest("this copy of the project is not a git work tree, so there is no list of tracked files")
+        return files
+
+    def test_every_line_of_the_manifest_can_be_read(self):
+        rules = rules_of(self.text)
+        self.assertTrue([rule for rule in rules if rule.takes_in])
+        self.assertTrue(self.text.isascii(), "MANIFEST.in is read with the encoding of the machine that builds")
+
+    def test_every_file_git_tracks_goes_into_the_archive(self):
+        tracked = self.tracked()
+        self.assertIn("tests/support.py", tracked)  # the list is this project's
+        added = added_by_setuptools()
+        archive = taken_in(rules_of(self.text), tracked, already=[path for path in tracked if added(path)])
+        self.assertEqual(sorted(set(tracked) - archive), [],
+                         "tracked, but in no rule of MANIFEST.in: the source archive would lack these files")
+
+    def test_the_files_the_tests_read_get_in_by_a_rule(self):
+        # Not by what setuptools adds itself: it takes tests/test*.py and leaves the helpers they import.
+        tracked = self.tracked()
+        named = taken_in(rules_of(self.text), tracked)
+        needed = [path for path in tracked if path.startswith(("tests/", "examples/", "docs/", ".github/"))]
+        needed += ["CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "policy.example.json"]
+        self.assertGreater(len(needed), 200)
+        self.assertEqual(sorted(set(needed) - named), [])
+
+    def test_every_pattern_that_takes_files_in_finds_a_tracked_file(self):
+        tracked = self.tracked()
+        for rule in rules_of(self.text):
+            if rule.takes_in:
+                with self.subTest(rule=rule.text):
+                    self.assertTrue(any(rule.names(path) for path in tracked), "the rule finds no tracked file")
+
+    def test_no_rule_takes_in_what_gitignore_keeps_out(self):
+        rules = rules_of(self.text)
+        for line, paths in KEPT_OUT.items():
+            with self.subTest(gitignore=line):
+                self.assertEqual(sorted(taken_in(rules, list(paths))), [])
+        ignore_file = ROOT / ".gitignore"
+        if ignore_file.is_file():
+            self.assertEqual(lines_of(ignore_file.read_text(encoding="utf-8")), list(KEPT_OUT),
+                             "a line of .gitignore that KEPT_OUT in this module does not know: give it paths there")
+
+    def test_setuptools_names_the_same_files_where_it_is_installed(self):
+        # Every file in this folder, tracked or not: both readings look at the same folder, with or without git.
+        asked = subprocess.run([sys.executable, "-c", ASK_SETUPTOOLS, str(ROOT)], capture_output=True, timeout=120,
+                               input=json.dumps(lines_of(self.text)).encode("utf-8"))
+        if asked.returncode == 3:
+            self.skipTest("setuptools is not installed for this Python")
+        if asked.returncode != 0:  # a setuptools whose FileList this test does not know how to ask
+            self.skipTest("setuptools could not be asked: "
+                          + asked.stderr.decode("utf-8", errors="replace").strip()[-300:])
+        answer = [line for line in asked.stdout.decode("utf-8").splitlines() if line.strip()][-1]
+        self.assertEqual(sorted(taken_in(rules_of(self.text), files_here())), json.loads(answer))
+
+
+if __name__ == "__main__":
+    unittest.main()
