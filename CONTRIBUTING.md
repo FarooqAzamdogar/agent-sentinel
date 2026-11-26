@@ -281,6 +281,9 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 `agent_sentinel/advisories.py` is data: the packages `doctor` fails or warns about, and the names a typosquat imitates. It is a snapshot. `doctor` never looks anything up online, so the list is only as fresh as the release.
 
 1. Add an `Advisory` to `MALICIOUS` (a version that is itself malware: give `first_bad`, every later version counts too) or to `VULNERABLE` (a published vulnerability: give `fixed`, the first version with the fix). Name the package as its registry spells it, give the CVE numbers or a short name of the incident, one sentence for the operator, and an `https://` source. Add only what a source you can cite confirms.
+   - An entry of `VULNERABLE` counts every version below `fixed`. When the advisory counts fewer, say which: `introduced` is the first version it counts.
+   - Versions are compared as numbers, so a release line that ended without the fix and is numbered above it (a package numbered by date that went back to `1.0.0`) needs an entry of its own, with `introduced` and `last_affected`, its first and last version. So does a second release line that has a fix of its own, with `introduced`.
+   - No two entries of a package may count the same version; a test checks this.
 2. To report typosquats of a well-known package, add its name to `POPULAR`. No two names in it may be one edit apart; a test checks this. A legitimate package that is one edit from a popular name goes into `LOOKALIKES_OK`.
 3. **Set `LAST_UPDATED` to the day you checked the list**, also when you only went through it and changed nothing. The date tells users how stale the list may be.
 4. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.

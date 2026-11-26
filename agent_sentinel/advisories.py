@@ -11,20 +11,34 @@ How doctor, clients, wrap and inspect use it (launch.py does the matching):
     MALICIOUS    a package version that is itself malware. doctor fails ([fail]).
                  A run that does not pin an exact version may fetch one of them,
                  so it fails too.
-    VULNERABLE   a package version with a published vulnerability, fixed in
-                 `fixed`. doctor warns about a pinned version below it, and about
-                 a range that allows only versions below it ("<0.1.16"). A run
-                 without a pinned version fetches the newest one, which has the fix.
-                 `fixed` is the release the sources name; a version from an older
-                 release line that got a fix of its own is below it and is warned
-                 about all the same, which the entry's summary then says.
+    VULNERABLE   versions of a package with a published vulnerability, and the
+                 first version with the fix (`fixed`). doctor warns about a
+                 pinned version that the entry counts, and about a range that
+                 allows nothing from `fixed` on and whose highest version the
+                 entry counts ("<0.1.16"). A run without a pinned version
+                 fetches the newest one, which has the fix.
+                 An entry counts every version below `fixed`. With
+                 `introduced` it counts those from that version on, up to
+                 `fixed`: the advisories count none before it. With
+                 `last_affected` as well it counts those from `introduced` to
+                 `last_affected`: a release line that ended without the fix
+                 and is numbered above it, as the releases numbered by date
+                 (2025.1.14) of a package that went back to 1.0.0 are. `fixed`
+                 is then numbered below them, and only an exact version is
+                 matched, not a range. A package with more than one release
+                 line has an entry for each.
+                 `fixed` is the release the sources name; where an entry gives
+                 no `introduced`, a version from an older release line that got
+                 a fix of its own is below it and is warned about all the same,
+                 which the entry's summary then says.
     POPULAR      the names of well-known MCP server packages. A package whose name
                  is one edit (a letter added, left out, changed, or two letters
                  swapped) from one of them is reported as a possible typosquat:
                  a warning only, since forks and look-alike names are legitimate
                  too. An exact match never warns, nor does a name in LOOKALIKES_OK.
 
-Versions are compared as dotted numbers (1.0.16, 2025.7.1); a pre-release
+Versions are compared as dotted numbers (1.0.16, 2025.7.1), so 2.4.0 comes
+before 2025.1.14 whichever of them was released first; a pre-release
 (1.0.16-beta.1, 2025.12.18rc1) comes before its release.
 """
 
@@ -46,6 +60,9 @@ class Advisory(NamedTuple):
     ids: str  # CVE numbers or a short name of the incident
     summary: str  # one sentence for the operator
     source: str  # where it was reported
+    # VULNERABLE, when the advisories do not count every version below `fixed` (the note above says how these read):
+    introduced: str | None = None  # the first version they count
+    last_affected: str | None = None  # the last one, in a release line that ended without the fix
 
 
 MALICIOUS: tuple[Advisory, ...] = (
