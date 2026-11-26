@@ -214,9 +214,10 @@ It also looks at things around the servers. Each of these is a `[warn]` line unl
 Lines you may see:
 
 ```
-  [info] package advisories: the built-in list of 5 entries, last updated 2026-11-20. doctor looks nothing up on the network, so a package it does not flag may still have a newer advisory
+  [info] package advisories: the built-in list of 10 entries, last updated 2026-11-26. doctor looks nothing up on the network, so a package it does not flag may still have a newer advisory
   [warn] fetch   the package 'mcp-server-fetch' is not pinned to an exact version: a new release would run without review. Pin it, for example mcp-server-fetch==1.2.3
   [warn] remote  npx mcp-remote@0.1.10 has a known vulnerability, fixed in 0.1.16: ... Update it to 0.1.16 or later
+  [warn] files   npx @modelcontextprotocol/server-filesystem@2026.8.31 has a known vulnerability, and its release line ended at 2026.8.31 without the fix, which is in 2.4.0: ... Change it to 2.4.0, or to a later version numbered like that one
   [warn] fs      the launch command runs code written on the command line (cmd /c); gives the server a whole drive (the root folder) in an argument (C:/). The full command: cmd /c npx -y some-server C:/
   [info] files   contained: the server and its child processes end with the proxy (a job object; cleanup, not isolation)
 ```
@@ -1490,7 +1491,9 @@ agent-sentinel carries a short list of published advisories about MCP packages:
 | A pinned version with a known vulnerability | `[warn]`, with the version that fixes it |
 | A name one letter away from a popular MCP package (a possible typosquat) | `[warn]` |
 
-**The list is a snapshot, dated 2026-11-20, and it goes stale between releases.** It holds a handful of well-sourced cases, not a database. `doctor` prints the date and the number of entries near the top of its report, so you can see how old it is. It never looks anything up on the network, and a package that is not on the list is not thereby safe. Use `npm audit`, `pip-audit` or the GitHub advisory database for the packages you run.
+**The list is a snapshot, dated 2026-11-26, and it goes stale between releases.** It holds 10 entries about 7 packages, not a database: the reference servers `mcp-server-git`, `mcp-server-fetch`, `@modelcontextprotocol/server-filesystem` and `@modelcontextprotocol/server-everything`, the tools `@modelcontextprotocol/inspector` and `mcp-remote`, and the `postmark-mcp` backdoor. `doctor` prints the date and the number of entries near the top of its report, so you can see how old it is. It never looks anything up on the network. A package that is not on the list is not thereby safe, and neither is a version of a listed package that `doctor` does not warn about: an advisory published after that date is not in it. Use `npm audit`, `pip-audit` or the GitHub advisory database for the packages you run.
+
+A version is judged by its number and by the release line it belongs to, which is why a package can have two entries. `@modelcontextprotocol/server-filesystem` and `@modelcontextprotocol/server-everything` were numbered by date (`2025.1.14` to `2026.8.31`) and then went back to semantic versions at `1.0.0`. The dated releases never got the later fixes, so `doctor` warns about `@2026.8.31` and names `2.4.0` (for the other, `2.3.1`) as the version to change to, although a package manager ranks that number lower and will not offer it as an update. The Inspector has fixes in two lines: `1.0.6` for the 0.x and 1.0 releases, `2.16.0` for 2.x. A range (`@^2026.1.0`) is read only for its highest version and is never matched against a line that ended without a fix: it gets the warning for a package without an exact version.
 
 ### Pinning the server itself
 

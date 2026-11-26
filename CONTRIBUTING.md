@@ -196,7 +196,7 @@ These are the security properties of the project. A pull request that breaks one
 10. **Say what a feature does not do.** Every limit of a new defence goes into SECURITY.md, and code that could not be run on the system it is written for is listed there under "What has not been run on a real system".
 11. **Readable code.** Small functions, plain-English docstrings, comments that say why, names that say what things are.
 
-Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; `agent-sentinel validate` names every setting of a policy that decides something; and every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`).
+Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; the README gives the advisory list's date, its number of entries and each package on it; `agent-sentinel validate` names every setting of a policy that decides something; and every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`).
 
 ## How to add a detector rule
 
@@ -280,14 +280,17 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 
 `agent_sentinel/advisories.py` is data: the packages `doctor` fails or warns about, and the names a typosquat imitates. It is a snapshot. `doctor` never looks anything up online, so the list is only as fresh as the release.
 
-1. Add an `Advisory` to `MALICIOUS` (a version that is itself malware: give `first_bad`, every later version counts too) or to `VULNERABLE` (a published vulnerability: give `fixed`, the first version with the fix). Name the package as its registry spells it, give the CVE numbers or a short name of the incident, one sentence for the operator, and an `https://` source. Add only what a source you can cite confirms.
+1. Add an `Advisory` to `MALICIOUS` (a version that is itself malware: give `first_bad`, every later version counts too) or to `VULNERABLE` (a published vulnerability: give `fixed`, the first version with the fix). Name the package as its registry spells it, give the advisory numbers (CVE, GHSA) or a short name of the incident, one sentence for the operator, and an `https://` source. Add only what a source you can cite confirms.
+   - Read the versions from the advisory's own page ("Affected versions" and "Patched versions" of a GitHub advisory), not from an article about it, and read from the registry how the package is numbered and what its newest release is.
    - An entry of `VULNERABLE` counts every version below `fixed`. When the advisory counts fewer, say which: `introduced` is the first version it counts.
    - Versions are compared as numbers, so a release line that ended without the fix and is numbered above it (a package numbered by date that went back to `1.0.0`) needs an entry of its own, with `introduced` and `last_affected`, its first and last version. So does a second release line that has a fix of its own, with `introduced`.
    - No two entries of a package may count the same version; a test checks this.
+   - When a package has several advisories, `fixed` is the first version that none of them counts any more. `ids` names the advisories that between them count every version the entry does, each with its versions when it does not count them all, so that no warning says an advisory counts a version it does not. What only some of those versions have besides goes into the summary, with the versions.
 2. To report typosquats of a well-known package, add its name to `POPULAR`. No two names in it may be one edit apart; a test checks this. A legitimate package that is one edit from a popular name goes into `LOOKALIKES_OK`.
 3. **Set `LAST_UPDATED` to the day you checked the list**, also when you only went through it and changed nothing. The date tells users how stale the list may be.
-4. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
-5. Add a line to CHANGELOG.md. Go through the list before every release.
+4. Give the README the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
+5. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
+6. Add a line to CHANGELOG.md. Go through the list before every release: every package on it, and all the advisories its repository has published since (the `source` of the reference servers' and the Inspector's entries lists them, newest first).
 
 ## Style
 
