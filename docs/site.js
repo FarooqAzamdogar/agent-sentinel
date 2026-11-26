@@ -19,7 +19,7 @@
 
   var root = document.documentElement;
   var THEME_KEY = 'agent-sentinel-theme';
-  var THEME_COLORS = { dark: '#0a0a0a', light: '#d0d0d0' };
+  var THEME_COLORS = { dark: '#0a0d12', light: '#f4f2f9' };
 
   // Runs in <head>, before first paint, so the stored theme applies at once.
   root.classList.add('js');
@@ -154,7 +154,7 @@
 
     // The panel only exists on narrow screens. Reset it when the window grows.
     if (window.matchMedia) {
-      var wide = window.matchMedia('(min-width: 73em)');
+      var wide = window.matchMedia('(min-width: 80em)');
       if (wide.addEventListener) {
         wide.addEventListener('change', function (event) {
           if (event.matches) {

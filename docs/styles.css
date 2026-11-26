@@ -3,54 +3,57 @@
 
    THE SYSTEM. Read this before changing anything.
 
-   Look     Paper and marker. A framed page on grid paper, thick outlines,
-            hard offset shadows, square corners, a few tilted stickers and
-            highlighter marks. Nothing is blurred, glowing or softly rounded.
-            The only curves are pills (999px) on the fact badges.
+   Look     "Sentinel night". A deep night canvas lit by soft light that runs
+            from lilac through violet into teal and petrol, then black. Where a
+            light meets the dark, its edge breaks into rows of small squares
+            that thin out. Dot grids on dark areas, one dot-matrix sign drawn
+            in SVG, and fine 1px lines. Every light is a radial or linear
+            gradient: nothing is blurred.
 
-   Themes   Dark is the default. Light applies when the system asks for it or
-            the visitor picks it (data-theme on the html element).
-            Outlines are mint on dark and black on light (--border).
+   Themes   Night is the default. "Day" applies when the system asks for light
+            or the visitor picks it (data-theme on the html element): a pale
+            lilac canvas, white panels, dark ink, the same lilac-to-teal light.
+            Screens (code, terminal, verdict, audit lines) stay dark in both.
 
-   Color    Four accents, each with one job. Text on an accent is always black.
-              mint    allowed, safe, the primary action
-              pink    blocked, hostile, danger
-              yellow  ask a human, attention, section stickers, "you are here"
-              cyan    information, links, hover
+   Color    Roles, not hues. Each role is a token below.
+              canvas, panel, panel-2, panel-3   surfaces, darkest first
+              line, line-2                      1px rules: quiet and firm
+              text, muted, faint                ink; all three pass AA on
+                                                every surface they sit on
+              accent                            focus, current link, open tab,
+                                                the button cap; 3:1 at least
+              lilac, orchid, violet, teal,      the light, for decoration only
+              petrol
+            Decisions always carry a word as well as a color:
+              ok    teal-green   allowed, passed
+              ask   amber        ask a person, waiting
+              bad   rose         blocked, hostile, withheld
+            Text never sits on the light itself. It sits on a panel.
 
-   Lines    3px on boxes, 2px on chips, marks and dividers, 4px on the page
-            frame and the two hero blocks. Dividers inside a box are dashed.
+   Type     Space Grotesk 300, uppercase, tracked: the display (h1, h2).
+            Space Grotesk 400-600: body text and card titles.
+            Space Mono 400, uppercase, tracked .12 to .16em: labels, chips,
+            buttons and code. Metadata reads "● ITEM ● ITEM". Mono is never
+            bold, so its bold face is never fetched.
 
-   Shadows  Solid, no blur, same offset on both axes, sized by the element:
-              3px  chips, tags, markers        (--sh-1)
-              4px  buttons, small boxes        (--sh-2)
-              6px  cards                       (--sh-3)
-              8px  feature blocks, caution box (--sh-4)
-              10px hero card, closing band     (--sh-5)
-            Default shadow color is the outline. A card may set --shadow to an
-            accent so neighbours differ. Fills (title bars, tiles, chips,
-            marks) always carry their accent's job; when a grid cannot keep
-            neighbours apart that way, vary the shadow, not the fill.
-            Mint-filled blocks use --pop.
+   Space    One scale: 4 8 12 16 24 32 48 64 96 (--space-1 to --space-9).
 
-   Tilt     Stickers and notes only, between -8 and 6 degrees, mostly 1 to 3.
-            Never on body text and never on a control.
+   Lines    1px everywhere, no shadows. Panels take --line, controls
+            --line-2, and the active thing --accent.
 
-   States   Hover turns a control cyan and lifts it 2px; a press pushes it
-            flat. The current nav link and the open tab are yellow. Focus is
-            a 3px ring in the text color (white on dark, black on light and
-            on yellow), offset 3px. With reduced motion nothing moves. In
-            forced colors the open tab and the current link use Highlight.
+   Controls A dark rectangle with a mono label and a square cap in --accent
+            that holds the arrow or icon. Hover lightens the rectangle; focus
+            is a 2px ring in --focus, 3px off the control. Targets are at
+            least 44px tall, 24px in running text.
 
-   Type     Space Grotesk for text and headings, Space Mono for labels,
-            chips, table heads and code, Caveat for three handwritten notes.
+   Motion   Only transform and opacity may ever move. With prefers-reduced-
+            motion nothing animates and nothing fades: see "Motion" at the
+            end.
 
-   Space    One scale: 4 8 12 16 24 32 48 64 (--space-1 to --space-8).
-
-   Islands  Two surfaces keep their own colors in both themes and re-declare
-            the tokens for their children: "screens" (code, terminal, verdict:
-            always dark, mint lines) and the yellow closing band and mint
-            feature panel (always black ink). */
+   Promise  Every picture that could move is drawn whole by default: the
+            whole checkpoint with every label and audit line, all terminal
+            lines, every story step and the lit sign. Motion may only ever
+            be added on top of a page that is already complete. */
 
 /* ---------- Fonts ---------- */
 
@@ -72,6 +75,8 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* Declared so that bold mono, if it is ever asked for, is the real face and
+   not a smeared copy. Nothing on the page asks for it, so it is not fetched. */
 @font-face {
   font-family: "Space Mono";
   font-style: normal;
@@ -81,60 +86,67 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-@font-face {
-  font-family: "Caveat";
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url("fonts/caveat-700-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
 /* ---------- Design tokens ---------- */
 
 :root {
   color-scheme: dark;
 
-  --outer-bg: #0a0a0a;
-  --bg: #1a1a1a;
-  --card: #2a2a2a;
-  --text: #ffffff;
-  --muted: #c4c4c4;
-  --border: #a8e6cf;
-  --grid-line: rgba(255, 255, 255, 0.06);
-  --tint: rgba(255, 255, 255, 0.1);
-  --frame-shadow: rgba(0, 0, 0, 0.35);
-  --link: #66d9ef;
-  --focus: #ffffff;
-  --pop: #ffd93d;
+  --canvas: #0a0d12;
+  --canvas-2: #0d1118;
+  --panel: #111720;
+  --panel-2: #161e29;
+  --panel-3: #1c2533;
+  --line: rgba(255, 255, 255, 0.1);
+  --line-2: rgba(255, 255, 255, 0.22);
+  --text: #f2f4f8;
+  --muted: #aab3c2;
+  --faint: #8a94a4;
+  --link: #dcb6f8;
+  --focus: #eab3f7;
+  --accent: #c98ff0;
+  --accent-ink: #0a0d12;
+  --dot: rgba(255, 255, 255, 0.11);
+  --tint: rgba(255, 255, 255, 0.06);
 
-  --cyan: #66d9ef;
-  --yellow: #ffd93d;
-  --mint: #a8e6cf;
-  --pink: #ff6b9d;
-  --ink: #000000;
-  --ink-soft: #1f1f1f;
+  --lilac: #c98ff0;
+  --orchid: #eab3f7;
+  --violet: #7e62e6;
+  --teal: #137c7a;
+  --teal-2: #2bb3a8;
+  --petrol: #0d3a4a;
+  /* The light, top to bottom: orchid core, lilac, violet, teal, petrol. */
+  --light-1: #eab3f7;
+  --light-2: #c98ff0;
+  --light-3: #7e62e6;
+  --light-4: #137c7a;
+  --light-5: #0d3a4a;
+  --lane: rgba(255, 255, 255, 0.72);
 
-  --screen: #0d0d0d;
-  --screen-bar: #2a2a2a;
-  --screen-text: #ffffff;
-  --screen-muted: #c4c4c4;
-  --screen-line: #a8e6cf;
-  --screen-tint: rgba(255, 255, 255, 0.1);
-  --tok-key: #66d9ef;
-  --tok-str: #ffd93d;
+  --ok: #4fd8c3;
+  --ask: #ffc46b;
+  --bad: #ff7f9e;
+  --ok-ink: #4fd8c3;
+  --ask-ink: #ffc46b;
+  --bad-ink: #ff7f9e;
+  --on-color: #0a0d12;
+
+  --screen: #0b0f15;
+  --screen-bar: #121822;
+  --screen-text: #eef1f6;
+  --screen-muted: #a7b0bf;
+  --screen-line: rgba(255, 255, 255, 0.12);
+  --tok-key: #dcb6f8;
+  --tok-str: #8fe6da;
+  --tok-com: #8f99a9;
 
   --font-sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "Space Mono", ui-monospace, "Cascadia Code", "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --font-hand: "Caveat", "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive;
 
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-md: 1rem;
   --text-lg: 1.125rem;
   --text-xl: 1.375rem;
-  --text-2xl: clamp(1.75rem, 1.3rem + 2vw, 2.5rem);
-  --text-3xl: clamp(2.125rem, 1.2rem + 3.9vw, 3.5rem);
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -144,62 +156,81 @@
   --space-6: 2rem;
   --space-7: 3rem;
   --space-8: 4rem;
+  --space-9: 6rem;
 
-  --bw: 3px;
-  --sh-1: 3px;
-  --sh-2: 4px;
-  --sh-3: 6px;
-  --sh-4: 8px;
-  --sh-5: 10px;
-
-  --frame-gap: 18px;
-  --container: 68.375rem;
-  --gutter: 1.75rem;
-  --header-h: 4.5rem;
-  --section-pad: clamp(var(--space-7), 6vw, var(--space-8));
+  --container: 76rem;
+  --gutter: 2rem;
+  --header-h: 4.25rem;
+  --section-pad: clamp(var(--space-8), 8vw, var(--space-9));
   --measure: 42rem;
   --code-bar-h: 2.75rem;
+  --control-h: 2.875rem;
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --outer-bg: #d0d0d0;
-    --bg: #ffffff;
-    --card: #ffffff;
-    --text: #000000;
-    --muted: #3d3d3d;
-    --border: #000000;
-    --grid-line: rgba(0, 0, 0, 0.07);
-    --tint: rgba(0, 0, 0, 0.08);
-    --frame-shadow: rgba(0, 0, 0, 0.35);
-    --link: #000000;
-    --focus: #000000;
-    --pop: #000000;
+    --canvas: #f4f2f9;
+    --canvas-2: #eeebf5;
+    --panel: #ffffff;
+    --panel-2: #f8f6fc;
+    --panel-3: #efebf7;
+    --line: rgba(11, 14, 20, 0.12);
+    --line-2: rgba(11, 14, 20, 0.3);
+    --text: #0b0e14;
+    --muted: #444c5b;
+    --faint: #5a6272;
+    --link: #6a35b5;
+    --focus: #6a35b5;
+    --accent: #7e62e6;
+    --accent-ink: #ffffff;
+    --dot: rgba(11, 14, 20, 0.12);
+    --tint: rgba(11, 14, 20, 0.05);
+    --light-1: #ecc0fa;
+    --light-2: #d9aef6;
+    --light-3: #bcaaf4;
+    --light-4: #93d6cf;
+    --light-5: #c3e3e7;
+    --lane: rgba(11, 14, 20, 0.55);
+    --ok-ink: #0b6e62;
+    --ask-ink: #8a5a00;
+    --bad-ink: #b4234e;
   }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --outer-bg: #d0d0d0;
-  --bg: #ffffff;
-  --card: #ffffff;
-  --text: #000000;
-  --muted: #3d3d3d;
-  --border: #000000;
-  --grid-line: rgba(0, 0, 0, 0.07);
-  --tint: rgba(0, 0, 0, 0.08);
-  --frame-shadow: rgba(0, 0, 0, 0.35);
-  --link: #000000;
-  --focus: #000000;
-  --pop: #000000;
+  --canvas: #f4f2f9;
+  --canvas-2: #eeebf5;
+  --panel: #ffffff;
+  --panel-2: #f8f6fc;
+  --panel-3: #efebf7;
+  --line: rgba(11, 14, 20, 0.12);
+  --line-2: rgba(11, 14, 20, 0.3);
+  --text: #0b0e14;
+  --muted: #444c5b;
+  --faint: #5a6272;
+  --link: #6a35b5;
+  --focus: #6a35b5;
+  --accent: #7e62e6;
+  --accent-ink: #ffffff;
+  --dot: rgba(11, 14, 20, 0.12);
+  --tint: rgba(11, 14, 20, 0.05);
+  --light-1: #ecc0fa;
+  --light-2: #d9aef6;
+  --light-3: #bcaaf4;
+  --light-4: #93d6cf;
+  --light-5: #c3e3e7;
+  --lane: rgba(11, 14, 20, 0.55);
+  --ok-ink: #0b6e62;
+  --ask-ink: #8a5a00;
+  --bad-ink: #b4234e;
 }
 
-@media (max-width: 39.99em) {
+@media (max-width: 47.99em) {
   :root {
-    --frame-gap: 8px;
-    --gutter: 1.125rem;
-    --header-h: 4.25rem;
+    --gutter: 1.25rem;
+    --header-h: 4rem;
   }
 }
 
@@ -207,6 +238,13 @@
 @media (max-height: 30em) {
   :root {
     --header-h: 3.5rem;
+  }
+}
+
+/* Below 340px (small phones, 400% zoom): a narrower gutter. */
+@media (max-width: 21.25em) {
+  :root {
+    --gutter: var(--space-3);
   }
 }
 
@@ -221,10 +259,10 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  /* Clears the sticky header, and is deep enough that "#top" lands at 0. */
-  scroll-padding-top: calc(var(--header-h) + var(--frame-gap) + 0.75rem);
-  /* Focus scrolling stops above the back-to-top button: its 46px, its offset
-     and a margin. */
+  background: var(--canvas);
+  /* Clears the sticky header; deep enough that "#top" lands at 0. */
+  scroll-padding-top: calc(var(--header-h) + 0.75rem);
+  /* Focus scrolling stops above the back-to-top button. */
   scroll-padding-bottom: 5.5rem;
 }
 
@@ -236,29 +274,19 @@ html {
 
 body {
   margin: 0;
-  padding: var(--frame-gap);
-  background: var(--outer-bg);
+  background: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--text-md);
-  line-height: 1.6;
+  line-height: 1.65;
   overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
 }
 
-/* The framed sheet of grid paper everything sits on. */
+/* Lights reach past their boxes; nothing may widen the page. clip, unlike
+   hidden, keeps the sticky header working. */
 .page {
-  max-width: 87.5rem;
-  margin-inline: auto;
-  border: 4px solid var(--border);
-  background-color: var(--bg);
-  /* One 22px tile, repeated: a repeating gradient across the whole tall sheet
-     renders its vertical lines unevenly. */
-  background-image:
-    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-  background-size: 22px 22px;
-  box-shadow: var(--sh-5) var(--sh-5) 0 var(--frame-shadow);
+  overflow-x: clip;
 }
 
 h1,
@@ -266,10 +294,22 @@ h2,
 h3,
 h4 {
   margin: 0;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
   text-wrap: balance;
+}
+
+/* The display: thin, uppercase, tracked, tight. */
+h1,
+h2 {
+  font-weight: 300;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+h3,
+h4 {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
 }
 
 p {
@@ -286,16 +326,15 @@ ol {
 
 a {
   color: var(--link);
-  font-weight: 600;
   text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
 }
 
 a:hover {
-  background: var(--cyan);
-  color: var(--ink);
-  text-decoration-color: var(--ink);
+  color: var(--text);
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
 }
 
 button {
@@ -309,18 +348,24 @@ svg {
 }
 
 code,
-pre {
+pre,
+kbd {
   font-family: var(--font-mono);
+  font-weight: 400;
   /* Code is shown character for character: no arrows made from "->" or "://". */
   font-variant-ligatures: none;
 }
 
 :not(pre) > code {
-  padding: 0.1em 0.35em;
+  padding: 0.08em 0.35em;
+  border: 1px solid var(--line);
   background: var(--tint);
-  font-size: 0.84em;
-  font-weight: 700;
+  font-size: 0.86em;
   overflow-wrap: anywhere;
+}
+
+strong {
+  font-weight: 600;
 }
 
 /* A flag or a command's name never breaks at its hyphens: "-" / "-help"
@@ -331,12 +376,12 @@ pre {
 }
 
 ::selection {
-  background: var(--yellow);
-  color: var(--ink);
+  background: var(--lilac);
+  color: var(--on-color);
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
 
@@ -376,13 +421,14 @@ pre {
   left: var(--space-4);
   top: var(--space-4);
   z-index: 200;
-  padding: 0.6rem 1.1rem;
-  border: var(--bw) solid var(--ink);
-  background: var(--yellow);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--ink);
-  color: var(--ink);
-  font-weight: 700;
+  padding: 0.7rem 1.1rem;
+  background: var(--lilac);
+  color: var(--on-color);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  letter-spacing: 0.08em;
   text-decoration: none;
+  text-transform: uppercase;
   transform: translateY(-300%);
 }
 
@@ -396,7 +442,7 @@ pre {
   height: 1em;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: square;
   stroke-linejoin: miter;
 }
@@ -406,115 +452,178 @@ pre {
   stroke: none;
 }
 
-/* ---------- Highlighter marks, stickers, handwritten notes ---------- */
+/* ---------- Motifs: meta labels, marks, notes ---------- */
 
-/* A phrase run over with a marker. Black text on the accent, in both themes. */
+/* A phrase the page leans on: an underline of light, the words unchanged. */
 .hl {
-  padding: 0.05em 0.4em;
-  border: 2px solid var(--border);
-  background: var(--yellow);
-  color: var(--ink);
-  font-weight: 700;
+  padding-bottom: 0.05em;
+  background: linear-gradient(90deg, var(--lilac), var(--teal-2)) left bottom / 100% 2px no-repeat;
+  color: var(--text);
+  font-weight: 500;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
 
 .hl--mint {
-  background: var(--mint);
+  background-image: linear-gradient(90deg, var(--teal-2), var(--ok));
 }
 
 .hl--pink {
-  background: var(--pink);
+  background-image: linear-gradient(90deg, var(--bad), var(--lilac));
 }
 
-.hl--cyan {
-  background: var(--cyan);
-}
-
-/* A short note in handwriting with a drawn arrow. Three on the page. */
-.scribble {
+/* A short note beside a block, in mono, with a drawn corner arrow. */
+.tag-note {
   display: flex;
-  align-items: flex-start;
-  gap: 0.35rem;
+  align-items: flex-end;
+  gap: var(--space-2);
   width: -moz-fit-content;
   width: fit-content;
-  /* A note never widens the page: where its box is narrow, it wraps. */
   max-width: 100%;
-  color: var(--text);
-  font-family: var(--font-hand);
-  font-size: 1.75rem;
-  font-weight: 700;
-  line-height: 1;
-  white-space: normal;
-  transform: rotate(-3deg);
-}
-
-.scribble__arrow {
-  flex: none;
-  width: 2.75rem;
-  height: 2.25rem;
-  margin-top: 0.55rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-/* Small tilted chips that overlap the corners of the hero card. */
-.sticker {
-  position: absolute;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0.4rem 0.7rem;
-  border: var(--bw) solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
-  color: var(--ink);
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 1.05rem;
-  font-weight: 700;
-  line-height: 1.3;
-  white-space: nowrap;
+  font-size: var(--text-xs);
+  letter-spacing: 0.14em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.tag-note::before {
+  content: "\25CF";
+  content: "\25CF" / "";
+  color: var(--accent);
+  font-size: 0.7em;
+  line-height: 2.1;
+}
+
+.tag-note__arrow {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-bottom: 0.1rem;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-linecap: square;
+}
+
+/* A light: a smooth core, then three rings of squares on one 9px grid,
+   big squares first and smaller ones further out, so its edge breaks up
+   and thins into the dark. All four layers share one box, so the rings'
+   squares line up. The rings have a gradient of their own whose colors
+   stay bright further out. No blur anywhere. */
+.light {
+  position: absolute;
+  pointer-events: none;
+}
+
+.light > span {
+  position: absolute;
+  inset: 0;
+}
+
+.light__core {
+  background: radial-gradient(closest-side, var(--light-1) 0%, var(--light-2) 28%, var(--light-3) 52%, var(--light-4) 76%, var(--light-5) 90%, transparent 100%);
+  -webkit-mask-image: radial-gradient(closest-side, #000 50%, transparent 90%);
+  mask-image: radial-gradient(closest-side, #000 50%, transparent 90%);
+  opacity: 0.92;
+}
+
+.light__px {
+  background: radial-gradient(closest-side, var(--light-2) 0%, var(--light-3) 42%, var(--light-4) 72%, var(--light-5) 100%);
+  -webkit-mask-size: 9px 9px, 100% 100%;
+  -webkit-mask-composite: source-in;
+  mask-size: 9px 9px, 100% 100%;
+  mask-composite: intersect;
+}
+
+.light__px--a {
+  -webkit-mask-image:
+    conic-gradient(from 270deg at 7px 7px, #000 25%, transparent 0),
+    radial-gradient(closest-side, transparent 62%, #000 69%, #000 73%, transparent 80%);
+  mask-image:
+    conic-gradient(from 270deg at 7px 7px, #000 25%, transparent 0),
+    radial-gradient(closest-side, transparent 62%, #000 69%, #000 73%, transparent 80%);
+  opacity: 0.85;
+}
+
+.light__px--b {
+  -webkit-mask-image:
+    conic-gradient(from 270deg at 4px 4px, #000 25%, transparent 0),
+    radial-gradient(closest-side, transparent 74%, #000 80%, #000 84%, transparent 91%);
+  mask-image:
+    conic-gradient(from 270deg at 4px 4px, #000 25%, transparent 0),
+    radial-gradient(closest-side, transparent 74%, #000 80%, #000 84%, transparent 91%);
+  opacity: 0.8;
+}
+
+.light__px--c {
+  -webkit-mask-image:
+    conic-gradient(from 270deg at 2px 2px, #000 25%, transparent 0),
+    radial-gradient(closest-side, transparent 85%, #000 91%, transparent 100%);
+  mask-image:
+    conic-gradient(from 270deg at 2px 2px, #000 25%, transparent 0),
+    radial-gradient(closest-side, transparent 85%, #000 91%, transparent 100%);
+  opacity: 0.75;
 }
 
 /* ---------- Buttons ---------- */
 
+/* A dark rectangle, a mono label, and a square cap that holds the arrow. */
 .btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  min-height: 2.875rem;
-  padding: 0.5rem 1.25rem;
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
+  align-items: stretch;
+  min-height: var(--control-h);
+  border: 1px solid var(--line-2);
+  background: var(--panel);
   color: var(--text);
-  font-size: 0.9375rem;
-  font-weight: 700;
-  line-height: 1.2;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.1em;
+  line-height: 1.3;
   text-decoration: none;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  text-transform: uppercase;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .btn:hover {
-  background: var(--cyan);
-  color: var(--ink);
+  border-color: var(--accent);
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.btn__label {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0.55rem 1.1rem;
+}
+
+.btn__cap {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--control-h) - 2px);
+  border-left: 1px solid var(--line-2);
+  color: var(--accent);
+}
+
+.btn__cap--start {
+  order: -1;
+  border-right: 1px solid var(--line-2);
+  border-left: 0;
+}
+
+.btn--primary .btn__cap {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .btn--primary {
-  background: var(--mint);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--pop);
-  color: var(--ink);
-}
-
-.btn--small {
-  min-height: 2.75rem;
-  padding: 0.35rem 0.9rem;
-  font-size: var(--text-sm);
+  border-color: var(--accent);
 }
 
 .btn .icon {
@@ -522,28 +631,57 @@ pre {
   height: 1rem;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .btn__cap .icon {
+    transition: transform 0.15s ease;
+  }
+
+  .btn:hover .btn__cap:not(.btn__cap--start) .icon {
+    transform: translateX(3px);
+  }
+}
+
+.btn--small {
+  min-height: 2.75rem;
+  font-size: var(--text-xs);
+}
+
+.btn--small .btn__cap {
+  width: calc(2.75rem - 2px);
+}
+
+.btn--small .btn__label {
+  padding: 0.4rem 0.85rem;
+}
+
 .icon-btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 2.75rem;
   height: 2.75rem;
   padding: 0;
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
+  border: 1px solid var(--line-2);
+  background: var(--panel);
   color: var(--text);
-  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .icon-btn:hover {
-  background: var(--cyan);
-  color: var(--ink);
+  border-color: var(--accent);
+  background: var(--panel-3);
 }
 
 .icon-btn .icon {
-  width: 1.25rem;
-  height: 1.25rem;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
 }
 
 /* Phones: buttons in a row share its width, so a wrapped row is not ragged. */
@@ -555,53 +693,22 @@ pre {
   }
 }
 
-/* Pressable: hover lifts toward you, a press pushes it flat on the page. */
-@media (prefers-reduced-motion: no-preference) {
-  .btn:hover,
-  .icon-btn:hover,
-  .to-top:hover,
-  .tabs__tab:hover {
-    transform: translate(-2px, -2px);
-  }
-
-  .btn:hover,
-  .to-top:hover,
-  .tabs__tab:not([aria-selected="true"]):hover {
-    box-shadow: var(--sh-3) var(--sh-3) 0 var(--border);
-  }
-
-  .btn--primary:hover {
-    box-shadow: var(--sh-3) var(--sh-3) 0 var(--pop);
-  }
-
-  .icon-btn:hover {
-    box-shadow: var(--sh-3) var(--sh-3) 0 var(--border);
-  }
-
-  .btn:active,
-  .icon-btn:active,
-  .to-top:active,
-  .tabs__tab:active {
-    transform: translate(4px, 4px);
-    box-shadow: 0 0 0 var(--border);
-  }
-}
-
 /* ---------- Header ---------- */
 
 .site-header {
   position: sticky;
   top: 0;
   z-index: 50;
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
 }
 
 /* The row may wrap (large text, user text spacing). The brand's auto margin
    takes the free space on its own row; a row the buttons wrap onto is
-   pushed to the right. From 73em the name, the eight section links and the
-   two buttons share one row, with about 20px to spare at 1168px. */
+   pushed to the right. From 80em the name, the eight section links and the
+   buttons share one row. */
 .site-header__inner {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -620,44 +727,30 @@ pre {
 }
 
 .brand:hover {
-  background: none;
   color: var(--text);
 }
 
-/* The square monogram block. */
+/* The shield, lit by the light. */
 .brand__mark {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border: var(--bw) solid var(--border);
-  background: var(--mint);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--yellow);
-  color: var(--ink);
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--line-2);
+  background: var(--canvas-2);
 }
 
-.brand__mark .icon {
+.brand__shield {
   width: 1.5rem;
   height: 1.5rem;
-  stroke-width: 2.25;
-}
-
-/* The logo lifts like a control; nothing rotates on hover. */
-@media (prefers-reduced-motion: no-preference) {
-  .brand:hover .brand__mark {
-    transform: translate(-2px, -2px);
-    box-shadow: var(--sh-3) var(--sh-3) 0 var(--yellow);
-  }
 }
 
 .brand__name {
   font-family: var(--font-mono);
-  font-size: 1rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 0.9375rem;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
@@ -673,39 +766,39 @@ pre {
 }
 
 .site-nav a {
+  position: relative;
   display: block;
-  padding: 0.3rem 0.4rem;
-  border: 2px solid transparent;
-  color: var(--text);
+  padding: 0.55rem 0.6rem;
+  color: var(--muted);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
 }
 
 .site-nav a:hover {
-  border-color: var(--border);
-  background: var(--cyan);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  color: var(--text);
 }
 
-/* The section on screen, set by site.js: a highlighter box. */
+/* The section on screen, set by site.js: an accent bar under the link. */
 .site-nav a[aria-current] {
-  border-color: var(--border);
-  background: var(--yellow);
-  color: var(--ink);
+  color: var(--text);
+}
+
+.site-nav a[aria-current]::after {
+  content: "";
+  position: absolute;
+  left: 0.6rem;
+  right: 0.6rem;
+  bottom: 0.15rem;
+  height: 2px;
+  background: var(--accent);
 }
 
 .site-header__actions {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-}
-
-.btn--github {
-  background: var(--cyan);
-  color: var(--ink);
+  gap: var(--space-2);
 }
 
 .theme-toggle__moon {
@@ -747,17 +840,16 @@ pre {
 }
 
 .menu-btn[aria-expanded="true"] {
-  background: var(--yellow);
-  color: var(--ink);
+  border-color: var(--accent);
 }
 
-/* Reading progress, driven by site.js: a solid bar along the header's foot. */
+/* Reading progress, driven by site.js: a thin line of light under the header. */
 .progress {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
-  height: 6px;
+  bottom: -1px;
+  height: 2px;
   overflow: hidden;
   pointer-events: none;
 }
@@ -766,7 +858,7 @@ pre {
   display: block;
   width: 100%;
   height: 100%;
-  background: var(--yellow);
+  background: linear-gradient(90deg, var(--lilac), var(--violet) 50%, var(--teal-2));
   transform: scaleX(0);
   transform-origin: 0 50%;
 }
@@ -787,7 +879,7 @@ html:not(.js) .to-top {
   }
 }
 
-@media (max-width: 72.99em) {
+@media (max-width: 79.99em) {
   .site-header__inner {
     gap: var(--space-2) var(--space-3);
   }
@@ -812,20 +904,19 @@ html:not(.js) .to-top {
     display: none;
     position: absolute;
     top: 100%;
-    left: 0;
-    right: 0;
-    /* The last link stays inside the window, below the frame gap too; dvh
-       leaves out the area under a phone's toolbar, where supported. */
-    max-height: calc(100vh - var(--header-h) - var(--frame-gap) - var(--space-2));
-    max-height: calc(100dvh - var(--header-h) - var(--frame-gap) - var(--space-2));
+    left: calc(-1 * var(--gutter));
+    right: calc(-1 * var(--gutter));
+    /* The last link stays inside the window; dvh leaves out the area under a
+       phone's toolbar, where supported. */
+    max-height: calc(100vh - var(--header-h) - var(--space-2));
+    max-height: calc(100dvh - var(--header-h) - var(--space-2));
     padding: var(--space-2) var(--gutter) var(--space-5);
     overflow-y: auto;
     /* A focused link's ring stays inside the scrolling panel. */
     scroll-padding-block: var(--space-2);
-    border-top: var(--bw) solid var(--border);
-    border-bottom: var(--bw) solid var(--border);
-    background: var(--card);
-    box-shadow: 0 var(--sh-3) 0 var(--frame-shadow);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line-2);
+    background: var(--canvas);
   }
 
   html.js .site-nav.is-open {
@@ -840,7 +931,7 @@ html:not(.js) .to-top {
   }
 
   html.js .site-nav li + li {
-    border-top: 2px dashed var(--border);
+    border-top: 1px solid var(--line);
   }
 
   html.js .site-nav a {
@@ -848,13 +939,17 @@ html:not(.js) .to-top {
     align-items: center;
     min-height: 3.25rem;
     padding: var(--space-2) var(--space-3);
-    border: 0;
+    color: var(--text);
     font-size: 1.0625rem;
-    font-weight: 700;
   }
 
-  html.js .site-nav a:hover {
-    box-shadow: none;
+  html.js .site-nav a[aria-current]::after {
+    left: 0;
+    right: auto;
+    top: 0.85rem;
+    bottom: 0.85rem;
+    width: 2px;
+    height: auto;
   }
 
   html:not(.js) .site-header {
@@ -868,7 +963,7 @@ html:not(.js) .to-top {
 
 /* Short, wide windows (phones held sideways): the menu in two columns, so
    every link fits on the screen. */
-@media (max-height: 30em) and (min-width: 30em) and (max-width: 72.99em) {
+@media (max-height: 30em) and (min-width: 30em) and (max-width: 79.99em) {
   html.js .site-nav__list {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -880,7 +975,7 @@ html:not(.js) .to-top {
   }
 
   html.js .site-nav li:nth-child(n + 3) {
-    border-top: 2px dashed var(--border);
+    border-top: 1px solid var(--line);
   }
 }
 
@@ -897,12 +992,9 @@ html:not(.js) .to-top {
 }
 
 @media (max-width: 26em) {
-  .site-header__inner {
-    gap: var(--space-2) 0.625rem;
-  }
-
+  .site-header__inner,
   .site-header__actions {
-    gap: 0.625rem;
+    column-gap: var(--space-2);
   }
 
   .brand {
@@ -916,9 +1008,8 @@ html:not(.js) .to-top {
 
 /* Phones: the GitHub button keeps its icon and drops its word. */
 @media (max-width: 32em) {
-  .btn--github {
-    width: 2.75rem;
-    padding: 0;
+  .btn--github .btn__cap--start {
+    border-right: 0;
   }
 
   .btn--github__label {
@@ -931,52 +1022,38 @@ html:not(.js) .to-top {
   }
 }
 
-/* Under 389px the three buttons no longer fit beside the name. The repository
-   link is in the hero and the footer too. */
-@media (max-width: 24.3em) {
+/* Under 416px the buttons no longer fit beside the name. The repository is
+   linked in the hero and the footer too. */
+@media (max-width: 25.99em) {
   .site-header .btn--github {
     display: none;
   }
 }
 
-/* Below 340px (small phones, 400% zoom): a narrower gutter and tighter gaps
-   keep the name and the buttons on one row. No control gets smaller. */
-@media (max-width: 21.25em) {
-  :root {
-    --gutter: var(--space-3);
-  }
-
-  .site-header__inner,
-  .site-header__actions {
-    column-gap: var(--space-2);
-  }
-}
-
-/* Back to top, shown by site.js after the first screen. A utility, so it
-   wears the card color, not an accent. On wide screens it stays on the sheet. */
+/* Back to top, shown by site.js after the first screen. */
 .to-top {
   position: fixed;
-  right: max(1.75rem, env(safe-area-inset-right), calc((100vw - 87.5rem) / 2 + 2rem));
-  bottom: max(1.75rem, env(safe-area-inset-bottom));
+  right: max(1.5rem, env(safe-area-inset-right));
+  bottom: max(1.5rem, env(safe-area-inset-bottom));
   z-index: 40;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.375rem;
+  gap: 0.5rem;
   min-width: 2.875rem;
   min-height: 2.875rem;
-  padding: 0 0.875rem;
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
+  padding: 0 0.9rem;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  font-weight: 700;
+  font-size: var(--text-xs);
+  letter-spacing: 0.12em;
   text-decoration: none;
+  text-transform: uppercase;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.2s ease, visibility 0.2s, transform 0.12s ease, box-shadow 0.12s ease;
+  transition: opacity 0.2s ease, visibility 0.2s, border-color 0.15s ease;
 }
 
 .to-top.is-visible {
@@ -985,14 +1062,14 @@ html:not(.js) .to-top {
 }
 
 .to-top:hover {
-  background: var(--cyan);
-  color: var(--ink);
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .to-top .icon {
   width: 1.125rem;
   height: 1.125rem;
-  stroke-width: 2.5;
+  color: var(--accent);
 }
 
 /* Below 1280px it is a square with the arrow only, so it covers less text. */
@@ -1025,355 +1102,543 @@ html:not(.js) .to-top {
 /* ---------- Hero ---------- */
 
 .hero {
-  padding-block: clamp(var(--space-7), 6vw, var(--space-8)) clamp(var(--space-6), 5vw, var(--space-7));
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  padding-block: clamp(2.25rem, 5vw, 4rem) clamp(3rem, 6vw, 5rem);
+}
+
+/* A dot grid over the dark half, fading out before it reaches the light. */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background-image: radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 1.6px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(110% 80% at 15% 10%, #000 0%, rgba(0, 0, 0, 0.55) 45%, transparent 80%);
+  mask-image: radial-gradient(110% 80% at 15% 10%, #000 0%, rgba(0, 0, 0, 0.55) 45%, transparent 80%);
+  pointer-events: none;
 }
 
 .hero__inner {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-8);
-  align-items: center;
+  align-items: start;
 }
 
 .hero__copy {
   min-width: 0;
-  max-width: 40rem;
 }
 
-/* The status tag above the headline. */
+/* The metadata line above the headline: "● v0.6.0 alpha ● open source ...". */
 .hero__eyebrow {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
+  align-items: baseline;
+  gap: var(--space-2) var(--space-5);
   margin-bottom: var(--space-5);
-  padding: 0.35rem 0.75rem 0.35rem 0.4rem;
-  border: 2px solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 700;
-  line-height: 1.5;
+  font-size: var(--text-xs);
+  letter-spacing: 0.14em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+.hero__kind::before,
+.pill::before {
+  content: "\25CF";
+  content: "\25CF" / "";
+  margin-right: 0.7em;
+  color: var(--accent);
+  font-size: 0.8em;
 }
 
 .pill {
-  display: inline-block;
-  padding: 0.05rem 0.5rem;
-  border: 2px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  line-height: 1.6;
+  color: var(--text);
+  white-space: nowrap;
 }
 
-.pill--accent {
-  background: var(--mint);
-  color: var(--ink);
+.pill--accent::before {
+  color: var(--ok-ink);
 }
 
 h1 {
-  font-size: var(--text-3xl);
-  line-height: 1.04;
-  letter-spacing: -0.03em;
+  max-width: 15em;
+  font-size: clamp(2.125rem, 1rem + 4.6vw, 3.5rem);
+  line-height: 1.02;
+}
+
+@media (min-width: 62em) {
+  h1 {
+    font-size: clamp(2.75rem, 0.6rem + 3.5vw, 4.25rem);
+  }
+}
+
+/* The words under the headline sit on a solid panel, never on the light. */
+.hero__panel {
+  margin-top: var(--space-6);
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .hero__lead {
-  max-width: 36rem;
-  margin-top: var(--space-5);
+  max-width: 38rem;
   color: var(--muted);
   font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
-  line-height: 1.95;
+  line-height: 1.75;
+}
+
+.hero__fit {
+  max-width: 38rem;
+  margin-top: var(--space-4);
+  color: var(--text);
+  line-height: 1.6;
 }
 
 .hero__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-4);
-  margin-top: var(--space-6);
+  gap: var(--space-3);
+  margin-top: var(--space-5);
 }
 
 .hero__install {
-  position: relative;
   margin-top: var(--space-6);
 }
 
-.scribble--install {
-  margin: 0 var(--space-4) 0.1rem auto;
+.tag-note--install {
+  margin-bottom: var(--space-2);
 }
 
-/* Beside the buttons once they stop sharing the row's width. */
-@media (min-width: 40em) {
-  .scribble--install {
-    position: absolute;
-    right: var(--space-5);
-    bottom: 100%;
-    margin: 0 0 -0.15rem;
-  }
-}
-
-/* Pill tags, each with its own small shadow. */
+/* The facts, as "● ITEM" metadata. */
 .badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem;
-  margin-top: var(--space-6);
+  gap: var(--space-2) var(--space-5);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
   list-style: none;
 }
 
 .badge {
-  padding: 0.3rem 0.85rem;
-  border: 2px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 700;
-  line-height: 1.5;
+  font-size: var(--text-xs);
+  letter-spacing: 0.12em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+.badge::before {
+  content: "\25CF";
+  content: "\25CF" / "";
+  margin-right: 0.6em;
+  color: var(--teal-2);
+  font-size: 0.8em;
 }
 
 .hero__note {
-  margin-top: var(--space-5);
+  margin-top: var(--space-4);
   color: var(--muted);
   font-size: var(--text-sm);
 }
 
-/* The picture: a policy file with one rule of each kind. */
-.hero__art {
-  justify-self: start;
-  width: 100%;
-  max-width: 24rem;
-  margin-left: 0.75rem;
-  padding-right: 1.25rem;
+@media (max-width: 29.99em) {
+  .hero__panel {
+    padding: var(--space-4);
+  }
 }
 
-.rulecard {
+/* Two columns once the checkpoint fits beside the words. */
+@media (min-width: 62em) {
+  .hero__inner {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 27rem);
+    gap: var(--space-7);
+  }
+}
+
+@media (min-width: 80em) {
+  .hero__inner {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 30rem);
+    gap: var(--space-8);
+  }
+}
+
+/* ---------- The checkpoint ---------- */
+
+/* agent -> agent-sentinel -> tool server, top to bottom. Calls go down the
+   left lane, results come up the right one. The drawing is decoration; the
+   captions and audit lines under it carry the meaning. Without motion only
+   the still parts show. */
+.cp {
+  --lane-down: 37%;
+  --lane-up: 63%;
+  --wire-h: 6.25rem;
   position: relative;
-  border: 4px solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-5) var(--sh-5) 0 var(--cyan);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-4) var(--space-3);
+  align-items: center;
+  margin: 0;
+  min-width: 0;
 }
 
-.rulecard__bar {
+.cp__title {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.14em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+.cp__title::before {
+  content: "\25CF";
+  content: "\25CF" / "";
+  margin-right: 0.7em;
+  color: var(--accent);
+  font-size: 0.8em;
+}
+
+.cp__stage,
+.cp__steps,
+.cp__log {
+  grid-column: 1 / -1;
+}
+
+.cp__stage {
+  position: relative;
+  isolation: isolate;
+  padding-block: var(--space-2);
+}
+
+/* The light behind the stage. It stays within the stage's height and a
+   little to either side, inside the gap between the columns. */
+.cp__sky {
+  inset: 0 -12%;
+  z-index: -1;
+}
+
+.cp__node {
+  position: relative;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+}
+
+.cp__node--agent,
+.cp__node--server {
+  display: grid;
+  justify-items: center;
+  width: min(68%, 16rem);
+  margin-inline: auto;
+  padding: var(--space-3) var(--space-4);
+  text-align: center;
+}
+
+.cp__name {
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.cp__sub {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+
+.cp__node--sentinel {
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  border-color: var(--accent);
+  background: linear-gradient(180deg, var(--panel-3), var(--panel) 45%);
+}
+
+.cp__brand {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 0.7rem var(--space-4) 0.7rem 3.5rem;
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--yellow);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 0.9375rem;
-  font-weight: 700;
+  padding-bottom: var(--space-2);
 }
 
-.rulecard__rules {
-  display: grid;
-  gap: 1.1rem;
-  padding: 1.35rem 1.35rem 1.9rem 1.1rem;
+.cp__shield {
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.cp__brand .cp__name {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.cp__checks {
   list-style: none;
 }
 
-.rule {
+.cp__check {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.3rem var(--space-3);
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
   align-items: center;
-  padding: 0.7rem 0.8rem;
-  border: var(--bw) solid var(--border);
-  background: var(--bg);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--shadow, var(--border));
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
 }
 
-.rule--allow {
-  --shadow: var(--mint);
-}
-
-.rule--ask {
-  --shadow: var(--yellow);
-}
-
-.rule--block {
-  --shadow: var(--pink);
-}
-
-.rule__tool {
-  font-family: var(--font-mono);
-  font-size: 0.9375rem;
-  font-weight: 700;
-}
-
-.rule__then {
+.cp__num {
   display: inline-flex;
-  grid-column: 1 / -1;
   align-items: center;
-  gap: 0.4rem;
-  color: var(--muted);
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--line-2);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
 }
 
-.rule__then .icon {
-  width: 0.8rem;
-  height: 0.8rem;
+.cp__what {
+  display: grid;
+  min-width: 0;
+  padding-right: 4.75rem;
 }
 
-.sticker--code {
-  top: -1.5rem;
-  left: -1.4rem;
-  background: var(--cyan);
-  transform: rotate(-8deg);
+.cp__check-name {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
-.sticker--term {
-  top: 44%;
-  right: -2.1rem;
-  background: var(--mint);
-  transform: rotate(6deg);
+/* The lanes between the boxes: dotted lines of squares, each with its word. */
+.cp__wires {
+  position: relative;
+  height: var(--wire-h);
 }
 
-.sticker--lock {
-  bottom: -1.1rem;
-  left: -1.6rem;
-  padding: 0.5rem;
-  background: var(--pink);
-  transform: rotate(-5deg);
-}
-
-.sticker--lock .icon {
-  width: 1.4rem;
-  height: 1.4rem;
-}
-
-.rulecard__tag {
+.cp__lane {
   position: absolute;
-  right: -1rem;
-  bottom: -1.2rem;
-  z-index: 2;
-  padding: 0.3rem 0.8rem;
-  border: var(--bw) solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
-  color: var(--ink);
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: repeating-linear-gradient(to bottom, var(--lane) 0 3px, transparent 3px 7px);
+}
+
+.cp__lane--down {
+  left: var(--lane-down);
+}
+
+.cp__lane--up {
+  left: var(--lane-up);
+}
+
+/* Arrowheads: down at the foot of the call lane, up at the head of the
+   result lane. */
+.cp__lane::after {
+  content: "";
+  position: absolute;
+  left: -4px;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+}
+
+.cp__lane--down::after {
+  bottom: -1px;
+  border-top: 7px solid var(--lane);
+}
+
+.cp__lane--up::after {
+  top: -1px;
+  border-bottom: 7px solid var(--lane);
+}
+
+.cp__lane-label {
+  position: absolute;
+  top: 50%;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.8125rem;
-  font-weight: 700;
+  font-size: 0.6875rem;
+  letter-spacing: 0.1em;
+  line-height: 1.5;
+  text-transform: uppercase;
   white-space: nowrap;
-  transform: rotate(2deg);
+  transform: translateY(-50%);
 }
 
+.cp__lane--down .cp__lane-label {
+  right: 0.85rem;
+}
+
+.cp__lane--up .cp__lane-label {
+  left: 0.85rem;
+}
+
+/* What only the moving picture uses: hidden in the still one. */
+.cp__rail,
+.cp__ping,
+.cp__lit,
+.cp__tag,
+.cp__person,
+.cp__burst,
+.cp__mark,
+.cp__cover {
+  display: none;
+}
+
+/* The captions: one per beat, all always shown. */
+.cp__steps {
+  display: grid;
+  gap: 0;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  counter-reset: beat;
+  list-style: none;
+}
+
+.cp__step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: 0.45rem 0;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  counter-increment: beat;
+}
+
+.cp__step + .cp__step {
+  border-top: 1px solid var(--line);
+}
+
+.cp__step::before {
+  content: counter(beat, decimal-leading-zero);
+  content: counter(beat, decimal-leading-zero) / "";
+  padding-top: 0.15rem;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+}
+
+.cp__step strong {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* The audit strip: one line per decision, on a screen. */
+.cp__log {
+  border: 1px solid var(--screen-line);
+  background: var(--screen);
+  color: var(--screen-text);
+}
+
+.cp__log-name {
+  padding: 0.45rem var(--space-4);
+  border-bottom: 1px solid var(--screen-line);
+  background: var(--screen-bar);
+  color: var(--screen-muted);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.cp__lines {
+  padding: var(--space-2) 0;
+  list-style: none;
+}
+
+.cp__line {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem var(--space-3);
+  padding: 0.3rem var(--space-4);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.cp__tool {
+  color: var(--screen-text);
+  font-size: 0.8125rem;
+}
+
+.cp__line > code.cp__tool {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.cp__why {
+  flex: 1 1 14rem;
+  color: var(--screen-muted);
+}
+
+.cp__line .status {
+  min-width: 3.5rem;
+  justify-content: center;
+}
+
+/* Phones: the lanes move in and their words get smaller, so the longest
+   word ("scanned result") stays inside a 296px stage. */
 @media (max-width: 29.99em) {
-  .hero__art {
-    margin-left: 0.5rem;
-    padding-right: 1rem;
+  .cp {
+    --wire-h: 5.5rem;
+    --lane-down: 40%;
+    --lane-up: 60%;
   }
 
-  .rulecard__rules {
-    padding: 1.2rem 1.1rem 1.8rem 0.9rem;
+  .cp__lane-label {
+    padding-inline: 0.3rem;
+    font-size: 0.65rem;
+    letter-spacing: 0.05em;
   }
 
-  .rule {
-    column-gap: var(--space-2);
-    padding: 0.6rem;
+  .cp__lane--down .cp__lane-label {
+    right: 0.5rem;
   }
 
-  .rule__tool {
-    font-size: 0.8125rem;
+  .cp__lane--up .cp__lane-label {
+    left: 0.5rem;
   }
 
-  .sticker--code {
-    left: -0.9rem;
+  .cp__node--sentinel {
+    padding-inline: var(--space-3);
   }
 
-  .sticker--term {
-    right: -1.4rem;
+  .cp__steps {
+    padding-inline: var(--space-3);
   }
 
-  .sticker--lock {
-    left: -1rem;
-  }
-
-  .rulecard__tag {
-    right: -0.6rem;
+  .cp__line {
+    padding-inline: var(--space-3);
   }
 }
 
-/* Below 340px the gutter is 6px narrower (see the header). The picture keeps
-   the size and place it has with the wider gutter, so its stickers stay
-   clear of the frame. */
-@media (max-width: 21.25em) {
-  .hero__art {
-    margin-left: 0.875rem;
-    padding-right: 1.75rem;
-  }
-}
-
-/* Laptops and tablets held sideways: the picture beside the headline, lead
-   and buttons; the install command, the badges and the note run below. */
-@media (min-width: 62em) and (max-width: 72.99em) {
-  .hero__inner {
-    grid-template-columns: minmax(0, 1fr) 21rem;
-    column-gap: var(--space-7);
-    row-gap: 0;
-    align-items: start;
-  }
-
-  .hero__copy {
-    display: contents;
-  }
-
-  .hero__copy > * {
-    grid-column: 1;
-  }
-
-  .hero__eyebrow {
-    justify-self: start;
-  }
-
-  .hero__art {
-    grid-column: 2;
-    grid-row: 1 / span 4;
-    align-self: center;
-    margin-left: 0;
-  }
-
-  .hero__copy > .hero__install,
-  .hero__copy > .badges,
-  .hero__copy > .hero__note {
-    grid-column: 1 / -1;
-  }
-
-  .hero__install,
-  .hero__copy > .badges {
-    max-width: 40rem;
-  }
-}
-
-/* Two columns only once the headline and the install command both fit beside the picture. */
-@media (min-width: 73em) {
-  .hero__inner {
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr);
-    gap: var(--space-7);
-  }
-
-  .hero__art {
-    justify-self: center;
-    max-width: 23.5rem;
-    margin-left: 0;
-    padding-right: 0;
-  }
-}
-
-/* ---------- Live panel ---------- */
+/* ---------- Live panel: the status console ---------- */
 
 /* Under the hero: the project on GitHub, the visitor's own time and, when
    they ask, their weather. site.js fills it in, so without JavaScript it is
-   hidden. A card with a cyan sticker (information) on its top edge; its three
-   parts stand side by side from 62em, two above one from 40em, and stacked
-   on phones, with dashed lines between them. */
+   hidden. Its three parts stand side by side from 62em, two above one from
+   40em, and stacked on phones, with 1px rules between them. */
 .live {
-  padding-block: var(--space-5) var(--space-6);
+  padding-block: 0 var(--space-7);
 }
 
 html:not(.js) .live {
@@ -1384,31 +1649,25 @@ html:not(.js) .live {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--border);
+  border: 1px solid var(--line-2);
+  background: var(--panel);
 }
 
 .live__tag {
-  position: absolute;
-  top: -1.05rem;
-  left: var(--space-5);
-  z-index: 1;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.1rem 0.6rem;
-  border: 2px solid var(--border);
-  background: var(--cyan);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  gap: 0.6rem;
+  grid-column: 1 / -1;
+  padding: 0.55rem var(--space-5);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 400;
+  letter-spacing: 0.16em;
   line-height: 1.6;
   text-transform: uppercase;
-  transform: rotate(-2deg);
 }
 
 /* A square light. It blinks four times when the panel first comes into view
@@ -1417,19 +1676,7 @@ html:not(.js) .live {
   flex: none;
   width: 0.5rem;
   height: 0.5rem;
-  background: var(--ink);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .live.is-seen .live__dot {
-    animation: live-blink 1.2s steps(1, end) 4;
-  }
-}
-
-@keyframes live-blink {
-  50% {
-    opacity: 0;
-  }
+  background: var(--ok-ink);
 }
 
 .live__part {
@@ -1439,7 +1686,7 @@ html:not(.js) .live {
 
 .live__part--time,
 .live__part--weather {
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .live__label {
@@ -1447,8 +1694,7 @@ html:not(.js) .live {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   line-height: 1.5;
   text-transform: uppercase;
 }
@@ -1487,8 +1733,8 @@ html:not(.js) .live {
 
 .live__link-text {
   text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
 }
 
 .live__link > .icon {
@@ -1511,8 +1757,8 @@ html:not(.js) .live {
 }
 
 .live__clock {
-  font-size: var(--text-xl);
-  font-weight: 700;
+  font-size: 1.5rem;
+  letter-spacing: 0.04em;
   line-height: 1.3;
 }
 
@@ -1527,35 +1773,27 @@ html:not(.js) .live {
 
 .live__utc {
   margin-top: var(--space-1);
+  color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 700;
+  letter-spacing: 0.06em;
   white-space: nowrap;
 }
 
-.live__button[aria-disabled="true"] {
-  cursor: progress;
+.live__utc-time {
+  color: var(--text);
 }
 
-/* While it works, the button stays pressed flat on the page. */
-@media (prefers-reduced-motion: no-preference) {
-  .live__button[aria-disabled="true"],
-  .live__button[aria-disabled="true"]:hover {
-    transform: translate(4px, 4px);
-    box-shadow: 0 0 0 var(--border);
-  }
+.live__button[aria-disabled="true"] {
+  border-color: var(--accent);
+  background: var(--panel-3);
+  cursor: progress;
 }
 
 /* Under the privacy note. An empty result keeps its place in the page, so
    screen readers hear what arrives in it, and adds no space. From the click
    on it holds room for a whole answer, so the page moves once, with the
-   click, and not again when the answer comes. No transition: with reduced
-   motion every element gets a 0.01ms one, which would bring the margin a
-   frame after the room and move the page twice. */
-.live__weather {
-  transition: none;
-}
-
+   click, and not again when the answer comes. */
 .live__weather:not(:empty) {
   min-height: 6.5rem;
   margin-top: var(--space-4);
@@ -1566,11 +1804,11 @@ html:not(.js) .live {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-3);
+  font-family: var(--font-mono);
 }
 
 .live__temp {
   font-size: var(--text-xl);
-  font-weight: 700;
   line-height: 1.3;
 }
 
@@ -1591,7 +1829,7 @@ html:not(.js) .live {
   margin-top: var(--space-3);
   color: var(--muted);
   font-size: 0.8125rem;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 @media (min-width: 40em) {
@@ -1608,7 +1846,7 @@ html:not(.js) .live {
 
   .live__part--time {
     border-top: 0;
-    border-left: 2px dashed var(--border);
+    border-left: 1px solid var(--line);
   }
 
   .live__part--weather {
@@ -1625,7 +1863,7 @@ html:not(.js) .live {
   .live__part--weather {
     grid-column: auto;
     border-top: 0;
-    border-left: 2px dashed var(--border);
+    border-left: 1px solid var(--line);
   }
 }
 
@@ -1635,13 +1873,13 @@ html:not(.js) .live {
   }
 
   .live__tag {
-    left: var(--space-4);
+    padding-inline: var(--space-4);
   }
 }
 
 /* ---------- In plain words ---------- */
 
-/* An icon on a colored square. On most cards it hangs over the top edge. */
+/* An icon in a square, lit at its top edge. */
 .tile-icon {
   display: inline-flex;
   flex: none;
@@ -1649,10 +1887,9 @@ html:not(.js) .live {
   justify-content: center;
   width: 2.75rem;
   height: 2.75rem;
-  border: var(--bw) solid var(--border);
-  background: var(--tile, var(--yellow));
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  border: 1px solid var(--line-2);
+  background: linear-gradient(180deg, var(--panel-3), var(--panel));
+  color: var(--tile, var(--accent));
 }
 
 .tile-icon .icon {
@@ -1661,49 +1898,39 @@ html:not(.js) .live {
 }
 
 .plain {
-  padding-block: var(--space-6) var(--space-5);
+  padding-block: 0 var(--space-8);
 }
 
 .plain__list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-7);
+  border: 1px solid var(--line);
   list-style: none;
 }
 
 .plain__item {
-  position: relative;
-  padding: var(--space-6) var(--space-5) var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--tile);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  padding: var(--space-5);
+  background: var(--panel);
+}
+
+.plain__item + .plain__item {
+  border-top: 1px solid var(--line);
 }
 
 .plain__item:nth-child(1) {
-  --tile: var(--pink);
+  --tile: var(--bad-ink);
 }
 
 .plain__item:nth-child(2) {
-  --tile: var(--cyan);
+  --tile: var(--accent);
 }
 
 .plain__item:nth-child(3) {
-  --tile: var(--yellow);
-}
-
-.plain__item .tile-icon {
-  position: absolute;
-  top: -1.45rem;
-  left: 1.25rem;
-  transform: rotate(-5deg);
-}
-
-.plain__item:nth-child(2) .tile-icon {
-  transform: rotate(4deg);
-}
-
-.plain__item:nth-child(3) .tile-icon {
-  transform: rotate(-2deg);
+  --tile: var(--ok-ink);
 }
 
 .plain__title {
@@ -1720,65 +1947,74 @@ html:not(.js) .live {
 @media (min-width: 56.25em) {
   .plain__list {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-6);
+  }
+
+  .plain__item + .plain__item {
+    border-top: 0;
+    border-left: 1px solid var(--line);
   }
 }
 
 /* ---------- Sections ---------- */
 
 .section {
+  position: relative;
   padding-block: var(--section-pad);
+  border-top: 1px solid var(--line);
 }
 
 /* The heading may run a little wider than the paragraph under it. */
 .section__head {
-  max-width: 48rem;
+  max-width: 52rem;
   margin-bottom: var(--space-7);
 }
 
-/* The numbered label: a yellow sticker pressed on at a slight angle. */
+/* The numbered label: "● 01 ● THE PROBLEM". */
 .eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) 0;
   margin-bottom: var(--space-5);
-  padding: 0.3rem 1rem;
-  border: var(--bw) solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
-  color: var(--ink);
+  color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 0.9375rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  line-height: 1.5;
+  font-size: var(--text-xs);
+  letter-spacing: 0.16em;
+  line-height: 1.6;
   text-transform: uppercase;
-  transform: rotate(-1.5deg);
 }
 
-.section:nth-of-type(even) .eyebrow {
-  transform: rotate(1deg);
+.eyebrow::before,
+.eyebrow__num::after {
+  content: "\25CF";
+  content: "\25CF" / "";
+  color: var(--accent);
+  font-size: 0.8em;
+}
+
+.eyebrow::before {
+  margin-right: 0.8em;
 }
 
 .eyebrow__num {
-  flex: none;
-  padding-right: var(--space-3);
-  border-right: 2px solid var(--ink);
-  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.eyebrow__num::after {
+  margin: 0 0.8em 0 1.4em;
 }
 
 h2 {
-  font-size: var(--text-2xl);
-  line-height: 1.08;
-  letter-spacing: -0.02em;
+  font-size: clamp(1.75rem, 1.15rem + 2.1vw, 2.75rem);
+  line-height: 1.06;
 }
 
 .section__lead {
   max-width: var(--measure);
-  margin-top: var(--space-4);
+  margin-top: var(--space-5);
   color: var(--muted);
   font-size: var(--text-lg);
-  line-height: 1.8;
+  line-height: 1.75;
 }
 
 h3 {
@@ -1791,7 +2027,7 @@ h3 {
 .demo__title,
 .contribute h3 {
   font-size: var(--text-xl);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 /* ---------- Grid and cards ---------- */
@@ -1799,7 +2035,7 @@ h3 {
 .grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-6);
+  gap: var(--space-4);
 }
 
 @media (min-width: 40em) {
@@ -1845,9 +2081,8 @@ h3 {
   gap: var(--space-3);
   min-width: 0;
   padding: var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--shadow, var(--border));
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .card p {
@@ -1857,62 +2092,39 @@ h3 {
 
 .card__title {
   font-size: var(--text-lg);
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
-/* The three problems: a numbered sticker on each corner. */
+/* The three problems: a big thin numeral on each. */
 .problems {
   counter-reset: problem;
-  row-gap: var(--space-7);
 }
 
 .problems .card {
-  padding-top: var(--space-6);
+  padding-top: var(--space-5);
   counter-increment: problem;
 }
 
 .problems .card::before {
-  content: counter(problem);
-  content: counter(problem) / "";
-  position: absolute;
-  top: -1.25rem;
-  right: 1.1rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.4rem;
-  height: 2.4rem;
-  border: var(--bw) solid var(--border);
-  background: var(--pink);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 1.05rem;
-  font-weight: 700;
-  transform: rotate(5deg);
-}
-
-.problems .card:nth-child(2)::before {
-  transform: rotate(-4deg);
-}
-
-.problems .card:nth-child(3)::before {
-  transform: rotate(3deg);
-}
-
-.problems .card__title {
-  padding-right: 2.5rem;
+  content: counter(problem, decimal-leading-zero);
+  content: counter(problem, decimal-leading-zero) / "";
+  margin-bottom: var(--space-2);
+  color: var(--bad-ink);
+  font-size: 2.75rem;
+  font-weight: 300;
+  letter-spacing: 0.02em;
+  line-height: 1;
 }
 
 .example {
   margin-top: auto;
   padding-top: var(--space-4);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .card .example {
   font-size: var(--text-sm);
-  line-height: 1.95;
+  line-height: 1.85;
 }
 
 .example__label {
@@ -1921,41 +2133,40 @@ h3 {
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   line-height: 1.5;
   text-transform: uppercase;
 }
 
-/* Hostile text is always marked in pink. */
+/* Hostile text is always marked in rose. */
 .example q {
-  padding: 0.05em 0.4em;
-  border: 2px solid var(--border);
-  background: var(--pink);
-  color: var(--ink);
-  font-weight: 600;
+  padding: 0.05em 0.35em;
+  border-left: 2px solid var(--bad-ink);
+  background: rgba(255, 127, 158, 0.12);
+  color: var(--text);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
 
 /* ---------- Attack story ---------- */
 
-/* A timeline: one dashed line, a square marker per step, a card beside it. */
+/* A timeline: one dotted line, a square marker per step, a panel beside it. */
 .story {
-  --node: 2.5rem;
+  --node: 2.25rem;
   position: relative;
   display: grid;
-  gap: var(--space-6);
+  gap: var(--space-5);
   list-style: none;
 }
 
 .story::before {
   content: "";
   position: absolute;
-  left: calc(var(--node) / 2 - 2px);
+  left: calc(var(--node) / 2 - 1px);
   top: var(--space-5);
   bottom: var(--space-5);
-  border-left: 4px dashed var(--border);
+  width: 2px;
+  background: repeating-linear-gradient(to bottom, var(--line-2) 0 3px, transparent 3px 9px);
 }
 
 .story__step {
@@ -1975,23 +2186,21 @@ h3 {
   width: var(--node);
   height: var(--node);
   margin-top: 1.25rem;
-  border: var(--bw) solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  border: 1px solid var(--line-2);
+  background: var(--canvas);
   font-family: var(--font-mono);
-  font-size: var(--text-md);
-  font-weight: 700;
+  font-size: var(--text-sm);
 }
 
 .story__step--stop .story__node {
-  background: var(--mint);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--pop);
+  border-color: var(--ok-ink);
+  color: var(--ok-ink);
 }
 
 .story__step--hostile .story__node,
 .story__step--if .story__node {
-  background: var(--pink);
+  border-color: var(--bad-ink);
+  color: var(--bad-ink);
 }
 
 .story__body {
@@ -2001,23 +2210,14 @@ h3 {
   gap: var(--space-5);
   min-width: 0;
   padding: var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--shadow, var(--border));
-}
-
-.story__step--stop .story__body {
-  --shadow: var(--mint);
-}
-
-.story__step--hostile .story__body,
-.story__step--if .story__body {
-  --shadow: var(--pink);
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 /* Dashed where the story turns hypothetical. */
 .story__step--if .story__body {
   border-style: dashed;
+  border-color: var(--line-2);
 }
 
 .story__text {
@@ -2033,76 +2233,75 @@ h3 {
   font-size: 0.9375rem;
 }
 
-/* The step label: a colored chip at the top of the card. */
+/* The step label: "● CHECKPOINT 1: THE SCANNER". */
 .story__text .story__kicker {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  margin-bottom: var(--space-2);
-  padding: 0.15rem 0.6rem;
-  border: 2px solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  gap: 0.5rem;
+  margin-bottom: var(--space-1);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.14em;
   line-height: 1.6;
   text-transform: uppercase;
 }
 
-.story__step--stop .story__kicker {
-  background: var(--mint);
+.story__kicker::before {
+  content: "";
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--accent);
 }
 
-.story__step--hostile .story__kicker,
-.story__step--if .story__kicker {
-  background: var(--pink);
+.story__step--stop .story__kicker::before {
+  background: var(--ok-ink);
+}
+
+.story__step--hostile .story__kicker::before,
+.story__step--if .story__kicker::before {
+  background: var(--bad-ink);
 }
 
 .story__kicker .icon {
   width: 0.875rem;
   height: 0.875rem;
-  stroke-width: 2.25;
 }
 
 .story__title {
   font-size: 1.25rem;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
-/* "Stopped here": a mint sticker. */
+/* "Stopped here": a teal-edged tag. */
 .story__text .story__stop {
   display: inline-flex;
   align-items: flex-start;
-  gap: 0.45rem;
+  gap: 0.5rem;
   margin-top: var(--space-3);
-  padding: 0.3rem 0.7rem;
-  border: 2px solid var(--border);
-  background: var(--mint);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--pop);
-  color: var(--ink);
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--ok-ink);
+  background: rgba(79, 216, 195, 0.1);
+  color: var(--text);
   font-size: var(--text-sm);
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.4;
-  transform: rotate(-1deg);
 }
 
 .story__stop .icon {
   width: 1.05rem;
   height: 1.05rem;
-  margin-top: 0.1em;
-  stroke-width: 2.25;
+  margin-top: 0.08em;
+  color: var(--ok-ink);
 }
 
 .story__visual {
   min-width: 0;
 }
 
-.scribble--story {
-  margin: -0.35rem var(--space-5) 0.25rem auto;
-  transform: rotate(-4deg);
+.tag-note--story {
+  margin: 0 0 var(--space-2) auto;
 }
 
 /* Two of the pictures only repeat their step's words. Phones skip them. */
@@ -2128,7 +2327,6 @@ h3 {
 @media (max-width: 29.99em) {
   .story {
     --node: 1.75rem;
-    gap: var(--space-6);
   }
 
   .story__step {
@@ -2136,7 +2334,7 @@ h3 {
   }
 
   .story__node {
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
   }
 
   .story__body {
@@ -2149,14 +2347,13 @@ h3 {
   margin-top: var(--space-7);
   color: var(--muted);
   font-size: var(--text-lg);
-  line-height: 1.9;
+  line-height: 1.85;
 }
 
 /* Small mock windows used inside the story. */
 .mock {
-  border: var(--bw) solid var(--border);
-  background: var(--bg);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
 }
 
 .mock__bar {
@@ -2165,27 +2362,23 @@ h3 {
   gap: var(--space-3);
   min-height: 2.25rem;
   padding: 0.35rem var(--space-4);
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--cyan);
-  color: var(--ink);
-}
-
-/* The web page in the story looks ordinary: a plain bar. Only the hidden line is pink. */
-.mock--page .mock__bar {
-  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-3);
   color: var(--text);
 }
 
 .mock__icon {
   width: 0.95rem;
   height: 0.95rem;
+  color: var(--accent);
 }
 
 .mock__label {
   min-width: 0;
+  color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
+  letter-spacing: 0.06em;
   overflow-wrap: anywhere;
 }
 
@@ -2198,6 +2391,7 @@ h3 {
 
   .mock__label {
     font-size: 0.6875rem;
+    letter-spacing: 0;
   }
 }
 
@@ -2218,7 +2412,7 @@ h3 {
 .mock__say {
   color: var(--text);
   font-size: var(--text-md);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .mock__url {
@@ -2231,50 +2425,61 @@ h3 {
 .mock__h {
   color: var(--text);
   font-size: var(--text-lg);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .mock__line {
   color: var(--muted);
 }
 
-/* Placeholder lines of text on the mock page. */
+/* Placeholder lines of text on the mock page: rows of small squares. */
 .mock__skel {
   display: block;
-  height: 0;
-  margin-block: 0.2rem;
-  border-top: 3px dashed var(--muted);
+  height: 4px;
+  margin-block: 0.25rem;
+  background: repeating-linear-gradient(to right, var(--line-2) 0 4px, transparent 4px 7px);
 }
 
 .mock__skel--short {
   width: 62%;
 }
 
-/* The hostile line: a pink highlighter box. */
+/* The hostile line, marked in rose. Its mark is a layer of its own, so it
+   can be drawn in after the line is uncovered. */
 .mock__hidden {
+  position: relative;
+  isolation: isolate;
   margin-top: var(--space-3);
   padding: var(--space-2) var(--space-3) var(--space-3);
-  border: 2px solid var(--border);
-  background: var(--pink);
-  color: var(--ink);
+  border-left: 2px solid var(--bad-ink);
+  color: var(--text);
+}
+
+.mock__hidden::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: rgba(255, 127, 158, 0.14);
+  transform-origin: 0 50%;
 }
 
 .mock__tag {
   display: block;
   margin-bottom: 0.2rem;
+  color: var(--bad-ink);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
 .mock__hidden code {
   padding: 0;
+  border: 0;
   background: none;
-  color: var(--ink);
+  color: var(--text);
   font-size: 0.8125rem;
-  font-weight: 700;
   line-height: 1.5;
 }
 
@@ -2283,6 +2488,7 @@ h3 {
 }
 
 .log li {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2291,7 +2497,7 @@ h3 {
 }
 
 .log li + li {
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .log__tool {
@@ -2299,7 +2505,6 @@ h3 {
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 0.8125rem;
-  font-weight: 700;
 }
 
 .log__why {
@@ -2309,53 +2514,118 @@ h3 {
   line-height: 1.4;
 }
 
+/* The dot-matrix sign after the story: BLOCKED, drawn in SVG dots. */
+.led {
+  position: relative;
+  isolation: isolate;
+  max-width: 44rem;
+  margin: var(--space-8) auto 0;
+  padding: clamp(0.9rem, 2.5vw, 1.75rem);
+  border: 1px solid var(--line);
+  background: #07090d;
+}
+
+/* A soft light behind the lit dots: a gradient, not a blur. */
+.led::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(60% 70% at 50% 50%, rgba(201, 143, 240, 0.22), rgba(19, 124, 122, 0.1) 60%, transparent 100%);
+}
+
+.led__svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.led__svg pattern circle {
+  fill: rgba(255, 255, 255, 0.09);
+}
+
+.led__on {
+  fill: url(#g-led);
+}
+
 /* ---------- Screens: code, terminal, verdict ---------- */
 
-/* Dark in both themes. The box takes the page's outline; everything inside
-   it gets the dark-surface tokens. */
+/* Dark in both themes. Everything inside gets the dark-surface tokens. */
 .code,
 .terminal,
 .verdict {
   min-width: 0;
-  border: var(--bw) solid var(--border);
+  border: 1px solid var(--screen-line);
   background: var(--screen);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--shadow, var(--cyan));
   color: var(--screen-text);
 }
 
 .code > *,
 .terminal > *,
 .verdict > * {
-  --border: var(--screen-line);
+  --line: var(--screen-line);
+  --line-2: rgba(255, 255, 255, 0.24);
   --text: var(--screen-text);
   --muted: var(--screen-muted);
-  --card: var(--screen-bar);
-  --tint: var(--screen-tint);
-  --focus: var(--screen-text);
-  --pop: var(--yellow);
+  --panel: var(--screen-bar);
+  --tint: rgba(255, 255, 255, 0.06);
+  --focus: #eab3f7;
+  --accent: #c98ff0;
+  --accent-ink: #0a0d12;
 }
 
 /* One decision: the call, the verdict chip and the reason. */
 .verdict {
-  --shadow: var(--pink);
+  position: relative;
   display: grid;
   gap: var(--space-3);
   padding: var(--space-4);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--shadow);
+  border-left: 2px solid var(--bad);
 }
 
 .story__step--if .verdict {
-  --shadow: var(--yellow);
+  border-left-color: var(--ask);
 }
 
 .verdict__call {
   padding: 0;
+  border: 0;
   background: none;
   color: var(--text);
   font-size: 0.8125rem;
-  font-weight: 400;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+:not(pre) > code.verdict__call {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* The part of a call a check caught: struck through, or boxed. */
+.verdict__hit {
+  position: relative;
+  color: var(--bad);
+}
+
+.verdict__hit::after {
+  content: "";
+  position: absolute;
+  left: -0.1em;
+  right: -0.1em;
+  top: 52%;
+  height: 2px;
+  background: var(--bad);
+  transform-origin: 0 50%;
+}
+
+.verdict__hit--key::after {
+  top: -0.15em;
+  bottom: -0.15em;
+  height: auto;
+  border: 1px solid var(--bad);
+  background: none;
 }
 
 .verdict__row {
@@ -2372,64 +2642,116 @@ h3 {
   line-height: 1.4;
 }
 
-/* Status chips: chunky, in the color of the decision, always with a word. */
+/* Status chips: mono, in the color of the decision, always with a word. */
 .status {
   display: inline-flex;
   align-items: center;
   justify-self: start;
-  gap: 0.3rem;
+  gap: 0.35rem;
   padding: 0.1rem 0.5rem;
-  border: 2px solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
+  border: 1px solid var(--line-2);
+  background: var(--panel);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: 0.6875rem;
+  letter-spacing: 0.1em;
   line-height: 1.6;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
 .status .icon {
   width: 0.8125rem;
   height: 0.8125rem;
-  stroke-width: 3;
+  stroke-width: 2.25;
 }
 
 .status--ok {
-  background: var(--mint);
-  color: var(--ink);
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--on-color);
 }
 
 .status--bad {
-  background: var(--pink);
-  color: var(--ink);
+  border-color: var(--bad);
+  background: var(--bad);
+  color: var(--on-color);
 }
 
 .status--ask {
-  background: var(--yellow);
-  color: var(--ink);
+  border-color: var(--ask);
+  background: var(--ask);
+  color: var(--on-color);
 }
 
-/* ---------- Diagram ---------- */
+/* ---------- The band ---------- */
+
+/* One phrase, line after line, every other line lit: decoration only. */
+.band {
+  margin: calc(-1 * var(--section-pad)) 0 var(--section-pad);
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas-2);
+}
+
+.band__line {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  letter-spacing: 0.16em;
+  line-height: 2.25;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.band__line--lit {
+  background: var(--lilac);
+  color: var(--on-color);
+}
+
+.band__run {
+  display: inline-block;
+}
+
+/* Each line starts at another place, so the phrase steps across the band. */
+.band__line:nth-child(2) .band__run {
+  margin-left: -11rem;
+}
+
+.band__line:nth-child(3) .band__run {
+  margin-left: -4rem;
+}
+
+.band__line:nth-child(4) .band__run {
+  margin-left: -15rem;
+}
+
+.band__line:nth-child(5) .band__run {
+  margin-left: -8rem;
+}
+
+.band__line:nth-child(6) .band__run {
+  margin-left: -19rem;
+}
+
+/* ---------- Diagram (How it works) ---------- */
 
 .diagram {
   margin: 0 0 var(--space-7);
   padding: clamp(1rem, 3vw, 2rem);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-4) var(--sh-4) 0 var(--border);
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 1.6px) 0 0 / 22px 22px,
+    var(--panel);
 }
 
-/* Phones: the drawing sits on the paper and gets the whole column, so its
-   words are drawn larger. Its own boxes keep their outlines and shadows. */
+/* Phones: the drawing gets the whole column, so its words are drawn larger. */
 @media (max-width: 29.99em) {
   .diagram {
-    padding: 0;
+    padding: var(--space-2) 0;
     border: 0;
     background: none;
-    box-shadow: none;
   }
 }
 
@@ -2455,67 +2777,61 @@ h3 {
   }
 }
 
-.dg-shadow {
-  fill: var(--border);
-}
-
-.dg-shadow--cyan {
-  fill: var(--cyan);
-}
-
 .dg-box {
-  fill: var(--bg);
-  stroke: var(--border);
-  stroke-width: 3;
+  fill: var(--panel-2);
+  stroke: var(--line-2);
+  stroke-width: 1.5;
 }
 
 .dg-core {
-  fill: var(--bg);
-  stroke: var(--border);
-  stroke-width: 4;
+  fill: var(--canvas-2);
+  stroke: var(--accent);
+  stroke-width: 1.5;
 }
 
 .dg-chip {
-  fill: var(--card);
-  stroke: var(--border);
-  stroke-width: 3;
+  fill: var(--panel-2);
+  stroke: var(--line-2);
+  stroke-width: 1;
+}
+
+/* The light a check gets when its turn comes: only in the moving picture. */
+.dg-lit,
+.dg-dot {
+  display: none;
 }
 
 .dg-tag {
-  fill: var(--yellow);
-  stroke: var(--border);
-  stroke-width: 3;
+  fill: var(--accent);
 }
 
 .dg-num {
-  stroke: var(--border);
-  stroke-width: 2;
+  stroke: none;
 }
 
 .dg-num--1 {
-  fill: var(--mint);
+  fill: var(--lilac);
 }
 
 .dg-num--2 {
-  fill: var(--cyan);
+  fill: var(--teal-2);
 }
 
 .dg-num--3 {
-  fill: var(--yellow);
+  fill: var(--orchid);
 }
 
 .dg-num-text {
-  fill: var(--ink);
+  fill: var(--on-color);
   font-family: var(--font-mono);
   font-size: 14px;
-  font-weight: 700;
   text-anchor: middle;
 }
 
 .dg-title {
   fill: var(--text);
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .dg-sub {
@@ -2528,28 +2844,30 @@ h3 {
 }
 
 .dg-name {
-  fill: var(--ink);
+  fill: var(--accent-ink);
   font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.06em;
 }
 
 .dg-flow {
   fill: none;
-  stroke: var(--text);
-  stroke-width: 3;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
 }
 
 .dg-head {
-  fill: var(--text);
+  fill: var(--muted);
 }
 
 .dg-flow-label {
   fill: var(--text);
   font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.08em;
   text-anchor: middle;
+  text-transform: uppercase;
 }
 
 .dg-flow-label.dg-end {
@@ -2565,38 +2883,42 @@ h3 {
 .steps {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-5);
+  border: 1px solid var(--line);
   list-style: none;
 }
 
 @media (min-width: 56.25em) {
   .steps {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-6);
   }
 }
 
 .step {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-2) var(--space-3);
   align-items: center;
   align-content: start;
+  padding: var(--space-5);
+  background: var(--panel);
+}
+
+.step + .step {
+  border-top: 1px solid var(--line);
+}
+
+@media (min-width: 56.25em) {
+  .step + .step {
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
 }
 
 .step p {
-  grid-column: 2;
+  grid-column: 1 / -1;
   color: var(--muted);
   font-size: 0.9375rem;
-}
-
-/* The same three colors as the numbers in the diagram above. */
-.step:nth-child(1) .step__num {
-  background: var(--mint);
-}
-
-.step:nth-child(2) .step__num {
-  background: var(--cyan);
 }
 
 /* Square number markers, shared by the steps, quick start and callouts. */
@@ -2609,20 +2931,37 @@ h3 {
   justify-content: center;
   width: 2rem;
   height: 2rem;
-  border: 2px solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  border: 1px solid var(--line-2);
+  background: var(--canvas-2);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0;
+}
+
+/* The same three colors as the numbers in the diagram above. */
+.step:nth-child(1) .step__num {
+  border-color: var(--lilac);
+  background: var(--lilac);
+  color: var(--on-color);
+}
+
+.step:nth-child(2) .step__num {
+  border-color: var(--teal-2);
+  background: var(--teal-2);
+  color: var(--on-color);
+}
+
+.step:nth-child(3) .step__num {
+  border-color: var(--orchid);
+  background: var(--orchid);
+  color: var(--on-color);
 }
 
 .callout__num {
   width: 1.6rem;
   height: 1.6rem;
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
   font-size: var(--text-xs);
 }
 
@@ -2639,30 +2978,8 @@ h3 {
   color: var(--muted);
 }
 
-.scribble--demo {
-  margin: 0 var(--space-5) 0.2rem auto;
-}
-
-@media (min-width: 62em) {
-  .scribble--demo {
-    margin-top: -3.4rem;
-  }
-}
-
-/* Phones: smaller notes that stay inside their card. */
-@media (max-width: 29.99em) {
-  .scribble {
-    font-size: 1.5rem;
-  }
-
-  .scribble--story,
-  .scribble--demo {
-    margin-right: 0;
-  }
-}
-
-.terminal {
-  box-shadow: var(--sh-4) var(--sh-4) 0 var(--cyan);
+.tag-note--demo {
+  margin: 0 0 var(--space-2) auto;
 }
 
 .terminal__bar {
@@ -2671,8 +2988,8 @@ h3 {
   gap: var(--space-4);
   min-height: var(--code-bar-h);
   padding: 0.5rem var(--space-4);
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
 
 /* Window buttons, as three small squares. */
@@ -2682,43 +2999,38 @@ h3 {
 }
 
 .terminal__dots span {
-  width: 0.75rem;
-  height: 0.75rem;
-  border: 2px solid var(--border);
-  background: var(--pink);
+  width: 0.625rem;
+  height: 0.625rem;
+  background: var(--lilac);
 }
 
 .terminal__dots span:nth-child(2) {
-  background: var(--yellow);
+  background: var(--violet);
 }
 
 .terminal__dots span:nth-child(3) {
-  background: var(--mint);
-}
-
-/* On a yellow bar the squares are plain white with black outlines. */
-.rulecard__bar .terminal__dots span {
-  border-color: var(--ink);
-  background: #ffffff;
+  background: var(--teal-2);
 }
 
 .terminal__title {
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 0.8125rem;
-  font-weight: 700;
 }
 
 .terminal__title::before {
   content: "$ ";
-  color: var(--mint);
+  content: "$ " / "";
+  color: var(--ok);
 }
 
 .terminal__lines {
+  padding-block: var(--space-2);
   list-style: none;
 }
 
 .tline {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-2) var(--space-3);
@@ -2727,19 +3039,24 @@ h3 {
 }
 
 .tline + .tline {
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .tline__call {
+  position: relative;
   grid-column: 1 / -1;
+  justify-self: start;
   min-width: 0;
-  padding: 0;
-  background: none;
   color: var(--text);
   font-size: 0.8125rem;
-  font-weight: 400;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+:not(pre) > code.tline__call {
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .tline__reason {
@@ -2774,20 +3091,16 @@ h3 {
 
 /* ---------- Features ---------- */
 
-.features {
-  row-gap: var(--space-6);
-}
-
 .feature__head {
   display: flex;
   align-items: center;
   gap: var(--space-3);
 }
 
-/* In the features grid each card has a colored title bar. */
+/* Each feature card has a title bar with a lit edge in its color. */
 .features .feature {
-  padding: 0;
   gap: 0;
+  padding: 0;
 }
 
 .features .feature > * {
@@ -2804,47 +3117,45 @@ h3 {
 
 .features .feature .feature__head {
   margin: 0 0 var(--space-2);
-  padding: var(--space-3) var(--space-5);
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--tile, var(--yellow));
-  color: var(--ink);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 2px 0 var(--tile, var(--accent));
 }
 
 .features .tile-icon {
-  width: auto;
-  height: auto;
-  border: 0;
-  background: none;
-  box-shadow: none;
+  width: 2.25rem;
+  height: 2.25rem;
 }
 
 .feature--cyan {
-  --tile: var(--cyan);
+  --tile: var(--accent);
 }
 
 .feature--yellow {
-  --tile: var(--yellow);
+  --tile: var(--ask-ink);
 }
 
 .feature--pink {
-  --tile: var(--pink);
+  --tile: var(--bad-ink);
 }
 
 .feature--mint {
-  --tile: var(--mint);
+  --tile: var(--ok-ink);
 }
 
 .card .feature__sum {
   color: var(--text);
   font-size: var(--text-md);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.45;
 }
 
-/* The policy card: a mint panel beside its list, because it is the part to rely on. */
+/* The policy card: a panel of light beside its list, because it is the part
+   to rely on. Its words sit on the light's solid part, in dark ink. */
 .features .feature--wide {
   grid-column: 1 / -1;
-  box-shadow: var(--sh-4) var(--sh-4) 0 var(--pop);
+  overflow: hidden;
+  border-color: var(--line-2);
 }
 
 .features .feature--wide > *,
@@ -2853,35 +3164,69 @@ h3 {
 }
 
 .feature__main {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-5);
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--mint);
-  color: var(--ink);
+  padding: var(--space-6) var(--space-5) var(--space-7);
+  /* The color under the gradient is its darkest stop, so a contrast check
+     that reads only the color reads the worst case. */
+  background: linear-gradient(160deg, #eab3f7 0%, #c98ff0 45%, #a689f2 100%) #a689f2;
+  color: #0a0d12;
+}
+
+/* Its lower edge breaks into rows of lilac squares that shrink and thin
+   out into the card (three rows: they fit in the list's top padding). */
+.feature__main::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 1.5rem;
+  background:
+    conic-gradient(from 270deg at 6px 6px, #a689f2 25%, transparent 0) 0 0 / 8px 8px repeat-x,
+    conic-gradient(from 270deg at 4px 4px, #9a83f0 25%, transparent 0) 0 8px / 8px 8px repeat-x,
+    conic-gradient(from 270deg at 2px 2px, #8f7cf0 25%, transparent 0) 0 16px / 8px 8px repeat-x;
+  pointer-events: none;
 }
 
 .feature__main > * {
-  --border: var(--ink);
-  --text: var(--ink);
-  --muted: var(--ink);
+  --line: rgba(10, 13, 18, 0.22);
+  --text: #0a0d12;
+  --muted: #0a0d12;
+  --link: #0a0d12;
+  --focus: #0a0d12;
+  --accent: #0a0d12;
 }
 
 .features .feature--wide .feature__head {
   margin: 0;
   padding: 0;
   border: 0;
-  background: none;
+  box-shadow: none;
+}
+
+.feature__main .tile-icon {
+  border-color: rgba(10, 13, 18, 0.35);
+  background: rgba(255, 255, 255, 0.35);
+  color: #0a0d12;
 }
 
 .features .feature--wide .card__title {
   font-size: var(--text-xl);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 .feature__main p {
-  line-height: 1.8;
+  color: #0a0d12;
+  line-height: 1.75;
+}
+
+.feature__main .hl {
+  background-image: linear-gradient(#0a0d12, #0a0d12);
+  color: #0a0d12;
 }
 
 .ticks {
@@ -2902,26 +3247,25 @@ h3 {
   margin-top: var(--space-3);
 }
 
-/* A ticked box, drawn with borders. */
+/* A ticked square, drawn with borders, so forced colors keep it. */
 .ticks li::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 0.25em;
-  width: 1.1rem;
-  height: 1.1rem;
-  border: 2px solid var(--border);
-  background: var(--mint);
+  top: 0.3em;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid var(--ok-ink);
 }
 
 .ticks li::after {
   content: "";
   position: absolute;
-  left: 0.39rem;
-  top: calc(0.25em + 0.16rem);
-  width: 0.34rem;
-  height: 0.62rem;
-  border: solid var(--ink);
+  left: 0.36rem;
+  top: calc(0.3em + 0.17rem);
+  width: 0.3rem;
+  height: 0.55rem;
+  border: solid var(--ok-ink);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
@@ -2936,15 +3280,28 @@ h3 {
 @media (min-width: 75em) {
   .features .feature--wide {
     display: grid;
-    grid-template-columns: calc((100% - 2 * var(--space-6)) / 3) minmax(0, 1fr);
+    grid-template-columns: calc((100% - 2 * var(--space-4)) / 3) minmax(0, 1fr);
     align-items: stretch;
   }
 
   .feature__main {
     justify-content: center;
     padding: var(--space-6);
-    border-right: var(--bw) solid var(--border);
-    border-bottom: 0;
+  }
+
+  /* Beside the list, the panel's right edge breaks up instead. */
+  .feature__main::after {
+    top: 0;
+    bottom: 0;
+    left: 100%;
+    right: auto;
+    width: 2rem;
+    height: auto;
+    background:
+      conic-gradient(from 270deg at 7px 7px, #a689f2 25%, transparent 0) 0 0 / 8px 8px repeat-y,
+      conic-gradient(from 270deg at 5px 5px, #9a83f0 25%, transparent 0) 8px 0 / 8px 8px repeat-y,
+      conic-gradient(from 270deg at 3px 3px, #8f7cf0 25%, transparent 0) 16px 0 / 8px 8px repeat-y,
+      conic-gradient(from 270deg at 2px 2px, #7e62e6 25%, transparent 0) 24px 0 / 8px 8px repeat-y;
   }
 
   .ticks {
@@ -2971,55 +3328,30 @@ h3 {
   margin: 0;
 }
 
-/* Use cases: the icon hangs over the top edge, at a slight angle. */
-.usecases {
-  row-gap: var(--space-7);
-}
-
-.usecases .card {
-  padding-top: var(--space-6);
-}
-
-.usecases .tile-icon {
-  position: absolute;
-  top: -1.45rem;
-  left: 1.25rem;
-  transform: rotate(-4deg);
-}
-
-.usecases .card:nth-child(even) .tile-icon {
-  transform: rotate(3deg);
-}
-
+/* Use cases. */
 .usecases .card:nth-child(1) {
-  --tile: var(--mint);
+  --tile: var(--ok-ink);
 }
 
 .usecases .card:nth-child(2) {
-  --tile: var(--cyan);
-  --shadow: var(--cyan);
+  --tile: var(--accent);
 }
 
-/* "Data rules" are deny rules: pink. The audit card is yellow, as the audit
-   log is everywhere else on the page. */
+/* "Data rules" are deny rules: rose. The audit card is amber elsewhere too. */
 .usecases .card:nth-child(3) {
-  --tile: var(--pink);
-  --shadow: var(--pink);
+  --tile: var(--bad-ink);
 }
 
 .usecases .card:nth-child(4) {
-  --tile: var(--yellow);
-  --shadow: var(--yellow);
+  --tile: var(--ask-ink);
 }
 
-/* The third row: no card shares its color with the one above it. */
 .usecases .card:nth-child(5) {
-  --tile: var(--cyan);
-  --shadow: var(--cyan);
+  --tile: var(--accent);
 }
 
 .usecases .card:nth-child(6) {
-  --tile: var(--mint);
+  --tile: var(--ok-ink);
 }
 
 .usecases .card p {
@@ -3047,17 +3379,16 @@ h3 {
   row-gap: var(--space-2);
   min-height: var(--code-bar-h);
   padding: 0.3125rem 0.5rem 0.3125rem var(--space-4);
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .code__label {
   min-width: 0;
-  color: var(--text);
+  color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.12em;
   overflow-wrap: anywhere;
   text-transform: uppercase;
 }
@@ -3068,18 +3399,18 @@ h3 {
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 0.375rem;
+  gap: 0.4rem;
   min-width: 5.5rem;
   min-height: 1.875rem;
   margin-left: auto;
   padding: 0.15rem 0.625rem;
-  border: 2px solid var(--border);
+  border: 1px solid var(--line-2);
   background: var(--screen);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
 /* Grows the touch target to 44px without changing the bar's height. */
@@ -3090,20 +3421,20 @@ h3 {
 }
 
 .copy:hover {
-  background: var(--cyan);
-  color: var(--ink);
+  border-color: var(--accent);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .copy:active {
-    box-shadow: none;
-    transform: translate(var(--sh-1), var(--sh-1));
-  }
+.copy .icon {
+  color: var(--accent);
 }
 
 .copy.is-copied {
-  background: var(--mint);
-  color: var(--ink);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.copy.is-copied .icon {
+  color: var(--ok);
 }
 
 /* A long line scrolls inside its own block and never widens the page. */
@@ -3117,11 +3448,11 @@ pre {
   tab-size: 2;
   white-space: pre;
   scrollbar-width: thin;
-  scrollbar-color: var(--screen-line) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.3) transparent;
 }
 
 pre:focus-visible {
-  outline-offset: -5px;
+  outline-offset: -4px;
 }
 
 /* Edge cues, switched on by site.js while there is more code to either side:
@@ -3138,10 +3469,9 @@ pre:focus-visible {
   display: flex;
   align-items: center;
   width: 2.75rem;
-  color: var(--yellow);
+  color: var(--lilac);
   font-family: var(--font-mono);
   font-size: 1.125rem;
-  font-weight: 700;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease;
@@ -3152,7 +3482,7 @@ pre:focus-visible {
   content: "\2039" / "";
   left: 0;
   justify-content: flex-start;
-  padding-left: 0.3rem;
+  padding-left: 0.35rem;
   background: linear-gradient(to left, transparent, var(--screen) 60%);
 }
 
@@ -3161,7 +3491,7 @@ pre:focus-visible {
   content: "\203A" / "";
   right: 0;
   justify-content: flex-end;
-  padding-right: 0.3rem;
+  padding-right: 0.35rem;
   background: linear-gradient(to right, transparent, var(--screen) 60%);
 }
 
@@ -3170,13 +3500,13 @@ pre:focus-visible {
   opacity: 1;
 }
 
-/* Without JavaScript, a mint edge shows that a block scrolls. */
+/* Without JavaScript, a lilac edge shows that a block scrolls. */
 html:not(.js) .code pre {
   background:
     linear-gradient(to right, var(--screen) 40%, transparent) left center / 3rem 100% no-repeat local,
     linear-gradient(to left, var(--screen) 40%, transparent) right center / 3rem 100% no-repeat local,
-    linear-gradient(var(--screen-line), var(--screen-line)) left center / 4px 100% no-repeat scroll,
-    linear-gradient(var(--screen-line), var(--screen-line)) right center / 4px 100% no-repeat scroll;
+    linear-gradient(#c98ff0, #c98ff0) left center / 2px 100% no-repeat scroll,
+    linear-gradient(#c98ff0, #c98ff0) right center / 2px 100% no-repeat scroll;
 }
 
 .t-k {
@@ -3188,15 +3518,15 @@ html:not(.js) .code pre {
 }
 
 .t-c {
-  color: var(--screen-muted);
+  color: var(--tok-com);
 }
 
-/* A side note: a yellow bar means "mind this". */
+/* A side note: a lit bar means "mind this". */
 .note {
-  max-width: 34rem;
+  max-width: 36rem;
   margin-top: var(--space-5);
   padding-left: var(--space-4);
-  border-left: 4px solid var(--yellow);
+  border-left: 2px solid var(--accent);
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -3222,11 +3552,10 @@ html:not(.js) .code pre {
   width: 1.25rem;
   height: 1.25rem;
   margin-top: 0.05rem;
-  background: var(--yellow);
-  color: var(--ink);
+  border: 1px solid #c98ff0;
+  color: #eab3f7;
   font-size: 0.6875rem;
-  font-weight: 700;
-  line-height: 1.25rem;
+  line-height: 1.15rem;
   text-align: center;
 }
 
@@ -3247,7 +3576,12 @@ html:not(.js) .code pre {
   gap: var(--space-3);
   margin-bottom: var(--space-4);
   font-size: var(--text-xl);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
+}
+
+.qs__num {
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .qs__text {
@@ -3261,7 +3595,7 @@ html:not(.js) .code pre {
 .qs__cols {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-5);
+  gap: var(--space-4);
   max-width: 40rem;
 }
 
@@ -3269,55 +3603,54 @@ html:not(.js) .code pre {
 .tabs__list {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-3);
-  padding: 2px 6px var(--space-3) 2px;
+  gap: 0;
 }
 
 .tabs__tab {
+  position: relative;
   flex: none;
-  min-height: 2.875rem;
+  min-height: var(--control-h);
   padding: 0.5rem var(--space-4);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
-  color: var(--text);
-  font-size: 0.9375rem;
-  font-weight: 700;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
   white-space: nowrap;
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 
 .tabs__tab:hover {
-  background: var(--cyan);
-  color: var(--ink);
+  color: var(--text);
 }
 
-/* The open tab is pressed in and marked yellow. */
+/* The open tab: its words in full ink, an accent bar under them. */
 .tabs__tab[aria-selected="true"] {
-  background: var(--yellow);
-  box-shadow: none;
-  color: var(--ink);
-  transform: translate(4px, 4px);
+  color: var(--text);
+}
+
+.tabs__tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
 }
 
 .tabs__tab:focus-visible {
-  outline-offset: -6px;
-}
-
-.tabs__tab[aria-selected="true"]:focus-visible,
-.tabs__tab:hover:focus-visible {
-  outline-color: var(--ink);
+  outline-offset: -4px;
 }
 
 /* No wider than its widest code block and the padding around it. */
 .tabs__panel {
   min-width: 0;
-  max-width: calc(48rem + 2 * var(--space-6) + 2 * var(--bw));
-  margin-top: var(--space-2);
+  max-width: calc(48rem + 2 * var(--space-6) + 2px);
   padding: var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--border);
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .tabs__panel > * + * {
@@ -3365,10 +3698,6 @@ html:not(.js) .tabs__panel + .tabs__panel {
   min-width: 0;
 }
 
-.policy .code {
-  --shadow: var(--yellow);
-}
-
 /* Stacked: code, then its numbered notes, then the closing tip. */
 @media (max-width: 74.99em) {
   .policy__main {
@@ -3403,7 +3732,7 @@ html:not(.js) .tabs__panel + .tabs__panel {
   gap: var(--space-3);
   align-items: start;
   padding-block: var(--space-3);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .callout:first-child {
@@ -3411,10 +3740,15 @@ html:not(.js) .tabs__panel + .tabs__panel {
   border-top: 0;
 }
 
+.callout__num {
+  border-color: var(--lilac);
+  color: var(--text);
+}
+
 .callout__key {
   color: var(--text);
   font-size: var(--text-md);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .callout__key + p {
@@ -3441,14 +3775,13 @@ html:not(.js) .tabs__panel + .tabs__panel {
 .security {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-7);
+  gap: var(--space-5);
   align-items: start;
 }
 
 @media (min-width: 56.25em) {
   .security {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-    gap: var(--space-6);
   }
 }
 
@@ -3456,12 +3789,11 @@ html:not(.js) .tabs__panel + .tabs__panel {
   min-width: 0;
 }
 
-/* A plain bordered box for a block of prose or a list. */
+/* A plain box for a block of prose or a list. */
 .panel {
   padding: var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--shadow, var(--border));
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 @media (min-width: 56.25em) {
@@ -3486,7 +3818,7 @@ html:not(.js) .tabs__panel + .tabs__panel {
   position: relative;
   min-height: 3.6rem;
   padding: var(--space-3) 0 var(--space-3) var(--space-7);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
   counter-increment: guarantee;
 }
 
@@ -3494,19 +3826,17 @@ html:not(.js) .tabs__panel + .tabs__panel {
   content: "G" counter(guarantee);
   position: absolute;
   left: 0;
-  top: 0.8rem;
+  top: 0.85rem;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 2.25rem;
-  height: 1.75rem;
-  border: 2px solid var(--border);
-  background: var(--mint);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--pop);
-  color: var(--ink);
+  height: 1.6rem;
+  border: 1px solid var(--ok-ink);
+  color: var(--ok-ink);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 /* Phones: the G chip starts the first line instead of indenting the whole
@@ -3526,38 +3856,36 @@ html:not(.js) .tabs__panel + .tabs__panel {
 
 .security__after {
   padding-top: var(--space-4);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.9375rem;
 }
 
-/* A caution note: yellow shadow, and a sticker that says to read it. */
+/* The caution note: a rose edge and a tag that says to read it. */
 .limits {
   position: relative;
-  padding: var(--space-6) var(--space-5) var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-4) var(--sh-4) 0 var(--yellow);
-  /* Links to #limits stop low enough to show the sticker above the box. */
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--bad-ink);
+  background: var(--panel);
+  /* Links to #limits stop low enough to show the tag above the box. */
   scroll-margin-top: var(--space-5);
 }
 
 .limits__sticker {
-  position: absolute;
-  top: -1.15rem;
-  right: 1.25rem;
-  padding: 0.2rem 0.8rem;
-  border: var(--bw) solid var(--border);
-  background: var(--pink);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
+  margin-bottom: var(--space-3);
+  color: var(--bad-ink);
   font-family: var(--font-mono);
-  font-size: 0.8125rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: var(--text-xs);
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  white-space: nowrap;
-  transform: rotate(3deg);
+}
+
+.limits__sticker::before {
+  content: "\25CF";
+  content: "\25CF" / "";
+  margin-right: 0.7em;
+  font-size: 0.8em;
 }
 
 .limits__list {
@@ -3575,33 +3903,32 @@ html:not(.js) .tabs__panel + .tabs__panel {
   padding-left: var(--space-6);
 }
 
-/* A pink box with a minus: something it does not do. */
+/* A rose-edged square with a minus: something it does not do. Borders, so
+   forced colors keep them. */
 .limits__list li::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 0.3em;
-  width: 1.1rem;
-  height: 1.1rem;
-  border: 2px solid var(--border);
-  background: var(--pink);
+  top: 0.35em;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid var(--bad-ink);
 }
 
-/* The minus is a border, so it survives Windows forced colors. */
 .limits__list li::after {
   content: "";
   position: absolute;
-  left: 0.3rem;
-  top: calc(0.3em + 0.47rem);
-  width: 0.5rem;
+  left: 0.28rem;
+  top: calc(0.35em + 0.47rem);
+  width: 0.45rem;
   height: 0;
-  border-top: 2px solid var(--ink);
+  border-top: 2px solid var(--bad-ink);
 }
 
 .limits__more {
   margin-top: var(--space-4);
   padding-top: var(--space-4);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -3612,9 +3939,8 @@ html:not(.js) .tabs__panel + .tabs__panel {
 }
 
 .table-wrap {
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--border);
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 .table {
@@ -3631,23 +3957,23 @@ html:not(.js) .tabs__panel + .tabs__panel {
 }
 
 .table thead th {
-  border-bottom: var(--bw) solid var(--border);
-  background: var(--cyan);
-  color: var(--ink);
+  border-bottom: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 400;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
 .table tbody tr + tr > * {
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .table tbody th {
   width: 34%;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .table tbody td {
@@ -3669,13 +3995,13 @@ html:not(.js) .tabs__panel + .tabs__panel {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 400;
-  line-height: 1.6;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
 .map__label {
   color: var(--text);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .table--map td p + p {
@@ -3710,7 +4036,7 @@ html:not(.js) .tabs__panel + .tabs__panel {
   }
 
   .table tbody tr + tr {
-    border-top: 2px dashed var(--border);
+    border-top: 1px solid var(--line);
   }
 
   .table tbody tr > *,
@@ -3735,7 +4061,7 @@ html:not(.js) .tabs__panel + .tabs__panel {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3);
   margin-top: var(--space-7);
 }
 
@@ -3757,12 +4083,11 @@ html:not(.js) .tabs__panel + .tabs__panel {
 @media (min-width: 56.25em) {
   .contribute {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-    gap: var(--space-7);
   }
 }
 
-/* A to-do list: a yellow marker in front of each open task. It is filled, so
-   it does not look like a checkbox to tick. */
+/* A to-do list: a square marker in front of each open task. It is filled,
+   so it does not look like a box to tick. */
 .tasks {
   margin-top: var(--space-4);
   list-style: none;
@@ -3773,18 +4098,17 @@ html:not(.js) .tabs__panel + .tabs__panel {
   display: grid;
   gap: 0.125rem;
   padding: var(--space-3) 0 var(--space-3) var(--space-6);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .tasks li::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 1rem;
-  width: 1.15rem;
-  height: 1.15rem;
-  border: 2px solid var(--border);
-  background: var(--yellow);
+  top: 1.05rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--accent);
 }
 
 .tasks span {
@@ -3797,9 +4121,8 @@ html:not(.js) .tabs__panel + .tabs__panel {
   gap: var(--space-4);
   min-width: 0;
   padding: var(--space-5);
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--border);
+  border: 1px solid var(--line);
+  background: var(--panel);
 }
 
 @media (min-width: 56.25em) {
@@ -3811,16 +4134,6 @@ html:not(.js) .tabs__panel + .tabs__panel {
 .contribute__side p {
   color: var(--muted);
   font-size: 0.9375rem;
-}
-
-.contribute__side .code {
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--cyan);
-}
-
-.btn-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
 }
 
 .contribute__side .btn-row {
@@ -3859,18 +4172,13 @@ html:not(.js) .tabs__panel + .tabs__panel {
 
 .faq {
   display: grid;
-  gap: var(--space-4);
+  gap: 0;
   min-width: 0;
+  border-top: 1px solid var(--line);
 }
 
 .faq__item {
-  border: var(--bw) solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
-}
-
-.faq__item[open] {
-  box-shadow: var(--sh-3) var(--sh-3) 0 var(--cyan);
+  border-bottom: 1px solid var(--line);
 }
 
 .faq__summary {
@@ -3879,7 +4187,7 @@ html:not(.js) .tabs__panel + .tabs__panel {
   justify-content: space-between;
   gap: var(--space-4);
   min-height: 3.75rem;
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  padding: var(--space-3) 0;
   cursor: pointer;
   list-style: none;
 }
@@ -3889,84 +4197,134 @@ html:not(.js) .tabs__panel + .tabs__panel {
 }
 
 .faq__summary:focus-visible {
-  outline-offset: -6px;
+  outline-offset: 2px;
 }
 
 .faq__q {
   font-size: 1.0625rem;
-  line-height: 1.35;
+  font-weight: 500;
+  line-height: 1.4;
   text-wrap: pretty;
 }
 
 /* The square open and close button. */
 .faq__icon {
   box-sizing: content-box;
-  width: 1.125rem;
-  height: 1.125rem;
-  padding: 0.4rem;
-  border: 2px solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-1) var(--sh-1) 0 var(--border);
-  color: var(--ink);
-  stroke-width: 2.5;
+  width: 1rem;
+  height: 1rem;
+  padding: 0.45rem;
+  border: 1px solid var(--line-2);
+  color: var(--accent);
+  stroke-width: 2;
 }
 
 .faq__summary:hover .faq__icon {
-  background: var(--cyan);
-}
-
-.faq__item[open] .faq__summary {
-  border-bottom: 2px dashed var(--border);
+  border-color: var(--accent);
 }
 
 .faq__item[open] .faq__icon {
-  background: var(--cyan);
-  box-shadow: none;
-  transform: translate(var(--sh-1), var(--sh-1)) rotate(180deg);
+  border-color: var(--accent);
+  transform: rotate(180deg);
 }
 
 .faq__a {
-  max-width: 40rem;
-  padding: var(--space-4);
+  max-width: 42rem;
+  padding: 0 0 var(--space-5);
   color: var(--muted);
-  line-height: 1.7;
+  line-height: 1.75;
+}
+
+/* "Set up a client by hand": a closed box in the FAQ's style inside a tab. */
+.tabs__panel > .more {
+  max-width: 48rem;
+  border-top: 1px solid var(--line);
+}
+
+.more .faq__summary {
+  min-height: 3.25rem;
+}
+
+.more .faq__q {
+  font-weight: 600;
+}
+
+.more__body {
+  padding: 0 0 var(--space-4);
+}
+
+.more__body > * + * {
+  margin-top: var(--space-4);
+}
+
+.more__body > p {
+  color: var(--muted);
 }
 
 /* ---------- Closing call to action ---------- */
 
 .cta {
-  padding-block: var(--space-6) var(--section-pad);
+  padding-block: var(--section-pad);
+  border-top: 1px solid var(--line);
 }
 
-/* The boldest block on the page: yellow, thick outline, the biggest shadow.
-   Everything inside it is drawn in black ink in both themes. */
+/* The light again, with the shield standing in it. The words and the code
+   sit on a solid panel inside it. */
 .cta__panel {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-6);
+  gap: var(--space-5);
   align-items: center;
-  padding: clamp(1.5rem, 4vw, 3rem);
-  border: 4px solid var(--border);
-  background: var(--yellow);
-  box-shadow: var(--sh-5) var(--sh-5) 0 var(--border);
-  color: var(--ink);
+  padding: clamp(1.25rem, 4vw, 3rem);
+  border: 1px solid var(--line-2);
+  background: var(--canvas-2);
 }
 
-.cta__panel > * {
-  --border: var(--ink);
-  --text: var(--ink);
-  --muted: var(--ink);
-  --card: #ffffff;
-  --focus: var(--ink);
-  --pop: var(--ink);
+.cta__sky {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
 }
 
-.cta__copy {
+.cta__light {
+  top: -30%;
+  right: -14%;
+  width: min(46rem, 95%);
+  height: 160%;
+}
+
+.cta__shield {
+  position: absolute;
+  top: 50%;
+  right: clamp(1rem, 9vw, 9rem);
+  width: clamp(9rem, 22vw, 15rem);
+  height: auto;
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+}
+
+/* The words and the action form one card: the words on top, the code and
+   the buttons under a rule. */
+.cta__copy,
+.cta__action {
   min-width: 0;
+  max-width: 46rem;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.cta__action {
+  display: grid;
+  gap: var(--space-5);
+  border-top: 0;
 }
 
 .cta__copy h2 {
-  font-size: clamp(1.875rem, 1.3rem + 2.4vw, 2.75rem);
+  font-size: clamp(1.75rem, 1.2rem + 2.2vw, 2.75rem);
 }
 
 .cta__copy p {
@@ -3974,42 +4332,44 @@ html:not(.js) .tabs__panel + .tabs__panel {
   margin-top: var(--space-4);
   color: var(--muted);
   font-size: var(--text-lg);
-  font-weight: 500;
-  line-height: 1.6;
+  line-height: 1.65;
 }
 
-.cta__action {
-  display: grid;
-  gap: var(--space-5);
-  min-width: 0;
+.cta__panel {
+  gap: 0;
 }
 
-@media (min-width: 73em) {
+/* Phones: the shield steps back behind the card's top edge. */
+@media (max-width: 47.99em) {
+  .cta__shield {
+    top: 0.5rem;
+    right: 0.5rem;
+    width: 6.5rem;
+    transform: none;
+  }
+
   .cta__panel {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 38.25rem);
-    gap: var(--space-6) var(--space-7);
-    align-items: start;
+    padding-top: 6rem;
+  }
+}
+
+/* Wide: the card on the left, the shield in the light on the right. */
+@media (min-width: 62em) {
+  .cta__panel {
+    padding-right: clamp(15rem, 28vw, 24rem);
   }
 
-  .cta__copy {
-    display: contents;
-  }
-
-  .cta__copy h2 {
-    grid-column: 1 / -1;
-  }
-
-  .cta__copy p {
-    margin-top: 0;
+  .cta__shield {
+    right: clamp(2rem, 7vw, 7rem);
   }
 }
 
 /* ---------- Footer ---------- */
 
 .site-footer {
-  padding-block: var(--space-6);
-  border-top: var(--bw) solid var(--border);
-  background: var(--card);
+  padding-block: var(--space-7);
+  border-top: 1px solid var(--line);
+  background: var(--canvas-2);
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -4050,12 +4410,17 @@ html:not(.js) .tabs__panel + .tabs__panel {
   display: inline-block;
   padding-block: var(--space-1);
   color: var(--text);
-  font-size: 0.9375rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.12em;
   text-decoration: none;
+  text-transform: uppercase;
 }
 
 .site-footer__nav a:hover {
-  color: var(--ink);
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
 }
 
 /* Touch screens and narrow windows get full 44px targets. */
@@ -4065,7 +4430,7 @@ html:not(.js) .tabs__panel + .tabs__panel {
   }
 
   .site-footer__nav a {
-    padding-block: 0.7rem;
+    padding-block: 0.85rem;
   }
 }
 
@@ -4084,37 +4449,61 @@ html:not(.js) .tabs__panel + .tabs__panel {
 /* ---------- 404 page ---------- */
 
 .notfound {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
   display: grid;
   align-content: center;
-  min-height: calc(100vh - var(--header-h) - 11rem);
+  min-height: calc(100vh - var(--header-h) - 9rem);
   padding-block: var(--space-8);
+}
+
+.notfound__sky {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.notfound__light {
+  top: -10%;
+  right: -12%;
+  width: min(50rem, 105%);
+  height: 120%;
+}
+
+.notfound__shield {
+  position: absolute;
+  top: 50%;
+  right: clamp(1rem, 12vw, 12rem);
+  width: clamp(8rem, 20vw, 14rem);
+  height: auto;
+  aspect-ratio: 1;
+  transform: translateY(-50%);
 }
 
 .notfound__card {
   position: relative;
   max-width: 40rem;
-  padding: clamp(1.75rem, 5vw, 3rem);
-  border: 4px solid var(--border);
-  background: var(--card);
-  box-shadow: var(--sh-5) var(--sh-5) 0 var(--pink);
+  padding: clamp(1.5rem, 5vw, 3rem);
+  border: 1px solid var(--line-2);
+  background: var(--panel);
 }
 
 .notfound .notfound__code {
-  position: absolute;
-  top: -1.3rem;
-  left: 1.5rem;
-  margin: 0;
-  padding: 0.25rem 0.9rem;
-  border: var(--bw) solid var(--border);
-  background: var(--pink);
-  box-shadow: var(--sh-2) var(--sh-2) 0 var(--border);
-  color: var(--ink);
+  margin: 0 0 var(--space-4);
+  color: var(--bad-ink);
   font-family: var(--font-mono);
-  font-size: var(--text-md);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-size: var(--text-xs);
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  transform: rotate(-3deg);
+}
+
+.notfound__code::before {
+  content: "\25CF";
+  content: "\25CF" / "";
+  margin-right: 0.7em;
+  font-size: 0.8em;
 }
 
 .notfound p {
@@ -4122,135 +4511,18 @@ html:not(.js) .tabs__panel + .tabs__panel {
   margin-top: var(--space-4);
   color: var(--muted);
   font-size: var(--text-lg);
-  line-height: 1.8;
+  line-height: 1.75;
 }
 
 .notfound .btn-row {
   margin-top: var(--space-6);
 }
 
-/* ---------- Forced colors ---------- */
-
-/* Windows forced colors drop fills and shadows: mark the open tab and the
-   current section with the system highlight. */
-@media (forced-colors: active) {
-  .tabs__tab[aria-selected="true"],
-  .site-nav a[aria-current] {
-    forced-color-adjust: none;
-    border-color: Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-
-  /* Their focus ring is in system colors too: inside the open tab, on its
-     Highlight; outside the current link, on the page. */
-  .tabs__tab[aria-selected="true"]:focus-visible {
-    outline-color: HighlightText;
-  }
-
-  .site-nav a[aria-current]:focus-visible {
-    outline-color: CanvasText;
-  }
-
-  .site-nav a:not([aria-current]) {
-    border-color: Canvas;
-  }
-
-  /* The live light is a fill, which forced colors would drop. */
-  .live__dot {
-    forced-color-adjust: none;
-    background: CanvasText;
-  }
-}
-
-/* ---------- Motion and print ---------- */
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-@media print {
-  body {
-    padding: 0;
-  }
-
-  .page {
-    border: 0;
-    background-image: none;
-    box-shadow: none;
-  }
-
-  .site-header,
-  .skip-link,
-  .copy,
-  .to-top,
-  .hero__art,
-  .scribble,
-  .live {
-    display: none !important;
-  }
-
-  .section {
-    padding-block: 1.5rem;
-  }
-}
-
-/* ---------- Additions: hero fit, quick start, 404 ---------- */
-
-/* Under the lead: the setups it works with, in plain text. */
-.hero__fit {
-  max-width: 36rem;
-  margin-top: var(--space-4);
-  color: var(--text);
-  font-weight: 600;
-  line-height: 1.6;
-}
-
-/* The hook commands are the longest lines on the page: this panel and its
-   code take the full width, so on a desktop the preview shows whole. */
-#panel-claude-code,
-#panel-claude-code > .code {
-  max-width: none;
-}
-
-/* "Set up a client by hand": a closed box in the FAQ's style inside a tab. */
-.tabs__panel > .more {
-  max-width: 48rem;
-}
-
-.more .faq__q {
-  font-weight: 700;
-}
-
-.more__body {
-  padding: var(--space-4);
-}
-
-.more__body > * + * {
-  margin-top: var(--space-4);
-}
-
-.more__body > p {
-  color: var(--muted);
-}
-
-/* Step 4 of the quick start: as wide as a tab's code, and no wider. */
-.qs__step > .code {
-  max-width: 48rem;
-}
-
 /* The 404 page: links straight to the sections people look for. */
 .notfound__nav {
   margin-top: var(--space-6);
   padding-top: var(--space-4);
-  border-top: 2px dashed var(--border);
+  border-top: 1px solid var(--line);
 }
 
 .notfound__nav ul {
@@ -4263,4 +4535,136 @@ html:not(.js) .tabs__panel + .tabs__panel {
 .notfound__nav a {
   display: inline-block;
   padding-block: 0.7rem;
+}
+
+@media (max-width: 47.99em) {
+  .notfound__shield {
+    top: 1rem;
+    right: 1rem;
+    width: 5.5rem;
+    transform: none;
+  }
+
+  .notfound {
+    padding-top: 7rem;
+  }
+}
+
+/* ---------- Additions: hero fit, quick start ---------- */
+
+/* The hook commands are the longest lines on the page: this panel and its
+   code take the full width, so on a desktop the preview shows whole. */
+#panel-claude-code,
+#panel-claude-code > .code {
+  max-width: none;
+}
+
+/* Step 4 of the quick start: as wide as a tab's code, and no wider. */
+.qs__step > .code {
+  max-width: 48rem;
+}
+
+/* ---------- Forced colors ---------- */
+
+/* Windows contrast themes drop fills and gradients. The lights go; states
+   are drawn in system colors. */
+@media (forced-colors: active) {
+  .hero::before,
+  .light,
+  .cta__shield,
+  .notfound__shield,
+  .led::before,
+  .feature__main::after {
+    display: none;
+  }
+
+  .tabs__tab[aria-selected="true"]::after,
+  .site-nav a[aria-current]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .tabs__tab[aria-selected="true"],
+  .site-nav a[aria-current] {
+    forced-color-adjust: none;
+    color: Highlight;
+  }
+
+  .live__dot,
+  .story__kicker::before,
+  .tasks li::before,
+  .terminal__dots span,
+  .band__line--lit {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .band__line--lit {
+    color: Canvas;
+  }
+
+  .btn,
+  .icon-btn,
+  .cp__node,
+  .cp__steps,
+  .card,
+  .story__body {
+    border-color: CanvasText;
+  }
+
+  .cp__lane {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(to bottom, CanvasText 0 3px, transparent 3px 7px);
+  }
+
+  .cp__lane--down::after {
+    border-top-color: CanvasText;
+  }
+
+  .cp__lane--up::after {
+    border-bottom-color: CanvasText;
+  }
+
+  .led__on {
+    forced-color-adjust: none;
+    fill: CanvasText;
+  }
+}
+
+/* ---------- Motion ---------- */
+
+/* Reduced motion: nothing animates and nothing fades. Every animated thing
+   has its still state as its default, so switching the animations off
+   leaves the page whole. Transitions go too, and a state changes in the
+   frame it is asked for: none, not a 0.01ms transition that lands a frame
+   late and moves the page twice. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ---------- Print ---------- */
+
+@media print {
+  .site-header,
+  .skip-link,
+  .copy,
+  .to-top,
+  .tag-note,
+  .live,
+  .band,
+  .cp__stage,
+  .light,
+  .cta__sky,
+  .led {
+    display: none !important;
+  }
+
+  .section {
+    padding-block: 1.5rem;
+  }
 }

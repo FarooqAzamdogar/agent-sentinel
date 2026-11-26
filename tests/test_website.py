@@ -5,7 +5,8 @@ the package's, every link and every file a page names exists, nothing comes from
 origin, and the pages and site.js keep to the policy, which allows no inline code and
 enforces Trusted Types. site.js asks GitHub's API and Open-Meteo for data, the only origins
 the home page's policy lets it connect to, and reads the visitor's location, and asks for
-the weather, only once they click. Without docs/ the whole module is skipped.
+the weather, only once they click. styles.css loads only files in docs/, blurs nothing, and
+declares exactly the fonts docs/fonts holds. Without docs/ the whole module is skipped.
 """
 
 import functools
@@ -54,6 +55,10 @@ CONNECT_SRC = ["'self'", "https://api.github.com", "https://api.open-meteo.com"]
 ADDRESS = re.compile(r"""https?://[^\s'"`<>()\\]+""")
 WEATHER_HANDLER = "addEventListener('click', function onWeatherClick("
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+# Every directive of the pages' policy but connect-src, which differs between the two pages.
+STRICT = {"default-src": ["'none'"], "script-src": ["'self'"], "style-src": ["'self'"], "img-src": ["'self'"],
+          "font-src": ["'self'"], "object-src": ["'none'"], "base-uri": ["'none'"], "form-action": ["'none'"],
+          "require-trusted-types-for": ["'script'"], "trusted-types": ["'none'"]}
 
 
 def setUpModule():
@@ -200,6 +205,11 @@ def directives(name):
 
 def script():
     return (DOCS / "site.js").read_text(encoding="utf-8")
+
+
+def stylesheet():
+    """styles.css without its comments. No string in it holds a comment marker."""
+    return re.sub(r"/\*.*?\*/", " ", (DOCS / "styles.css").read_text(encoding="utf-8"), flags=re.DOTALL)
 
 
 def without_comments(source):
@@ -366,6 +376,11 @@ class TheContentSecurityPolicy(unittest.TestCase):
                 self.assertIs(second, policy(name))
                 self.assertEqual(len(policies(name)), 1)
 
+    def test_the_policy_is_as_strict_as_ever_but_for_where_the_home_page_may_connect(self):
+        for name, connect in ((HOME, CONNECT_SRC), (NOT_FOUND, ["'none'"])):
+            with self.subTest(page=name):
+                self.assertEqual(directives(name), dict(STRICT, **{"connect-src": connect}))
+
     def test_the_policy_enforces_trusted_types_and_allows_no_inline_code(self):
         for name in PAGES:
             with self.subTest(page=name):
@@ -401,6 +416,41 @@ class TheContentSecurityPolicy(unittest.TestCase):
         code = without_comments((DOCS / "site.js").read_text(encoding="utf-8"))
         self.assertIn("textContent", code)  # the comments went, the code stayed
         self.assertEqual([name for name, pattern in UNSAFE_IN_SCRIPT.items() if pattern.search(code)], [])
+
+
+class TheStylesheet(unittest.TestCase):
+    def test_it_loads_only_files_in_docs(self):
+        css = stylesheet()
+        self.assertNotIn("@import", css)
+        addresses = [address for _, address in re.findall(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""", css)]
+        files = [address for address in addresses if not address.startswith("#")]  # "#id": this page's SVG
+        self.assertTrue(files)  # the search works
+        for address in files:
+            with self.subTest(address=address):
+                self.assertFalse(from_another_origin(address))
+                self.assertTrue((DOCS / address).is_file(), "no such file in docs/")
+
+    def test_no_rule_blurs_or_filters_a_layer(self):
+        # A blurred layer is painted again on every frame it moves; the lights are gradients.
+        css = stylesheet()
+        self.assertIn("radial-gradient(", css)  # the search works
+        self.assertIsNone(re.search(r"filter\s*:", css))
+        self.assertNotIn("blur(", css)
+
+    def test_the_fonts_declared_preloaded_and_licensed_are_the_ones_in_docs(self):
+        css = stylesheet()
+        declared = re.findall(r"""src:\s*url\("(fonts/[^"]+)"\)""", css)
+        self.assertEqual(sorted(declared), sorted("fonts/" + path.name for path in (DOCS / "fonts").glob("*.woff2")))
+        families = {re.sub(r"\s+", "", family).lower() for family in re.findall(r'font-family:\s*"([^"]+)";', css)}
+        licences = {path.stem[len("OFL-"):] for path in (DOCS / "fonts").glob("OFL-*.txt")}
+        self.assertEqual(licences, families)
+        for name in PAGES:
+            preloaded = [element.attr("href") for element in page(name)
+                         if element.tag == "link" and "preload" in element.attr("rel").split()]
+            with self.subTest(page=name):
+                self.assertTrue(preloaded)  # the search works
+                self.assertEqual([href for href in preloaded
+                                  if re.sub("^" + re.escape(SITE_PATH), "", href) not in declared], [])
 
 
 class WhatThePageFetchesAndWhen(unittest.TestCase):
