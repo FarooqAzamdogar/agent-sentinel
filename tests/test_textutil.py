@@ -19,6 +19,7 @@ from agent_sentinel.textutil import (
     decode_tags,
     media_blocks,
     printable,
+    printable_ends,
     smuggled_text,
     text_views,
     texts_in,
@@ -249,6 +250,44 @@ class Printable(unittest.TestCase):
 
     def test_non_text_is_converted(self):
         self.assertEqual(printable(None), "None")
+
+
+class PrintableEnds(unittest.TestCase):
+    """For what a person decides by: the end of a command, an address or a host name must stay in sight."""
+
+    def test_text_within_the_limit_is_shown_whole_as_printable_shows_it(self):
+        self.assertEqual(printable_ends("x" * 10, limit=10), "x" * 10)
+        self.assertEqual(printable_ends("a\x1b[31mb", limit=10), printable("a\x1b[31mb", limit=10))
+        self.assertEqual(printable_ends("", limit=10), "")
+        self.assertEqual(printable_ends(None), "None")
+
+    def test_longer_text_shows_its_start_and_its_end_and_how_much_lies_between(self):
+        self.assertEqual(printable_ends("a" * 6 + "b" * 6, limit=10), "aaaaa ... (2 characters left out) ... bbbbb")
+        self.assertEqual(printable_ends("a" * 6 + "b" * 5, limit=10), "aaaaa ... (1 character left out) ... bbbbb")
+        self.assertEqual(printable_ends("curl x" + "a" * 500 + "| sh", limit=20, end=4),
+                         "curl xaaaaaaaaaa ... (490 characters left out) ... | sh")
+        # An odd limit: the start gets the character more.
+        self.assertEqual(printable_ends("abcdefgh", limit=5), "abc ... (3 characters left out) ... gh")
+        # `end` is never more than the limit, and none of the end is shown when it is 0.
+        self.assertEqual(printable_ends("abcdefgh", limit=4, end=9), " ... (4 characters left out) ... efgh")
+        self.assertEqual(printable_ends("abcdefgh", limit=4, end=0), "abcd ... (4 characters left out) ... ")
+
+    def test_both_parts_are_made_printable_and_the_count_is_of_the_texts_own_characters(self):
+        shown = printable_ends("\x1b[8m" + "a" * 100 + "‮evil​", limit=20)
+        self.assertEqual(shown, "\\x1b[8maaaaaa ... (90 characters left out) ... aaaa\\u202eevil\\u200b")
+        for invisible in ("\x1b", "‮", "​"):
+            self.assertNotIn(invisible, shown)
+
+    def test_what_is_shown_is_bounded_whatever_the_length(self):
+        for length in (11, 1_000, 5_000_000):
+            with self.subTest(length=length):
+                shown = printable_ends("x" * length, limit=10)
+                self.assertLessEqual(len(shown), 10 + textutil.ENDS_NOTE_CHARS)
+                note = f"({length - 10} characters left out)" if length > 11 else "(1 character left out)"
+                self.assertIn(note, shown)
+        # Text that was cut once is within the limit that leaves the note its room: it is not cut again.
+        once = printable_ends("x" * 1_000, limit=120)
+        self.assertEqual(printable_ends(once, limit=120 + textutil.ENDS_NOTE_CHARS), once)
 
 
 def tags(text):

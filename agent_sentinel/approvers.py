@@ -32,10 +32,15 @@ program said no or did not answer in time, or nobody could be asked because
 the backend failed.
 
 What the person is shown: the tool and every argument, quoted as JSON and
-passed through `printable`. A long value is cut, with a note that says how
-much was left out, so a long body cannot push a "bcc" argument out of sight;
-a call with more arguments than fit on a screen is refused instead of asked
-about (NotShowable).
+passed through `printable`. Of a long value the start and the end are shown,
+with a note between them that says how many characters were left out: a long
+body cannot push a "bcc" argument out of sight, and a command cannot be
+padded until its last words fall past a cut. What lies between is not shown,
+so the question also carries a digest of the exact call (the start of the
+SHA-256 of the tool's name and the arguments: session_limits.approval_digest),
+and the audit record of the answer carries the same digest and the name of
+the backend that asked. A call with more arguments than fit on a screen is
+refused instead of asked about (NotShowable).
 
 The agent must never be able to approve its own call. No backend reads
 anything the agent can write: a dialog and a program answer on this machine,
@@ -56,7 +61,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Union
 
-from .textutil import printable
+from .textutil import printable, printable_ends
 
 DIALOG = "dialog"
 ELICITATION = "elicitation"
@@ -65,11 +70,17 @@ COMMAND_PREFIX = "command:"
 
 # What a person can be asked to read. A call with more arguments is refused, not shown in part.
 MAX_SHOWN_ARGUMENTS = 20
+# A name or a value is shown whole up to this many characters, as JSON writes it. Of a longer one this many
+# are shown too: half from its start and half from its end, with how much was left out between them
+# (textutil.printable_ends).
 MAX_SHOWN_NAME_CHARS = 80
 MAX_SHOWN_VALUE_CHARS = 200
-# The session's marks and the call's destinations: how many are shown, and how long each may be.
+# The session's marks and the call's destinations: how many are shown, and how long each may be (the end
+# of a long one is shown as well as its start: the end of a host's name says whose it is).
 MAX_SHOWN_CONTEXT = 10
 MAX_SHOWN_CONTEXT_CHARS = 160
+# The digest of the call: the firewall gives 16 hex characters; no more than a whole SHA-256 is ever shown.
+MAX_SHOWN_DIGEST_CHARS = 64
 
 # A command approver approves by printing this word on its own (one line end allowed).
 APPROVE_OUTPUTS = (b"approve", b"approve\n", b"approve\r\n")
@@ -151,6 +162,10 @@ class ApprovalRequest:
                only ("untrusted"), not the tools and servers that set them.
     destinations: where the call would send data, as the url, email and path
                matchers read its arguments. Shown everywhere.
+    digest:    the digest of the call, as the firewall worked it out from the
+               tool and the arguments it checked (Decision.call_digest). Shown
+               everywhere, and recorded with the answer. The proxy asks about
+               no call without one.
     """
 
     tool: str
@@ -161,11 +176,13 @@ class ApprovalRequest:
     method: str | None = None
     marks: tuple[str, ...] = ()
     destinations: tuple[str, ...] = ()
+    digest: str = ""
 
     def as_json(self, timeout: float) -> dict[str, Any]:
         """What a command approver reads on its standard input (one line of JSON, ASCII only).
 
-        "marks" and "destinations" (lists of texts, added in 0.6) are there only when they list something.
+        "marks" and "destinations" (lists of texts, added in 0.6) are there only when they list something,
+        and "digest" (text, added in 0.6.1) only when the request has one, as every request of the proxy has.
         """
         data: dict[str, Any] = {
             "version": COMMAND_INPUT_VERSION,
@@ -179,7 +196,10 @@ class ApprovalRequest:
         }
         for key, entries in (("marks", self.marks), ("destinations", self.destinations)):
             if entries:
-                data[key] = [printable(entry, limit=MAX_SHOWN_CONTEXT_CHARS) for entry in entries[:MAX_SHOWN_CONTEXT]]
+                data[key] = [printable_ends(entry, limit=MAX_SHOWN_CONTEXT_CHARS)
+                             for entry in entries[:MAX_SHOWN_CONTEXT]]
+        if self.digest:
+            data["digest"] = _shown_digest(self.digest)
         return data
 
 
@@ -228,7 +248,7 @@ def _spelled(value: Any) -> str:
 
 
 def argument_lines(arguments: Mapping[str, Any]) -> list[str]:
-    """One line per argument: its name and its value, each as JSON, made printable and cut to a readable length.
+    """One line per argument: its name and its value, each as JSON, made printable and kept to a readable length.
 
     Written as JSON so that every value is quoted: a value cannot look like
     the end of one argument and the start of another, and a line break in it
@@ -237,8 +257,10 @@ def argument_lines(arguments: Mapping[str, Any]) -> list[str]:
     check_showable(arguments)
     lines = []
     for name, value in arguments.items():
-        shown_name = printable(json.dumps(str(name), ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)
-        lines.append(f"  {shown_name}: {printable(_spelled(value), limit=MAX_SHOWN_VALUE_CHARS)}")
+        shown_name = printable_ends(json.dumps(str(name), ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)
+        # Not simply cut: what a cut hides is the end, and that is where a padded command or address
+        # carries what matters. The start and the end of a long value are shown, as JSON wrote them.
+        lines.append(f"  {shown_name}: {printable_ends(_spelled(value), limit=MAX_SHOWN_VALUE_CHARS)}")
     return lines or ["  (none)"]
 
 
@@ -250,7 +272,7 @@ def _what_is_called(request: ApprovalRequest) -> str:
         return "read a resource"
     if tool == "prompts/get":
         return "fetch a prompt"
-    return f"call the tool {printable(json.dumps(tool, ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)}"
+    return f"call the tool {printable_ends(json.dumps(tool, ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)}"
 
 
 def approval_text(request: ApprovalRequest, timeout: float, how_to_answer: str = "", for_client: bool = False) -> str:
@@ -271,7 +293,7 @@ def approval_text(request: ApprovalRequest, timeout: float, how_to_answer: str =
     lines = [
         f"The agent wants to {_what_is_called(request)}{where}.",
         "",
-        "Arguments, as the agent wrote them (long values are cut):",
+        "Arguments, as the agent wrote them (of a long value, only the start and the end are shown):",
         arguments,
         "",
     ]
@@ -282,6 +304,8 @@ def approval_text(request: ApprovalRequest, timeout: float, how_to_answer: str =
         lines.append(f"What the agent has read in this session: {_context_list(marks)}")
     if not for_client:
         lines.append(f"Why you are asked: {printable(request.reason, limit=300)}")
+    if request.digest:
+        lines.append(f"Digest of this call: {_shown_digest(request.digest)}")
     lines.append(
         f"If nobody answers within {_seconds(timeout)}, the call is refused. Reference: {request.ref}"
     )
@@ -300,10 +324,15 @@ def _mark_labels(marks: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _context_list(entries: tuple[str, ...]) -> str:
-    """The marks or destinations of a question on one line: printable, each cut short, and at most MAX_SHOWN_CONTEXT."""
-    shown = [printable(entry, limit=MAX_SHOWN_CONTEXT_CHARS) for entry in entries[:MAX_SHOWN_CONTEXT]]
+    """The marks or destinations of a question on one line: printable, each kept short, at most MAX_SHOWN_CONTEXT."""
+    shown = [printable_ends(entry, limit=MAX_SHOWN_CONTEXT_CHARS) for entry in entries[:MAX_SHOWN_CONTEXT]]
     more = len(entries) - len(shown)
     return "; ".join(shown) + (f"; ... (+{more} more)" if more > 0 else "")
+
+
+def _shown_digest(digest: str) -> str:
+    """The digest of the call as it is shown: the firewall's is 16 hex characters; a caller's own is kept short."""
+    return printable(digest, limit=MAX_SHOWN_DIGEST_CHARS)
 
 
 _MARKUP = {"&": "\\u0026", "<": "\\u003c", ">": "\\u003e", "[": "\\u005b", "]": "\\u005d", "`": "\\u0060"}

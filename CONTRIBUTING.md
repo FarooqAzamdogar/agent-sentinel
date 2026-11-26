@@ -30,13 +30,13 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `commands.py` | Reads a Bash or PowerShell command line and sorts what it does into classes (`network`, `install`, `secret_read`, `config_write`, `obfuscation`, `encoded_host`), or says it is unreadable. | templates, textutil |
 | `policy_errors.py` | Error messages that help fix a policy file (did-you-mean, line and caret, the doubled-backslash hint). Home of `PolicyError`. | textutil |
 | `session.py` | What the agent has read this session (flow marks), the end of the last delivered result and the session's counts: a memory store, a locked file store (hook mode) and the store that the proxies of a session group share. | filelock, jsonutil |
-| `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data, for the approval question. | matchers, policy, session, textutil |
+| `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data and the digest of the call, for the approval question. | matchers, policy, session, textutil |
 | `tail_scan.py` | Reads the end of the last delivered result together with the start of the next, so that an injection split over two results is seen. | detector, session, textutil |
 | `filelock.py` | Operating-system file locks, replacing a file in one step, and making an owner-only folder. | nothing |
 | `audit_chain.py` | The audit log's hash chain: appending a record, signing it with a key, rotating the log, and checking a log (`audit verify`). | auditlog, filelock, jsonutil, textutil |
 | `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, session, session_limits, tail_scan, textutil |
 | `tool_guard.py` | `guard()`: the firewall around a tool function. | firewall |
-| `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable`, the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
+| `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable` (and `printable_ends`, which keeps the end of long text in sight), the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
 | `jsonutil.py` | Strict JSON reading (no repeated keys, NaN or Infinity), used by every reader of a file or event. | policy_errors, textutil |
 
 ### The MCP proxy
