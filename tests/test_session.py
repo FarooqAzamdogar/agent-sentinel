@@ -27,6 +27,31 @@ from agent_sentinel.session import (
     labels_from_annotations,
 )
 
+# A character that takes twelve characters of a file written in ASCII: the most one character can take.
+WIDEST = "\U0001F600"
+
+
+def hashes(kind, count):
+    """`count` different hashes as a session file holds them; `kind` (a hex digit) keeps two sets apart."""
+    return [f"{kind}{number:031x}" for number in range(count)]
+
+
+def fill_every_bound(state):
+    """The session state at every bound at once, its tails of the widest characters."""
+    state.tails = {channel: [WIDEST * session.TAIL_CHARS] * session.TAIL_TEXTS for channel in session.TAIL_CHANNELS}
+    state.counts = dict.fromkeys(hashes("1", session.MAX_COUNTERS), session.MAX_COUNT)
+    keys, values = hashes("2", session.MAX_COUNTERS), hashes("3", session.MAX_DISTINCT_VALUES)
+    state.distinct = {key: values[index::len(keys)] for index, key in enumerate(keys)}
+    state.identical = dict.fromkeys(hashes("4", session.MAX_IDENTICAL_KEYS), session.MAX_COUNT)
+    state.refusals = [[tool, call, 1_800_000_000.125]
+                      for tool, call in zip(hashes("5", session.MAX_REFUSALS), hashes("6", session.MAX_REFUSALS))]
+
+
+def longest_marks(character):
+    """MAX_MARKS marks of the longest labels, each member of their causes far too long, written in `character`."""
+    return [Mark(f"l{number:03d}" + "x" * 36, character * 1_000, character * 100, character * 1_000, character * 1_000)
+            for number in range(session.MAX_MARKS)]
+
 
 class Labels(unittest.TestCase):
     def test_a_label_is_a_short_lowercase_word(self):
@@ -98,6 +123,24 @@ class MemoryStore(unittest.TestCase):
         store = MemorySessionStore()
         store.add(["untrusted"], "t" * 10_000)
         self.assertLessEqual(len(store.read().marks["untrusted"].tool), 210)
+
+    def test_a_cause_is_kept_to_its_length_as_a_file_writes_it(self):
+        # A file holds JSON in ASCII, where a control character or one outside ASCII takes six characters, and one
+        # outside the Basic Multilingual Plane twelve. Counted in characters, a cause took up to twelve times
+        # the room the bounds of a session file and a group file allow for.
+        store = MemorySessionStore()
+        store.add_marks([Mark("untrusted", WIDEST * 1_000, WIDEST * 100, "é" * 1_000, "\x01" * 1_000)])
+        mark = store.read().marks["untrusted"]
+        self.assertEqual((mark.tool, mark.time, mark.server, mark.channel), (
+            WIDEST * (session.MAX_CAUSE_TOOL_CHARS // 12) + "...", WIDEST * (40 // 12),
+            "é" * (session.MAX_CAUSE_TEXT_CHARS // 6) + "...", "\x01" * (session.MAX_CAUSE_TEXT_CHARS // 6) + "...",
+        ))
+        store.add_marks([Mark("private", "t" * 1_000, "w" * 100, "s" * 1_000, "c" * 1_000)])
+        plain = store.read().marks["private"]  # plain text keeps as many characters as before
+        self.assertEqual((plain.tool, plain.time, plain.server, plain.channel), (
+            "t" * session.MAX_CAUSE_TOOL_CHARS + "...", "w" * 40, "s" * session.MAX_CAUSE_TEXT_CHARS + "...",
+            "c" * session.MAX_CAUSE_TEXT_CHARS + "...",
+        ))
 
     def test_more_marks_than_can_be_tracked_means_everything(self):
         store = MemorySessionStore()
@@ -352,6 +395,122 @@ class FileStore(FileStoreSetup):
         store.begin()
         store.add(["untrusted"], "fetch\ud800")
         self.assertEqual(self.store().read().marks["untrusted"].tool, "fetch\ud800")
+
+
+class EveryBoundAtOnce(FileStoreSetup):
+    """What the bounds let a session hold fits in the file a reader takes (MAX_STATE_FILE_BYTES).
+
+    The writer refuses a file larger than that, and a session whose file is full has every later result
+    withheld, for the rest of the session.
+    """
+
+    def test_the_most_marks_with_the_longest_causes_fit_beside_the_fullest_state(self):
+        # With causes outside ASCII, the marks alone came to more than a megabyte.
+        for name, character in (("plain", "t"), ("controls", "\x01"), ("widest", WIDEST)):
+            with self.subTest(name):
+                store = self.store(name)
+                store.begin()
+                store.update_state(fill_every_bound)
+                store.add_marks(longest_marks(character))
+                self.assertLessEqual(store.path.stat().st_size, session.MAX_STATE_FILE_BYTES)
+                marks = self.store(name).read()
+                self.assertEqual((marks.everything, len(marks.marks)), (False, session.MAX_MARKS))
+                self.assertEqual(self.store(name).read_state().tails, store.read_state().tails)
+
+
+# Values a state file does not hold where it is well formed, of every kind JSON has: a reader must take each
+# one for damage, or read it, and never raise something of its own.
+ODD_VALUES = (
+    None, True, False, -1, 0, 1, 2 ** 70, 10 ** 400, -(10 ** 400), 0.5, -2.5, 1e308, "", "x", "0" * 32, "x" * 5_000,
+    [], [None], [[]], [1, 2, 3], {}, {"x": 1}, {"x": {}},
+)
+
+
+def with_odd_values(document):
+    """Every copy of a JSON document in which one value, at any depth, is one of ODD_VALUES instead."""
+    def places(value, path=()):
+        children = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+        for key, child in children:
+            yield (*path, key)
+            yield from places(child, (*path, key))
+
+    for path in places(document):
+        for odd in ODD_VALUES:
+            copy = json.loads(json.dumps(document))
+            holder = copy
+            for key in path[:-1]:
+                holder = holder[key]
+            holder[path[-1]] = odd
+            yield "/".join(map(str, path)), odd, copy
+
+
+class WhateverTheFileHolds(FileStoreSetup):
+    """read() promises never to raise, and the other operations to raise SessionStateError alone."""
+
+    KEY, OTHER = "0" * 32, "1" * 32
+
+    def written(self):
+        """A session file with something in every member, as a hook's session writes it."""
+        store = self.store()
+        store.begin()
+        store.add_marks([session.Mark("untrusted", "fetch_page", "2026-11-23T10:00:00+00:00", "web", "result")],
+                        ("result", ["the end of a page"]))
+
+        def fill(state):
+            state.counts[self.KEY] = 3
+            state.distinct[self.KEY] = [self.OTHER]
+            state.identical[self.OTHER] = 2
+            state.refusals.append([self.KEY, self.OTHER, 1_800_000_000.25])
+
+        store.update_state(fill)
+        return store.path, json.loads(store.path.read_text(encoding="ascii"))
+
+    def test_a_refusal_at_a_time_no_clock_gives_is_damage_and_not_an_error(self):
+        # A whole number of 401 digits is a number to JSON, and no float: math.isfinite raised OverflowError
+        # for it, out of read().
+        path, good = self.written()
+        for when in (10 ** 400, -(10 ** 400), 10 ** 4000):
+            with self.subTest(digits=len(str(abs(when)))):
+                path.write_text(json.dumps({**good, "refusals": [[self.KEY, self.OTHER, when]]}), encoding="ascii")
+                fresh = self.store()
+                marks = fresh.read()
+                self.assertTrue(marks.everything)
+                self.assertIn("a refused ask is malformed", marks.why)
+                with self.assertRaises(SessionStateError):
+                    fresh.read_state()
+                with self.assertRaises(SessionStateError):
+                    fresh.update_state(lambda state: None)
+                self.assertTrue(fresh.add(["private"], "read_file").everything)
+
+    def test_a_refusal_time_is_any_number_a_clock_can_give(self):
+        path, good = self.written()
+        for when in (0, 1_800_000_000, 1_800_000_000.125, 10 ** 300, 1e300):
+            with self.subTest(when=when):
+                path.write_text(json.dumps({**good, "refusals": [[self.KEY, self.OTHER, when]]}), encoding="ascii")
+                self.assertEqual(self.store().read_state().refusals, [[self.KEY, self.OTHER, when]])
+        for when in (-1, -0.5, True, "1800000000", None, [1]):
+            with self.subTest(when=when):
+                path.write_text(json.dumps({**good, "refusals": [[self.KEY, self.OTHER, when]]}), encoding="ascii")
+                self.assertTrue(self.store().read().everything)
+
+    def test_no_value_anywhere_in_the_file_makes_a_reader_raise(self):
+        path, good = self.written()
+        tried = damaged = 0
+        for where, odd, document in with_odd_values(good):
+            with self.subTest(where=where, odd=repr(odd)[:40]):
+                path.write_text(json.dumps(document), encoding="ascii")
+                fresh = self.store()
+                marks = fresh.read()  # never raises
+                tried += 1
+                try:
+                    fresh.read_state()
+                except SessionStateError:
+                    self.assertTrue(marks.everything)
+                    damaged += 1
+                else:
+                    self.assertFalse(marks.everything)
+        self.assertGreater(tried, 500)
+        self.assertGreater(damaged, tried // 2)  # most such values are damage; none is an error
 
 
 class FileStoreConcurrency(FileStoreSetup):

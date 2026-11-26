@@ -1649,11 +1649,14 @@ The events:
 | `timeout` | The server did not answer a call within `limits.call_timeout_seconds`. |
 | `tool_description`, `list_item`, `server_instructions` | A list entry or the server's instructions were refused. |
 | `tool_changed`, `prompt_changed`, `resource_template_changed`, `instructions_changed` | A rug pull. |
+| `tool_pins_full`, `prompt_pins_full`, `resource_template_pins_full` | An entry seen for the first time could not be pinned, so it was removed: 10,000 of its kind are pinned already, or the pins file has no room for another. |
+| `pins_not_saved` | The proxy could not save its pins file: the folder cannot be written, another writer held the file's lock for more than 5 seconds, or the file would have been one the proxy cannot read back. Written once per run. What was pinned since the last save is still compared while the proxy runs, and counts as first seen at its next start. |
 | `server_changed` | With `--pin-server`: the server's launch or reported identity differs from its pin. |
 | `tool_remote_ref`, `schema_arguments`, `schema_result` | A [schema check](#schema-checks) reported something. |
 | `server_request`, `client_request`, `client_reply` | Another message between server and client was refused; in hook mode, an MCP server's request for input and the answer. |
 | `config_change` | Hook mode: Claude Code's settings or skills changed during a session. The tool is `config:SOURCE`, and the reason names the top-level keys that changed. |
 | `policy_change` | Hook mode: the policy file is no longer the one the session began with. The tool is `policy`, and the reason gives both SHA-256 values. Under `"policy_changes": "audit"` it is written once per change; under `block` it is written when the session is told, and each refused event afterwards is logged with the rule `hook.policy_changes`. |
+| `session_state` | Hook mode: the session's own files in the state folder. The tool is `state`. Written when the record of the policy a session began with, or its rate-limit counts, had to be made at an event other than SessionStart (the hook did not see the session start, or the file was removed), and when the files of old sessions were removed. |
 | `cleaned` | Hook mode: an MCP tool's output was passed on without escape codes and hidden characters. |
 | `tool_hidden` and the name checks | A tool was left out of the list. |
 | `dropped` | A message was discarded for its shape, or a reply came after its call timed out. |

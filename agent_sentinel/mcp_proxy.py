@@ -339,7 +339,8 @@ from .launch import masked as masked_command_text
 from .leaks import Found
 from .mcp_protocol import ShapeError
 from .pins import (
-    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, ToolPins, definition_of, fingerprint, pending_path, server_info_value,
+    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, ToolPins, definition_of, fingerprint, lock_path, pending_path,
+    server_info_value,
 )
 from .policy import (
     PROMPTS_GET,
@@ -3760,10 +3761,22 @@ class Proxy:
         return Decision(True, reason)
 
     def _save_pins(self) -> None:
+        """Write what was pinned since the last save to the pins file. A failure is reported, never passed over.
+
+        The pins that could not be written are still compared for as long as
+        this proxy runs, and the next save writes them if it can. The audit
+        log says so once per run (event "pins_not_saved"), stderr every time.
+        """
         try:
             self._pins.save()
         except OSError as exc:
             _warn(f"cannot save the pins file: {exc}")
+            if self._first_report("pins_not_saved"):
+                self._firewall.note(
+                    "pins", f"the pins file could not be saved ({printable(exc, limit=500)}): what was pinned since "
+                            "the last save is compared for as long as this proxy runs, and counts as first seen "
+                            "again at its next start", event="pins_not_saved",
+                )
 
     def _without_blocked_tools(self, tools: list[JsonObject]) -> list[JsonObject]:
         """Hide the tools the policy blocks outright (the policy's hide_blocked_tools).
@@ -4905,11 +4918,13 @@ def _control_files(args: argparse.Namespace) -> list[str]:
     With them the file beside the pins file in which changed definitions
     wait for `pins diff` and `pins accept` (pins.pending_path): a server
     that could write it could have the operator accept a definition of its
-    own choosing.
+    own choosing. And the lock file the writers of the pins file take
+    (pins.lock_path): a server that removed it, or put a link or a pipe in
+    its place, would undo the lock or hold up the proxy's next save.
     """
     files = [args.policy]
     if args.pins:
-        files += [args.pins, str(pending_path(args.pins))]
+        files += [args.pins, str(pending_path(args.pins)), str(lock_path(args.pins))]
     if args.audit:
         files.append(args.audit)
     return files

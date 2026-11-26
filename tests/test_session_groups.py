@@ -209,6 +209,22 @@ class TheLifecycle(GroupStoreTest):
         self.assertTrue(stores[0].read().everything)
         self.assertEqual(len(stores[3].read().labels), session.MAX_MARKS)
 
+    def test_one_run_of_the_most_marks_with_the_longest_causes_fits(self):
+        # A cause was bounded in characters, and outside ASCII one character takes up to twelve in the file: a
+        # run with such marks no longer fitted, and every result that set a mark was withheld.
+        for name, character in (("plain", "t"), ("controls", "\x01"), ("widest", "\U0001F600")):
+            with self.subTest(name):
+                store = self.store("m" * 64, group=name)
+                store.join()
+                labels = [f"l{index:03}" + "x" * 36 for index in range(session.MAX_MARKS)]
+                store.add_marks([session.Mark(label, character * 1_000, character * 100, "", character * 1_000)
+                                 for label in labels])
+                self.assertLessEqual((self.folder / f"{name}.json").stat().st_size, session.MAX_GROUP_FILE_BYTES)
+                other = self.store("other", group=name)  # another proxy of the client run reads them all
+                other.join()
+                marks = other.read()
+                self.assertEqual((marks.everything, len(marks.labels)), (False, session.MAX_MARKS))
+
     def test_doctor_reads_the_members_of_the_run_begun_last(self):
         self.store("files", run="100@1").join()
         self.store("mail", run="100@1").join()

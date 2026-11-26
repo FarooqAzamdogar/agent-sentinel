@@ -110,9 +110,9 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import math
 import os
 import re
+import sys
 import threading
 import time
 import warnings
@@ -139,6 +139,7 @@ _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 # Bounds on what a session holds. Marks come from the policy's labels, so a
 # real session has a handful; the bounds are for a file someone tampered with.
 MAX_MARKS = 256
+# A mark's cause, in characters as the files write it (see _bounded): beyond these, it is cut and "..." follows.
 MAX_CAUSE_TOOL_CHARS = 200
 MAX_CAUSE_TEXT_CHARS = 100  # the server and the channel of a mark's cause
 MAX_SESSION_ID_CHARS = 256
@@ -156,6 +157,7 @@ MAX_DISTINCT_VALUES = 4_096  # values kept for max_distinct, over all its sets
 MAX_COUNT = 10**15  # the largest count (calls or bytes)
 MAX_IDENTICAL_KEYS = 2_000  # different calls counted for max_identical_calls
 MAX_REFUSALS = 1_000  # refused asks remembered
+_LATEST_TIME = sys.float_info.max  # the latest time a refusal may have: what a clock, which gives a float, can say
 _HASH = re.compile(r"[0-9a-f]{32}")
 
 # A tail as Decision.tail and add_marks pass it: (channel, the texts kept for it).
@@ -260,14 +262,31 @@ def _now() -> str:
 
 
 def _bounded_tool(tool: Any) -> str:
-    text = tool if isinstance(tool, str) else str(tool)
-    return text if len(text) <= MAX_CAUSE_TOOL_CHARS else text[:MAX_CAUSE_TOOL_CHARS] + "..."
+    return _bounded(tool if isinstance(tool, str) else str(tool), MAX_CAUSE_TOOL_CHARS)
 
 
 def _bounded_text(text: Any) -> str:
     """The server or channel of a mark's cause, kept short."""
-    text = text if isinstance(text, str) else str(text)
-    return text if len(text) <= MAX_CAUSE_TEXT_CHARS else text[:MAX_CAUSE_TEXT_CHARS] + "..."
+    return _bounded(text if isinstance(text, str) else str(text), MAX_CAUSE_TEXT_CHARS)
+
+
+def _bounded(text: str, most: int, cut: str = "...") -> str:
+    """`text`, or as much of it as takes `most` characters in a file, followed by `cut`.
+
+    Counted as the files write it, JSON in ASCII, in which a control
+    character or one outside ASCII takes six characters, and one outside the
+    Basic Multilingual Plane twelve. Counted in characters, MAX_MARKS marks of
+    such causes did not fit in the files a reader takes (MAX_STATE_FILE_BYTES,
+    MAX_GROUP_FILE_BYTES): the writer refused them, and once a session's file
+    was full, the results that changed it were withheld. Plain text keeps
+    `most` characters, as it always did.
+    """
+    written = 0
+    for index, character in enumerate(text[:most + 1]):  # none takes less than one character
+        written += len(json.dumps(character)) - 2
+        if written > most:
+            return text[:index] + cut
+    return text
 
 
 def _checked_labels(labels: Iterable[str]) -> list[str]:
@@ -311,8 +330,9 @@ def _checked_marks(marks: Iterable[Mark]) -> list[Mark]:
         if not isinstance(mark, Mark) or not is_label(mark.label):
             raise ValueError(f"not a valid mark: {mark!r}")
         if mark.label != SINK and mark.label not in found:
+            time = mark.time if isinstance(mark.time, str) else str(mark.time)
             found[mark.label] = Mark(
-                mark.label, _bounded_tool(mark.tool), _bounded_text(mark.time)[:40], _bounded_text(mark.server),
+                mark.label, _bounded_tool(mark.tool), _bounded(time, 40, cut=""), _bounded_text(mark.server),
                 _bounded_text(mark.channel),
             )
     return list(found.values())
@@ -456,8 +476,19 @@ def _valid_refusal(entry: Any) -> bool:
     if not isinstance(entry, list) or len(entry) != 3:
         return False
     tool, call, when = entry
-    is_number = isinstance(when, (int, float)) and not isinstance(when, bool)
-    return _is_hash(tool) and _is_hash(call) and is_number and math.isfinite(when) and when >= 0
+    return _is_hash(tool) and _is_hash(call) and _is_time(when)
+
+
+def _is_time(value: Any) -> bool:
+    """Whether a value is a time as a clock gives it: seconds since 1970, a number from 0 up to the largest float.
+
+    Told by comparing, never by making a float of it. JSON holds a whole
+    number of hundreds of digits, which is a number and no float:
+    math.isfinite raises OverflowError for one, and a reader of a file must
+    answer "damaged", not raise. NaN and infinity compare false, so they
+    are no times either.
+    """
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= _LATEST_TIME
 
 
 # ---- stores -----------------------------------------------------------------------

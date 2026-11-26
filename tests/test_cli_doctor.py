@@ -571,6 +571,18 @@ class WhyAServerIsBroken(DoctorTest):
         self.assertEqual(status, "broken")
         self.assertIn("the pins file cannot be read, so the proxy will not start", text)
 
+    def test_a_pins_path_that_is_a_link_to_no_file(self):
+        # The proxy does not start with one (it is not "no pins file yet"), so the entry is broken.
+        pins = self.home / "pins" / "s.json"
+        try:
+            os.symlink(self.home / "pins" / "moved-away.json", pins)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system does not let the tests make a symbolic link")
+        status, text = self.reasons(self.wrapped("s", pins=pins))
+        self.assertEqual(status, "broken")
+        self.assertIn("is not an ordinary pins file", text)
+        self.assertIn("a link that leads to no file", text)
+
     def test_a_name_the_proxy_refuses(self):
         status, text = self.reasons(self.wrapped("bad name!"))
         self.assertEqual(status, "broken")

@@ -723,9 +723,11 @@ def _pins_path(lines: list[Line], proxy: ProxyCommand) -> str | None:
                                   "the client starts the proxy in. Write the full path"))
         return None
     server_pinned = False
-    if os.path.exists(pins) and (not os.path.isfile(pins) or _too_big(pins, MAX_CHECKED_PINS_BYTES)):
+    # lexists: a link that leads to no file is something at the path too, and the proxy does not start with it.
+    if os.path.lexists(pins) and (not os.path.isfile(pins) or _too_big(pins, MAX_CHECKED_PINS_BYTES)):
         lines.append(Line("fail", f"the pins path {printable(pins, limit=200)} is not an ordinary pins file "
-                                  f"(a folder, a device, or over {MAX_CHECKED_PINS_BYTES} bytes)"))
+                                  f"(a folder, a device, a link that leads to no file, or over "
+                                  f"{MAX_CHECKED_PINS_BYTES} bytes)"))
     elif os.path.exists(pins):
         try:
             pin = mcp_proxy.ToolPins(pins).server_pin
