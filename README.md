@@ -1344,7 +1344,7 @@ agent-sentinel proxy --policy C:/Users/me/.agent-sentinel/policy.json --name mai
 |---|---|
 | `dialog` | A window on this machine (Windows message box; `osascript` on macOS; `zenity` on Linux). It shows the tool, every argument, the reason and a digest of the call. Cancel is the default button. An "OK" given less than 3 seconds after the window opened is refused, so keys typed for another window cannot approve. The macOS and Linux dialogs have only been tested with stand-ins. |
 | `elicitation` | A form in the MCP client, through MCP's elicitation. Only for a client that said, when it connected, that it can show forms (protocol 2025-06-18 or 2025-11-25). Use it only with a client that really shows the form to a person. |
-| `command:PROGRAM` | Runs PROGRAM (a full path, or a name on PATH). It gets the request as one line of JSON on stdin and approves only if it exits with 0 **and** prints exactly `approve`. |
+| `command:PROGRAM` | Runs PROGRAM (a full path, or a name on PATH). It gets the request as one line of JSON on stdin and approves only if it exits with 0 **and** prints exactly `approve`. It is started without a shell and without arguments, in its own folder. |
 
 **What the question shows.** Each argument is on a line of its own, written as JSON. A value that takes up to 200 characters that way is shown whole. Of a longer one you see the first 100 and the last 100 characters, with the number left out between them, so that the end of a long command or address cannot be pushed past a cut:
 
@@ -1378,7 +1378,14 @@ On Windows, a Python approver needs a small `.cmd` wrapper, for example `approve
 @"C:\Python313\python.exe" "C:\tools\approver.py"
 ```
 
-and then `--approve-with command:C:\tools\approver.cmd`. Keep the approver outside every folder the agent can write to.
+and then `--approve-with command:C:\tools\approver.cmd`. Keep the approver outside every folder the agent can write to, and have it start other programs by their full paths, as the wrapper above does.
+
+**Where the dialog and the approver program come from.** Whatever shows the question decides the call, so the proxy takes none of it from a place the agent's own tools could write to:
+
+- **Linux:** `zenity` is looked for once, when the proxy starts, in the folders of `PATH` that are written as full paths (an empty or relative entry, which means the current folder, is skipped), and is run from then on by the full path found. It is used only if every folder and every symbolic link on the way to it, and the program itself, is owned by root, and no folder and not the program can be written by its group or by others. A `zenity` in `~/.local/bin`, in a virtual environment or in `/tmp` is passed over. A proxy that runs as root uses none at all: the agent's tools then run as root too, and can write to every folder. If none is left, the dialog cannot ask: the startup summary says which programs were skipped and why, and each "ask" is refused, unless another `--approve-with` can ask.
+- **macOS:** `osascript` is run as `/usr/bin/osascript`, never looked up on `PATH`.
+- **Windows:** the message box comes from `user32`, loaded from the Windows system folder only.
+- **`command:PROGRAM`** is your own program, so it is not held to that rule. It is found once, when the proxy starts: a name without a folder is looked up on `PATH`, never in the current folder, and a relative path is refused. It is then run by its full path, in its own folder and not in the folder the client started the proxy in, so that a helper it starts by a relative path (or, in a `.cmd` file, by a bare name) is not taken from the project. Write its full path.
 
 Good to know: at most 16 calls wait for an answer at a time, and one question is asked at a time. No answer within the timeout means no. A call with more than 20 arguments is refused without asking. The agent can never answer for the person: approvers are set on the command line only.
 
@@ -1856,6 +1863,15 @@ The client started the proxy in another folder, and the policy path was relative
 ### "the policy says "ask" for ..., and no --approve-with is given"
 
 Calls to that tool are refused, because nobody can be asked. Either start the proxy with `--approve-with dialog` (or `elicitation`, or `command:PROGRAM`), or change the rule's action to `allow` or `block`. `agent-sentinel explain` says the same for such a block. In the Claude Code hook, an ask uses Claude Code's own prompt instead.
+
+### "--approve-with dialog cannot ask on this machine"
+
+The proxy prints the reason after these words when it starts, and refuses every "ask" unless another `--approve-with` can ask.
+
+- `no display is set`: the proxy was started without `DISPLAY` or `WAYLAND_DISPLAY` (Linux), so it has no desktop to show a window on.
+- `zenity was not found in the folders of PATH`: install `zenity` with your system's package manager.
+- `no zenity that only root could have put in place was found`: there is a `zenity`, but in a place where a program can be planted, and the line names it with what is wrong (`/home/me/.local/bin/zenity (/home/me is owned by user 1000, not by root)`). The proxy runs only a `zenity` that root owns, in folders that root owns and nobody else can write, because that program's answer is the approval. Install the system's own package. Where that cannot be done (a system that keeps its programs in a folder a group may write, such as `/nix/store`, or a sandbox that hides who owns the system's files), use `--approve-with elicitation`, or a `command:` approver of your own that starts the dialog you trust by its full path.
+- `the proxy runs as root`: the client started the proxy as root, so the agent's tools run as root too and could have replaced any program on the machine, `zenity` among them. Run the client as your own user.
 
 ### Claude Desktop from the Microsoft Store
 

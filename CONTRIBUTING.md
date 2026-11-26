@@ -50,7 +50,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `server_env.py` | The environment the server is started with (`--clean-env`, `--pass-env`, `--env-file`), and which names look secret. | nothing |
 | `containment.py` | Keeping the server's processes in check: `--contain` (a job object on Windows, a process group elsewhere), the limits, and the words for the `bwrap` and `sandbox-exec` sandboxes. | home |
 | `schema_check.py` | A bounded JSON Schema validator for a call's arguments and a result's `structuredContent`; references that lead outside a schema; the store of checked schemas. | textutil |
-| `approvers.py` | How the proxy asks a person to approve a call: dialog, command, elicitation; what the person is shown. | textutil |
+| `approvers.py` | How the proxy asks a person to approve a call: dialog, command, elicitation; what the person is shown; where the dialog program may come from. | textutil |
 | `proxy_report.py` | What the proxy tells the operator on stderr: the startup summary, one line per block, the line budget. | firewall, home, leaks, policy, textutil |
 | `client_run.py` | Which run of the MCP client a proxy belongs to (the client's process and when it started), for `--session-group`. One reader per operating system. | nothing |
 | `uri_template.py` | Whether a URI may come from a quarantined resource template (a bounded, broad RFC 6570 match). | policy, textutil |

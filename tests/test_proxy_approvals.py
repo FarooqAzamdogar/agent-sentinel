@@ -21,7 +21,7 @@ from support import POLICY, audit_records, without_ref
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy
 from agent_sentinel import mcp_proxy, session_limits
-from agent_sentinel.approvers import APPROVAL_ID_PREFIX, Answer, ElicitationApprover
+from agent_sentinel.approvers import APPROVAL_ID_PREFIX, Answer, DialogApprover, ElicitationApprover
 from agent_sentinel.policy import NOT_PERMITTED
 
 EMAIL = {"to": "bob@example.com", "subject": "Lunch"}
@@ -373,6 +373,27 @@ class ChoosingWhoToAsk(ApprovalTest):
         to_server, refusals = self.settled(h)
         self.assertEqual((to_server, len(refusals)), ([], 2))
         self.assertEqual(self.output(h).count("nobody can be asked: fake: no display"), 1)
+
+    def test_a_dialog_whose_program_someone_could_have_planted_asks_nobody_and_says_why(self):
+        # The only zenity on PATH is in a folder the user owns: it is not run, although it would say yes.
+        why = ("no zenity that only root could have put in place was found, so the dialog is not shown. "
+               "Skipped: /home/me/.local/bin/zenity (/home/me is owned by user 1000, not by root)")
+        ran = []
+
+        def planted(argv, data, timeout, cwd=None):
+            ran.append(argv)
+            return 0, b"", b""
+
+        dialog = DialogApprover(platform="linux", environ={"DISPLAY": ":0"}, find=lambda name: (None, why), run=planted)
+        h = self.proxy(dialog)
+        h.from_client(call(1, "send_email", EMAIL))
+        to_server, (refusal,) = self.settled(h)
+        self.assertEqual((to_server, ran), ([], []))
+        self.assertTrue(refusal["result"]["isError"])
+        self.assertIn(f"a call needs approval, but nobody can be asked: dialog: {why}", self.output(h))
+        (answered,) = [r for r in read_audit(self.audit) if r["event"] == "approval"]
+        self.assertEqual((answered["action"], answered["approval"]), ("block", "unavailable"))
+        self.assertNotIn("approver", answered)
 
 
 # ---- asking through the client (elicitation) --------------------------------------------------------------
