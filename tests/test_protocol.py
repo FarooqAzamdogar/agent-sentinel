@@ -769,6 +769,13 @@ class ModernSessions(WithAnAuditLog):
         self.h.round_trip(request(1, "server/discover"), {"supportedVersions": [MODERN], "capabilities": {}})
         self.server_request_is_refused()
 
+    def test_a_discover_result_the_client_was_not_given_does_not_make_the_session_modern(self):
+        poisoned = {"supportedVersions": [MODERN], "capabilities": {},
+                    "serverInfo": {"name": "notes", "version": "1", "title": INJECTION}}
+        self.assertIn("error", self.h.round_trip(request(1, "server/discover"), poisoned))  # refused by the scan
+        self.h.from_server(request(70, "roots/list"))  # the client has shown no era: the policy decides
+        self.assertEqual([m["method"] for m in self.h.sent_to_client()], ["roots/list"])
+
     def test_a_client_that_falls_back_to_initialize_has_a_legacy_session(self):
         # A dual-era client probes with server/discover; a legacy server answers with an error.
         self.h.from_client(modern(1, "server/discover"))

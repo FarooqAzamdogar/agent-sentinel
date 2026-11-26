@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import POLICY, audit_records, without_ref
+from support import INJECTION, POLICY, audit_records, without_ref
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy
 from agent_sentinel import mcp_proxy
@@ -576,6 +576,22 @@ class AskingThroughTheClient(ApprovalTest):
                 h.from_client(call(2, "send_email", EMAIL))
                 to_server, to_client = self.settled(h)
                 self.assertEqual((len(to_server), to_client, len(fallback.asked)), (1, [], 1))
+
+    def test_a_client_whose_handshake_was_refused_is_not_asked_through_a_form(self):
+        # The server's reply to initialize is refused by the scan: the client was told the handshake failed,
+        # so it has no session in which the proxy could ask it anything.
+        h = self.proxy(ElicitationApprover(), timeout=0.5)
+        h.from_client(initialize(1, "2025-11-25", {"elicitation": {"form": {}}}))
+        h.sent_to_server()
+        poisoned = {"name": "notes", "version": "1", "title": INJECTION}
+        h.from_server(reply(1, {"protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": poisoned}))
+        (refused,) = h.sent_to_client()
+        self.assertIn("error", refused)
+        h.from_client(call(2, "send_email", EMAIL))
+        to_server, (refusal,) = self.settled(h)  # one answer: the refusal, and no question before it
+        self.assertEqual(to_server, [])
+        self.assertTrue(refusal["result"]["isError"])
+        self.assertIn("the session was not opened with initialize", self.output(h))
 
     def test_a_session_without_initialize_is_never_asked_through_the_client(self):
         h = self.proxy(ElicitationApprover())

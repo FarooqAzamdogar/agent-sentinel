@@ -3110,6 +3110,9 @@ class Proxy:
         delivered = self._deliver_or_block(pending, msg_id, "result", result, log_clean=items_key is None)
         if items_key is not None:
             self._remember_page_end(pending, items_key, delivered)
+        elif pending.method in (protocol.INITIALIZE, protocol.SERVER_DISCOVER) and "result" in delivered:
+            # Only now: the scan above could still refuse the reply, and the client then has no handshake.
+            self._handshake_delivered(pending.method, result)
         return delivered
 
     def _checked_input_required(self, pending: _PendingRequest, msg_id: Any, result: Any) -> JsonObject:
@@ -3263,8 +3266,8 @@ class Proxy:
           (_clean_server_info; the one in _meta is cleaned with every result).
         * Instructions that look like an injection, or that changed since they
           were pinned, are removed.
-        A server/discover result also makes the session a 2026-07-28 one,
-        unless the client has chosen initialize.
+        What the handshake settles is noted once the reply has passed its
+        scan as well, and is delivered (_handshake_delivered).
         """
         problem = None
         try:
@@ -3296,14 +3299,28 @@ class Proxy:
         if isinstance(result.get("serverInfo"), dict):
             self._clean_server_info(result["serverInfo"], f"the server, in its reply to {pending.method}")
         self._check_instructions(result, source=pending.method)
+        return None
+
+    def _handshake_delivered(self, method: str, result: JsonObject) -> None:
+        """Note what a handshake settled, and record it ("protocol"), once its reply is on its way to the client.
+
+        Not before: a reply the scan refuses gives the client an error, and
+        no handshake. Taken for done all the same, the session would count
+        as open, and the client could be sent a form to approve a call in a
+        session it does not have; a server/discover the client never saw
+        answered would hold the server to the 2026-07-28 rules; and the
+        audit log would say that a handshake was let through. A
+        server/discover result makes the session a 2026-07-28 one unless
+        the client has chosen initialize. `result` is the server's, as
+        _check_handshake_reply left it.
+        """
         with self._state:
-            if pending.method == protocol.INITIALIZE:
+            if method == protocol.INITIALIZE:
                 # The version both sides now speak: it decides whether the client can be asked in a form.
                 self._negotiated_version = result["protocolVersion"]
-            elif pending.method == protocol.SERVER_DISCOVER and self._era is None:
+            elif self._era is None:
                 self._era = _MODERN
-        self._record_protocol(pending.method, result)
-        return None
+        self._record_protocol(method, result)
 
     def _record_protocol(self, method: str, result: JsonObject) -> None:
         """Write the "protocol" audit record of a handshake the proxy let through (at most MAX_PROTOCOL_RECORDS)."""
