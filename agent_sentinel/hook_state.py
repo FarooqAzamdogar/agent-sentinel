@@ -34,9 +34,23 @@ Failing closed:
     refuses the call: it cannot tell how many calls were made;
   * a missing file is a session with no calls yet. Deleting the file
     therefore starts the counts again: keep the state folder out of the
-    agent's reach (the same advice as for the flow marks);
+    agent's reach (the same advice as for the flow marks). It cannot be
+    refused instead, as a missing session file is: a session whose start
+    the hook did not see (hooks installed during it, a resumed session
+    with a new id) has no file either, and every call of it would be
+    refused. So that the gap shows, begin() makes an empty file when a
+    session starts, and a call that finds none after all tells `missing`,
+    which the hook writes to the audit log;
   * a call counted in the future (the clock was set back) counts as made
     now, so it still counts for a full minute.
+
+The writer writes nothing its own reader refuses, or the first call would
+leave a file that refuses every call after it: the second of a call is
+never before 1970, and a bucket whose name is longer than
+MAX_BUCKET_NAME_CHARS (a tool rule may have any name) is kept under a
+hash of the name. The second is read once the file's lock is held: a
+process that waited for the lock would otherwise write an older second
+than the calls counted meanwhile, and their counts would end early.
 
 Settings snapshots
 ------------------
@@ -64,12 +78,12 @@ import secrets
 import stat
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import jsonutil
-from .filelock import locked, make_private_folder, replace_file
+from .filelock import TEMPORARY_NAME_ENDING, locked, make_private_folder, replace_file
 from .firewall import RATE_WINDOW_SECONDS
 from .policy import POLICY_CHANGES
 from .session import LOCK_FILE_NAME, MAX_SESSION_ID_CHARS
@@ -95,9 +109,16 @@ class FileRateLimiter:
     None after counting the call in every bucket. `now` is ignored: it is
     the calling process's monotonic clock, which another process cannot
     compare with; the file uses `clock` (wall-clock seconds) instead.
+
+    begin() starts a session's counts at nothing, when the session starts.
+    A call that finds no file after all starts them too, and tells
+    `missing` (see "Failing closed" in the module docstring).
     """
 
-    def __init__(self, directory: str | Path, session_id: str, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, directory: str | Path, session_id: str, clock: Callable[[], float] = time.time,
+                 missing: Callable[[], None] | None = None) -> None:
+        """missing: called, once the file's lock is let go, by a call that found no file of counts and so began
+        the counts itself. Nothing is called when there is nothing to count."""
         if not isinstance(session_id, str) or not 0 < len(session_id) <= MAX_SESSION_ID_CHARS:
             raise ValueError(f"the session id must be text of 1 to {MAX_SESSION_ID_CHARS} characters")
         self.directory = Path(directory)
@@ -107,24 +128,47 @@ class FileRateLimiter:
         self.path = self.directory / f"rate-{digest}.json"
         self._lock_path = self.directory / LOCK_FILE_NAME
         self._clock = clock
+        self._missing = missing
         self._thread_lock = threading.Lock()
+
+    def begin(self) -> bool:
+        """Start the session's counts at nothing: write a file with no counts, unless there is a file already.
+
+        For the start of a session. A file that is there is kept as it is,
+        valid or not, with the counts it holds (a second SessionStart of one
+        session must not empty them). True when there was none and one was
+        written. Raises RateLimitStateError when the folder or the file
+        cannot be written.
+        """
+        try:
+            make_private_folder(self.directory)  # owner-only, the missing folders above it too
+            with self._thread_lock, locked(self._lock_path):
+                if os.path.lexists(self.path):
+                    return False
+                self._write({})
+                return True
+        except OSError as exc:
+            raise RateLimitStateError(f"cannot use the rate-limit file {self.path}: {exc}") from exc
 
     def over_limit(self, limits: list[tuple[str, int]], now: float) -> str | None:
         """Count one call in every bucket, unless one is full; then return that bucket. See the class docstring."""
         if not limits:
             return None  # nothing to count: the file is not even opened
-        second = int(self._clock())
+        keyed = [(_bucket_key(bucket), bucket, limit) for bucket, limit in limits]
         try:
             make_private_folder(self.directory)  # owner-only, the missing folders above it too
             with self._thread_lock, locked(self._lock_path):
-                buckets = _recent(self._read(), second)
-                full = next(
-                    (bucket for bucket, limit in limits if sum(count for _, count in buckets.get(bucket, ())) >= limit),
-                    None,
-                )
+                # The time once the lock is held, not when the wait for it began: a process that waited would
+                # otherwise write an older second than the calls counted meanwhile, and those would be moved
+                # back to it and stop counting too early. Never before 1970: the reader refuses such a second.
+                second = max(int(self._clock()), 0)
+                counted = self._read()
+                buckets = _recent(counted or {}, second)
+                full = next((bucket for key, bucket, limit in keyed
+                             if sum(count for _, count in buckets.get(key, ())) >= limit), None)
                 if full is None:
-                    for bucket, _ in limits:
-                        buckets[bucket] = _counted(buckets.get(bucket, []), second)
+                    for key, _, _ in keyed:
+                        buckets[key] = _counted(buckets.get(key, []), second)
                 if len(buckets) > MAX_BUCKETS:
                     raise RateLimitStateError(f"more than {MAX_BUCKETS} rate limits are counting calls")
                 # Written back even for a refused call: a count from the future is stored as made now,
@@ -132,17 +176,19 @@ class FileRateLimiter:
                 self._write(buckets)
         except OSError as exc:
             raise RateLimitStateError(f"cannot use the rate-limit file {self.path}: {exc}") from exc
+        if counted is None and self._missing is not None:
+            self._missing()
         return full
 
     # ---- the file ---------------------------------------------------------------------
 
-    def _read(self) -> dict[str, list[list[int]]]:
-        """The buckets in the file: {} when there is no file yet. RateLimitStateError when it is not valid."""
+    def _read(self) -> dict[str, list[list[int]]] | None:
+        """The buckets in the file; None when there is no file. RateLimitStateError when it is not valid."""
         try:
             with open(self.path, "rb") as handle:
                 data = handle.read(MAX_RATE_FILE_BYTES + 1)
         except FileNotFoundError:
-            return {}
+            return None
         if len(data) > MAX_RATE_FILE_BYTES:
             raise RateLimitStateError(f"the rate-limit file {self.path} is too large")
         problem, buckets = self._parse(data)
@@ -181,6 +227,20 @@ class FileRateLimiter:
         if len(data) > MAX_RATE_FILE_BYTES:
             raise RateLimitStateError("the rate-limit counts would not fit in the rate-limit file")
         replace_file(self.path, data)
+
+
+def _bucket_key(name: str) -> str:
+    """How a bucket is named in the file: by its name, or by a hash of it when the name is longer than a reader takes.
+
+    A bucket is named after its tool rule (Policy.call_limits), and a rule
+    may have a name of any length. The file's reader refuses a name longer
+    than MAX_BUCKET_NAME_CHARS, so such a name written as it is would leave
+    a file that refuses every later call. Under its hash it counts like any
+    other bucket.
+    """
+    if len(name) <= MAX_BUCKET_NAME_CHARS:
+        return name
+    return "sha256:" + hashlib.sha256(name.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def _valid_entries(entries: Any) -> bool:
@@ -239,6 +299,9 @@ MAX_SETTINGS_PATH_CHARS = 4096
 MAX_SNAPSHOT_FILES = 16  # settings files remembered for one session
 MAX_SNAPSHOT_BYTES = 256 * 1024
 MAX_PROBLEM_CHARS = 300
+# What the snapshot says of a settings file whose keys it has no room for (SettingsSnapshot._write), as the
+# other problems are said: "the file ... when the snapshot was taken".
+_TOO_MUCH_TO_NOTE = "had more top-level keys than the snapshot holds"
 _HASH_CHARS = 32
 _SALT_CHARS = 32
 
@@ -374,13 +437,29 @@ class SettingsSnapshot:
         return salt, files
 
     def _write(self, salt: str, files: dict[str, dict[str, Any]]) -> None:
-        document = {
-            "format": SETTINGS_FILE_FORMAT, "version": SETTINGS_FILE_VERSION, "session": self.session_id,
-            "salt": salt, "files": files,
-        }
-        data = json.dumps(document, ensure_ascii=True, indent=1).encode("ascii")
-        if len(data) > MAX_SNAPSHOT_BYTES:
-            raise OSError("the settings snapshot would be larger than the snapshot file may be")
+        """Replace the snapshot file with these files' entries. OSError when it cannot be written.
+
+        A settings file may have more in its top-level keys than the whole
+        snapshot file may hold (MAX_SETTINGS_KEYS keys of MAX_SETTINGS_KEY_CHARS
+        characters, against MAX_SNAPSHOT_BYTES). The file with the most to
+        note is then noted as just that (_TOO_MUCH_TO_NOTE), and the next,
+        until the snapshot fits: the other files keep their keys, where one
+        large file used to cost every file its snapshot. `files` is changed
+        to what was written.
+        """
+        while True:
+            document = {
+                "format": SETTINGS_FILE_FORMAT, "version": SETTINGS_FILE_VERSION, "session": self.session_id,
+                "salt": salt, "files": files,
+            }
+            data = json.dumps(document, ensure_ascii=True, indent=1).encode("ascii")
+            if len(data) <= MAX_SNAPSHOT_BYTES:
+                break
+            with_keys = [name for name, entry in files.items() if "keys" in entry]
+            if not with_keys:  # the names of the files alone: nothing more can be left out
+                raise OSError("the settings snapshot would be larger than the snapshot file may be")
+            largest = max(with_keys, key=lambda name: len(json.dumps(files[name], ensure_ascii=True)))
+            files[largest] = {"problem": _TOO_MUCH_TO_NOTE}
         replace_file(self.path, data)
 
 
@@ -500,10 +579,16 @@ class PolicyRecordError(Exception):
 
 @dataclass(frozen=True)
 class SeenPolicy:
-    """The policy a session began with: the SHA-256 of its file, and its hook.policy_changes then."""
+    """The policy a session began with: the SHA-256 of its file, and its hook.policy_changes then.
+
+    created: PolicyRecord.seen found no record and made this one, from the
+    policy as it is now. It says how the answer came about and is no part
+    of the policy: two SeenPolicy that differ only in it are equal.
+    """
 
     sha256: str
     policy_changes: str
+    created: bool = field(default=False, compare=False)
 
 
 class PolicyRecord:
@@ -522,7 +607,10 @@ class PolicyRecord:
     is not exactly what this class writes, raises PolicyRecordError, and the
     hook refuses the event. A missing record is a session not seen before,
     so deleting it makes the session take the policy as it is now: the state
-    folder needs the same care as the policy file itself.
+    folder needs the same care as the policy file itself. A session whose
+    start the hook did not see has no record either, so a missing one
+    cannot be refused; seen() says when it had to make the record
+    (SeenPolicy.created), and the hook writes that to the audit log.
     """
 
     def __init__(self, directory: str | Path, session_id: str, clock: Callable[[], float] = time.time) -> None:
@@ -548,7 +636,11 @@ class PolicyRecord:
         return seen
 
     def seen(self, sha256: str, policy_changes: str) -> SeenPolicy:
-        """The policy the session began with; for a session with no record, this one, which is recorded."""
+        """The policy the session began with; for a session with no record, this one, which is recorded.
+
+        The answer says when that happened (`created`): the session's start
+        was not seen, or its record was removed.
+        """
         current = _seen_policy(sha256, policy_changes)
         try:
             make_private_folder(self.directory)
@@ -556,7 +648,7 @@ class PolicyRecord:
                 recorded = self._read()
                 if recorded is None:
                     self._write(current)
-                    return current
+                    return SeenPolicy(current.sha256, current.policy_changes, created=True)
                 self._refresh()
                 return recorded
         except OSError as exc:
@@ -623,7 +715,11 @@ def _seen_policy(sha256: Any, policy_changes: Any) -> SeenPolicy:
 # ---- old state files --------------------------------------------------------------------------
 
 # The files this module and session.FileSessionStore write for one session: a kind, and the hash of its id.
-_STATE_FILE = re.compile(r"(session|rate|settings|policy)-([0-9a-f]{32})\.json")
+_STATE_NAME = r"(session|rate|settings|policy)-([0-9a-f]{32})\.json"
+_STATE_FILE = re.compile(_STATE_NAME)
+# The temporary file each of them is written through (filelock.replace_file): what a hook process that was
+# killed while it wrote leaves behind, under a name that is no state file's.
+_LEFT_BEHIND = re.compile(r"\." + _STATE_NAME + TEMPORARY_NAME_ENDING)
 # A session whose files were all left alone for this long is over: its files are removed.
 MAX_STATE_AGE_SECONDS = 30 * 24 * 60 * 60
 # Bounds on one run of prune_state_files: names looked at, and files removed.
@@ -639,11 +735,17 @@ def prune_state_files(directory: str | Path, now: float | None = None,
     hook writes for a session (session-, rate-, settings- and policy-<hash>.json)
     are looked at; nothing else is touched, and no folder is entered. A
     session's files go together, and only when every one of them is old: a
-    session still in use keeps its policy record fresh (PolicyRecord). At most
-    MAX_PRUNE_ENTRIES names are looked at and MAX_PRUNED_FILES files removed in
-    one run; the rest waits for the next. Best effort: a file that cannot be
-    looked at or removed is left, and OSError is raised only when the folder
-    cannot be locked.
+    session still in use keeps its policy record fresh (PolicyRecord).
+
+    The temporary file that a hook process killed in the middle of a write
+    left behind goes too, once it is that old by itself: nothing writes to
+    it again, whatever becomes of its session. Only the names replace_file
+    gives the temporary files of those four kinds are taken for one.
+
+    At most MAX_PRUNE_ENTRIES names are looked at and MAX_PRUNED_FILES files
+    removed in one run; the rest waits for the next. Best effort: a file that
+    cannot be looked at or removed is left, and OSError is raised only when
+    the folder cannot be locked.
     """
     folder = Path(directory)
     if not folder.is_dir():
@@ -652,13 +754,14 @@ def prune_state_files(directory: str | Path, now: float | None = None,
     removed = 0
     with locked(folder / LOCK_FILE_NAME):
         sessions: dict[str, list[tuple[str, float]]] = {}
+        left_behind: list[tuple[str, float]] = []
         try:
             with os.scandir(folder) as entries:
                 for count, entry in enumerate(entries):
                     if count >= MAX_PRUNE_ENTRIES:
                         break
                     found = _STATE_FILE.fullmatch(entry.name)
-                    if found is None:
+                    if found is None and _LEFT_BEHIND.fullmatch(entry.name) is None:
                         continue
                     try:
                         if not entry.is_file(follow_symlinks=False):
@@ -666,10 +769,13 @@ def prune_state_files(directory: str | Path, now: float | None = None,
                         modified = entry.stat(follow_symlinks=False).st_mtime
                     except OSError:
                         continue
-                    sessions.setdefault(found.group(2), []).append((entry.name, modified))
+                    if found is not None:
+                        sessions.setdefault(found.group(2), []).append((entry.name, modified))
+                    elif modified < limit:
+                        left_behind.append((entry.name, modified))
         except OSError:
             return 0
-        for files in sessions.values():
+        for files in (*sessions.values(), left_behind):
             if any(modified >= limit for _, modified in files):
                 continue
             for name, _ in files:

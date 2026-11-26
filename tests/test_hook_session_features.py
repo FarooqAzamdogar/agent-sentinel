@@ -449,5 +449,66 @@ class APolicyThatChangesDuringASession(HookTest):
                 self.denied_as_changed("pre_tool_use_read.json", **bypass)
 
 
+class StateMadeAfterTheStart(HookTest):
+    """A session's policy record and rate-limit counts are made when it starts. One made at a later event means
+    that the hook did not see the start, or that the file was removed: neither is refused, the audit log says so."""
+
+    READ = {"tool_input": {"file_path": "notes.txt"}}
+
+    def noted(self):
+        return [record for record in self.records() if record["event"] == "session_state"]
+
+    def test_a_session_the_hook_saw_start_has_nothing_to_note(self):
+        self.start_session()
+        self.assertEqual(len(list(self.state.glob("rate-*.json"))), 1, "the counts begin with the session")
+        self.assertIsNone(self.pre()[1])
+        self.assertIsNone(self.pre()[1])
+        self.assertEqual(self.decision(self.pre()[1])[0], "deny")
+        self.assertEqual(self.noted(), [])
+
+    def test_a_session_whose_start_was_not_seen_is_noted_once(self):
+        # Before 0.6.1 the policy then in the file was taken for the one the session began with, without a word.
+        self.assertIsNone(self.pre()[1])
+        self.assertIsNone(self.pre()[1])
+        self.assertEqual(self.decision(self.pre()[1])[0], "deny")
+        (note,) = self.noted()
+        self.assertEqual((note["action"], note["tool"], note["session"]), ("note", "state", self.session))
+        self.assertRegex(note["reason"], r"^this session had no record of the policy it began with, so the policy "
+                                         r"file as it is now \(SHA-256 [0-9a-f]{64}\) was recorded as that policy, "
+                                         r"and its rate-limit counts, not found either, begin at nothing, at a "
+                                         r"PreToolUse event")
+
+    def test_a_policy_record_removed_during_the_session_is_noted(self):
+        self.start_session()
+        self.assertIsNone(self.pre()[1])
+        (record_file,) = self.state.glob("policy-*.json")
+        record_file.unlink()
+        self.assertIsNone(self.pre()[1])
+        (note,) = self.noted()
+        self.assertIn("or the record was removed from the state folder", note["reason"])
+        self.assertNotIn("rate-limit", note["reason"])  # those are there still, and count on
+        self.assertEqual(self.decision(self.pre()[1])[0], "deny")
+
+    def test_rate_limit_counts_removed_during_the_session_start_again_and_are_noted(self):
+        self.start_session()
+        self.assertIsNone(self.pre()[1])
+        self.assertIsNone(self.pre()[1])
+        (rate_file,) = self.state.glob("rate-*.json")
+        rate_file.unlink()
+        self.assertIsNone(self.pre()[1])
+        (note,) = self.noted()
+        self.assertIn("rate-limit counts were not found, so they start again at nothing", note["reason"])
+        self.assertIsNone(self.pre("pre_tool_use_read.json", **self.READ)[1])  # a call without a limit: no file
+        self.assertEqual(len(self.noted()), 1)
+
+    def test_a_policy_without_rate_limits_keeps_no_counts(self):
+        self.policy = self.write("policy.json", {**HOOK_POLICY, "tools": {**HOOK_POLICY["tools"], "Bash": "allow"}})
+        self.start_session()
+        for _ in range(3):
+            self.assertIsNone(self.pre()[1])
+        self.assertEqual(list(self.state.glob("rate-*.json")), [])
+        self.assertEqual(self.noted(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
