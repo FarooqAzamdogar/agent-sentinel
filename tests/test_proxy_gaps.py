@@ -14,6 +14,7 @@ import io
 import json
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -806,6 +807,29 @@ class TheTimeoutInThePolicy(unittest.TestCase):
             self.assertIn("call_timeout_seconds", str(caught.exception))
         with self.assertRaises(PolicyError):
             Policy(call_timeout_seconds=float("inf"))
+
+    def test_a_whole_number_too_large_for_a_float_is_a_mistake_and_not_a_crash(self):
+        # JSON holds a whole number of hundreds of digits. math.isfinite raised OverflowError for one, so the proxy
+        # and every command that loads the policy ended with a traceback instead of saying what is wrong.
+        for value in (10**400, -10**400):
+            with self.subTest(digits=len(str(value))):
+                with self.assertRaises(PolicyError) as caught:
+                    Policy.from_dict({"limits": {"call_timeout_seconds": value}})
+                self.assertIn("call_timeout_seconds", str(caught.exception))
+        for value in (10**400, float("nan")):
+            with self.subTest(value=str(value)[:8]), self.assertRaises(PolicyError):
+                Policy(call_timeout_seconds=value)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "policy.json"
+            path.write_text('{"default": "block", "limits": {"call_timeout_seconds": 1' + "0" * 400 + "}}",
+                            encoding="utf-8")
+            with self.assertRaises(PolicyError):
+                Policy.from_file(path)
+            stderr = io.StringIO()
+            with mock.patch("sys.stderr", stderr):
+                code = mcp_proxy.main(["--policy", str(path), "--no-pins", "--", sys.executable, "-c", "pass"])
+            self.assertEqual(code, 2)
+            self.assertIn("call_timeout_seconds", stderr.getvalue())
 
 
 class StuckPipe(io.BytesIO):

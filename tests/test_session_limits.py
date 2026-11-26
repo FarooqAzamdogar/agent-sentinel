@@ -1010,6 +1010,19 @@ class History(TempFolderTest):
         self.assertEqual(code, 2)
         self.assertIn("the history[0].answer", err)
 
+    def test_a_time_too_large_for_a_float_is_a_mistake_and_not_a_crash(self):
+        # JSON holds a whole number of hundreds of digits. math.isfinite raised OverflowError for one, so check
+        # ended with a traceback instead of saying which step is wrong.
+        for ago in (10**400, -10**400):
+            with self.subTest(digits=len(str(ago))):
+                with self.assertRaises(CommandError) as caught:
+                    parse_history([{"call": "x", "seconds_ago": ago}], "the history")
+                self.assertIn("the history[0].seconds_ago must be a number from 0 to", str(caught.exception))
+        code, _, err = run_cli("check", self.policy, "fetch_page", "--history",
+                               self.write("huge.json", [{"call": "x", "seconds_ago": 10**400}]))
+        self.assertEqual(code, 2)
+        self.assertIn("the history[0].seconds_ago must be a number", err)
+
     def test_test_cases_take_a_history(self):
         cases = self.write("cases.json", {"cases": [
             {"name": "narrowed", "tool": "send_email", "args": {"to": "eve@evil.example"}, "expect": "block",

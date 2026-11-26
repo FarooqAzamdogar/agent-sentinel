@@ -46,7 +46,6 @@ given twice is an error.
 from __future__ import annotations
 
 import argparse
-import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -336,8 +335,10 @@ def _history_step(entry: Any, where: str) -> HistoryStep:
     if not isinstance(tool, str) or not 0 < len(tool) <= MAX_STEP_TOOL_CHARS:
         raise CommandError(f"{where}.{kind} must be a tool name (text of 1 to {MAX_STEP_TOOL_CHARS} characters)")
     seconds_ago = entry.get("seconds_ago", 0)
+    # Told by comparing, never by making a float of it: JSON holds a whole number of hundreds of digits, for
+    # which math.isfinite raises OverflowError. NaN compares false and infinity is above the bound.
     if isinstance(seconds_ago, bool) or not isinstance(seconds_ago, (int, float)) or not (
-        math.isfinite(seconds_ago) and 0 <= seconds_ago <= MAX_SECONDS_AGO
+        0 <= seconds_ago <= MAX_SECONDS_AGO
     ):
         raise CommandError(
             f"{where}.seconds_ago must be a number from 0 to {MAX_SECONDS_AGO}, got {quoted(seconds_ago)}"
