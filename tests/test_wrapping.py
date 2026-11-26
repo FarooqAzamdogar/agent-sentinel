@@ -74,6 +74,25 @@ class Wrapping(unittest.TestCase):
         self.assertIn("--monitor", wrapped({"command": "x"}, settings)["args"])
         self.assertNotIn("--monitor", wrapped({"command": "x"})["args"])
 
+    def test_the_ways_to_ask_a_person_are_written_in_the_order_given(self):
+        program = os.path.join(ROOT, "approve.cmd")
+        settings = ProxySettings(SETTINGS.python, SETTINGS.policy, SETTINGS.audit, SETTINGS.pins_folder,
+                                 session_group="claude-desktop", contain=True,
+                                 approve_with=("dialog", f"command:{program}"))
+        entry = {"command": "npx", "args": ["-y", "pkg"], "env": {"TOKEN": "t"}}
+        new = wrapped(entry, settings)
+        self.assertEqual(new["args"], [
+            "-I", "-m", "agent_sentinel", "proxy", "--policy", SETTINGS.policy, "--audit", SETTINGS.audit,
+            "--pins", "PINS", "--name", "files", "--session-group", "claude-desktop", "--pass-env", "TOKEN",
+            "--approve-with", "dialog", "--approve-with", f"command:{program}", "--contain",
+            "--", "npx", "-y", "pkg",
+        ])
+        found = wrapping.proxy_command_of(new)
+        self.assertEqual(found.values("--approve-with"), ["dialog", f"command:{program}"])
+        self.assertEqual((found.server, wrapping.status_of(new)), (["npx", "-y", "pkg"], "protected"))
+        self.assertEqual(unwrap_entry(new), entry)
+        self.assertNotIn("--approve-with", wrapped(entry)["args"])  # none asked for, none written
+
     def test_python_runs_isolated_unless_the_settings_say_otherwise(self):
         settings = ProxySettings(SETTINGS.python, SETTINGS.policy, SETTINGS.audit, SETTINGS.pins_folder,
                                  isolated=False)

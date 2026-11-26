@@ -9,7 +9,13 @@ Without a server command, wrap edits a client's configuration file (the
 clients that keep plain JSON: see clients.py). Each stdio server entry gets
 the proxy in front of it (see wrapping.py), with absolute --policy, --audit,
 --pins (one file per server) and --name, and a --pass-env for each name in
-its "env" (and --contain, with wrap --contain: see containment.py). Remote
+its "env" (and --contain, with wrap --contain: see containment.py). With
+wrap --approve-with, each also gets the proxy's --approve-with, so that a
+person is asked about the calls the policy says "ask" for; without it the
+proxy refuses them. The values are the proxy's (dialog, elicitation,
+command:PROGRAM) and are checked by the proxy's own function; a command's
+program is written as its full path, and is refused for a project's
+configuration when it lies inside the project. Remote
 servers, entries already wrapped, and Claude Desktop
 Extensions are listed and left alone: none of them can be wrapped. One
 thing is offered for an entry that is wrapped already: when it has no
@@ -42,9 +48,10 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from . import __version__, clients, control_plane, home, mcp_proxy
+from .approvers import COMMAND_PREFIX, ApprovalBackend, CommandApprover
 from .cli_common import (
     EXIT_ERROR,
     EXIT_OK,
@@ -55,7 +62,7 @@ from .cli_common import (
     shown_command,
     shown_path,
 )
-from .cli_doctor import config_scope, launch_lines, project_of
+from .cli_doctor import asking_lines, config_scope, inside_project, launch_lines, project_of
 from .clients import CLIENTS
 from .config_file import ConfigFile, edited_text, read_config, write_config
 from .launch import without_address_credentials
@@ -63,6 +70,7 @@ from .leaks import redact_value
 from .policy import Policy
 from .textutil import printable
 from .wrapping import (
+    ProxyCommand,
     ProxySettings,
     PythonCheck,
     WrapError,
@@ -92,14 +100,15 @@ clients:
 examples:
   agent-sentinel wrap --client claude-desktop --policy C:/Users/me/.agent-sentinel/policy.json
   agent-sentinel wrap --client claude-desktop --policy C:/Users/me/.agent-sentinel/policy.json --apply
+  agent-sentinel wrap --client claude-desktop --policy POLICY --approve-with dialog --apply
   agent-sentinel wrap --client codex --policy policy.json --name files -- npx -y some-mcp-server@1.2.3
 """
 USAGE = """agent-sentinel wrap --client NAME [--config FILE | --project] --policy POLICY [--audit FILE]
-                           [--pins-dir DIR] [--server NAME ...] [--monitor] [--contain]
-                           [--session-group NAME | --no-session-group] [--apply]
+                           [--pins-dir DIR] [--server NAME ...] [--approve-with BACKEND ...] [--monitor]
+                           [--contain] [--session-group NAME | --no-session-group] [--apply]
        agent-sentinel wrap --client NAME --policy POLICY --name NAME [--audit FILE] [--pins-dir DIR]
-                           [--monitor] [--contain] [--session-group NAME | --no-session-group]
-                           -- SERVER_COMMAND ..."""
+                           [--approve-with BACKEND ...] [--monitor] [--contain]
+                           [--session-group NAME | --no-session-group] -- SERVER_COMMAND ..."""
 TAKES_SERVER_COMMAND = True
 HIDDEN = "<value not shown>"
 
@@ -114,6 +123,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="the folder for the pins files, one per server (default: pins in the home folder)")
     parser.add_argument("--server", action="append", default=[], metavar="NAME",
                         help="wrap only this server (repeat for more; default: every one)")
+    parser.add_argument("--approve-with", type=_approver, action="append", default=[], metavar="BACKEND",
+                        help="start the proxies with --approve-with BACKEND, so that a person is asked about the "
+                             "calls the policy says \"ask\" for: dialog, elicitation or command:PROGRAM, as the proxy "
+                             "takes them (repeat it to give a fallback). Without it, the proxies refuse those calls")
     parser.add_argument("--monitor", action="store_true",
                         help="start the proxies in monitor mode: log what would be blocked, block nothing")
     parser.add_argument("--contain", action="store_true",
@@ -128,6 +141,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--name", metavar="NAME", help="with a server command after '--': the server's name")
     parser.add_argument("--apply", action="store_true",
                         help="write the change (after a backup); without it, only show it")
+
+
+def _approver(text: str) -> str:
+    """One --approve-with value as it is written into the entries, checked by the proxy's own function.
+
+    A command's program is written as its full path. The proxy would look a
+    bare name up on the PATH the client gives it, and read a leading "~" as
+    the home folder it is started with; neither needs to be what this
+    terminal has.
+    """
+    backend = mcp_proxy._approver(text)
+    return COMMAND_PREFIX + backend.program if isinstance(backend, CommandApprover) else text
 
 
 def add_config_arguments(parser: argparse.ArgumentParser) -> None:
@@ -145,13 +170,16 @@ def run(args: argparse.Namespace) -> int:
     config = open_config(args.client, args.config, args.project)
     servers = servers_of(config, args.client)
     names = selected(servers, args.server)
+    approvers = _approvers(args.approve_with)
+    _keep_approvers_out_of_the_project(approvers, config)
     loaded = _policy(args.policy)
     if loaded is None:
         return EXIT_ERROR
     python = this_python()
     settings = _settings(args, loaded[0], python)
     plan = plan_wrap(config, args.client, servers, names, settings)
-    _print_header(config, args.client, settings, *loaded, shares=_shares_the_group(plan, settings))
+    _print_header(config, args.client, settings, *loaded, shares=_shares_the_group(plan, settings),
+                  approvers=approvers)
     exposed = control_plane.writable_warning(loaded[1], config.path, "this configuration file")
     if exposed:
         print(f"Warning: {exposed}")
@@ -268,7 +296,42 @@ def _settings(args: argparse.Namespace, policy_path: str, python: PythonCheck) -
         isolated=python.isolated,
         contain=args.contain,
         session_group=None if args.no_session_group else (args.session_group or args.client),
+        approve_with=tuple(args.approve_with),
     )
+
+
+def _approvers(values: list[str]) -> list[ApprovalBackend]:
+    """The --approve-with values (each as _approver wrote it) as the proxy would read them from an entry.
+
+    The proxy refuses to start when one is given twice, so wrap refuses to
+    write that, in the proxy's words.
+    """
+    backends = [mcp_proxy._approver(value) for value in values]
+    described = [backend.describe() for backend in backends]
+    for text in described:
+        if described.count(text) > 1:
+            raise CommandError(f"--approve-with {printable(text, limit=300)} is given twice")
+    return backends
+
+
+def _keep_approvers_out_of_the_project(approvers: list[ApprovalBackend], config: ConfigFile) -> None:
+    """Refuse a command approver whose program is inside the project that a project's configuration belongs to.
+
+    The agent's own tools can often write the project, and whatever can
+    rewrite that program approves every call: doctor calls such an entry
+    broken (cli_doctor._check_inside_project), so wrap does not write one.
+    """
+    programs = [approver.program for approver in approvers if isinstance(approver, CommandApprover)]
+    if not programs or config_scope(config.path) != "project":
+        return
+    project = project_of(config.path)
+    for program in programs:
+        if inside_project(program, project):
+            raise CommandError(
+                f"the approver program {printable(program, limit=300)} is inside the project folder, where "
+                "the agent's own tools may be able to rewrite it to approve every call. Keep it in the "
+                "agent-sentinel home folder (or another folder the agent cannot write); nothing was changed"
+            )
 
 
 def make_folders(settings: ProxySettings) -> list[Path]:
@@ -350,14 +413,16 @@ def _wrap_step(config: ConfigFile, client: str, name: str, entry: Any, settings:
 def _wrapped_already_step(name: str, entry: Any, settings: ProxySettings) -> Step:
     """An entry that is wrapped already. It is left alone, except that one without a session group (as
     versions before 0.6 wrapped) is given this run's group: that one option is the whole change."""
-    group = proxy_command_of(entry).value("--session-group")
+    found = proxy_command_of(entry)
+    group = found.value("--session-group")
+    asks = _asks_otherwise(found, settings)
     if settings.session_group is None:
-        return Step(name, entry, None, "skipped: already wrapped")
+        return Step(name, entry, None, "skipped: already wrapped" + asks)
     if group is not None:
         other = "" if group.lower() == settings.session_group.lower() else (
             f", in session group '{printable(group, limit=64)}' (not '{settings.session_group}': it does not "
             "share flow marks with the servers of that group)")
-        return Step(name, entry, None, "skipped: already wrapped" + other)
+        return Step(name, entry, None, "skipped: already wrapped" + other + asks)
     try:
         new = add_session_group(entry, settings.session_group, settings.python)
     except WrapError as exc:
@@ -365,7 +430,28 @@ def _wrapped_already_step(name: str, entry: Any, settings: ProxySettings) -> Ste
                                        f"stay its own: {exc}")
     return Step(name, entry, new, f"already wrapped, without a session group (as versions before 0.6 wrapped): "
                                   f"--session-group {settings.session_group} will be added; nothing else of the "
-                                  "entry changes", done="given the session group")
+                                  f"entry changes{asks}", done="given the session group")
+
+
+def _asks_otherwise(found: ProxyCommand, settings: ProxySettings) -> str:
+    """What to add about an entry that is wrapped already, when this run was given --approve-with and the
+    entry asks in another way, or nobody. wrap leaves it as it is, so that is said, with what to do; empty
+    when no --approve-with was given or the entry has the same."""
+    wanted, has = list(settings.approve_with), found.values("--approve-with")
+    if not wanted or has == wanted:
+        return ""
+    if not has:
+        return ("; it has no --approve-with, so its 'ask' calls are refused: unwrap it, then wrap again with "
+                "--approve-with")
+    return (f"; it asks through {_ways_to_ask(has)}, not through {_ways_to_ask(wanted)}: to change that, unwrap "
+            "it, then wrap again")
+
+
+def _ways_to_ask(values: list[str]) -> str:
+    """--approve-with values as the proxy describes them, in order: "dialog, else command /opt/approve"."""
+    described = ["command " + value[len(COMMAND_PREFIX):] if value.startswith(COMMAND_PREFIX) else value
+                 for value in values]
+    return ", else ".join(printable(text, limit=200) for text in described)
 
 
 def _shares_the_group(plan: list[Step], settings: ProxySettings) -> bool:
@@ -389,13 +475,20 @@ def launch_warnings(words: list[str]) -> list[str]:
 # ---- showing ---------------------------------------------------------------------------------------
 
 def _print_header(config: ConfigFile, client: str, settings: ProxySettings, policy_path: str, policy: Policy,
-                  shares: bool = True) -> None:
+                  shares: bool = True, approvers: Sequence[ApprovalBackend] = ()) -> None:
     print(f"{CLIENTS[client].label} configuration: {shown_path(config.path)}")
     warnings = policy.warnings()
     note = f"; {len(warnings)} warning(s): agent-sentinel validate {shown_path(policy_path)}" if warnings else ""
     print(f"Policy: {shown_path(policy_path)} (default {policy.default}, {len(policy.tools)} tool rule(s){note})")
-    if policy.may_ask():
-        print("  Its 'ask' rules are refused by the proxy unless it is started with an approver (--approve-with).")
+    if policy.may_ask() and approvers:
+        print(f"  Its 'ask' rules are asked about through {_ways_to_ask(list(settings.approve_with))} "
+              "(--approve-with)" + (", once the proxies run without --monitor: monitor mode asks nobody."
+                                    if settings.monitor else "."))
+    elif policy.may_ask():
+        print("  Its 'ask' rules are refused by the proxy unless it is started with an approver (--approve-with): "
+              "add --approve-with dialog to this command (or elicitation, or command:PROGRAM).")
+    for warning in approver_warnings(approvers):
+        print(warning)
     print(f"Each wrapped server logs to {shown_path(settings.audit)}")
     print(f"and keeps its tool pins in its own file in {shown_path(settings.pins_folder)}")
     if settings.session_group is not None and shares:  # only when an entry is, or would be, in the group
@@ -412,6 +505,17 @@ def _print_header(config: ConfigFile, client: str, settings: ProxySettings, poli
     if settings.contain:
         print("Contained: each server, and the processes it starts, end with its proxy (--contain; cleanup, "
               "not isolation).")
+
+
+def approver_warnings(approvers: Sequence[ApprovalBackend]) -> list[str]:
+    """doctor's warning for each approver that cannot ask on this machine, as this terminal sees it.
+
+    The client may start the proxy with another environment (a display this
+    terminal does not have), so it is a warning and the entry is written:
+    the proxy says the same when it starts, and then refuses what it would
+    have asked about. Nothing is run and no window is opened to find out.
+    """
+    return [f"Warning: {line.text}." for line in asking_lines(approvers) if line.level == "warn"]
 
 
 def print_plan(plan: list[Step]) -> None:
@@ -489,6 +593,7 @@ def _print_snippet(args: argparse.Namespace) -> int:
                                "only prints an entry to paste")
     if not args.name:
         raise CommandError("give the server a name with --name, for example --name files")
+    approvers = _approvers(args.approve_with)
     loaded = _policy(args.policy)
     if loaded is None:
         return EXIT_ERROR
@@ -513,6 +618,8 @@ def _print_snippet(args: argparse.Namespace) -> int:
     print("If the server needs environment variables, keep them in the entry's env as before.")
     for warning in launch_warnings(command):
         print(warning[0].upper() + warning[1:])
+    for warning in approver_warnings(approvers):
+        print(warning)
     for folder in make_folders(settings):
         print(f"Created the folder {shown_path(folder)}")
     _warn_about_python(settings.python, python)

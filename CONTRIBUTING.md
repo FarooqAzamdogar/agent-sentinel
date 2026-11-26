@@ -30,13 +30,13 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `commands.py` | Reads a Bash or PowerShell command line and sorts what it does into classes (`network`, `install`, `secret_read`, `config_write`, `obfuscation`, `encoded_host`), or says it is unreadable. | templates, textutil |
 | `policy_errors.py` | Error messages that help fix a policy file (did-you-mean, line and caret, the doubled-backslash hint). Home of `PolicyError`. | textutil |
 | `session.py` | What the agent has read this session (flow marks), the end of the last delivered result and the session's counts: a memory store, a locked file store (hook mode) and the store that the proxies of a session group share. | filelock, jsonutil |
-| `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data, for the approval question. | matchers, policy, session, textutil |
+| `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data and the digest of the call, for the approval question. | matchers, policy, session, textutil |
 | `tail_scan.py` | Reads the end of the last delivered result together with the start of the next, so that an injection split over two results is seen. | detector, session, textutil |
 | `filelock.py` | Operating-system file locks, replacing a file in one step, and making an owner-only folder. | nothing |
 | `audit_chain.py` | The audit log's hash chain: appending a record, signing it with a key, rotating the log, and checking a log (`audit verify`). | auditlog, filelock, jsonutil, textutil |
 | `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, session, session_limits, stderr_lines, tail_scan, textutil |
 | `tool_guard.py` | `guard()`: the firewall around a tool function. | firewall |
-| `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable`, the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
+| `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable` (and `printable_ends`, which keeps the end of long text in sight), the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
 | `jsonutil.py` | Strict JSON reading (no repeated keys, NaN or Infinity), used by every reader of a file or event. | policy_errors, textutil |
 | `stderr_lines.py` | Writing a line to stderr: never to stdout instead when there is no stderr, never raising when it cannot be written, and in the proxy from a thread of its own with a bounded queue, so that a stderr nobody reads holds up nothing. Every line the package says on stderr goes through it. | nothing |
 
@@ -51,7 +51,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `server_env.py` | The environment the server is started with (`--clean-env`, `--pass-env`, `--env-file`), and which names look secret. | nothing |
 | `containment.py` | Keeping the server's processes in check: `--contain` (a job object on Windows, a process group elsewhere), the limits, and the words for the `bwrap` and `sandbox-exec` sandboxes. | home |
 | `schema_check.py` | A bounded JSON Schema validator for a call's arguments and a result's `structuredContent`; references that lead outside a schema; the store of checked schemas. | textutil |
-| `approvers.py` | How the proxy asks a person to approve a call: dialog, command, elicitation; what the person is shown. | textutil |
+| `approvers.py` | How the proxy asks a person to approve a call: dialog, command, elicitation; what the person is shown; where the dialog program may come from. | textutil |
 | `proxy_report.py` | What the proxy tells the operator on stderr: the startup summary, one line per block, the line budget. | firewall, home, leaks, policy, textutil |
 | `client_run.py` | Which run of the MCP client a proxy belongs to (the client's process and when it started), for `--session-group`. One reader per operating system. | nothing |
 | `uri_template.py` | Whether a URI may come from a quarantined resource template (a bounded, broad RFC 6570 match). | policy, textutil |

@@ -14,6 +14,7 @@ from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
 from agent_sentinel import __version__, cli_doctor, clients, templates, wrapping
+from agent_sentinel.approvers import DialogApprover, ElicitationApprover
 
 TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -983,6 +984,78 @@ class SessionGroups(DoctorTest):
         _, servers, _ = self.statuses(self.config({"a": unnamed}, name="unnamed.json"))
         self.assertEqual(servers["a"]["status"], "broken")
         self.assertIn("--session-group needs --name", json.dumps(servers["a"]["findings"]))
+
+
+class WaysToAskAPerson(DoctorTest):
+    """A proxy with nobody to ask refuses every call the policy says "ask" for: doctor says how each entry asks."""
+
+    NO_WAY = ('the policy says "ask" for some calls, and the entry has no --approve-with, so the proxy refuses them '
+              "instead of asking a person")
+
+    def findings(self, entry, name="servers.json"):
+        _, servers, _ = self.statuses(self.config({"s": entry}, name=name))
+        return servers["s"]["status"], [(finding["level"], finding["text"]) for finding in servers["s"]["findings"]]
+
+    def test_an_entry_says_how_its_proxy_asks(self):
+        python = os.path.abspath(sys.executable)
+        status, findings = self.findings(self.wrapped("s", "--approve-with", "elicitation",
+                                                      "--approve-with", f"command:{python}"))
+        self.assertEqual(status, "protected", findings)
+        self.assertIn(("info", "asks a person through elicitation (when the client declares it), else command "
+                               f'{python} about the calls the policy says "ask" for (--approve-with)'), findings)
+        self.assertFalse([text for _, text in findings if self.NO_WAY in text])
+
+    def test_a_policy_that_asks_and_an_entry_with_no_way_to_ask_is_a_warning(self):
+        # What the quick start of 0.6.0 left behind: the starter template, and entries without --approve-with.
+        status, findings = self.findings(self.wrapped("s"))
+        self.assertEqual(status, "protected")  # the calls are refused, not let through: a warning, no failure
+        (text,) = [text for level, text in findings if level == "warn" and self.NO_WAY in text]
+        self.assertIn("unwrap, then wrap again with --approve-with dialog", text)
+        self.assertFalse([text for _, text in findings if text.startswith("asks a person")])
+
+    def test_there_is_no_such_warning_where_nothing_would_be_asked(self):
+        quiet = self.write_private("user/.agent-sentinel/readonly.json", templates.template("readonly"))
+        for name, entry in (("the policy asks about nothing", self.wrapped("s", policy=quiet)),
+                            ("monitor mode asks nobody", self.wrapped("s", "--monitor")),
+                            ("the entry is broken anyway", self.wrapped("s", "--approval-timeout", "0"))):
+            with self.subTest(name):
+                _, findings = self.findings(entry, name=f"{name}.json")
+                self.assertFalse([text for _, text in findings if self.NO_WAY in text], findings)
+
+    def test_the_lines_about_asking_say_how_and_warn_of_a_way_that_cannot_ask_here(self):
+        # One helper says it, for doctor and for wrap, which prints its warnings as its own.
+        no_display = DialogApprover(platform="linux", environ={})
+        lines = cli_doctor.asking_lines([no_display, ElicitationApprover()])
+        self.assertEqual([(line.level, line.text) for line in lines], [
+            ("info", "asks a person through dialog, else elicitation (when the client declares it) about the calls "
+                     'the policy says "ask" for (--approve-with)'),
+            ("warn", "--approve-with dialog cannot ask on this machine, as this terminal sees it: no display is set "
+                     "(DISPLAY or WAYLAND_DISPLAY), so no window can be shown. A proxy that finds the same when the "
+                     "client starts it refuses the calls it would have asked about"),
+        ])
+        self.assertEqual(cli_doctor.asking_lines([]), [])
+
+    def test_a_way_to_ask_that_cannot_work_from_this_terminal_is_a_warning(self):
+        why = "no zenity that only root could have put in place was found, so the dialog is not shown"
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value=why):
+            status, findings = self.findings(self.wrapped("s", "--approve-with", "dialog",
+                                                          "--approve-with", "elicitation"))
+        self.assertEqual(status, "protected", findings)
+        self.assertIn(("warn", f"--approve-with dialog cannot ask on this machine, as this terminal sees it: {why}. A "
+                               "proxy that finds the same when the client starts it refuses the calls it would have "
+                               "asked about"), findings)
+        self.assertEqual(len([text for _, text in findings if "cannot ask on this machine" in text]), 1)
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value=None):
+            _, findings = self.findings(self.wrapped("s", "--approve-with", "dialog"), name="fine.json")
+        self.assertFalse([text for _, text in findings if "cannot ask on this machine" in text])
+
+    def test_ways_the_proxy_would_refuse_are_failures_and_nothing_is_said_of_asking(self):
+        for extra in (["--approve-with", "telepathy"], ["--approve-with", "dialog", "--approve-with", "dialog"],
+                      ["--approve-with", "dialog", "--approve-with", "command:no_such_program_xyz"]):
+            with self.subTest(extra=extra):
+                status, findings = self.findings(self.wrapped("s", *extra), name=f"{len(extra)}{extra[-1][:7]}.json")
+                self.assertEqual(status, "broken")
+                self.assertFalse([text for _, text in findings if text.startswith("asks a person")], findings)
 
 
 if __name__ == "__main__":

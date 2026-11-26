@@ -55,7 +55,10 @@ Only an explicit yes lets it through; no answer before --approval-timeout,
 an error or anything else refuses it. Before a held call is sent on, the
 proxy checks again that the tool was not quarantined while it waited, and
 the firewall checks the flow rules again (finish_approval). One question is
-asked at a time, and at most MAX_WAITING_APPROVALS calls wait.
+asked at a time, and at most MAX_WAITING_APPROVALS calls wait. The question
+shows a digest of the exact call, as the firewall worked it out from what it
+checked; the audit record of the answer carries that digest and the name of
+the approver that asked, and a call without one is not asked about.
 
 The agent cannot answer for the person: a dialog and a program answer on
 this machine, and the client's answer to the proxy's own elicitation is
@@ -2237,11 +2240,13 @@ class Proxy:
         messages: they are handled while the person decides.
         """
         # The person is told why the policy asks; that the call is waiting, they can see. Also what the
-        # session has read, and where the call would send data.
+        # session has read, where the call would send data, and the digest of the call as the firewall
+        # checked it, which the record of the answer carries too.
         reason = pending.reason.removesuffix(WAITING_FOR_APPROVAL)
         marks, destinations = self._firewall.approval_context(tool, arguments)
         request = ApprovalRequest(tool, arguments, reason, pending.ref or "", self._firewall.server_name,
-                                  method=message["method"], marks=marks, destinations=destinations)
+                                  method=message["method"], marks=marks, destinations=destinations,
+                                  digest=pending.call_digest or "")
         waiting = _WaitingCall(
             message, pending, request, label, _request_description(message),
             deadline=time.monotonic() + self._approval_timeout,
@@ -2253,7 +2258,8 @@ class Proxy:
         if not room:
             who = f"the proxy ({MAX_WAITING_APPROVALS} calls were already waiting)"
             return self._refused(message, self._firewall.finish_approval(pending, False, who, asked=False))
-        self._report(f"waiting for approval: {waiting.description} {proxy_report.rule_and_ref(pending)}", limit=1000)
+        self._report(f"waiting for approval: {waiting.description} {proxy_report.rule_and_ref(pending)}, "
+                     f"digest {request.digest or 'none'}", limit=1000)
         threading.Thread(target=self._approval_worker, args=(waiting,), name="agent-sentinel approval",
                          daemon=True).start()
         return _DROP
@@ -2267,12 +2273,12 @@ class Proxy:
         """
         try:
             try:
-                answer, who = self._ask_someone(waiting)
+                answer, who, approver = self._ask_someone(waiting)
                 approved = answer.approved is True
                 # A call the client withdrew was not refused by a person: approval memory leaves it out.
                 final = self._firewall.finish_approval(
                     waiting.pending, approved, f"{who} ({answer.detail})", asked=answer.asked,
-                    remember_refusal=answer is not _CANCELLED,
+                    remember_refusal=answer is not _CANCELLED, approver=approver,
                 )
                 outcome = self._released(waiting, final)
             except Exception as exc:  # a bug must not let the call through
@@ -2294,26 +2300,35 @@ class Proxy:
         with self._state:
             return len(self._waiting)
 
-    def _ask_someone(self, waiting: _WaitingCall) -> tuple[Answer, str]:
-        """Ask the first approver that can ask now; return the answer and who gave it, for the audit log.
+    def _ask_someone(self, waiting: _WaitingCall) -> tuple[Answer, str, str | None]:
+        """Ask the first approver that can ask now; return the answer, who gave it, and the approver's name.
+
+        Who gave it is for the reason in the audit log; the approver's name
+        is recorded by itself ("approver"), and is None when the question
+        went to no approver.
 
         One question at a time: a person facing several questions at once
         could answer the wrong one. A call whose turn does not come before its
         deadline is refused like one nobody answered.
         """
+        if not waiting.request.digest:
+            # The firewall found no digest for the call (its arguments cannot be written as JSON, which
+            # arguments that came as JSON always can): an answer could not be bound to it.
+            return Answer(False, "the call has no digest to show with the question", asked=False), "the proxy", None
         try:
             check_showable(waiting.request.arguments)
         except NotShowable as exc:
-            return Answer(False, str(exc), asked=False), "the proxy"
+            return Answer(False, str(exc), asked=False), "the proxy", None
         approver, why_nobody = self._choose_approver()
         if approver is None:
             self._report_once(f"a call needs approval, but nobody can be asked: {why_nobody}", "nobody to ask",
                               why_nobody, limit=1000)
-            return Answer(False, why_nobody, asked=False), "nobody"
+            return Answer(False, why_nobody, asked=False), "nobody", None
         if not self._take_turn(waiting):
             if waiting.cancelled:  # withdrawn while it waited for its turn: nobody is asked
-                return self._await_answer(waiting), "the client"
-            return Answer(False, "no answer in time: other calls were being asked about"), approver.name
+                return self._await_answer(waiting), "the client", None
+            answer = Answer(False, "no answer in time: other calls were being asked about")
+            return answer, approver.name, approver.name
         if isinstance(approver, ElicitationApprover):
             try:
                 answer = self._ask_client(waiting)
@@ -2322,7 +2337,9 @@ class Proxy:
         else:
             answer = self._ask_on_this_machine(approver, waiting)  # gives the turn up once its question has gone
         # Nobody refused a call the client withdrew: the record names the client, not the approver.
-        return answer, ("the client" if answer is _CANCELLED else approver.name)
+        if answer is _CANCELLED:
+            return answer, "the client", None
+        return answer, approver.name, approver.name
 
     def _take_turn(self, waiting: _WaitingCall) -> bool:
         """Wait for this call's turn to be asked about; False when its deadline comes first, or the client cancels it.

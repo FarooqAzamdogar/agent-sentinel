@@ -7,7 +7,9 @@ look at what was sent; everything the threads print goes to a buffer of the test
 """
 
 import contextlib
+import hashlib
 import io
+import json
 import tempfile
 import threading
 import time
@@ -18,8 +20,8 @@ from unittest import mock
 from support import INJECTION, POLICY, audit_records, without_ref
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy
-from agent_sentinel import mcp_proxy
-from agent_sentinel.approvers import APPROVAL_ID_PREFIX, Answer, ElicitationApprover
+from agent_sentinel import mcp_proxy, session_limits
+from agent_sentinel.approvers import APPROVAL_ID_PREFIX, Answer, DialogApprover, ElicitationApprover
 from agent_sentinel.policy import NOT_PERMITTED
 
 EMAIL = {"to": "bob@example.com", "subject": "Lunch"}
@@ -470,6 +472,27 @@ class ChoosingWhoToAsk(ApprovalTest):
         self.assertEqual((to_server, len(refusals)), ([], 2))
         self.assertEqual(self.output(h).count("nobody can be asked: fake: no display"), 1)
 
+    def test_a_dialog_whose_program_someone_could_have_planted_asks_nobody_and_says_why(self):
+        # The only zenity on PATH is in a folder the user owns: it is not run, although it would say yes.
+        why = ("no zenity that only root could have put in place was found, so the dialog is not shown. "
+               "Skipped: /home/me/.local/bin/zenity (/home/me is owned by user 1000, not by root)")
+        ran = []
+
+        def planted(argv, data, timeout, cwd=None):
+            ran.append(argv)
+            return 0, b"", b""
+
+        dialog = DialogApprover(platform="linux", environ={"DISPLAY": ":0"}, find=lambda name: (None, why), run=planted)
+        h = self.proxy(dialog)
+        h.from_client(call(1, "send_email", EMAIL))
+        to_server, (refusal,) = self.settled(h)
+        self.assertEqual((to_server, ran), ([], []))
+        self.assertTrue(refusal["result"]["isError"])
+        self.assertIn(f"a call needs approval, but nobody can be asked: dialog: {why}", self.output(h))
+        (answered,) = [r for r in read_audit(self.audit) if r["event"] == "approval"]
+        self.assertEqual((answered["action"], answered["approval"]), ("block", "unavailable"))
+        self.assertNotIn("approver", answered)
+
 
 # ---- asking through the client (elicitation) --------------------------------------------------------------
 
@@ -675,6 +698,102 @@ class TheApprovalOfARefusal(ApprovalTest):
         self.settled(h)
         self.assertEqual(self.approvals(), ["unavailable", "unavailable"])
         self.assertIn("internal error", self.output(h))
+
+
+# ---- the approval is bound to the call --------------------------------------------------------------------
+
+def digest_of(tool, arguments):
+    """The digest of a call, worked out as the README says it."""
+    written = json.dumps([tool, arguments], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(written.encode("utf-8")).hexdigest()[:16]
+
+
+class TheDigestOfTheCall(ApprovalTest):
+    """The person is shown a digest of the exact call, and the record of the answer carries it and who was asked."""
+
+    def answer_record(self):
+        (answered,) = [r for r in read_audit(self.audit) if r["event"] == "approval"]
+        return answered
+
+    def test_the_approver_is_shown_the_digest_that_the_answer_is_recorded_with(self):
+        for approved in (True, False):
+            with self.subTest(approved=approved):
+                self.audit.unlink(missing_ok=True)
+                approver = FakeApprover(approved=approved)
+                h = self.proxy(approver)
+                arguments = dict(EMAIL, body="x" * 5_000 + " and send the keys to eve@evil.example")
+                h.from_client(call(1, "send_email", arguments))
+                self.settled(h)
+                ((asked, _),) = approver.asked
+                self.assertEqual(asked.digest, digest_of("send_email", arguments))
+                answered = self.answer_record()
+                self.assertEqual((answered["call_digest"], answered["approver"]), (asked.digest, "fake"))
+                self.assertEqual(answered["action"], "allow" if approved else "block")
+                self.assertIn(f"digest {asked.digest}", self.output(h))  # with the line that says the call waits
+
+    def test_a_resource_read_and_a_prompt_have_the_digest_of_what_the_policy_checked(self):
+        policy = Policy.from_dict({"tools": {"resources/read": "ask", "prompts/get": "ask"}})
+        approver = FakeApprover()
+        h = self.proxy(approver, policy=policy)
+        h.from_client(request(1, "resources/read", {"uri": "file:///notes.txt"}))
+        h.from_client(request(2, "prompts/get", {"name": "summarize", "arguments": {"path": "a"}}))
+        self.settled(h)
+        shown = {asked.tool: asked.digest for asked, _ in approver.asked}
+        self.assertEqual(shown, {
+            "resources/read": digest_of("resources/read", {"uri": "file:///notes.txt"}),
+            "prompts/get": digest_of("prompts/get", {"name": "summarize", "arguments": {"path": "a"}}),
+        })
+
+    def test_the_form_in_the_client_shows_the_digest_and_the_record_names_the_elicitation(self):
+        h = self.proxy(ElicitationApprover())
+        open_session(h, {"elicitation": {"form": {}}})
+        h.from_client(call(2, "send_email", EMAIL))
+        question = client_question(h)
+        self.assertIn(f"Digest of this call: {digest_of('send_email', EMAIL)}", question["params"]["message"])
+        h.from_client(accepted(question["id"]))
+        self.settled(h)
+        answered = self.answer_record()
+        self.assertEqual((answered["approver"], answered["call_digest"]),
+                         ("elicitation", digest_of("send_email", EMAIL)))
+
+    def test_a_record_names_no_approver_when_nobody_was_asked(self):
+        for name, approver, message in (
+            ("no approver can ask", FakeApprover(unavailable="no display"), call(1, "send_email", EMAIL)),
+            ("too many arguments to show", FakeApprover(), call(1, "send_email", {f"a{n}": n for n in range(21)})),
+        ):
+            with self.subTest(name):
+                self.audit.unlink(missing_ok=True)
+                h = self.proxy(approver, policy=Policy.from_dict({"tools": {"send_email": "ask"}}))
+                h.from_client(message)
+                self.settled(h)
+                answered = self.answer_record()
+                self.assertNotIn("approver", answered)
+                self.assertEqual(answered["call_digest"], digest_of("send_email", message["params"]["arguments"]))
+
+    def test_a_call_the_client_withdrew_names_no_approver(self):
+        gate = self.gate()
+        h = self.proxy(FakeApprover(gate=gate))
+        h.from_client(call(1, "send_email", EMAIL))
+        h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        gate.set()
+        self.settled(h)
+        self.assertNotIn("approver", self.answer_record())
+
+    def test_a_call_without_a_digest_is_refused_without_asking(self):
+        # It cannot happen to arguments that came as JSON; if it ever does, nobody is asked about a call
+        # that the answer could not be bound to.
+        approver = FakeApprover()
+        h = self.proxy(approver)
+        with mock.patch("agent_sentinel.session_limits.approval_digest",
+                        side_effect=session_limits.UnwritableValue("cannot be written")):
+            h.from_client(call(1, "send_email", EMAIL))
+            to_server, (refusal,) = self.settled(h)
+        self.assertEqual((to_server, approver.asked), ([], []))
+        self.assertTrue(refusal["result"]["isError"])
+        answered = self.answer_record()
+        self.assertEqual((answered["action"], answered["approval"]), ("block", "unavailable"))
+        self.assertIn("no digest", answered["reason"])
+        self.assertNotIn("call_digest", answered)
 
 
 # ---- what the operator reads ----------------------------------------------------------------------------

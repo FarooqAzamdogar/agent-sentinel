@@ -309,6 +309,19 @@ class InitFromATemplate(IsolatedHomeTest):
         self.assertEqual(code, 0, err)
         self.assertNotIn("Warning", out)
 
+    def test_the_next_step_of_a_template_that_asks_wraps_with_a_way_to_ask(self):
+        # A proxy with nobody to ask refuses every "ask": the wrap command the template prints must give it one.
+        for name in templates.TEMPLATES:
+            if name.startswith("claude-code"):
+                continue  # for the hooks, where Claude Code's own prompt asks
+            with self.subTest(template=name):
+                policy_path = self.folder / f"{name}.json"
+                code, out, err = run_cli("init", "--template", name, "--out", policy_path)
+                self.assertEqual(code, 0, err)
+                (wrap,) = [line for line in out.splitlines() if "agent-sentinel wrap " in line]
+                asks = Policy.from_dict(templates.template(name)).may_ask()
+                self.assertEqual("--approve-with dialog" in wrap, asks, wrap)
+
     def test_it_honours_agent_sentinel_home(self):
         chosen = self.folder / "elsewhere"
         with mock.patch.dict(os.environ, {"AGENT_SENTINEL_HOME": str(chosen)}):

@@ -719,6 +719,38 @@ def printable(text: Any, limit: int = 300) -> str:
     return "".join(shown)
 
 
+# The most room the note between the two parts of `printable_ends` takes, " ... (N characters left out) ... ",
+# for any text of up to a million million characters. Text cut to `limit` is therefore never longer than
+# limit + ENDS_NOTE_CHARS (but for its escapes), and is not cut again by a limit that leaves that room.
+ENDS_NOTE_CHARS = 44
+
+
+def printable_ends(text: Any, limit: int = 300, end: int | None = None) -> str:
+    """`printable`, for text whose end must stay in sight: long text shows its start and its end.
+
+    `printable` cuts long text off at its end, and the end is where a padded
+    command, address or host name carries what matters. Text of at most
+    `limit` characters is shown whole here too. Of longer text the first
+    `limit - end` and the last `end` characters are shown (`end`: half of
+    `limit` unless given), with the number of characters left out between them:
+
+        curl https://aaaaaaaa ... (4821 characters left out) ... aaaa | sh
+
+    Each part is made printable by itself, so the count is of the text's own
+    characters, whatever room their escapes take, and a cut may fall inside
+    an escape the text itself spells out (the two characters of "\\n").
+    What lies between the parts is not shown: the note says how much, never what.
+    """
+    text, limit = str(text), max(limit, 0)
+    if len(text) <= limit:
+        return printable(text, limit=limit)
+    end = limit // 2 if end is None else min(max(end, 0), limit)
+    start, last = text[:limit - end], text[-end:] if end else ""
+    left_out = len(text) - limit
+    note = "1 character left out" if left_out == 1 else f"{left_out} characters left out"
+    return f"{printable(start, limit=len(start))} ... ({note}) ... {printable(last, limit=len(last))}"
+
+
 # --------------------------------------------------------------------------
 # Percent-encoding
 # --------------------------------------------------------------------------

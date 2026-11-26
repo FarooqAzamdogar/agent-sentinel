@@ -97,11 +97,11 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from . import __version__, advisories, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
-from .approvers import COMMAND_PREFIX
+from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shell_line, shown_command, shown_path
 from .clients import CLIENTS
 from .config_file import ConfigError, read_config
@@ -181,6 +181,9 @@ class ServerReport:
     containment: str | None = None  # "contained" or "sandboxed (bwrap)", when the proxy contains the server
     proxied: bool = False  # the entry starts the proxy
     session_group: str | None = None  # its --session-group, if any
+    # How its proxy asks a person: its --approve-with backends as the proxy describes them, in order. Empty
+    # when it has none, or one the proxy refuses (which makes the entry broken).
+    asks_through: list[str] = field(default_factory=list)
     # For the control-plane checks (not printed): the server command, the env file, the approver programs and
     # the audit key file (--audit-key-file; never read here).
     command: list[str] = field(default_factory=list)
@@ -507,7 +510,7 @@ def _check_wrapped(report: ServerReport, proxy: ProxyCommand, entry: dict[str, A
     if len(proxy.values("--policy")) > 1:
         lines.append(Line("fail", "--policy is given more than once: the proxy uses the last one, which is easy to "
                                   "miss when reading the entry. Keep one"))
-    _check_values(lines, proxy)
+    report.asks_through = _check_values(lines, proxy)
     report.policy = _policy_path(lines, proxy.value("--policy"))
     report.pins = _pins_path(lines, proxy)
     report.audit = _audit_path(lines, proxy.value("--audit"))
@@ -809,9 +812,13 @@ def _check_name(lines: list[Line], names: list[str]) -> None:
                                       "'-', '_' and '.' only, at most 64)"))
 
 
-def _check_values(lines: list[Line], proxy: ProxyCommand) -> None:
-    """The option values the proxy refuses to start with, found by the proxy's own checks (--name: _check_name)."""
-    approvers = []
+def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
+    """The option values the proxy refuses to start with, found by the proxy's own checks (--name: _check_name).
+
+    Returns how the proxy would ask a person: its --approve-with backends as
+    it describes them, in order; empty when it has none or would refuse one.
+    """
+    backends = []
     for option, value in proxy.options:
         if value is None or option not in _VALUE_CHECKS:
             continue
@@ -829,10 +836,15 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> None:
                                       f"({printable(exc, limit=200)}), so it will not start"))
             continue
         if option == "--approve-with":
-            approvers.append(checked.describe())
+            backends.append(checked)
+    approvers = [backend.describe() for backend in backends]
     for repeated in sorted({described for described in approvers if approvers.count(described) > 1}):
         lines.append(Line("fail", f"--approve-with {printable(repeated, limit=120)} is given twice, so the proxy "
                                   "will not start"))
+    given = sum(1 for option, _ in proxy.options if option == "--approve-with")
+    asks_through = approvers if len(set(approvers)) == given else []
+    if asks_through:
+        lines += asking_lines(backends)
     try:
         elicitation.allowed_hosts(proxy.values("--elicitation-host"))
     except PolicyError as exc:
@@ -849,6 +861,29 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> None:
                                   "--pins FILE, or with --no-pins"))
     if proxy.values("--on-server-change") and not proxy.has("--pin-server"):
         lines.append(Line("fail", "--on-server-change needs --pin-server, so the proxy will not start"))
+    return asks_through
+
+
+def asking_lines(backends: Sequence[ApprovalBackend]) -> list[Line]:
+    """doctor's lines on how a proxy asks a person (--approve-with, in order), and a warning for each way that
+    cannot ask on this machine; wrap prints those warnings as its own (cli_wrap.approver_warnings).
+
+    Whether a backend can ask is seen from this terminal (a display, the
+    dialog program), which need not be what the client gives the proxy: so a
+    warning, never a failure. Nothing is run and no window is opened.
+    """
+    if not backends:
+        return []
+    described = [printable(backend.describe(), limit=300) for backend in backends]
+    lines = [Line("info", f"asks a person through {', else '.join(described)} about the calls the policy says "
+                          "\"ask\" for (--approve-with)")]
+    for backend, shown in zip(backends, described):
+        why = backend.unavailable()
+        if why:
+            lines.append(Line("warn", f"--approve-with {shown} cannot ask on this machine, as this terminal sees it: "
+                                      f"{printable(why, limit=1000)}. A proxy that finds the same when the client "
+                                      "starts it refuses the calls it would have asked about"))
+    return lines
 
 
 def _approver_not_looked_up(program: str) -> str | None:
@@ -1130,6 +1165,13 @@ def _add_policy_result(server: ServerReport, policies: dict[str, PolicyReport]) 
         server.lines.append(Line("fail", "the policy does not load, so the proxy will not start (see Policies below)"))
         server.status = "broken"
         server.lines = [line for line in server.lines if line.level != "ok"]
+    elif (loaded is not None and loaded.policy is not None and loaded.policy.may_ask()
+          and server.status == "protected" and not server.asks_through):
+        # Not for an entry in monitor mode (nothing is asked there) or a broken one (it has its own lines).
+        server.lines.append(Line("warn", "the policy says \"ask\" for some calls, and the entry has no --approve-with, "
+                                         "so the proxy refuses them instead of asking a person. To have it ask: "
+                                         "unwrap, then wrap again with --approve-with dialog (or elicitation, or "
+                                         "command:PROGRAM)"))
 
 
 def shared_pins(reports: list[ConfigReport]) -> list[tuple[str, list[str]]]:
