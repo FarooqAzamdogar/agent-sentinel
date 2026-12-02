@@ -91,6 +91,20 @@ Other folders: `examples/` (the library demo, the fake MCP server the tests use,
 
 `wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` call an entry that starts the proxy with `uvx` or `pipx run` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
 
+### Releasing to PyPI
+
+A release that is not uploaded (0.6.1 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+
+1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
+2. `tests.yml` passed for that very commit, on every system and Python. The release itself runs the tests on Ubuntu with Python 3.13 only.
+
+Give the repository a tag ruleset (Settings, Rules, Rulesets; target: tags named `v*`) that limits who may create, move or delete such a tag.
+
+**Before the first upload**, in the commit that is tagged for it:
+
+- Reword the README's Install section so that it is true on the page PyPI shows. `pyproject.toml` makes the README the project's description on PyPI, and the description of an uploaded release cannot be changed afterwards. Today the section says "**not on PyPI yet**" and warns that the name does not belong to the project, and `tests/test_wrapping.py` (`test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so`) holds it to those words: change that test with the section. The page of the first uploaded release must not say that the project is not on PyPI.
+- `PUBLISHED_ON_PYPI` stays `False` in that release: it is set to `True` in the release after the upload, never before, because until the upload the name is not the project's. So say in the Install section and in CHANGELOG.md that the `doctor` and `clients` of the first uploaded release still call an entry that starts the proxy with `uvx`, `uv tool run` or `pipx run` broken, and that `wrap` skips it, until the release after.
+
 ## The tests
 
 Tests are in `tests/`, one file (or a few) per module. From the project folder, run all of them with `python -m unittest discover tests -v`, or one file with `python -m unittest discover tests -p test_policy.py`. (`python -m unittest tests.test_policy` does not work: the test modules import their helpers by name, from the `tests` folder.)

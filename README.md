@@ -64,7 +64,7 @@ Good to know:
 - They start that Python with `-I` (isolated mode), so that a folder named `agent_sentinel` in your project can never run in place of the real one. `-I` does not see a `pip install --user` copy. If you used `--user`, `wrap` warns you and leaves `-I` out in your own client files (Claude Desktop, your user-level Cursor or Windsurf file). In a project's file (`.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`) it skips the entry and says why, because the client starts in the project, and `doctor` calls such an entry broken. A virtual environment or a normal install avoids this.
 - From a clone of the repository, `python -m pip install .` does the same, and `python -m agent_sentinel` works without installing.
 - The name `agent-sentinel` on PyPI does not belong to this project: nothing has been published there. Do not install it by that name with `pip`, `pipx` or `uv`, and do not start it with `uvx` or `pipx run`. They would fetch whatever package holds the name. `doctor` calls a server entry that starts the proxy with one of these runners broken.
-- An agent that can write the folder agent-sentinel is installed in can rewrite it. The templates refuse a write tool's write to the installed package and to the start-up files Python runs beside it, and `doctor` reports the rest of the Python installation where your account can write it. To be sure, use [a hardened install](#a-hardened-install).
+- An agent that can write the folder agent-sentinel is installed in can rewrite it. The templates refuse a write tool's write to the installed package and to the start-up files Python runs beside it. Of the rest of the Python installation, `doctor` names a part your account can change only where a policy would let a write tool change it without asking, or where a policy root or a server is given it. Where the policy asks first, as `starter` and `claude-code` do for writes, it names nothing. To be sure, use [a hardened install](#a-hardened-install).
 
 ### A hardened install
 
@@ -73,10 +73,15 @@ The surest place for agent-sentinel is one that your own account, and so every a
 1. Make the virtual environment from a Python installed for all users, as root or in a terminal run as administrator. A virtual environment uses its base Python's standard library, so a per-user Python (the default of the python.org installer for Windows, conda, pyenv, Homebrew) would leave that library writable by you.
 
    ```bash
-   # macOS, Linux
+   # Linux, macOS
+   /usr/bin/python3 --version     # must say 3.10 or later; if not, use another Python that is installed for all users
    sudo /usr/bin/python3 -m venv /opt/agent-sentinel
    sudo /opt/agent-sentinel/bin/python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git
    ```
+
+   On Debian and Ubuntu, `-m venv` needs the `python3-venv` package: install it first (`sudo apt install python3-venv`).
+
+   The Python you start from must keep its own folders where the agent's account cannot change them: they belong to root, and the account you work as cannot write them. Do not take it for granted that `/usr/bin/python3` is such a Python, or that it is 3.10 or later: check both before you use it. To see where a Python keeps its program and its standard library, run `/usr/bin/python3 -c "import sys, sysconfig; print(sys.executable, sys.base_prefix, sysconfig.get_path('stdlib'))"`, then look at who owns those places and who may write them (`ls -ld`). The macOS lines have not been run: this project has no Mac to try them on.
 
    ```powershell
    # Windows, as administrator, with a Python installed "for all users" (in C:\Program Files)
@@ -85,9 +90,11 @@ The surest place for agent-sentinel is one that your own account, and so every a
    ```
 
    Do not give that folder to an agent's tools, a filesystem server or a policy root.
-2. Point the clients at that Python: run `wrap` and `hook install` with it, as your own user. They write the full path of the Python that runs them into the client's configuration, with `-I`.
+2. Point the clients at that Python: run `wrap` and `hook install` with it, as your own user. They write the full path of the Python that runs them into the client's configuration, with `-I`. Both need a policy file and stop when there is none, so the first two lines write the policies, with the same Python: the `starter` policy for the MCP servers, as `policy.json` in the home folder (`~/.agent-sentinel`), and the `claude-code` policy for the Claude Code hooks. `init` never overwrites a file: leave out the line for a policy you already have. [Quick start](#quick-start-protect-your-mcp-client-in-5-minutes) and [Claude Code hooks](#claude-code-hooks) say what these policies do and how to check them.
 
    ```bash
+   /opt/agent-sentinel/bin/python -m agent_sentinel init --template starter
+   /opt/agent-sentinel/bin/python -m agent_sentinel init --template claude-code --out ~/.agent-sentinel/hook-policy.json
    /opt/agent-sentinel/bin/python -m agent_sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply
    /opt/agent-sentinel/bin/python -m agent_sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json --apply
    ```

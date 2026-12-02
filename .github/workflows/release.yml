@@ -14,14 +14,36 @@ name: release
 # The publish step also uploads signed attestations of the files (on by default).
 # The release after the first upload sets PUBLISHED_ON_PYPI in
 # agent_sentinel/wrapping.py to True. Until then `doctor` does not take an entry
-# that starts the proxy with uvx or pipx for a protected one.
+# that starts the proxy with uvx or pipx for a protected one. The README is the
+# page PyPI shows for a release, and it cannot be changed afterwards: before the
+# first upload, do what "Releasing to PyPI" in CONTRIBUTING.md says.
 #
 # The build job hands the files to the publish job only when:
 #   - the tag is the package's version, and its commit is on main;
 #   - the source archive holds the files git tracks and no other, and the whole
-#     test suite passes when run from the unpacked archive;
+#     test suite passes when run from the unpacked archive, on the one system
+#     and the one Python of this job (Ubuntu, Python 3.13);
 #   - the wheel installs into an empty environment with no index to fetch from,
 #     and the installed command starts and runs the demo.
+#
+# What these checks cannot hold, and what the reviewer of the "pypi" environment
+# therefore does by hand:
+#   - A pushed tag runs the release.yml of the tagged commit, not the one on
+#     main. A tag on a commit that is not on main can carry a workflow that has
+#     lost the check for main, and the comparison of the source archive and the
+#     tests with it. PyPI's trusted publisher is matched by the repository, the
+#     name of this file and the "pypi" environment, not by the branch or the
+#     commit. For such a tag only the environment's required reviewer stands
+#     between the push and the upload.
+#   - The tests here run on one system with one Python. Nothing ties this run to
+#     the run of tests.yml for the same commit, which tries Linux and Windows
+#     with every Python the package claims.
+# So before approving the "pypi" environment for a run, its reviewer confirms
+# that the commit of the run is on main (`git branch -r --contains COMMIT`
+# names origin/main), and that tests.yml passed for that very commit on every
+# system and Python. The repository should also have a tag ruleset (Settings,
+# Rules, Rulesets; target: tags named "v*") that limits who may create, move or
+# delete such a tag. A test matrix in this workflow is left for a later release.
 #
 # Two builds of one tag give the same two files: the times in them are the
 # time of the tagged commit (SOURCE_DATE_EPOCH), the source archive names no
