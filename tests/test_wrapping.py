@@ -739,6 +739,10 @@ class TheProjectIsNotOnPyPI(unittest.TestCase):
         project = (support.ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r'^name = "([^"]+)"$', project, re.MULTILINE), [wrapping.DISTRIBUTION])
         self.assertEqual(wrapping.DISTRIBUTION, "agent-sentinel-mcp")
+        # The pattern that reads a runner's package knows that name for the project's, and the command's for not.
+        self.assertTrue(wrapping.PACKAGE.fullmatch(wrapping.DISTRIBUTION).group("ours"))
+        self.assertIsNone(wrapping.PACKAGE.fullmatch("agent-sentinel").group("ours"))
+        self.assertEqual(wrapping.MAX_PACKAGE_CHARS, len("agent-sentinel-mcp==") + 64)
         self.assertIn('\n[project.scripts]\nagent-sentinel = "agent_sentinel.__main__:main"\n', project)
         self.assertIn('\npackages = ["agent_sentinel"]\n', project)
         self.assertNotIn(wrapping.DISTRIBUTION, INSTALL_COMMAND)  # from GitHub, by the repository's address
