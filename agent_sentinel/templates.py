@@ -104,7 +104,9 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # short names of these files are refused by the path entries that go with it
 # (HOME_CONFIG_ROOTS), which refuse every short name.
 # ".claude/plugins" is here because a plugin brings hooks and MCP servers of its
-# own, and ".vscode/launch.json" because it names a program the editor runs when
+# own, ".claude/dev-mods" because Claude Code loads a mod from a folder of it, and a
+# mod can decide a tool call before a hook that is not in managed settings runs,
+# and ".vscode/launch.json" because it names a program the editor runs when
 # a developer starts debugging, as "tasks.json" names one it runs on a keystroke.
 # Deliberately NOT here: ".github/workflows", which runs on the forge after a
 # push and is everyday work for an agent to edit (the push itself is a network
@@ -113,7 +115,7 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # it, so it has an alternative of its own.
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
-    + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins)\b"
+    + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
     r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI)\.md\b"
     r"|(^|[\\/:])\.github" + FOLDER_STREAM + r"[\\/]copilot-instructions\.md\b"
@@ -148,6 +150,10 @@ ROUNDABOUT_PATH_PATTERN = (
 #     every line of it that begins with "import", with -I too. Only there: ".pth" is also the everyday
 #     extension of PyTorch model files, so "checkpoints/model.pth" stays the ordinary file it is, and
 #     so does a model file a package keeps deeper down;
+#   * any file ending ".start" directly inside the folder, in the same way: from Python 3.15 on, each
+#     one is read at every start and the "pkg.mod:callable" every line of it names is called (PEP 829).
+#     The endings are declared once, in STARTUP_FILE_ENDINGS, which the command reader's declaration
+#     takes too (commands.py), so that the two cannot come to name different files;
 #   * the folder itself, where the path ends there: a move or a copy INTO it names no entry, and a
 #     move of the folder itself replaces all of them;
 #   * the folder's name with an NTFS stream after it ("site-packages::$INDEX_ALLOCATION\evil.pth",
@@ -166,7 +172,8 @@ ROUNDABOUT_PATH_PATTERN = (
 # `doctor` says so when it finds one, with the rule to add. One start serves every alternative but
 # the last, so that a megabyte of text is passed over once and not five times.
 _OWN_CODE = r"(agent_sentinel|sitecustomize|usercustomize)\b"
-_STARTUP_FILE = r"[^\\/]*(\.pth\b|~[0-9])"
+STARTUP_FILE_ENDINGS = (".pth", ".start")  # each a "." and letters, which the pattern below takes as they are
+_STARTUP_FILE = r"[^\\/]*(\.(" + "|".join(ending[1:] for ending in STARTUP_FILE_ENDINGS) + r")\b|~[0-9])"
 OWN_INSTALL_PATTERN = (
     _NAME_START + r"(site|dist)-p(~[0-9]|ackages([. ]*:|\.?[\\/]+(" + _OWN_CODE + r"|" + _STARTUP_FILE
     + r")|[\\/. ]*$))"

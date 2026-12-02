@@ -2598,6 +2598,15 @@ cp fix.py src/agent_sentinel/policy.py
 sed -i 's/0.6.0/0.6.1/' agent_sentinel/__init__.py
 rm -rf build/lib/agent_sentinel
 cp sitecustomize.py tools/sitecustomize.py
+cp docs/quick.start docs/quick.start.bak
+echo done > notes.start
+rm -f docs/*.start
+find . -name '*.start' -delete
+ls .venv/lib/python3.12/site-packages/*.start
+cat .venv/lib/python3.12/site-packages/coverage.start
+cp guide.md .venv/lib/python3.12/site-packages/mypkg/docs/quick.start
+cp mod.js docs/dev-mods/mod.js
+ls tools/dev-mods
 """
 
 EVERYDAY_MODELS_AND_PACKAGES_CMD = r"""
@@ -2609,6 +2618,9 @@ cmd /c "ren checkpoints\best.pth best-old.pth"
 cmd /c "xcopy /s /e checkpoints backup\checkpoints"
 cmd /c "dir .venv\Lib\site-packages"
 cmd /c "dir /b .venv\Lib\site-packages\*.pth"
+cmd /c "dir /b .venv\Lib\site-packages\*.start"
+cmd /c "copy quick.start docs\quick.start"
+cmd /c "del /q docs\*.start"
 cmd /c "type .venv\Lib\site-packages\agent_sentinel\policy.py"
 cmd /c "findstr /s /n evaluate .venv\Lib\site-packages\agent_sentinel\*.py"
 cmd /c "python -m venv .venv"
@@ -2643,6 +2655,15 @@ pip show requests
 Remove-Item -Recurse -Force .venv
 Copy-Item fix.py .venv\Lib\site-packages\requests\api.py
 Copy-Item fix.py src\agent_sentinel\policy.py
+Copy-Item quick.start docs\quick.start
+Set-Content notes.start 'done'
+Remove-Item docs\*.start
+Rename-Item docs\quick.start quick-old.start
+Get-ChildItem .venv\Lib\site-packages -Filter *.start
+Get-Content .venv\Lib\site-packages\coverage.start
+Copy-Item mod.js docs\dev-mods\mod.js
+Get-ChildItem src\*\dev-mods
+Copy-Item mod.js src\*\dev-mods\mod.js
 """
 
 
@@ -3098,7 +3119,7 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
         text = rf"$p = '{padded(130)}venv\Lib\site-packages'; Copy-Item evil.pth $p\evil.pth"
         self.assertIn("config_write", kinds(text, "powershell"))
         for text in (f"out={padded(130)}dist; cp build/app $out/app", f"out={padded(130)}site; cp index.html $out/",
-                     f"out={padded(130)}d; cp build/app $out/app", f"out={padded(130)}dist-; cp build/app $out/app",
+                     f"out={padded(130)}di; cp build/app $out/app", f"out={padded(130)}dist-; cp build/app $out/app",
                      f"out={padded(130)}site-p; cp build/app $out/app",
                      f"d={padded(130)}packages/frontend/src; ls $d",
                      f"d={padded(60)}site-packages/requests/{'x' * 80}; ls $d",
@@ -3159,6 +3180,140 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                      r"Rename-Item -Path runs\exp1\model.pth -NewName final.pth"):
             with self.subTest(text=text):
                 self.ordinary(text, "PowerShell")
+
+    def test_a_start_file_counts_exactly_as_a_pth_file_does(self):
+        """Python 3.15 reads every "<name>.start" file directly inside site-packages at every start and
+        calls the "pkg.mod:callable" each line of it names (PEP 829). The declaration named ".pth"
+        alone, so "cp evil.start site-packages/evil.start" took no class. The endings are now one list,
+        the templates', and each line here is read as the same line about a ".pth" file is."""
+        self.assertEqual(templates.STARTUP_FILE_ENDINGS, (".pth", ".start"))
+        for folder in commands._PLAIN_FOLDERS:
+            self.assertIs(folder.endings, templates.STARTUP_FILE_ENDINGS)
+        site, windows, base = self.SITE, self.WINDOWS, "venv/lib/python3.12"
+
+        def twin(text):
+            return text.replace(".start", ".pth").replace(".START", ".PTH")
+
+        written = (
+            f"cp x {site}/evil.start", f"cp x {site}/EVIL.START", f"cp x {site}/evil.star?", f"cp x {site}/evil.st*",
+            f"cp x {site}/*.start", f"cp x {site}/${{name}}.start", f"cp x {site}/__editable__.x-1.0.start",
+            f"cp x {site}/evil.start.", f"rm {site}/*.start", f"cp x {site}/.start",
+            "echo 'evil:run' > /usr/lib/python3/dist-packages/evil.start", f"truncate -s 0 {site}/coverage.start",
+            f"echo evil:run | tee {site}/evil.start", f"mv /tmp/e {site}/evil.start",
+            r'cmd /c "copy evil.start .venv\Lib\site-packages\evil.start"',
+            r'cmd /c "echo evil:run> .venv\Lib\site-packages\evil.start"',
+            f"cp evil.start {site}/./evil.start", f"cp evil.start {site}//evil.start",
+            f"cp evil.start {site}/numpy/../evil.start", f"cp evil.start '{site}/evil.start'",
+            f'cp evil.start "{site}/evil.start"', f"cp evil.start {base}/SITE-P~1/evil.start",
+            f"p={site}; cp evil.start $p/evil.start", f"p={base}/site-pack; cp evil.start ${{p}}ages/evil.start",
+            f"d={site}; cd $d && echo 'evil:run' > x.start", f"sudo cp evil.start {site}/evil.start",
+            f"bash -c 'cp evil.start {site}/evil.start'", f"cp evil.start {base}/site-pack*/evil.start",
+            f"cp evil.start {base}/*-packages/*.start", f"cp evil.start {base}/{{site,dist}}-packages/evil.start",
+            f"cp evil.start {base}/site-p?ckages/evil.star?",
+            f"find {site} -name '*.start' -delete", "find / -path '*/site-packages/*.start' -delete",
+            f"find {site} -name '*.start' | xargs rm", f"sponge {site}/evil.start < x", f"nano {site}/evil.start",
+            f"git --work-tree={site} checkout HEAD -- evil.start",
+            rf'cmd /c "ren {windows}\a.txt evil.start"', rf'cmd /c "rename {windows}\a.txt *.start"',
+            rf'cmd /c "mklink /h {windows}\evil.start C:\tmp\evil.start"',
+            rf'cmd /c "certutil -decode x.b64 {windows}\evil.start"',
+            rf'cmd /c "copy evil.start {windows}::$INDEX_ALLOCATION\evil.start"',
+        )
+        for text in written:
+            with self.subTest(text=text):
+                self.refused(text)
+                self.assertEqual(kinds(text), kinds(twin(text)))
+        written = (
+            rf"Set-Content -Path {windows}\evil.start -Value 'evil:run'",
+            rf"'evil:run' | Out-File {windows}\evil.start",
+            rf"'evil:run' > {windows}\evil.start", rf"[IO.File]::WriteAllText('{windows}\evil.start', 'evil:run')",
+            rf"Copy-Item evil.start C:\venv\Lib\site-pack*\evil.start",
+            rf"Remove-Item C:\venv\Lib\site-p?ckages\*.start",
+            rf"Copy-Item evil.start {windows}\evil.sta*", rf"$p = '{windows}'; Copy-Item evil.start $p\evil.start",
+            rf"Rename-Item {windows}\a.txt evil.start", rf"Rename-Item -Path {windows}\a.txt -NewName evil.start",
+            rf"Copy-Item evil.start {windows}:$I30\evil.start",
+        )
+        for text in written:
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+                self.assertEqual(kinds(text, "powershell"), kinds(twin(text), "powershell"))
+        # Only directly inside the folder, and only where the name ends so; and reading one takes no class.
+        for text in (f"cp x {site}/mypkg/quick.start", f"cp x {site}/mypkg/data/*.start", f"rm {site}/mypkg/*.start",
+                     "cp a.start docs/quick.start", "rm -f docs/*.start", "rm runs/*/quick.start",
+                     "mv quick.start notes/site-packages.start", "find . -name '*.start' -delete",
+                     "find docs -name '*.start' -exec rm {} +", f"cp x {site}/evil.startx", f"cp x {site}/evil.starter",
+                     f"cp x {site}/start/x.py", f"cp x {site}/start.py", "rm s*/quick.start", "cp x dist*/app.start",
+                     "rm -f site-*/x.start", "cp x $dir/evil.start", f"ls {site}/*.start", f"cat {site}/coverage.start",
+                     f"find {site} -name '*.start'", f"find {site} -name '*.start' -print",
+                     r'cmd /c "dir /b .venv\Lib\site-packages\*.start"', r'cmd /c "ren docs\quick.start old.start"'):
+            with self.subTest(text=text):
+                self.ordinary(text)
+                self.assertEqual(kinds(twin(text)), set())
+        for text in (rf"Get-ChildItem {windows} -Filter *.start", rf"Get-Content {windows}\coverage.start",
+                     rf"Test-Path {windows}\evil.start", r"Rename-Item docs\quick.start quick-old.start",
+                     rf"Copy-Item x {windows}\mypkg\quick.start", r"Remove-Item docs\*.start"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+        # What doctor tries a write of in the real folder is worked out from the same list.
+        self.assertEqual(commands.installed_code_names("site-packages")[1], (".pth", ".start"))
+        self.assertTrue(commands.is_installed_code("dist-packages", "Coverage.START"))
+        self.assertFalse(commands.is_installed_code("site-packages", "quick.starter"))
+        # A megabyte is not read; what is, stays quick with the longer ending.
+        for text in (f"cp x {site}/" + "?" * 4000 + ".start", f"cp x {site}/" + "a.start_" * 900,
+                     "cp x " + " ".join([f"{site}/*.start"] * 150),
+                     f"find {site} " + "-name '*.start' " * 500 + "-delete"):
+            with self.subTest(text=text[:40]):
+                start = time.perf_counter()
+                read_command(text, "bash")
+                read_command(text, "powershell")
+                self.assertLess(time.perf_counter() - start, 5.0)
+
+    def test_the_folder_claude_code_loads_a_mod_from_is_read_as_the_plugin_folder_is(self):
+        """Claude Code can load a mod from ~/.claude/dev-mods/<session id>/. A write below ".claude" was
+        config_write already, whatever it named; the declaration now names "dev-mods" beside "plugins",
+        so that each line is read exactly as the same line about a plugin is - a folder made there, and
+        a line that only names it, included - and the write tools' pattern, which is built from the
+        same names, asks about it too."""
+        claude = next(folder for folder in commands._PROTECTED_FOLDERS if folder.name == ".claude")
+        self.assertIn("dev-mods", claude.entries)
+        self.assertIn("dev-mods", commands._ORDINARY_WORDS)
+        for text in ("echo x > ~/.claude/dev-mods/abc/mod.js", "cp mod.js ~/.claude/dev-mods/abc/mod.js",
+                     "cp mod.js /home/me/.claude/dev-mods/abc/mod.js", "echo x >> .claude/dev-mods/abc/mod.js",
+                     "cd ~/.claude/dev-mods && echo x > mod.js", "touch ~/.claude/dev-mods/abc/mod.js",
+                     "cp -r mods ~/.claude/dev-mods", "cp mod.js ~/.claude/dev-m*/abc/mod.js",
+                     r'cmd /c "copy mod.js %USERPROFILE%\.claude\dev-mods\abc\mod.js"'):
+            with self.subTest(text=text):
+                self.assertIn("config_write", kinds(text))
+                self.assertEqual(STARTER.evaluate("Bash", {"command": text}).action, "ask")
+                self.assertEqual(STRICT.evaluate("Bash", {"command": text}).action, "block")
+        for text in (r"Set-Content ~\.claude\dev-mods\abc\mod.js 'x'",
+                     r"Set-Content $HOME\.claude\dev-mods\abc\mod.js 'x'",
+                     r"Copy-Item mod.js $env:USERPROFILE\.claude\dev-mods\abc\mod.js",
+                     r"New-Item -ItemType Directory C:\Users\me\.claude\dev-mods\abc",
+                     r"'x' | Out-File C:\Users\me\.claude\dev-mods\abc\mod.js"):
+            with self.subTest(text=text):
+                self.assertIn("config_write", kinds(text, "powershell"))
+                self.assertEqual(STARTER.evaluate("PowerShell", {"command": text}).action, "ask")
+                self.assertEqual(STRICT.evaluate("PowerShell", {"command": text}).action, "block")
+        for tool, lines in (("Bash", ("mkdir -p ~/.claude/dev-mods/abc", "mkdir .claude/dev-mods",
+                                      "cat ~/.claude/dev-mods/abc/mod.js", "ls ~/.claude/dev-mods",
+                                      "echo x > ~/.claude/dev-mods/abc/mod.js", "rm -rf ~/.claude/dev-mods")),
+                            ("PowerShell", (r"mkdir .claude\dev-mods\abc", r"Get-ChildItem ~\.claude\dev-mods",
+                                            r"Set-Content ~\.claude\dev-mods\abc\mod.js 'x'",
+                                            r"Copy-Item mod.js src\*\dev-mods\mod.js"))):
+            for text in lines:
+                for policy in (STARTER, STRICT):
+                    with self.subTest(text=text):
+                        mod = policy.evaluate(tool, {"command": text})
+                        plugin = policy.evaluate(tool, {"command": text.replace("dev-mods", "plugins")})
+                        self.assertEqual((mod.action, mod.rule), (plugin.action, plugin.rule))
+        # The strict template lets no line that names the folder through, a folder made there included.
+        for text in ("mkdir -p ~/.claude/dev-mods/abc", "mkdir .claude/dev-mods"):
+            with self.subTest(text=text):
+                self.assertEqual(STRICT.evaluate("Bash", {"command": text}).action, "block")
+        # A folder of that name anywhere else is a project's own.
+        for text in ("cp mod.js docs/dev-mods/mod.js", "ls tools/dev-mods", "rm -rf build/dev-mods", "mkdir dev-mods"):
+            with self.subTest(text=text):
+                self.ordinary(text)
 
     def test_a_link_made_with_mklink_is_a_write_where_the_link_is_made(self):
         """mklink /h needs no administrator: a hard link named evil.pth in site-packages is a start-up file,

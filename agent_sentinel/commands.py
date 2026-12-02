@@ -25,7 +25,7 @@ says which of these classes the command line falls into:
                   anything that may write; or a target that may be one of them once the
                   shell has expanded it (see "Names the shell expands" below). The same
                   for the code agent-sentinel runs from: its package in site-packages, and
-                  the ".pth" and sitecustomize files Python runs at every start from there,
+                  the ".pth", ".start" and sitecustomize files Python runs at every start from there,
                   which only a WRITE counts for (reading installed code is no secret)
     obfuscation   hides what runs: base64 -d piped to a shell, powershell -EncodedCommand,
                   eval, iex, bash -c with a $( ) in its command, text piped into a shell
@@ -178,8 +178,8 @@ every entry is protected (.gemini, .windsurf): reading them as "any name at all"
 there would make an ordinary PowerShell line such as
 "Copy-Item notes.md docs\\*\\x.md" a write of an agent's configuration. And the
 protected names that are ordinary words a project uses for a folder or a file of
-its own (config, hooks, commands, agents, skills, rules, plugins, credentials,
-settings.json): following those after a search made "Copy-Item src\\*\\config\\app.ini
+its own (config, hooks, commands, agents, skills, rules, plugins, dev-mods,
+credentials, settings.json): following those after a search made "Copy-Item src\\*\\config\\app.ini
 dist" one too. Both are refusals the operator cannot approve under the strict
 template, on lines that are ordinary work. The folder Python installs packages
 into (site-packages, dist-packages) is in the declaration too, with an ordinary
@@ -241,6 +241,7 @@ from .templates import (
     FOLDER_STREAM,
     OWN_INSTALL_PATTERN,
     ROUNDABOUT_PATH_PATTERN,
+    STARTUP_FILE_ENDINGS,
 )
 from .textutil import printable
 
@@ -2047,6 +2048,7 @@ class _Folder(NamedTuple):
     entries: tuple[str, ...] = ()
     whole: str = ""  # "": only those entries; "write": every entry, for a write; "both": for a read as well
     endings: tuple[str, ...] = ()  # an entry directly inside it whose name ENDS this way is protected too (".pth")
+    # (the templates' own list of them, STARTUP_FILE_ENDINGS, which their pattern is built from)
     secret: bool = True  # False: what it holds is code and no secret, so only a WRITE to an entry counts
 
 
@@ -2072,7 +2074,9 @@ class _File(NamedTuple):
 #   * some of their entries are told by how the name ENDS ("endings"). Python reads every "*.pth" file
 #     directly inside the folder at every start and runs each line of it that begins with "import",
 #     with -I too, whatever the file is called. Deeper down, and in every other folder, ".pth" is the
-#     everyday extension of PyTorch model files and means nothing here.
+#     everyday extension of PyTorch model files and means nothing here. From Python 3.15 on it reads
+#     every "*.start" file there as well, and calls what each line of it names (PEP 829). The endings
+#     are the templates' STARTUP_FILE_ENDINGS, which their pattern is built from: one list for both.
 #   * their names are ordinary words, so nothing about them is followed where the path does not name
 #     the folder: "agent_sentinel" is also what a checkout of this project is called, which a
 #     contributor edits all day, and "rm -rf dist*" is how a build folder is cleared. An entry counts
@@ -2100,7 +2104,7 @@ class _File(NamedTuple):
 _PROTECTED_FOLDERS = (
     _Folder(".agent-sentinel", ("policy.json", "pins.json", "audit.jsonl", "audit.key"), whole="both"),
     _Folder(".claude", ("settings.json", "settings.local.json", "hooks", "agents", "skills", "commands", "rules",
-                        "plugins"), whole="write"),
+                        "plugins", "dev-mods"), whole="write"),
     _Folder(".cursor", ("rules", "cli.json", "hooks.json", "mcp.json"), whole="write"),
     _Folder(".codeium", whole="write"),
     _Folder(".gemini", whole="both"),
@@ -2115,7 +2119,7 @@ _PROTECTED_FOLDERS = (
     _Folder(".docker", whole="both"),
     _Folder(".gnupg", whole="both"),
     _Folder(".kube", whole="both"),
-    *(_Folder(name, ("agent_sentinel", "sitecustomize", "usercustomize"), endings=(".pth",), secret=False)
+    *(_Folder(name, ("agent_sentinel", "sitecustomize", "usercustomize"), endings=STARTUP_FILE_ENDINGS, secret=False)
       for name in ("site-packages", "dist-packages")),
 )
 # The files, which are protected in whatever folder they stand. ".cursorrules" is here and not among
@@ -2147,7 +2151,7 @@ _PROTECTED_FILES = (
 # ("settings.local.json", "policy.json", "audit.key", "id_rsa", "claude_desktop_config.json").
 # A search that may land in the user's own home folder still counts whatever name follows it, ordinary
 # word or not ("*\\settings.json", "~\\*\\credentials": see _at_the_top).
-_ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "credentials",
+_ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "dev-mods", "credentials",
                    "settings.json")
 
 # ---- the four tests, worked out from that declaration --------------------------------------------------

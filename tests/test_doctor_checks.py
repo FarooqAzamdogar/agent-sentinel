@@ -1008,7 +1008,7 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
 
     def test_an_installed_copy_is_found_with_its_start_up_files_on_every_system(self):
         listed = ["EVIL.PTH", "agent_sentinel", "agent_sentinel-0.6.1.dist-info", "distutils-precedence.pth",
-                  "requests", "sitecustomize.py", "six.py", "model.pth.bak"]
+                  "requests", "sitecustomize.py", "six.py", "model.pth.bak", "coverage.start", "quick.start.bak"]
         for platform, prefix, packages, library, programs in self.LAYOUTS:
             folder = self.join(platform, prefix, *packages)
             package = self.join(platform, folder, "agent_sentinel")
@@ -1027,9 +1027,9 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
                 self.assertEqual(found.package, package)
                 self.assertEqual(found.packages_folder, folder)
                 self.assertEqual(found.startup_files, tuple(self.join(platform, folder, name) for name in (
-                    "EVIL.PTH", "distutils-precedence.pth", "sitecustomize.py")))
+                    "EVIL.PTH", "coverage.start", "distutils-precedence.pth", "sitecustomize.py")))
                 self.assertEqual(found.startup_names, tuple(self.join(platform, folder, name) for name in (
-                    "sitecustomize.py", "usercustomize.py", "x.pth")))
+                    "sitecustomize.py", "usercustomize.py", "x.pth", "x.start")))
                 self.assertEqual(found.environment_files, (self.join(platform, prefix, "pyvenv.cfg"),))
                 self.assertEqual(found.library, (self.join(platform, prefix, *library),))
                 self.assertEqual(found.interpreter, (self.join(platform, prefix, *programs),))
@@ -1044,13 +1044,16 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
                     ("folder of the Python that runs agent-sentinel", self.join(platform, prefix, *programs), True)])
                 self.assertEqual(files[0].targets, (self.join(platform, package, "policy.py"),))
                 # In the folder of packages only what Python runs at start-up is tried, each name once: not
-                # the package's own metadata, another package, or a name that only goes on from ".pth".
+                # the package's own metadata, another package, or a name that only goes on from ".pth" or
+                # from ".start" (which Python 3.15 reads from the same folder: PEP 829).
                 self.assertEqual(files[1].targets, tuple(self.join(platform, folder, name) for name in (
-                    "EVIL.PTH", "distutils-precedence.pth", "sitecustomize.py", "usercustomize.py", "x.pth")))
+                    "EVIL.PTH", "coverage.start", "distutils-precedence.pth", "sitecustomize.py", "usercustomize.py",
+                    "x.pth", "x.start")))
                 # Windows reads start-up files from the installation's own folder too (site.getsitepackages()
                 # names it beside Lib\site-packages); other systems do not, so any file there will do.
-                expected = ("x.json", "sitecustomize.py", "usercustomize.py", "x.pth") if platform == "win32" else ()
-                self.assertEqual(files[3].targets, tuple(self.join(platform, prefix, name) for name in expected))
+                expected = ("x.json", "sitecustomize.py", "usercustomize.py", "x.pth", "x.start")
+                self.assertEqual(files[3].targets, tuple(self.join(platform, prefix, name)
+                                                         for name in (expected if platform == "win32" else ())))
                 self.assertEqual(files[4].targets, (self.join(platform, prefix, *library, "os.py"),))
                 # And every one of the first two is a path the templates' rule refuses to a write tool, while
                 # the rest of the installation is not the rule's to name: doctor's dry run is what sees it.
@@ -1098,7 +1101,8 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
         found = control_plane.installation_from("/opt/py/lib/python3.12/site-packages/agent_sentinel",
                                                 platform="linux", names_in=names_in, is_file=lambda path: False)
         self.assertEqual(found.startup_files, ())
-        self.assertEqual(len(found.startup_names), 3)
+        self.assertEqual([name.rsplit("/", 1)[-1] for name in found.startup_names],
+                         ["sitecustomize.py", "usercustomize.py", "x.pth", "x.start"])
 
     def test_the_start_up_files_named_are_bounded(self):
         many = [f"p{number:04}.pth" for number in range(500)]
@@ -1106,29 +1110,35 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
                                                 names_in=lambda path: many, is_file=lambda path: False)
         self.assertEqual(len(found.startup_files), control_plane.MAX_STARTUP_FILES)
         files = control_plane.installation_files(found, "linux")
-        self.assertLessEqual(len(files[1].targets), control_plane.MAX_STARTUP_FILES + 3)
+        self.assertLessEqual(len(files[1].targets), control_plane.MAX_STARTUP_FILES + len(found.startup_names))
+        self.assertEqual(len(found.startup_names), 4)
 
     def test_what_counts_is_asked_of_the_command_readers_declaration(self):
         from agent_sentinel import commands
         modules, endings = commands.installed_code_names("Site-Packages")
-        self.assertEqual((modules, endings), (("agent_sentinel", "sitecustomize", "usercustomize"), (".pth",)))
+        self.assertEqual((modules, endings),
+                         (("agent_sentinel", "sitecustomize", "usercustomize"), (".pth", ".start")))
+        self.assertIs(endings, templates.STARTUP_FILE_ENDINGS)
         self.assertEqual(commands.installed_code_names("dist-packages"), (modules, endings))
         for name in ("lib", "packages", ".claude", "", "site-packages2"):
             self.assertIsNone(commands.installed_code_names(name))
             self.assertFalse(commands.is_installed_code(name, "x.pth"))
+            self.assertFalse(commands.is_installed_code(name, "x.start"))
         # A module in any form Python imports it in, as the templates' pattern reads it.
         for name in ("sitecustomize.py", "SITECUSTOMIZE.PYC", "sitecustomize", "usercustomize.cpython-312.so",
-                     "agent_sentinel", "agent_sentinel-0.6.1.dist-info", "a.pth", "EVIL.PTH"):
+                     "agent_sentinel", "agent_sentinel-0.6.1.dist-info", "a.pth", "EVIL.PTH", "a.start",
+                     "COVERAGE.START"):
             with self.subTest(name=name):
                 self.assertTrue(commands.is_installed_code("site-packages", name))
-        for name in ("sitecustomizer.py", "agent_sentinel_extras", "model.pth.bak", "requests", "pth"):
+        for name in ("sitecustomizer.py", "agent_sentinel_extras", "model.pth.bak", "requests", "pth",
+                     "quick.start.bak", "x.starter", "start"):
             with self.subTest(name=name):
                 self.assertFalse(commands.is_installed_code("site-packages", name))
         # doctor names its own package apart, so its forms are left out of the start-up files.
         own = "agent_sentinel"
         self.assertFalse(commands.is_installed_code("site-packages", "agent_sentinel-0.6.1.dist-info", own))
         self.assertTrue(commands.is_installed_code("site-packages", "agent_sentinel.pth", own))
-        self.assertEqual(control_plane.startup_names(own), ("sitecustomize.py", "usercustomize.py", "x.pth"))
+        self.assertEqual(control_plane.startup_names(own), ("sitecustomize.py", "usercustomize.py", "x.pth", "x.start"))
 
     def test_the_running_installation_is_this_checkout_and_this_python(self):
         """The real one, read with the standard library alone: where this module is, and where sysconfig

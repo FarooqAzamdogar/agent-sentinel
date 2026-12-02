@@ -9,8 +9,8 @@ that can write one of them can switch the protection off or hide what it did:
 rewrite the policy, mark a changed tool as pinned, make an approver say yes.
 
 So is the installation agent-sentinel runs from (Installation): the package
-folder, the site-packages folder that holds it, whose "*.pth" files and
-sitecustomize Python runs at every start, a virtual environment's pyvenv.cfg,
+folder, the site-packages folder that holds it, whose "*.pth" and "*.start"
+files and sitecustomize Python runs at every start, a virtual environment's pyvenv.cfg,
 and the standard library and the interpreter beside them. An agent that can
 write there needs no policy to agree: it rewrites the code that reads one.
 These are the real paths of the running program, found with the standard
@@ -519,8 +519,8 @@ _STARTUP_FOLDER = "site-packages"
 
 def startup_names(own: str = "") -> tuple[str, ...]:
     """One name of each kind that Python runs at every start from a folder it reads start-up files from, as
-    the command reader's declaration names them (commands.installed_code_names): a "*.pth" file and the
-    start-up modules ("sitecustomize.py", "usercustomize.py"), without the package `own`."""
+    the command reader's declaration names them (commands.installed_code_names): a "*.pth" file, a "*.start"
+    file and the start-up modules ("sitecustomize.py", "usercustomize.py"), without the package `own`."""
     modules, endings = commands.installed_code_names(_STARTUP_FOLDER) or ((), ())
     return (*(f"{module}.py" for module in modules if module != own), *(f"x{ending}" for ending in endings))
 
