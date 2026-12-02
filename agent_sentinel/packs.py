@@ -267,6 +267,14 @@ _CONTEXT7 = Pack(
 # The archived reference servers. Their tool lists no longer change, and they get no fixes either.
 # PostgreSQL: one tool, which runs the query inside "BEGIN TRANSACTION READ ONLY". The query text is sent
 # as it is, so a second statement can end that transaction: the rule refuses text after a ";".
+# One statement is still whatever the database user may do. Read-only is no promise that nothing leaves:
+# COPY (SELECT ...) TO PROGRAM runs a program, dblink() and postgres_fdw open a connection to another
+# host, pg_read_file() reads the server's files, and a lone COMMIT ends the read-only transaction. The
+# rule does not read SQL, so it cannot tell these from a SELECT. The tool is therefore labelled "sink" as
+# well as "private", as the packs label every allowed tool that can send (the browser, Context7): the
+# template's flow rule then refuses it once the session holds what that rule names. A pack with such a
+# tool goes only with a template that has a flow rule, so not with readonly, which allows nothing that
+# sends and has no flow rule to hold one.
 _POSTGRES = Pack(
     name="postgres",
     server="the archived reference PostgreSQL server (@modelcontextprotocol/server-postgres)",
@@ -274,13 +282,21 @@ _POSTGRES = Pack(
     version=_ARCHIVED_VERSION,
     read_on="2026-12-03",
     checked=FROM_SOURCE,
+    templates=("starter", "strict"),
+    why_not_the_others=(
+        "its one tool runs whatever statement the database user may run, and one statement can send or run a "
+        "program (COPY ... TO PROGRAM, dblink); the readonly template allows nothing that sends, and has no flow "
+        "rule to hold a tool that can"
+    ),
     allowed=("query",),
-    allowed_labels=("private",),
+    allowed_labels=("private", "sink"),
     argument_checks={"query": (("one_statement", "sql"),)},
     limit=(
-        "The rule lets one statement through and does not read SQL: what a statement may do is decided by the "
-        "database user the server connects as, so give it a user that can only read. Rows that other people "
-        "wrote are not counted as untrusted."
+        "The rule lets one statement through and does not read SQL. One statement can still send, run a program "
+        "or read the server's files if the database user may (COPY ... TO PROGRAM, dblink, pg_read_file), so "
+        "connect as a user that can only read the tables the agent needs. The tool counts as a sink for that "
+        "reason: the template's flow rule refuses it once the session has read what that rule names. Rows that "
+        "other people wrote are not counted as untrusted."
     ),
 )
 
