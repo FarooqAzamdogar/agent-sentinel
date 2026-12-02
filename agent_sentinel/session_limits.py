@@ -77,7 +77,7 @@ from .policy import (
     Policy,
 )
 from .session import MAX_IDENTICAL_KEYS, MAX_REFUSALS, SINK, SessionState
-from .textutil import MAX_ARGUMENT_DEPTH, printable, texts_in
+from .textutil import ENDS_NOTE_CHARS, MAX_ARGUMENT_DEPTH, printable, printable_ends, texts_in
 
 # The kinds of session limit.
 CALLS = "calls"
@@ -104,6 +104,11 @@ MAX_DEPTH = MAX_ARGUMENT_DEPTH + 1
 MAX_DESTINATIONS = 10
 MAX_STRINGS_READ = 200
 MAX_DESTINATION_CHARS = 160
+MAX_DESTINATION_NAME_CHARS = 64  # of those, the most the name of the argument takes
+# How many hex characters of a call's SHA-256 an approval question shows (approval_digest): 64 bits. Enough to
+# tell one call from another and to find the record of an answer; too few to prove anything to someone who
+# can search for two calls with the same digest.
+APPROVAL_DIGEST_CHARS = 16
 
 
 @dataclass(frozen=True)
@@ -446,16 +451,52 @@ def _recent(entries: list[list[Any]], now: float, window: int) -> list[list[Any]
 
 # ---- what an approval question shows -----------------------------------------------------
 
+def approval_digest(tool: str, args: dict[str, Any]) -> str:
+    """The digest of one call that a person is asked about: what the question shows and the answer is recorded with.
+
+    The first APPROVAL_DIGEST_CHARS hex characters of the SHA-256 of the call
+    written as JSON in one fixed way: an array of the tool's name and its
+    arguments, the keys of every object sorted, no spaces, text outside
+    ASCII as it is, encoded as UTF-8 -
+
+        ["send_email",{"body":"See you at noon.","to":"bob@example.com"}]
+
+    which is json.dumps([tool, args], sort_keys=True, ensure_ascii=False,
+    separators=(",", ":")). So a person, or a program that reads the audit
+    log, can work the digest out again from the call. Half a surrogate pair,
+    which JSON can spell and UTF-8 cannot, is encoded as Python's
+    "surrogatepass" does.
+
+    The arguments are the JSON copy the firewall checked. UnwritableValue
+    when they hold what JSON cannot write (bytes, which only a library
+    caller can pass) or are nested deeper than the reader allows: a digest
+    that named such a value only by its type would stand for other calls too.
+    The array's own brackets are added here, so the deepest arguments the
+    reader lets through are not refused for them.
+    """
+    try:
+        name, arguments = _dumps_strictly(str(tool)), _dumps_strictly(args)
+    except (TypeError, ValueError, RecursionError):
+        raise UnwritableValue("the arguments cannot be written as JSON") from None
+    written = f"[{name},{_within_depth(arguments)}]"
+    return hashlib.sha256(written.encode("utf-8", errors="surrogatepass")).hexdigest()[:APPROVAL_DIGEST_CHARS]
+
+
+def _dumps_strictly(value: Any) -> str:
+    """canonical_json's way of writing, for a value that must be JSON as it is: TypeError for anything else."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def destinations(policy: Policy, tool: str, args: dict[str, Any]) -> tuple[str, ...]:
     """Where the call would send data, as the url, email and path matchers read its arguments.
 
     Every string in the arguments that reads as a URL or an e-mail address,
     and every value of an argument that a path rule of this tool (or a
     policy-wide one) judges, made absolute. At most MAX_DESTINATIONS, each
-    printable and short: "https://evil.example (argument 'url')".
+    printable and short (_shown_destination): "https://evil.example (argument 'url')".
     """
     paths = _path_matchers(policy, tool)
-    found: dict[str, None] = {}
+    found: dict[tuple[str, str], str] = {}  # (the destination, its argument) -> the entry shown for it
     read = 0
     for name, value in args.items():
         for text in texts_in(value, keys=False):
@@ -463,8 +504,28 @@ def destinations(policy: Policy, tool: str, args: dict[str, Any]) -> tuple[str, 
                 break
             read += 1
             for where in _readings(text, name, paths):
-                found.setdefault(f"{where} (argument {printable(repr(str(name)), limit=60)})", None)
-    return tuple(printable(entry, limit=MAX_DESTINATION_CHARS) for entry in list(found)[:MAX_DESTINATIONS])
+                found.setdefault((where, str(name)), _shown_destination(where, name))
+    return tuple(list(found.values())[:MAX_DESTINATIONS])
+
+
+def _shown_destination(where: str, name: Any) -> str:
+    """One destination and the argument it was read in, printable, in at most MAX_DESTINATION_CHARS characters.
+
+    A destination too long for that keeps its end as well as its start
+    (textutil.printable_ends): the end of a host's name says whose it is, and
+    a cut there would leave only the labels its owner is free to choose
+    ("accounts.example.com.aaaa..."). The argument's name gets
+    MAX_DESTINATION_NAME_CHARS at most, escapes and all, so that a long or
+    padded name cannot take the destination's room.
+    """
+    named = printable(repr(str(name)), limit=60)
+    if len(named) > MAX_DESTINATION_NAME_CHARS:
+        named = named[:MAX_DESTINATION_NAME_CHARS - 3] + "..."
+    argument = f" (argument {named})"
+    room = MAX_DESTINATION_CHARS - len(argument)
+    if len(where) <= room:
+        return printable(where, limit=room) + argument
+    return printable_ends(where, limit=room - ENDS_NOTE_CHARS) + argument
 
 
 def _readings(text: str, name: str, paths: list[tuple[str, PathMatcher]]) -> list[str]:

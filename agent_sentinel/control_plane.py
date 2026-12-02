@@ -8,8 +8,16 @@ folder that holds most of them. An agent
 that can write one of them can switch the protection off or hide what it did:
 rewrite the policy, mark a changed tool as pinned, make an approver say yes.
 
+So is the installation agent-sentinel runs from (Installation): the package
+folder, the site-packages folder that holds it, whose "*.pth" and "*.start"
+files and sitecustomize Python runs at every start, a virtual environment's pyvenv.cfg,
+and the standard library and the interpreter beside them. An agent that can
+write there needs no policy to agree: it rewrites the code that reads one.
+These are the real paths of the running program, found with the standard
+library (running_installation), never names guessed from a configuration.
+
 doctor looks for four ways in. None of them opens a file; the permissions are
-read with stat.
+read with stat, and the site-packages folder is listed for its start-up files.
 
 * server_reaches: a server given a folder that holds one of them (a
   filesystem server started on the home folder can write the policy), as
@@ -21,21 +29,30 @@ read with stat.
   default, without flows) for Write, Edit, MultiEdit and NotebookEdit (Claude
   Code's tools) and write_file, edit_file and move_file (the reference
   filesystem server's); a call the policy would allow outright is reported.
+  For the installation, only where the account doctor runs as can really
+  write (can_write): a system-wide Python is no file of the agent's to
+  change, whatever a policy says, while a per-user or conda one is.
 * permission_lines: on POSIX, one that other users can read or change, or
   that another user owns; on Windows, an AGENT_SENTINEL_HOME outside the
-  user profile, which does not get the profile's private permissions.
+  user profile, which does not get the profile's private permissions. For
+  the installation (installation_permission_lines), a part of it or a folder
+  above it that other users can change; reading it is no finding.
 
-And one thing by name (home_name_lines): an AGENT_SENTINEL_HOME that is not
-a folder called .agent-sentinel, which the templates' rules do not cover.
+And two things by name: an AGENT_SENTINEL_HOME that is not a folder called
+.agent-sentinel (home_name_lines), and a development or editable install,
+whose package folder is not inside a site-packages folder
+(development_install_lines). The templates' rules cover neither.
 
 Every check is bounded: at most MAX_CONTROL_FILES files, MAX_DRY_RUNS policy
-evaluations, MAX_PATH_ARGUMENTS arguments of one server.
+evaluations, MAX_PATH_ARGUMENTS arguments of one server, MAX_STARTUP_FILES
+start-up files of the installation.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import stat
@@ -45,7 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import clients, config_file, home, jsonutil, launch
+from . import clients, commands, config_file, home, jsonutil, launch
 from .config_file import ConfigError, read_config
 from .matchers import PathMatcher
 from .policy import Policy
@@ -62,6 +79,7 @@ MAX_DRY_RUNS = 20_000
 MAX_PATH_ARGUMENTS = 1000
 MAX_SHOWN = 5  # files named in one line; the rest are counted
 MAX_FOLDER_DEPTH = 128
+MAX_STARTUP_FILES = 32  # start-up files of the installation's site-packages folder that the dry run names
 MAX_HOOK_COMMAND_CHARS = 16 * 1024  # of a hook's "command" text that is split into words
 # Claude Code's settings files, relative to the user's folder and to the project (the current folder).
 USER_SETTINGS = (Path(".claude") / "settings.json",)
@@ -79,6 +97,9 @@ class ControlFile:
     path: str  # full, as written
     whose: str = ""  # "claude-desktop: files", "the Claude Code hook", "agent-sentinel home folder"
     folder: bool = False
+    # The paths a write call would name to change it, where that is not the file itself or any file inside
+    # the folder: in a site-packages folder only the start-up files count, not every package beside them.
+    targets: tuple[str, ...] = ()
 
     def shown(self) -> str:
         return f"the {self.what} {printable(self.path, limit=300)}" + (f" ({self.whose})" if self.whose else "")
@@ -210,15 +231,38 @@ def writable_warning(policy: Policy, path: str | Path, what: str) -> str | None:
     tools = writable_by(policy, str(path))
     if not tools:
         return None
-    # A "type": "path" entry needs a named argument (the policy refuses "arg": "*" for it): one entry for each
-    # argument by which an allowed write call names its file.
-    names = dict.fromkeys(argument for tool, arguments in WRITE_CALLS for argument in arguments
-                          if tool in tools or f"{tool} (could not be checked)" in tools)
-    rules = ", ".join(json.dumps({"arg": name, "type": "path", "roots": [str(path)]}) for name in names)
+    rules = deny_rules(tools, [str(path)])
     return (f"the policy would let the agent write {what} {printable(str(path), limit=300)} ({', '.join(tools)} "
             "allowed): a hijacked agent could take agent-sentinel out of it, for this session and every later one. "
             "Deny it in the policy's deny_args, with an entry for each argument that names a file: "
             f"{printable(rules, limit=2500)}")
+
+
+def _file_arguments(tools: Iterable[str]) -> list[str]:
+    """The arguments by which the write calls named in `tools` name their file, each once."""
+    tools = list(tools)
+    return list(dict.fromkeys(argument for tool, arguments in WRITE_CALLS for argument in arguments
+                              if tool in tools or f"{tool} (could not be checked)" in tools))
+
+
+def deny_rules(tools: Iterable[str], roots: list[str]) -> str:
+    """The deny_args entries that keep the write calls named in `tools` out of `roots`, as JSON to copy.
+
+    A "type": "path" entry needs a named argument (the policy refuses "arg": "*" for it): one entry for each
+    argument by which one of those write calls names its file.
+    """
+    return ", ".join(json.dumps({"arg": name, "type": "path", "roots": roots}) for name in _file_arguments(tools))
+
+
+def deny_rule(tools: Iterable[str], roots: list[str]) -> str:
+    """The same entries said once: the entry for the first argument, as JSON to copy, and the names of the
+    other arguments that need one like it. Several roots under several names would otherwise fill a
+    screen, or be cut short where they no longer are a rule."""
+    names = _file_arguments(tools)
+    if not names:
+        return ""
+    entry = printable(json.dumps({"arg": names[0], "type": "path", "roots": roots}), limit=4000)
+    return entry + (f" (and the same entry for {', '.join(repr(name) for name in names[1:])})" if names[1:] else "")
 
 
 def policy_writes(policy: Policy, files: list[ControlFile], budget: Budget) -> list[tuple[ControlFile, list[str]]]:
@@ -260,9 +304,53 @@ def roots_holding(policy: Policy, files: list[ControlFile], budget: Budget) -> l
     return found
 
 
-def policy_lines(label: str, policy: Policy, files: list[ControlFile], budget: Budget) -> list[str]:
-    """What doctor says about one policy and the control files: writes it allows, and roots that hold them."""
+def installation_roots(policy: Policy, files: Iterable[ControlFile],
+                       budget: Budget) -> list[tuple[str, str, list[ControlFile]]]:
+    """(rule, argument, parts) for each allow_args path entry of a write call (WRITE_CALLS) whose roots hold a
+    part of the installation that the policy does not refuse that call to write.
+
+    Unlike roots_holding, a tool that only reads is left out: installed code is published, and reading it
+    is no way round anything. And a part the call may not write after all - a deny_args entry refuses it,
+    as the templates' rule refuses the package - is left out too, since the root then gives nothing away.
+    """
+    calls = dict(WRITE_CALLS)
+    files = list(files)
+    found = []
+    for rule in policy.tools:
+        arguments = calls.get(rule.name)
+        if arguments is None:
+            continue
+        for entry in rule.allow_args:
+            if not isinstance(entry.matcher, PathMatcher):
+                continue
+            held = []
+            for control in files:
+                for target in control.targets or (_target(control),):
+                    if not budget.take():
+                        break
+                    try:
+                        if entry.matcher.accepts(target) and policy.evaluate(
+                                rule.name, {name: target for name in arguments}).action != "block":
+                            held.append(control)
+                            break
+                    except (ValueError, TypeError, RecursionError):
+                        continue
+            if held:
+                found.append((rule.name, entry.arg, held))
+    return found
+
+
+def policy_lines(label: str, policy: Policy, files: list[ControlFile], budget: Budget,
+                 installation: Iterable[ControlFile] = (),
+                 writable: Callable[[ControlFile], bool] | None = None) -> list[str]:
+    """What doctor says about one policy and the control files: writes it allows, and roots that hold them.
+
+    `installation`: the files of the running installation (installation_files), which the same two checks
+    take in: the writes only where `writable` says the account can really write (account_can_change), and
+    the roots only for the write calls (installation_roots).
+    """
     lines = []
+    installation = list(installation)
     writes = policy_writes(policy, files, budget)
     if writes:
         named = "; ".join(f"{control.shown()}: {_calls(tools)}" for control, tools in writes[:MAX_SHOWN])
@@ -270,7 +358,9 @@ def policy_lines(label: str, policy: Policy, files: list[ControlFile], budget: B
         lines.append(f"the policy {printable(label, limit=300)} would let the agent write agent-sentinel's own files "
                      f"({named}{more}), and so switch the protection off. Deny them in deny_args (the templates "
                      "deny any argument that names .agent-sentinel), or keep them where the policy denies")
-    for rule, argument, held in roots_holding(policy, files, budget):
+    lines += installation_write_lines(label, policy, installation, budget, writable)
+    for rule, argument, held in [*roots_holding(policy, files, budget),
+                                 *installation_roots(policy, installation, budget)]:
         named = ", ".join(control.shown() for control in held[:MAX_SHOWN])
         more = f" and {len(held) - MAX_SHOWN} more" if len(held) > MAX_SHOWN else ""
         lines.append(f"the policy {printable(label, limit=300)}: tools.{printable(rule, limit=80)} allows argument "
@@ -398,6 +488,332 @@ def inside_profile(chosen: str, profile: str, platform: str | None = None) -> bo
         except (OSError, ValueError):
             pass
     return clients.inside_folder(chosen, profile, clients.path_rules(platform))
+
+
+# ---- the installation agent-sentinel runs from ------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Installation:
+    """Where the running agent-sentinel is installed, in the real paths of this process.
+
+    `packages_folder` is "" for a development or editable install: the package is then a folder of a
+    checkout and not an entry of a site-packages (or dist-packages) folder, which is the name the
+    templates' rule and the command reader know agent-sentinel's own code by.
+    """
+
+    package: str  # the folder of the agent_sentinel package
+    packages_folder: str = ""  # the site-packages folder that holds it
+    startup_files: tuple[str, ...] = ()  # what Python runs at every start from that folder, as found in it
+    startup_names: tuple[str, ...] = ()  # and what a write could ADD there to the same end, one name of each kind
+    environment_files: tuple[str, ...] = ()  # a virtual environment's pyvenv.cfg, which says where its Python is
+    library: tuple[str, ...] = ()  # the folders of the standard library
+    interpreter: tuple[str, ...] = ()  # the folders of the Python program itself
+    prefixes: tuple[str, ...] = ()  # the folders of the Python installation (sys.prefix, sys.base_prefix)
+    platform: str = ""  # whose path rules the paths follow ("" for this machine's)
+
+
+# The site-packages folder (dist-packages on Debian) whose start-up files Python runs: the name the command
+# reader's declaration gives it, and so the one whose modules and endings are asked of that declaration.
+_STARTUP_FOLDER = "site-packages"
+
+
+def startup_names(own: str = "") -> tuple[str, ...]:
+    """One name of each kind that Python runs at every start from a folder it reads start-up files from, as
+    the command reader's declaration names them (commands.installed_code_names): a "*.pth" file, a "*.start"
+    file and the start-up modules ("sitecustomize.py", "usercustomize.py"), without the package `own`."""
+    modules, endings = commands.installed_code_names(_STARTUP_FOLDER) or ((), ())
+    return (*(f"{module}.py" for module in modules if module != own), *(f"x{ending}" for ending in endings))
+
+
+def installation_from(package: str, interpreter: Iterable[str | None] = (), prefixes: Iterable[str | None] = (),
+                      library: Iterable[str | None] = (), platform: str | None = None,
+                      names_in: Callable[[str], list[str]] = os.listdir,
+                      is_file: Callable[[str], bool] = os.path.isfile) -> Installation:
+    """The installation that a package folder, the folders of the interpreter's programs, its prefixes and
+    its library folders describe, by the path rules of `platform` (this machine's by default).
+
+    Which folder names hold installed code, and which entries of one Python runs at start-up, is asked of
+    the command reader's one declaration (commands.installed_code_names, commands.is_installed_code), so
+    that doctor, the templates' rule and the reader cannot come to name different things.
+    """
+    rules = clients.path_rules(platform)
+    parent = rules.dirname(package)
+    own = rules.basename(package).lower()
+    folder_name = rules.basename(parent)
+    names = commands.installed_code_names(folder_name)
+    packages_folder, found, could_add = "", [], []
+    if names is not None and own in names[0]:  # the package is one of the modules that folder's entries name
+        packages_folder = parent
+        try:
+            listed = sorted(names_in(parent))
+        except (OSError, ValueError):  # it cannot be listed: the names a write could add are tried all the same
+            listed = []
+        found = [rules.join(parent, name) for name in listed if commands.is_installed_code(folder_name, name, own)]
+        could_add = [rules.join(parent, name) for name in startup_names(own)]
+    interpreter = _distinct(interpreter, rules)
+    prefixes = _distinct(prefixes, rules)
+    # Python reads a pyvenv.cfg beside its program or one folder up, which is the environment's prefix.
+    environment = [rules.join(folder, "pyvenv.cfg") for folder in _distinct((*prefixes, *interpreter), rules)]
+    return Installation(
+        package=package, packages_folder=packages_folder, startup_files=tuple(found[:MAX_STARTUP_FILES]),
+        startup_names=tuple(could_add), environment_files=tuple(path for path in environment if is_file(path)),
+        library=_distinct(library, rules), interpreter=interpreter, prefixes=prefixes, platform=platform or "")
+
+
+def _distinct(paths: Iterable[str | None], rules: Any) -> tuple[str, ...]:
+    """The paths that are set, each once, as the system compares them."""
+    seen: dict[str, str] = {}
+    for path in paths:
+        if path and isinstance(path, str):
+            seen.setdefault(rules.normcase(rules.normpath(path)), path)
+    return tuple(seen.values())
+
+
+def running_installation() -> Installation:
+    """The installation this very process runs from, by the standard library alone.
+
+    The package folder is this module's own; the standard library and the interpreter are where sysconfig
+    and sys say they are (the base installation's too, when this is a virtual environment). A path that
+    cannot be worked out is left out: there is then nothing of it to check.
+    """
+    import sysconfig
+
+    library: list[str | None] = []
+    for name in ("stdlib", "platstdlib"):
+        try:
+            library.append(sysconfig.get_path(name))
+        except (KeyError, OSError, ValueError):
+            continue
+    programs = (sys.executable, getattr(sys, "_base_executable", None))
+    interpreter = [os.path.dirname(program) for program in programs if program and isinstance(program, str)]
+    interpreter.append(sysconfig.get_config_var("BINDIR"))
+    return installation_from(os.path.dirname(os.path.abspath(__file__)), interpreter,
+                             (sys.prefix, sys.base_prefix), library)
+
+
+def installation_files(found: Installation, platform: str | None = None) -> list[ControlFile]:
+    """The installation as control files: what a server or a root may hold, and what a write call may name."""
+    platform = platform or found.platform or None
+    rules = clients.path_rules(platform)
+    whose = "the running installation"
+    files = [ControlFile("agent-sentinel package folder", found.package, whose, folder=True,
+                         targets=(rules.join(found.package, "policy.py"),))]
+    if found.packages_folder:
+        # Only what Python runs from this folder is tried, never "any file in it": the other packages there
+        # are a developer's to patch, and the templates' rule leaves them alone.
+        tried = tuple(dict.fromkeys((*found.startup_files, *found.startup_names)))
+        files.append(ControlFile("folder Python runs start-up files from", found.packages_folder, whose,
+                                 folder=True, targets=tried))
+    files += [ControlFile("virtual environment's pyvenv.cfg", path, whose) for path in found.environment_files]
+    # The folder of the installation holds its library and its program. On Windows Python also runs start-up
+    # files from that folder itself (site.getsitepackages() names it beside Lib\site-packages), and no name
+    # of the templates' rule can tell that folder: a virtual environment's own, a conda folder, Python313.
+    windows = (platform or sys.platform) == "win32"
+    own = rules.basename(found.package).lower()
+    for folder in found.prefixes:
+        tried = (rules.join(folder, "x.json"), *(rules.join(folder, name) for name in startup_names(own)))
+        files.append(ControlFile("folder of the Python installation", folder, whose, folder=True,
+                                 targets=tried if windows else ()))
+    # The package may be installed INTO the library folder's tree (a "site-packages" below "Lib"), which is
+    # then already named above: the library is tried by a file of its own.
+    files += [ControlFile("standard library", folder, whose, folder=True, targets=(rules.join(folder, "os.py"),))
+              for folder in found.library]
+    files += [ControlFile("folder of the Python that runs agent-sentinel", folder, whose, folder=True)
+              for folder in found.interpreter]
+    return files
+
+
+def can_write(path: str) -> bool:
+    """Whether the account this runs as may change a file, or add to and replace what a folder holds.
+
+    The system is asked and nothing is written: os.access, and on Windows, where that answers by the
+    read-only flag alone, a handle with the right to write is opened and closed again. What is not there
+    cannot be changed. An answer the system does not give counts as yes, so that doctor says too much
+    rather than too little.
+    """
+    if not os.path.lexists(path):
+        return False
+    if sys.platform == "win32":
+        return _windows_can_write(path)
+    try:
+        return os.access(path, os.W_OK | os.X_OK if os.path.isdir(path) else os.W_OK)
+    except (OSError, ValueError):
+        return True
+
+
+# CreateFileW: the right to write data (to add a file, for a folder), shared with every other use of the
+# file, opening only what exists, and FILE_FLAG_BACKUP_SEMANTICS, without which a folder cannot be opened.
+_FILE_WRITE_DATA, _SHARE_ALL, _OPEN_EXISTING, _BACKUP_SEMANTICS = 0x0002, 0x0007, 3, 0x02000000
+_ACCESS_DENIED, _WRITE_PROTECTED = 5, 19
+
+
+def _windows_can_write(path: str) -> bool:
+    """Windows: whether a handle with the right to write can be opened on a file or a folder.
+
+    Opening and closing a handle changes nothing: no byte is written, and nothing is created or cut
+    short. Access lists, a read-only file and a read-only volume all answer here, which os.access does
+    not ask. A file that another program holds open exclusively counts as "can": the folder it is in is
+    asked as well, and says whether the file could be replaced.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                         wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.CreateFileW(path, _FILE_WRITE_DATA, _SHARE_ALL, None, _OPEN_EXISTING, _BACKUP_SEMANTICS, None)
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            return ctypes.get_last_error() not in (_ACCESS_DENIED, _WRITE_PROTECTED)
+        kernel32.CloseHandle(handle)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return True
+
+
+def account_can_change(control: ControlFile) -> bool:
+    """Whether the account doctor runs as can change a part of the installation: the file or folder itself,
+    one of the files in it that a write would name, or, for a file, the folder it would be replaced in."""
+    paths = [control.path, *control.targets]
+    if not control.folder:
+        paths.append(os.path.dirname(control.path))
+    return any(can_write(path) for path in paths)
+
+
+def installation_writes(policy: Policy, files: Iterable[ControlFile], budget: Budget,
+                        writable: Callable[[ControlFile], bool] | None = None,
+                        ) -> list[tuple[ControlFile, list[str]]]:
+    """The parts of the installation that a policy lets a write call name AND this account can change,
+    with the calls that would be allowed.
+
+    Both must hold for a finding. A policy says nothing of a file the system keeps the agent's account out
+    of, which is what an installation owned by root or an administrator is for; and a file the account can
+    change is safe from a write tool only while the policy refuses the call.
+    """
+    writable = account_can_change if writable is None else writable
+    found = []
+    for control in files:
+        allowed: dict[str, None] = {}
+        for target in control.targets or (_target(control),):
+            allowed.update(dict.fromkeys(writable_by(policy, target, budget)))
+            if budget.exceeded:
+                break
+        if allowed and writable(control):
+            found.append((control, [tool for tool, _ in WRITE_CALLS if tool in allowed]
+                          + [tool for tool in allowed if tool.endswith("(could not be checked)")]))
+        if budget.exceeded:
+            break
+    return found
+
+
+def installation_write_lines(label: str, policy: Policy, files: Iterable[ControlFile], budget: Budget,
+                             writable: Callable[[ControlFile], bool] | None = None) -> list[str]:
+    """What doctor says when a policy lets a write tool change the installation (empty when it does not)."""
+    writes = installation_writes(policy, files, budget, writable)
+    if not writes:
+        return []
+    named = "; ".join(f"{control.shown()}: {_calls(tools)}" for control, tools in writes[:MAX_SHOWN])
+    more = f"; and {len(writes) - MAX_SHOWN} more" if len(writes) > MAX_SHOWN else ""
+    tools = dict.fromkeys(tool for _, allowed in writes for tool in allowed)
+    # A root that lies inside another says nothing more: site-packages is below the library on Windows.
+    places = [control.path for control, _ in writes]
+    roots = [place for place in places if not any(
+        other != place and clients.inside_folder(place, other) for other in places)]
+    rule = deny_rule(tools, roots)
+    return [f"the policy {printable(label, limit=300)} would let the agent write the installation agent-sentinel "
+            f"runs from, in places your account can change ({named}{more}): a hijacked agent could rewrite the "
+            "firewall, or have every later start of it run other code first. The templates refuse a write to the "
+            "installed package and to the start-up files beside it (agent-sentinel init --template NAME writes a "
+            "policy with that rule); no rule of theirs names the rest of a Python installation, or a development "
+            f"install. Deny these places in the deny_args of each tool that writes: {rule}. Or install "
+            "agent-sentinel where your account cannot write (see \"A hardened install\" in the README)"]
+
+
+def development_install_lines(found: Installation) -> list[str]:
+    """A development or editable install: the package folder is not inside a site-packages folder.
+
+    The templates' rule names agent-sentinel's own code by that folder (templates.OWN_INSTALL_PATTERN),
+    and the command reader tells a shell command that writes there in the same way. A checkout is outside
+    both, as it must be: a contributor's write tools edit one all day. So when a checkout is what RUNS,
+    nothing covers it but a rule that names the folder itself, which only the operator can write.
+    """
+    if found.packages_folder:
+        return []
+    rule = deny_rule([tool for tool, _ in WRITE_CALLS], [found.package])
+    return [f"agent-sentinel runs from {printable(found.package, limit=300)}, which is not inside a site-packages "
+            "folder: a development or editable install. The templates keep an agent's write tools out of "
+            "agent-sentinel's own code by that folder's name, and the command reader tells a shell command that "
+            "writes there in the same way, so neither covers this folder. Add a deny rule for it to the "
+            f"deny_args of each tool that writes: {rule}. A shell command that writes there is still not "
+            "recognised, so to rely on agent-sentinel, run it from an installation the agent's tools cannot reach "
+            "(see \"A hardened install\" in the README)"]
+
+
+def _others_can_change(found: Any, uid: int, gid: int) -> str | None:
+    """Why other users can change a file or folder of the installation with this stat result, or None (POSIX).
+
+    Reading it is no finding: installed code is published. A folder with the sticky bit set (/tmp) lets
+    no one but the owner rename what is in it, so it is not one either. Group write counts where the
+    group is not this account's own: where every user has a group to themselves, their folders are
+    made group-writable by default, and that says nothing.
+    """
+    if found.st_uid not in (uid, 0):
+        return "is owned by another user, who can change it"
+    mode = found.st_mode
+    if stat.S_ISDIR(mode) and mode & stat.S_ISVTX:
+        return None
+    if mode & 0o002 or (mode & 0o020 and found.st_gid != gid):
+        return "can be changed by other users"
+    return None
+
+
+def installation_permission_lines(files: Iterable[ControlFile], stat_of: Callable[[str], Any] = os.stat,
+                                  posix: bool = os.name == "posix", uid: int | None = None,
+                                  gid: int | None = None) -> list[str]:
+    """POSIX: each part of the installation, and each folder above it, that other users can change.
+
+    A folder above counts as the part itself does: whoever can change it can move the folder below aside
+    and put another in its place. Each folder is said once, at most MAX_SHOWN lines in all.
+    """
+    if not posix:
+        return []
+    if uid is None:
+        uid = os.getuid() if hasattr(os, "getuid") else -1
+    if gid is None:
+        gid = os.getgid() if hasattr(os, "getgid") else -1
+    lines: list[str] = []
+    seen: set[str] = set()
+    for control in files:
+        path = control.path
+        for depth in range(MAX_FOLDER_DEPTH):
+            if path in seen:
+                break
+            seen.add(path)
+            try:
+                found = stat_of(path)
+            except (OSError, ValueError):
+                found = None  # not there: nothing to say about its permissions, but its folders are looked at
+            problem = None if found is None else _others_can_change(found, uid, gid)
+            if problem is not None:
+                mode = f"(mode {stat.S_IMODE(found.st_mode):o})"
+                what = control.shown() if depth == 0 else (f"the folder {printable(path, limit=300)}, which holds "
+                                                           f"{control.shown()},")
+                fix = "sudo chmod go-w" if found.st_uid == 0 and uid != 0 else "chmod go-w"
+                if found.st_uid not in (uid, 0):
+                    advice = "Install agent-sentinel in a folder of your own, or of root"
+                else:
+                    advice = f"Let only its owner change it: {fix} {printable(shlex.quote(path), limit=400)}"
+                lines.append(f"{what} {problem} {mode}: whoever can write there can replace the code agent-sentinel "
+                             f"runs. {advice}")
+                if len(lines) >= MAX_SHOWN:
+                    return lines
+            parent = posixpath.dirname(path)
+            if parent == path:
+                break
+            path = parent
+    return lines
 
 
 # ---- the files themselves --------------------------------------------------------------------------------

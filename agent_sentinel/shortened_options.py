@@ -33,6 +33,8 @@ KEPT: dict[str, dict[str, str]] = {
         "--scan-": "--scan-all-results",
     },
     "wrap": {
+        # wrap's --approve-with, added in 0.6.1, made "--ap" and "--app" ambiguous with --apply.
+        "--ap": "--apply", "--app": "--apply",
         "--co": "--config", "--con": "--config",
         "--n": "--name",
         "--s": "--server", "--se": "--server",

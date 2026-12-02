@@ -56,7 +56,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -2584,9 +2583,15 @@ def _expect_calls_per_minute(value: Any, where: str) -> None:
 
 
 def _expect_call_timeout(value: Any) -> None:
-    """Refuse a limits.call_timeout_seconds that is not a number of seconds above 0 and at most a day."""
-    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
-            or not 0 < value <= MAX_CALL_TIMEOUT_SECONDS):
+    """Refuse a limits.call_timeout_seconds that is not a number of seconds above 0 and at most a day.
+
+    Told by comparing, never by making a float of it. JSON holds a whole
+    number of hundreds of digits, which is a number and no float:
+    math.isfinite raises OverflowError for one, and the policy's reader
+    must say what is wrong, not raise. NaN compares false and infinity is
+    above the bound, so both are refused too.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= MAX_CALL_TIMEOUT_SECONDS:
         raise PolicyError(f"limits.call_timeout_seconds must be a number of seconds above 0 and at most "
                           f"{MAX_CALL_TIMEOUT_SECONDS}, got {quoted(value)}")
 

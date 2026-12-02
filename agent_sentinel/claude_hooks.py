@@ -285,6 +285,10 @@ _UNCHECKED_CONFIG = "the settings change could not be checked, so it was not app
 # The audit event of a record about the policy file changing during a session, and what such a record names.
 POLICY_CHANGE_EVENT = "policy_change"
 _POLICY_LABEL = "policy"
+# The audit event of a note about the session's own state files (one made where it should have been found,
+# old ones removed), and what such a note names.
+_STATE_EVENT = "session_state"
+_STATE_LABEL = "state"
 # What a refusal says (to nobody, in practice: Claude Code shows neither the user nor the
 # server why an elicitation was declined, or why a settings change was refused).
 _INPUT_REFUSAL = "the server asked for input that is not permitted"
@@ -575,6 +579,8 @@ def _policy_change_refusal(settings: HookSettings, firewall: Firewall, event: di
             record.remember(sha256, setting)
             return None
         seen = record.seen(sha256, setting)
+        if seen.created:
+            _begun_without_a_start(settings, firewall, event)
         if seen.sha256 == sha256:
             return None
         change = (f"the policy file changed during the session: the session began with the file whose SHA-256 is "
@@ -603,6 +609,54 @@ def _policy_change_refusal(settings: HookSettings, firewall: Firewall, event: di
     return _policy_changed_answer(name, ref, told)
 
 
+def _begun_without_a_start(settings: HookSettings, firewall: Firewall, event: dict[str, Any]) -> None:
+    """A session with no record of the policy it began with, for which one was made just now: begin its rate-limit
+    counts too, and say so.
+
+    The record holds the policy file as it is now (hook_state.PolicyRecord.seen).
+    That is right for a session whose start the hook did not see: hooks
+    installed or upgraded while it ran, a resumed or forked session with a
+    new id. It is equally what happens when the record was removed from the
+    state folder, and the hook cannot tell the two apart, so a missing
+    record is not refused: every session of the first kind would be. The
+    audit log gets a note instead (event "session_state"), so that a policy
+    taken up in the middle of a session shows, and counts begun there with
+    it. Not at a SessionStart, whose own session_start record says where the
+    session comes from.
+    """
+    name = event["hook_event_name"]
+    began = _begin_rate_counts(firewall, settings.state_dir, event["session_id"])
+    if name != SESSION_START:
+        counts = ", and its rate-limit counts, not found either, begin at nothing" if began else ""
+        firewall.note(_STATE_LABEL, (
+            f"this session had no record of the policy it began with, so the policy file as it is now (SHA-256 "
+            f"{firewall.policy_sha256}) was recorded as that policy{counts}, at a {name} event: the hook did not see "
+            "the session start (it was installed or upgraded during the session, or the session was resumed under a "
+            "new id), or the record was removed from the state folder"
+        ), event=_STATE_EVENT)
+
+
+def _begin_rate_counts(firewall: Firewall, directory: Path, session_id: str) -> bool:
+    """Start a session's rate-limit counts at nothing (hook_state.FileRateLimiter.begin). Best effort, and recorded.
+
+    Done when the session starts, or when the hook first sees it, and only
+    for a policy that has rate limits. From then on a call that finds no
+    file of counts knows that the file was removed, and the audit log says
+    so (open_firewall). A failure here is only recorded: a call that the
+    limits cannot count is refused when it comes. True when the counts were
+    begun just now: there was no file of them.
+    """
+    policy = firewall.policy
+    if policy.max_calls_per_minute is None and all(rule.max_calls_per_minute is None for rule in policy.tools):
+        return False
+    try:
+        return FileRateLimiter(directory, session_id).begin()
+    except Exception as exc:  # the call that needs the counts fails closed by itself
+        firewall.note(_STATE_LABEL, f"the session's rate-limit counts could not be started: {type(exc).__name__}: "
+                                    f"{exc}", event=_STATE_EVENT)
+        return False
+
+
 def _policy_changed_answer(event_name: str, ref: str, told: str) -> HookAnswer:
     """The refusal of an event because the policy file changed: generic for Claude, plain for the user.
 
@@ -622,17 +676,32 @@ def _policy_changed_answer(event_name: str, ref: str, told: str) -> HookAnswer:
 
 
 def open_firewall(settings: HookSettings, session_id: str) -> Firewall:
-    """The firewall for one hook process: the policy, the audit log, and the session's state in files."""
-    return Firewall(
+    """The firewall for one hook process: the policy, the audit log, and the session's state in files.
+
+    A call that finds no file of rate-limit counts starts the counts again
+    at nothing, and the audit log says so (event "session_state"): the
+    counts are begun with the session (_begin_rate_counts), so a file that
+    is missing later was removed, or the session began without one (under
+    an earlier version, or a policy without rate limits).
+    """
+    def counts_began_at_a_call() -> None:
+        firewall.note(_STATE_LABEL, (
+            "this session's rate-limit counts were not found, so they start again at nothing with this call: the "
+            "file was removed from the state folder, or the session began without one (under an earlier version of "
+            "agent-sentinel, or a policy without rate limits)"
+        ), event=_STATE_EVENT)
+
+    firewall = Firewall(
         Policy.from_file(settings.policy),
         settings.audit,
         log_args=settings.log_args,
         server_name=AUDIT_SERVER_NAME,
         session_id=session_id,
         session_store=FileSessionStore(settings.state_dir, session_id),
-        rate_limiter=FileRateLimiter(settings.state_dir, session_id),
+        rate_limiter=FileRateLimiter(settings.state_dir, session_id, missing=counts_began_at_a_call),
         **_audit_options(settings),
     )
+    return firewall
 
 
 def _audit_options(settings: HookSettings | None) -> dict[str, Any]:
@@ -1079,6 +1148,7 @@ def _session_start(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     store = firewall.session_store
     if event.get("source") in NEW_SESSION_SOURCES and isinstance(store, FileSessionStore):
         store.begin()  # SessionStateError if the file cannot be written: answer_with reports it to the user
+        _begin_rate_counts(firewall, store.directory, store.session_id)
         _prune_old_state(firewall, store)
     written = firewall.provenance(SESSION_START_RECORD, "a Claude Code session started", {
         "version": __version__,
@@ -1105,12 +1175,12 @@ def _prune_old_state(firewall: Firewall, store: FileSessionStore) -> None:
     try:
         removed = prune_state_files(store.directory)
     except Exception as exc:  # the files only take room: the session goes on
-        firewall.note("state", f"old session state could not be removed: {type(exc).__name__}: {exc}",
-                      event="session_state")
+        firewall.note(_STATE_LABEL, f"old session state could not be removed: {type(exc).__name__}: {exc}",
+                      event=_STATE_EVENT)
         return
     if removed:
-        firewall.note("state", f"removed {removed} state file(s) of sessions not used for 30 days",
-                      event="session_state")
+        firewall.note(_STATE_LABEL, f"removed {removed} state file(s) of sessions not used for 30 days",
+                      event=_STATE_EVENT)
 
 
 def settings_files(cwd: Any) -> list[Path]:

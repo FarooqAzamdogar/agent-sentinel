@@ -321,7 +321,8 @@ def _next_steps(policy_path: Path | None, audit_path: Path | None) -> None:
   2. Check it:            agent-sentinel validate policy.json
   3. Try calls on it:     agent-sentinel check policy.json read_file path=notes/todo.txt
   4. Put the proxy in front of your MCP client's servers (shows the change; --apply writes it):
-       agent-sentinel wrap --client claude-desktop --policy /full/path/policy.json
+       agent-sentinel wrap --client claude-desktop --policy /full/path/policy.json --approve-with dialog
+     (--approve-with lets the proxy ask you about the calls the policy says "ask" for; without it they are refused)
      then check that every server is protected: agent-sentinel doctor
      (wrap --monitor while you tune the policy: it logs what would be blocked and blocks nothing)
   5. Read what happened:  agent-sentinel report {log}

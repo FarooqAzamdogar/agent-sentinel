@@ -31,6 +31,7 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
+from . import stderr_lines
 from .jsonutil import MAX_INT_DIGITS, bounded_int, strict_loads  # noqa: F401  (MAX_INT_DIGITS, bounded_int: shared)
 from .leaks import redact
 from .policy import Policy, PolicyError
@@ -70,9 +71,14 @@ class CommandError(Exception):
 # ---- reporting problems ------------------------------------------------------------
 
 def print_error(message: str) -> None:
-    """Print a message to stderr, line by line, each line made printable."""
+    """Print a message to stderr, line by line, each line made printable.
+
+    Through stderr_lines, like everything a command says there: with no
+    stderr, or one that cannot be written, the line is lost, and it is
+    never printed to stdout instead.
+    """
     for line in str(message).splitlines() or [""]:
-        print(f"agent-sentinel: {printable(line, limit=1000)}", file=sys.stderr)
+        stderr_lines.say(f"agent-sentinel: {printable(line, limit=1000)}")
 
 
 def load_policy(path: str) -> Policy | None:
@@ -86,9 +92,9 @@ def load_policy(path: str) -> Policy | None:
     except (OSError, PolicyError) as exc:
         message = file_error_message(path, exc) if isinstance(exc, OSError) else str(exc)
         lines = message.splitlines() or [""]
-        print(f"Invalid policy: {printable(lines[0], limit=1000)}", file=sys.stderr)
+        stderr_lines.say(f"Invalid policy: {printable(lines[0], limit=1000)}")
         for line in lines[1:]:
-            print(printable(line, limit=1000), file=sys.stderr)
+            stderr_lines.say(printable(line, limit=1000))
         return None
 
 

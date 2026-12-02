@@ -19,6 +19,7 @@ would.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import queue
@@ -393,6 +394,7 @@ class TheLibrary(EndToEndTest):
         fields = {key for record in records for key in record}
         self.assertEqual(fields, {"time", "server", "session", "event", "tool", "call_id", "action", "rule",
                                   "matched_arg", "ref", "reason", "args", "findings", "redacted",
+                                  "call_digest",  # 0.6.1: on a call that waits for a person
                                   "seq", "prev", "hash"})  # the hash chain (audit_chain.py)
         self.assertEqual({record["action"] for record in records}, {"allow", "block", "ask", "note"})
         log = self.audit.read_text(encoding="utf-8")
@@ -1285,16 +1287,24 @@ class TheProxyInALegacySession(EndToEndTest):
         self.assertLess(time.monotonic() - started, 9)  # refused at the timeout, not when the program ended
         self.assertEqual(proxy.stop(), 0)
         asked = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
-        # 0.6: "destinations" too, where the matchers read that the call sends data.
-        self.assertEqual(sorted(asked[0]), ["arguments", "destinations", "method", "reason", "ref", "server",
-                                            "timeout_seconds", "tool", "version"])
+        # 0.6: "destinations" too, where the matchers read that the call sends data. 0.6.1: "digest".
+        self.assertEqual(sorted(asked[0]), ["arguments", "destinations", "digest", "method", "reason", "ref",
+                                            "server", "timeout_seconds", "tool", "version"])
         self.assertEqual(asked[0]["destinations"], ["e-mail domain example.com (argument 'to')"])
         self.assertEqual((asked[0]["server"], asked[0]["arguments"]),
                          ("mail", {"to": "bob@example.com", "subject": "lunch"}))
         self.assertIn("approved tools/call 'send_email'", proxy.stderr)
         self.assertIn("refused by command (no answer within 2 seconds)", proxy.stderr)
-        approvals = [(r["action"], r.get("approval")) for r in self.records(audit) if r["event"] == "approval"]
+        answers = [r for r in self.records(audit) if r["event"] == "approval"]
+        approvals = [(r["action"], r.get("approval")) for r in answers]
         self.assertEqual(approvals, [("allow", None), ("block", "refused"), ("block", "refused")])
+        # The digest the program was given is the digest of the call it was shown, worked out as the README
+        # says, and the record of each answer carries it with the approver that was asked.
+        written = '["send_email",{"subject":"lunch","to":"bob@example.com"}]'
+        self.assertEqual(asked[0]["digest"], hashlib.sha256(written.encode("utf-8")).hexdigest()[:16])
+        self.assertEqual([(r["approver"], r["call_digest"]) for r in answers],
+                         [("command", request["digest"]) for request in asked])
+        self.assertIn(f"digest {asked[0]['digest']}", proxy.stderr)
 
     def test_ask_is_approved_through_the_clients_own_form_and_never_reaches_the_server(self):
         proxy = self.proxy("--policy", EXAMPLE_POLICY, "--approve-with", "elicitation", "--approval-timeout", "20")

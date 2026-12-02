@@ -1608,6 +1608,21 @@ class TheProxysProtocolRecords(LogTest):
         h.round_trip(initialize(1), {"protocolVersion": "1999-01-01", "capabilities": {}})
         self.assertEqual(self.protocol_records(), [])
 
+    def test_a_handshake_whose_reply_the_scan_refuses_is_not_recorded_as_let_through(self):
+        from support import INJECTION
+        from test_protocol import MODERN
+        from test_proxy import initialize, request
+
+        h = self.harness()
+        for number, message, result in (
+            (1, initialize(1), {"protocolVersion": "2025-06-18", "capabilities": {}}),
+            (2, request(2, "server/discover"), {"supportedVersions": [MODERN], "capabilities": {}}),
+        ):
+            with self.subTest(method=message["method"]):
+                poisoned = dict(result, serverInfo={"name": "notes", "version": "1", "title": INJECTION})
+                self.assertIn("error", h.round_trip(message, poisoned))  # the client was given no handshake
+                self.assertEqual(self.protocol_records(), [])
+
 
 class TheHooksAuditOptions(LogTest):
     def setUp(self):

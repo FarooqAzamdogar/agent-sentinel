@@ -55,7 +55,14 @@ Only an explicit yes lets it through; no answer before --approval-timeout,
 an error or anything else refuses it. Before a held call is sent on, the
 proxy checks again that the tool was not quarantined while it waited, and
 the firewall checks the flow rules again (finish_approval). One question is
-asked at a time, and at most MAX_WAITING_APPROVALS calls wait.
+asked at a time, and at most MAX_WAITING_APPROVALS calls wait. A held call
+that ends before any approver was shown it (its turn did not come in time,
+or the client cancelled it first) is nobody's refusal: it is recorded as one
+nobody could be asked about, with no approver, uses up no session limit and
+is left out of approval memory. The question
+shows a digest of the exact call, as the firewall worked it out from what it
+checked; the audit record of the answer carries that digest and the name of
+the approver that asked, and a call without one is not asked about.
 
 The agent cannot answer for the person: a dialog and a program answer on
 this machine, and the client's answer to the proxy's own elicitation is
@@ -306,18 +313,20 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from secrets import token_hex
-from typing import Any, BinaryIO, Callable, Iterable, Mapping, Sequence
+from typing import Any, BinaryIO, Callable, Iterable, Mapping, NoReturn, Sequence
 
 from . import __version__, audit_chain, client_run, containment, elicitation, home, proxy_report, schema_check
-from . import uri_template
+from . import stderr_lines, uri_template
 from . import mcp_protocol as protocol
 from . import server_env
 from .approvers import (
     APPROVAL_ID_PREFIX,
     ELICITATION_VERSIONS,
+    MIN_SECONDS_TO_APPROVE,
     Answer,
     ApprovalBackend,
     ApprovalRequest,
+    DialogApprover,
     ElicitationApprover,
     NotShowable,
     check_showable,
@@ -339,7 +348,8 @@ from .launch import masked as masked_command_text
 from .leaks import Found
 from .mcp_protocol import ShapeError
 from .pins import (
-    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, ToolPins, definition_of, fingerprint, pending_path, server_info_value,
+    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, ToolPins, definition_of, fingerprint, lock_path, pending_path,
+    server_info_value,
 )
 from .policy import (
     PROMPTS_GET,
@@ -382,7 +392,7 @@ MAX_PENDING_REQUESTS = 10_000  # client requests waiting for a reply
 MAX_SERVER_REQUESTS = 1_000  # server requests waiting for the client's reply
 MAX_QUARANTINED = 10_000  # tools, prompts and resource templates together
 MAX_KNOWN_NAMES = 10_000  # names of one kind remembered to catch look-alikes
-MAX_REPORTED = 10_000  # things reported once on stderr (see _first_report)
+MAX_REPORTED = 10_000  # things recorded and reported once, not at every listing (see _first_report)
 MAX_LABEL_CHARS = 200
 MAX_NAME_CHARS = 256  # tool names and request ids the proxy has to remember
 MAX_WAITING_APPROVALS = 16  # calls held for a person's answer; more are refused at once
@@ -404,6 +414,14 @@ MAX_OPEN_CURSORS = 8
 # How often entries are removed from the start of one page and its boundary scanned again; a page still
 # refused after that is not forwarded at all.
 MAX_BOUNDARY_ROUNDS = 8
+
+# Messages dropped for their shape (_DroppedCounts): in each stretch of this many seconds the first of a
+# kind gets an audit record and a line of its own, and the others are counted. A peer can send such
+# messages without end, and each record is a line in the audit log.
+DROPPED_WINDOW_SECONDS = 10.0
+# The kinds of dropped message told apart in one such stretch; a message of yet another kind is counted
+# with "other kinds". There are a dozen fixed kinds; the kind of a late reply names the request it answers.
+MAX_DROPPED_KINDS = 16
 
 # limits.call_timeout_seconds: the messages that wait in memory for a server that has stopped reading its
 # input (_ServerWriter), at most; and, in bytes, at most --max-message-bytes besides the first.
@@ -558,8 +576,12 @@ class _Outcome:
 
 
 _DROP = _Outcome()
-# The answer for a held call the client cancelled; compared by identity (_ask_someone).
-_CANCELLED = Answer(False, "the client cancelled the request")
+# The answer for a held call the client cancelled once its question was shown; compared by identity
+# (_ask_someone, _approval_worker). The call stays counted in the session limits, as any call a person was
+# shown does, and approval memory leaves it out: the "no" is the client's, not the person's.
+_CANCELLED = Answer(False, "the client cancelled the request after its question was shown")
+# The answer for one the client cancelled before any approver was shown it: nobody was asked.
+_CANCELLED_UNASKED = Answer(False, "the client cancelled the request before anyone was asked about it", asked=False)
 
 
 @dataclass
@@ -568,7 +590,10 @@ class _WaitingCall:
 
     The worker thread that asks (Proxy._approval_worker) is the only one that
     sends anything for it. `answered` is set when an answer arrives or the
-    client cancels the request; `answer` and `cancelled` say which. Both are
+    client cancels the request; `answer` and `cancelled` say which. `shown`
+    is set once the call's question is put to an approver (the dialog or
+    program is started, the form is sent to the client): a call that ends
+    before that was shown to nobody, and is recorded so. All three are
     changed under Proxy._state.
     """
 
@@ -581,6 +606,7 @@ class _WaitingCall:
     answered: threading.Event = field(default_factory=threading.Event)
     answer: Answer | None = None
     cancelled: bool = False
+    shown: bool = False
 
 
 # ---- small helpers ----------------------------------------------------------
@@ -592,8 +618,21 @@ _stderr_label = "agent-sentinel"
 
 
 def _warn(message: str, limit: int = 300) -> None:
-    # Warnings can include names chosen by the server, so make them terminal-safe.
-    print(f"{_stderr_label}: {printable(message, limit=limit)}", file=sys.stderr, flush=True)
+    """Say one line on stderr, with the proxy's label before it.
+
+    Warnings can include names chosen by the server, so they are made
+    terminal-safe. The line is never written to stdout instead, which is the
+    MCP stream, and while the proxy runs (main) it is written by a thread of
+    its own, so that a stderr that is missing, broken or never read holds up
+    no message (stderr_lines.py).
+    """
+    stderr_lines.say(f"{_stderr_label}: {printable(message, limit=limit)}")
+
+
+def _lost_lines_notice(count: int) -> str:
+    """The line that says how many of the proxy's lines never reached stderr (stderr_lines.LineWriter)."""
+    return (f"{_stderr_label}: {count} line(s) for this log were lost: stderr was not being read, or could not be "
+            "written")
 
 
 def _name_stderr(name: str) -> None:
@@ -1073,6 +1112,61 @@ class _NameRegistry:
         return refused
 
 
+# ---- messages dropped for their shape, counted -------------------------------------
+
+class _DroppedCounts:
+    """Which dropped messages get an audit record of their own, and how many did not (Proxy._dropped).
+
+    A stretch of DROPPED_WINDOW_SECONDS begins with the first message that
+    is dropped after the stretch before it was handed out. In it the first
+    message of each kind is to be recorded in full, and the later ones are
+    only counted. At most MAX_DROPPED_KINDS kinds are told apart; a message
+    of yet another kind is counted with "other kinds". Nothing waits on a
+    timer: the counts are handed out (counted) to whoever asks once the
+    stretch is over, or when the proxy stops.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()  # guards everything below
+        self._since: float | None = None  # when the stretch began; None: nothing was dropped since the last
+        self._kinds: dict[str, int] = {}  # each kind met in it -> how many of it have no record of their own
+        self._others = 0
+
+    def first(self, what: str) -> bool:
+        """Count one dropped message; True when it is the first of its kind in this stretch (record it in full)."""
+        with self._lock:
+            if self._since is None:
+                self._since = self._clock()
+            if what in self._kinds:
+                self._kinds[what] += 1
+            elif len(self._kinds) < MAX_DROPPED_KINDS:
+                self._kinds[what] = 0
+                return True
+            else:
+                self._others += 1
+            return False
+
+    def counted(self, stopping: bool = False) -> list[str]:
+        """What to record of the messages that were only counted: one text for each kind that has any.
+
+        Nothing while the stretch lasts (unless the proxy is `stopping`),
+        and nothing when no message was counted. What is returned is
+        forgotten, and the next dropped message begins a new stretch.
+        """
+        if self._since is None:  # the usual case, read without the lock: nothing was dropped lately
+            return []
+        with self._lock:
+            if self._since is None or not (stopping or self._clock() - self._since >= DROPPED_WINDOW_SECONDS):
+                return []
+            texts = [f"dropped {count} more message(s) of this kind without a record of each: {what}"
+                     for what, count in self._kinds.items() if count]
+            if self._others:
+                texts.append(f"dropped {self._others} more message(s) of other kinds without a record of each")
+            self._since, self._kinds, self._others = None, {}, 0
+            return texts
+
+
 # ---- writing to a server that may have stopped reading ---------------------------
 
 class _ServerWriter:
@@ -1303,8 +1397,12 @@ class Proxy:
         self._server_writer = _ServerWriter(server_in, max_message_bytes)
         self._tools_unverified = False  # set while the latest tools/list reply was malformed
         self._tool_lists_in_flight: set[str | int] = set()
-        # What was already reported on stderr: a client that lists its tools often gets each line once.
-        self._reported: set[tuple[str, ...]] = set()
+        # What comes up at every listing and is recorded and reported once (_first_report, _report_once): a
+        # client that lists its tools often gets each line once. Each maps to whether its line was printed
+        # yet (the line budget may have left it out). At most MAX_REPORTED. Guarded by `_state`.
+        self._reported: dict[tuple[str, ...], bool] = {}
+        # The messages dropped for their shape that got no audit record of their own (_dropped).
+        self._drops = _DroppedCounts()
 
         # Approvals (see "Approvals" above). The approvers themselves never change.
         self._approvers = tuple(approvers)
@@ -1313,8 +1411,9 @@ class Proxy:
         # the client (elicitation), by their request id. Both guarded by `_state`.
         self._waiting: dict[str, _WaitingCall] = {}
         self._questions: dict[str, _WaitingCall] = {}
-        # One question at a time: a person facing several at once could answer the wrong one.
-        self._approval_turn = threading.Lock()
+        # One question at a time: a person facing several at once could answer the wrong one. True while
+        # a question is showing, or may still be (_take_turn, _ask_on_this_machine). Guarded by `_state`.
+        self._asking = False
         # What the client said in initialize, and the version the server chose: whether
         # the client can be asked through an elicitation form. Guarded by `_state`.
         self._client_shows_forms = False
@@ -1380,6 +1479,7 @@ class Proxy:
                 return
 
     def handle_client_line(self, line: bytes) -> None:
+        self._record_dropped_counts()
         try:
             message = _parse(line)
         except (ValueError, RecursionError):
@@ -1393,6 +1493,7 @@ class Proxy:
         self._send(outcome)
 
     def handle_server_line(self, line: bytes) -> None:
+        self._record_dropped_counts()
         try:
             message = _parse(line)
         except (ValueError, RecursionError):
@@ -1408,10 +1509,33 @@ class Proxy:
     # ---- refusing -----------------------------------------------------------
 
     def _dropped(self, what: str) -> _Outcome:
-        """Record and report a message that is being dropped for its shape."""
-        decision = self._firewall.refuse("?", f"dropped {what}", event="dropped", rule=RULE_MALFORMED)
-        self._report(f"dropped {what} {proxy_report.rule_and_ref(decision)}")
+        """Record and report a message that is being dropped for its shape.
+
+        A peer can send such messages without end (a server that writes its
+        log to stdout sends one for every line), and each record is a line
+        in the audit log's chain. So in each stretch of DROPPED_WINDOW_SECONDS
+        only the first message of a kind (`what`) gets a record and a line of
+        its own. The later ones are counted, and one record for each kind
+        says how many there were once that time is over
+        (_record_dropped_counts).
+        """
+        self._record_dropped_counts()
+        if self._drops.first(what):
+            decision = self._firewall.refuse("?", f"dropped {what}", event="dropped", rule=RULE_MALFORMED)
+            self._report(f"dropped {what} {proxy_report.rule_and_ref(decision)}")
         return _DROP
+
+    def _record_dropped_counts(self, stopping: bool = False) -> None:
+        """Record and report how many dropped messages got no record of their own (_dropped), when that is due.
+
+        Due once the stretch they were counted in is over. Asked before each
+        message the proxy handles, so the count follows the first message
+        after that time; and when the proxy stops (`stopping`), whatever was
+        counted is recorded.
+        """
+        for reason in self._drops.counted(stopping):
+            decision = self._firewall.refuse("?", reason, event="dropped", rule=RULE_MALFORMED)
+            self._report(f"{reason} {proxy_report.rule_and_ref(decision)}")
 
     def _refusal(
         self, label: str, reason: str, rule: str = RULE_MALFORMED, public_reason: str = "", call_id: str | None = None,
@@ -1421,10 +1545,25 @@ class Proxy:
 
     # ---- what the operator reads on stderr ----------------------------------------
 
-    def _report(self, text: str, limit: int = 300) -> None:
-        """A line about traffic, for the operator: not with --quiet, and within the line budget."""
+    def _report(self, text: str, limit: int = 300) -> bool:
+        """A line about traffic, for the operator: not with --quiet, and within the line budget.
+
+        False when the line budget left the line out (it counts it): a line
+        that is reported only once is then reported again later (_report_once).
+        """
+        if self._report_level == proxy_report.QUIET:
+            return True  # not wanted, so there is nothing to say later either
+        return self._lines.line(text, limit)
+
+    def _report_lasting(self, text: str) -> None:
+        """A line about a change that lasts for the rest of the run, for the operator: not with --quiet.
+
+        Such a change comes once, so its line is never left out by the line
+        budget: left out, it would never be said, and the lines about the
+        refusals that follow would not say why.
+        """
         if self._report_level != proxy_report.QUIET:
-            self._lines.line(text, limit)
+            _warn(text)
 
     def _report_block(self, what: str, decision: Decision) -> None:
         """One line for a block: what, why, the rule and the reference the agent was shown."""
@@ -1437,7 +1576,9 @@ class Proxy:
             self._report(proxy_report.allowed_line(what, decision), limit=1000)
 
     def close_report(self) -> None:
-        """Say how many lines the line budget left out, if any. The proxy calls this when it stops."""
+        """What is still owed when the proxy stops: the count of the dropped messages that got no record of
+        their own (with --quiet too: it goes to the audit log), and how many lines the line budget left out."""
+        self._record_dropped_counts(stopping=True)
         if self._report_level != proxy_report.QUIET:
             self._lines.flush()
 
@@ -1494,8 +1635,10 @@ class Proxy:
             return self._check_subscriptions(message)
         if method.startswith(protocol.TASKS_METHOD_PREFIX):
             return self._refuse_task_request(message)
-        if method == "notifications/cancelled" and self._forget_cancelled_request(message):
-            return _DROP  # it cancelled a call held for approval, which the server never saw
+        if method == "notifications/cancelled" and (
+            self._approval_question_cancelled(message) or self._forget_cancelled_request(message)
+        ):
+            return _DROP  # it cancelled a call held for approval, or the proxy's own question: the server saw neither
         refused = self._refused_by_server_quarantine(message)
         if refused is not None:
             return refused
@@ -1597,6 +1740,35 @@ class Proxy:
             answer = Answer(False, "an answer that is neither a result nor an error", asked=False)
         self._take_answer(waiting, answer)
         return _DROP
+
+    def _approval_question_cancelled(self, message: JsonObject) -> bool:
+        """Take the client's cancellation of one of the proxy's own approval questions. True when it was one.
+
+        The client may cancel a request it was sent. The question is the
+        proxy's, and its id is never sent to the server: the notification
+        is not forwarded. It ends the question without a yes, so the call
+        that waited for the answer is refused at once, like one whose form
+        was answered with "cancel". One that names no waiting question
+        (answered already, withdrawn, or never asked) changes nothing and is
+        not forwarded either, unless the client gave that id to a request of
+        its own, which is then cancelled like any other
+        (_forget_cancelled_request).
+        """
+        params = message.get("params")
+        request_id = params.get("requestId") if isinstance(params, dict) else None
+        if not isinstance(request_id, str) or not request_id.startswith(APPROVAL_ID_PREFIX):
+            return False
+        with self._state:
+            waiting = self._questions.pop(request_id, None)
+            if waiting is None and (request_id in self._pending or any(
+                held.message.get("id") == request_id for held in self._waiting.values()
+            )):
+                return False
+        if waiting is None:
+            self._report("ignored the cancellation of an approval question that is no longer waiting")
+            return True
+        self._take_answer(waiting, Answer(False, "the client cancelled the question"))
+        return True
 
     def _check_input_responses(self, message: JsonObject) -> _Outcome | None:
         """Pass the answers a retried request carries through the secret guard; None when it may go on.
@@ -1962,8 +2134,7 @@ class Proxy:
         """
         reason = f"schema_checks warn: {what}: {'; '.join(problems)}{note}"
         self._firewall.note(label, reason, event=event, call_id=call_id)
-        if self._first_report("schema", event, label, problems[0]):
-            self._report(reason, limit=1000)
+        self._report_once(reason, "schema", event, label, problems[0], limit=1000)
 
     def _check_resource_request(self, message: JsonObject) -> _Outcome:
         """resources/read and resources/subscribe both ask the server to open a URI.
@@ -2114,11 +2285,13 @@ class Proxy:
         messages: they are handled while the person decides.
         """
         # The person is told why the policy asks; that the call is waiting, they can see. Also what the
-        # session has read, and where the call would send data.
+        # session has read, where the call would send data, and the digest of the call as the firewall
+        # checked it, which the record of the answer carries too.
         reason = pending.reason.removesuffix(WAITING_FOR_APPROVAL)
         marks, destinations = self._firewall.approval_context(tool, arguments)
         request = ApprovalRequest(tool, arguments, reason, pending.ref or "", self._firewall.server_name,
-                                  method=message["method"], marks=marks, destinations=destinations)
+                                  method=message["method"], marks=marks, destinations=destinations,
+                                  digest=pending.call_digest or "")
         waiting = _WaitingCall(
             message, pending, request, label, _request_description(message),
             deadline=time.monotonic() + self._approval_timeout,
@@ -2130,7 +2303,8 @@ class Proxy:
         if not room:
             who = f"the proxy ({MAX_WAITING_APPROVALS} calls were already waiting)"
             return self._refused(message, self._firewall.finish_approval(pending, False, who, asked=False))
-        self._report(f"waiting for approval: {waiting.description} {proxy_report.rule_and_ref(pending)}", limit=1000)
+        self._report(f"waiting for approval: {waiting.description} {proxy_report.rule_and_ref(pending)}, "
+                     f"digest {request.digest or 'none'}", limit=1000)
         threading.Thread(target=self._approval_worker, args=(waiting,), name="agent-sentinel approval",
                          daemon=True).start()
         return _DROP
@@ -2144,12 +2318,12 @@ class Proxy:
         """
         try:
             try:
-                answer, who = self._ask_someone(waiting)
+                answer, who, approver = self._ask_someone(waiting)
                 approved = answer.approved is True
                 # A call the client withdrew was not refused by a person: approval memory leaves it out.
                 final = self._firewall.finish_approval(
                     waiting.pending, approved, f"{who} ({answer.detail})", asked=answer.asked,
-                    remember_refusal=answer is not _CANCELLED,
+                    remember_refusal=answer is not _CANCELLED, approver=approver,
                 )
                 outcome = self._released(waiting, final)
             except Exception as exc:  # a bug must not let the call through
@@ -2171,35 +2345,95 @@ class Proxy:
         with self._state:
             return len(self._waiting)
 
-    def _ask_someone(self, waiting: _WaitingCall) -> tuple[Answer, str]:
-        """Ask the first approver that can ask now; return the answer and who gave it, for the audit log.
+    def _ask_someone(self, waiting: _WaitingCall) -> tuple[Answer, str, str | None]:
+        """Ask the first approver that can ask now; return the answer, who gave it, and the approver's name.
+
+        Who gave it is for the reason in the audit log; the approver's name
+        is recorded by itself ("approver"), and is None when the question
+        went to no approver.
 
         One question at a time: a person facing several questions at once
         could answer the wrong one. A call whose turn does not come before its
-        deadline is refused like one nobody answered.
+        deadline, or comes with too little time left to ask in (_take_turn),
+        is refused, and so is one the client cancels while it waits. No
+        approver was shown such a call, so nobody refused it: it is recorded
+        as one nobody could be asked about (Answer.asked False, no
+        approver), which gives its session-limit counts back and keeps it
+        out of approval memory. Once the question was shown
+        (_WaitingCall.shown), a cancelled call is the client's refusal: it
+        stays counted, as every call a person was shown does, and is not
+        remembered as the person's "no".
         """
+        if not waiting.request.digest:
+            # The firewall found no digest for the call (its arguments cannot be written as JSON, which
+            # arguments that came as JSON always can): an answer could not be bound to it.
+            return Answer(False, "the call has no digest to show with the question", asked=False), "the proxy", None
         try:
             check_showable(waiting.request.arguments)
         except NotShowable as exc:
-            return Answer(False, str(exc), asked=False), "the proxy"
+            return Answer(False, str(exc), asked=False), "the proxy", None
         approver, why_nobody = self._choose_approver()
         if approver is None:
-            if self._first_report("nobody to ask", why_nobody):
-                self._report(f"a call needs approval, but nobody can be asked: {why_nobody}", limit=1000)
-            return Answer(False, why_nobody, asked=False), "nobody"
-        if not self._approval_turn.acquire(timeout=max(0.0, waiting.deadline - time.monotonic())):
-            return Answer(False, "no answer in time: other calls were being asked about"), approver.name
-        try:
-            if waiting.cancelled:
-                answer = self._await_answer(waiting)
-            elif isinstance(approver, ElicitationApprover):
-                answer = self._ask_client(waiting)
+            self._report_once(f"a call needs approval, but nobody can be asked: {why_nobody}", "nobody to ask",
+                              why_nobody, limit=1000)
+            return Answer(False, why_nobody, asked=False), "nobody", None
+        # A dialog refuses an approval given sooner than this after it opened (approvers.py), so one opened
+        # with less time left could only be refused: it is not opened, rather than have that count as a "no".
+        needs = MIN_SECONDS_TO_APPROVE if isinstance(approver, DialogApprover) else 0.0
+        answer = None
+        why_not = self._take_turn(waiting, needs, approver.name)
+        if why_not is None:
+            if isinstance(approver, ElicitationApprover):
+                try:
+                    answer = self._ask_client(waiting)
+                finally:
+                    self._give_up_turn()
             else:
-                answer = self._ask_on_this_machine(approver, waiting)
-        finally:
-            self._approval_turn.release()
-        # Nobody refused a call the client withdrew: the record names the client, not the approver.
-        return answer, ("the client" if answer is _CANCELLED else approver.name)
+                answer = self._ask_on_this_machine(approver, waiting)  # gives the turn up once its question has gone
+        with self._state:
+            shown, cancelled = waiting.shown, waiting.cancelled
+        if not shown or answer is None:  # no approver was shown the call: nobody refused it, and none is named
+            if cancelled:
+                return _CANCELLED_UNASKED, "the client", None
+            why_not = why_not or "no time was left to ask in when its turn came"
+            return Answer(False, why_not, asked=False), "the proxy", None
+        # A person did not refuse a call the client withdrew: the record names the client, not the approver.
+        if answer is _CANCELLED:
+            return answer, "the client", None
+        return answer, approver.name, approver.name
+
+    def _take_turn(self, waiting: _WaitingCall, needs: float = 0.0, approver: str = "") -> str | None:
+        """Wait for this call's turn to be asked about; None once it has it, else why it is not asked about.
+
+        It gets no turn when its deadline comes first, when the client
+        cancels it, or when its turn comes with too little time left to ask
+        in: none, or less than `needs` seconds (what an approval through
+        `approver` takes at the least; 0 when it has no such time).
+
+        A call the client cancels leaves at once (_forget_cancelled_request
+        wakes it): it does not keep one of the MAX_WAITING_APPROVALS places
+        while the question before it is still showing.
+        """
+        with self._state:
+            self._state.wait_for(lambda: waiting.cancelled or not self._asking,
+                                 timeout=max(0.0, waiting.deadline - time.monotonic()))
+            if waiting.cancelled:
+                return "the client cancelled the request"
+            if self._asking:
+                return "its turn to be asked about did not come in time: other calls were being asked about"
+            left = waiting.deadline - time.monotonic()
+            if left <= 0:
+                return "no time was left to ask in when its turn came"
+            if left < needs:
+                return f"its turn came with less than the {needs:g} seconds left that the {approver} takes to approve"
+            self._asking = True
+            return None
+
+    def _give_up_turn(self) -> None:
+        """The question that was showing has gone: the next call may be asked about."""
+        with self._state:
+            self._asking = False
+            self._state.notify_all()
 
     def _choose_approver(self) -> tuple[ApprovalBackend | None, str]:
         """The first approver that can ask now, or None and why none can."""
@@ -2236,19 +2470,39 @@ class Proxy:
 
         The answer is awaited only until the deadline, so a dialog or program
         that ignores its timeout cannot hold the call past it.
+
+        The turn (_take_turn), which the caller holds, is given up by the
+        thread that asks, once the dialog or program has gone: not when the
+        wait for its answer ends. A window on the screen cannot be taken
+        back. When the client cancels the call, or its time runs out, the
+        window stays until it is answered or closes by itself, and the next
+        question waits for that. Otherwise a person would face two
+        questions at once, and a client that sends and cancels calls over
+        and over would open a window, and keep a thread, for each of them.
         """
-        timeout = waiting.deadline - time.monotonic()
-        if timeout <= 0 or waiting.cancelled:
+        with self._state:
+            timeout = waiting.deadline - time.monotonic()
+            waiting.shown = timeout > 0 and not waiting.cancelled
+            shown = waiting.shown
+        if not shown:  # nothing is started, so nobody was asked (_ask_someone)
+            self._give_up_turn()
             return self._await_answer(waiting)
 
         def ask() -> None:
             try:
-                answer = approver.ask(waiting.request, timeout)
-            except Exception as exc:  # a broken approver refuses
-                answer = Answer(False, f"it failed: {printable(exc, limit=100)}", asked=False)
-            self._take_answer(waiting, answer)
+                try:
+                    answer = approver.ask(waiting.request, timeout)
+                except Exception as exc:  # a broken approver refuses
+                    answer = Answer(False, f"it failed: {printable(exc, limit=100)}", asked=False)
+                self._take_answer(waiting, answer)
+            finally:
+                self._give_up_turn()
 
-        threading.Thread(target=ask, name="agent-sentinel approver", daemon=True).start()
+        try:
+            threading.Thread(target=ask, name="agent-sentinel approver", daemon=True).start()
+        except BaseException:  # no thread, so no question: the turn is not kept for one
+            self._give_up_turn()
+            raise
         return self._await_answer(waiting)
 
     def _ask_client(self, waiting: _WaitingCall) -> Answer:
@@ -2260,7 +2514,12 @@ class Proxy:
         request_id = APPROVAL_ID_PREFIX + token_hex(16)
         with self._state:
             version = self._negotiated_version or ""
-            self._questions[request_id] = waiting
+            waiting.shown = waiting.deadline > time.monotonic() and not waiting.cancelled
+            shown = waiting.shown
+            if shown:
+                self._questions[request_id] = waiting
+        if not shown:  # no form is sent, so nobody was asked (_ask_someone)
+            return self._await_answer(waiting)
         timeout = max(1.0, waiting.deadline - time.monotonic())
         self._send(_Outcome(to_client=ElicitationApprover.question(request_id, waiting.request, timeout, version)))
         answer = self._await_answer(waiting)
@@ -2294,7 +2553,8 @@ class Proxy:
         An approved call is checked once more for what may have changed while
         it waited: a tool list that removed the tool, or the prompt (the
         firewall already checked the flow rules again). Then it is forwarded
-        like any allowed request.
+        like any allowed request, unless the client cancelled it in the
+        meantime (_forward_request): nothing is sent for it then.
         """
         message = waiting.message
         if waiting.cancelled:
@@ -2306,7 +2566,12 @@ class Proxy:
             return self._refused(message, refusal)
         self._report(f"approved {waiting.description} {proxy_report.rule_and_ref(waiting.pending)}: {final.reason}",
                      limit=1000)
-        return self._forward_request(message, waiting.label, marks=self._marks_of(message), call_id=final.call_id)
+        outcome = self._forward_request(message, waiting.label, marks=self._marks_of(message), call_id=final.call_id,
+                                        held=waiting)
+        if outcome is _DROP:  # cancelled while the checks above waited (a tool list may still have been on its way)
+            self._report(f"did not send {waiting.description} on: the client cancelled the request after it was "
+                         f"approved {proxy_report.rule_and_ref(waiting.pending)}", limit=1000)
+        return outcome
 
     def _removed_while_waiting(self, message: JsonObject, label: str, call_id: str | None) -> Decision | None:
         """The refusal of an approved call whose tool, prompt, resource template or whole server (--pin-server)
@@ -2330,8 +2595,20 @@ class Proxy:
 
     def _forward_request(
         self, message: JsonObject, label: str, marks: frozenset[str] = frozenset(), call_id: str | None = None,
+        held: _WaitingCall | None = None,
     ) -> _Outcome:
-        """Forward a client message, remembering a request so its reply can be matched and scanned."""
+        """Forward a client message, remembering a request so its reply can be matched and scanned.
+
+        held: the request was held for approval, and is let through now. If
+        the client cancelled it meanwhile, nothing is remembered and nothing
+        is to be sent (_DROP). That is decided with `_state` held, as the
+        cancellation is (_forget_cancelled_request): so a cancellation
+        either comes first, and the request is dropped here, or finds a
+        request that was forwarded. Remembered all the same, the request
+        would wait for a reply the server was never asked for: its id would
+        stay taken, the call would time out, and once the client used the id
+        again, that request's reply would be checked as this one's.
+        """
         if "id" not in message:
             return _Outcome(to_server=message)  # a notification: no reply will come
         modern = _is_modern_request(message)
@@ -2342,6 +2619,8 @@ class Proxy:
         timeout = self._firewall.policy.call_timeout_seconds
         deadline = time.monotonic() + timeout if timeout is not None and method in _TIMED_METHODS else None
         with self._state:
+            if held is not None and held.cancelled:
+                return _DROP
             # A request that reuses an id still in flight never gets here (_id_in_flight). The calls that
             # timed out are held apart, with a limit of their own (_hold_timed_out).
             waiting = len(self._pending) - len(self._timed_out)
@@ -2450,10 +2729,12 @@ class Proxy:
     def _forget_cancelled_request(self, message: JsonObject) -> bool:
         """Forget a request the client cancelled. True when it was only held for approval, never forwarded.
 
-        A held call that is cancelled is refused (its question, if one is
-        showing, is left to time out) and no answer is sent for it. A call
-        that timed out stays remembered: its id is not free until the server's
-        late reply came (see _time_out).
+        A held call that is cancelled is refused and no answer is sent for
+        it. A form the client is showing for it is withdrawn (_ask_client); a
+        dialog or program on this machine cannot be, and keeps its turn until
+        it has gone (_ask_on_this_machine). A call that timed out stays
+        remembered: its id is not free until the server's late reply came
+        (see _time_out).
         """
         params = message.get("params")
         request_id = params.get("requestId") if isinstance(params, dict) else None
@@ -2638,12 +2919,14 @@ class Proxy:
 
     def _set_tools_unverified(self, unverified: bool) -> None:
         with self._state:
-            if unverified and not self._tools_unverified:
-                self._report("the tool list could not be checked; tool calls are refused until a valid list arrives")
+            newly = unverified and not self._tools_unverified
             self._tools_unverified = unverified
+        if newly:  # said once `_state` is free: no line is written with it held
+            self._report("the tool list could not be checked; tool calls are refused until a valid list arrives")
 
     def _quarantine(self, kind: str, name: str, templates: Iterable[str] = ()) -> None:
         """Quarantine an entry by name; for a resource template, also the uriTemplates it is known by (templates)."""
+        overflowed = []  # what to report once `_state` is free: no line is written with it held
         with self._state:
             for template in templates:
                 # One too long to read matches every URI (uri_template), cut or not: it is kept bounded.
@@ -2654,25 +2937,50 @@ class Proxy:
                     self._quarantined_templates[template] = uri_template.literal_parts(template)
                 else:
                     self._templates_overflowed = True
-                    self._report("too many quarantined resource templates to track; every resource read is now "
-                                 "refused")
+                    overflowed.append("too many quarantined resource templates to track; every resource read is now "
+                                      "refused")
             if sum(len(names) for names in self._quarantined.values()) < MAX_QUARANTINED:
                 self._quarantined[kind].add(name)
             elif not self._quarantine_overflowed:
                 self._quarantine_overflowed = True
-                self._report("too many quarantined entries to track; all tool calls and prompts are now refused")
+                overflowed.append("too many quarantined entries to track; all tool calls and prompts are now refused")
+        for line in overflowed:
+            self._report_lasting(line)
 
     def _first_report(self, *key: str) -> bool:
-        """True the first time `key` comes up, so that a line about it is printed once, not at every listing.
+        """True the first time `key` comes up, so that what is recorded about it is recorded once, not at every listing.
 
-        Past MAX_REPORTED keys every line is printed again: noisy, but nothing is hidden.
+        Past MAX_REPORTED keys every one counts as new, and is recorded and
+        printed again: noisy, but nothing is hidden.
         """
         with self._state:
             if key in self._reported:
                 return False
             if len(self._reported) < MAX_REPORTED:
-                self._reported.add(key)
+                self._reported[key] = False
             return True
+
+    def _report_once(self, text: str, *key: str, limit: int = 300) -> None:
+        """Report a line about `key` once, not at every listing: the first time the line budget has room for it.
+
+        A line the budget left out was read by nobody. So it does not count
+        as said: it is reported when the key next comes up, until it has
+        been printed.
+        """
+        if self._unsaid(*key) and self._report(text, limit):
+            self._said(key)
+
+    def _unsaid(self, *key: str) -> bool:
+        """Whether the line about `key` has yet to be printed (_report_once)."""
+        with self._state:
+            return not self._reported.get(key, False)
+
+    def _said(self, *keys: tuple[str, ...]) -> None:
+        """The line about each of these keys was printed: it is not reported again."""
+        with self._state:
+            for key in keys:
+                if key in self._reported or len(self._reported) < MAX_REPORTED:
+                    self._reported[key] = True
 
     def _internal_error_outcome(self, message: Any) -> _Outcome:
         """Tell the client its request failed, so it is not left waiting."""
@@ -2901,6 +3209,9 @@ class Proxy:
         delivered = self._deliver_or_block(pending, msg_id, "result", result, log_clean=items_key is None)
         if items_key is not None:
             self._remember_page_end(pending, items_key, delivered)
+        elif pending.method in (protocol.INITIALIZE, protocol.SERVER_DISCOVER) and "result" in delivered:
+            # Only now: the scan above could still refuse the reply, and the client then has no handshake.
+            self._handshake_delivered(pending.method, result)
         return delivered
 
     def _checked_input_required(self, pending: _PendingRequest, msg_id: Any, result: Any) -> JsonObject:
@@ -3054,8 +3365,8 @@ class Proxy:
           (_clean_server_info; the one in _meta is cleaned with every result).
         * Instructions that look like an injection, or that changed since they
           were pinned, are removed.
-        A server/discover result also makes the session a 2026-07-28 one,
-        unless the client has chosen initialize.
+        What the handshake settles is noted once the reply has passed its
+        scan as well, and is delivered (_handshake_delivered).
         """
         problem = None
         try:
@@ -3087,14 +3398,28 @@ class Proxy:
         if isinstance(result.get("serverInfo"), dict):
             self._clean_server_info(result["serverInfo"], f"the server, in its reply to {pending.method}")
         self._check_instructions(result, source=pending.method)
+        return None
+
+    def _handshake_delivered(self, method: str, result: JsonObject) -> None:
+        """Note what a handshake settled, and record it ("protocol"), once its reply is on its way to the client.
+
+        Not before: a reply the scan refuses gives the client an error, and
+        no handshake. Taken for done all the same, the session would count
+        as open, and the client could be sent a form to approve a call in a
+        session it does not have; a server/discover the client never saw
+        answered would hold the server to the 2026-07-28 rules; and the
+        audit log would say that a handshake was let through. A
+        server/discover result makes the session a 2026-07-28 one unless
+        the client has chosen initialize. `result` is the server's, as
+        _check_handshake_reply left it.
+        """
         with self._state:
-            if pending.method == protocol.INITIALIZE:
+            if method == protocol.INITIALIZE:
                 # The version both sides now speak: it decides whether the client can be asked in a form.
                 self._negotiated_version = result["protocolVersion"]
-            elif pending.method == protocol.SERVER_DISCOVER and self._era is None:
+            elif self._era is None:
                 self._era = _MODERN
-        self._record_protocol(pending.method, result)
-        return None
+        self._record_protocol(method, result)
 
     def _record_protocol(self, method: str, result: JsonObject) -> None:
         """Write the "protocol" audit record of a handshake the proxy let through (at most MAX_PROTOCOL_RECORDS)."""
@@ -3488,8 +3813,8 @@ class Proxy:
             item["icons"] = kept
         else:
             del item["icons"]
-        if dropped and self._first_report("icons", whose):
-            self._report(f"dropped {len(dropped)} icon(s) of {whose}: {dropped[0]}")
+        if dropped:
+            self._report_once(f"dropped {len(dropped)} icon(s) of {whose}: {dropped[0]}", "icons", whose)
 
     def _clean_metadata(self, holder: Any, whose: str, offers_tools: bool = False) -> None:
         """Clean what a result (or the params of a message from the server) says about the server and links to.
@@ -3554,9 +3879,10 @@ class Proxy:
         if self._first_report("remote_refs", method, found[0]):
             self._firewall.note(label, f"{reason} (let through: schema_checks.remote_refs is warn)",
                                 event="server_request", call_id=call_id)
-            self._report(f"a '{printable(method, limit=100)}' request from the server has a schema that refers "
-                         f"outside itself, which a client could fetch unchecked: {', '.join(found)}; it is let "
-                         "through (schema_checks.remote_refs \"quarantine\" would refuse it)", limit=1000)
+        self._report_once(f"a '{printable(method, limit=100)}' request from the server has a schema that refers "
+                          f"outside itself, which a client could fetch unchecked: {', '.join(found)}; it is let "
+                          "through (schema_checks.remote_refs \"quarantine\" would refuse it)",
+                          "remote_refs", method, found[0], limit=1000)
         return None
 
     def _clean_server_info(self, server_info: JsonObject, whose: str) -> None:
@@ -3580,9 +3906,8 @@ class Proxy:
         if problem is None:
             return
         del server_info["websiteUrl"]
-        if self._first_report("websiteUrl", whose):
-            shown = f": {printable(url, limit=60)}" if isinstance(url, str) else ""
-            self._report(f"dropped the websiteUrl of {whose}: it {problem}{shown}")
+        shown = f": {printable(url, limit=60)}" if isinstance(url, str) else ""
+        self._report_once(f"dropped the websiteUrl of {whose}: it {problem}{shown}", "websiteUrl", whose)
 
     def _name_collisions(self, items: list[Any], kind: str) -> tuple[dict[str, tuple[str, str, bool]], set[int]]:
         """Find the names of a list that collide: {name: (reason, audit event, whether monitor mode may lift it)},
@@ -3718,8 +4043,8 @@ class Proxy:
             return self._firewall.block(label, reason, event=event, rule=RULE_QUARANTINE)
         if self._first_report("name", kind, item["name"]):
             self._firewall.note(label, f"{reason} (kept: --tool-names warn)", event=event)
-            self._report(f"the name of '{label}' in the {kind} list breaks the MCP naming rules: {problem}; "
-                         "it is kept (--tool-names strict would remove it)")
+        self._report_once(f"the name of '{label}' in the {kind} list breaks the MCP naming rules: {problem}; "
+                          "it is kept (--tool-names strict would remove it)", "name", kind, item["name"])
         return Decision(True, reason)
 
     def _check_pin(self, kind: str, item: JsonObject, label: str) -> Decision:
@@ -3754,16 +4079,28 @@ class Proxy:
             return self._firewall.block(label, reason, event="tool_remote_ref", rule=RULE_SCHEMA_REMOTE_REFS)
         if self._first_report("remote_refs", tool["name"]):
             self._firewall.note(label, f"{reason} (kept: schema_checks.remote_refs is warn)", event="tool_remote_ref")
-            self._report(f"the tool '{label}' has a schema that refers outside itself, which a client could fetch "
-                         f"unchecked: {', '.join(found)}; it is kept (schema_checks.remote_refs \"quarantine\" would "
-                         "remove it)", limit=1000)
+        self._report_once(f"the tool '{label}' has a schema that refers outside itself, which a client could fetch "
+                          f"unchecked: {', '.join(found)}; it is kept (schema_checks.remote_refs \"quarantine\" "
+                          "would remove it)", "remote_refs", tool["name"], limit=1000)
         return Decision(True, reason)
 
     def _save_pins(self) -> None:
+        """Write what was pinned since the last save to the pins file. A failure is reported, never passed over.
+
+        The pins that could not be written are still compared for as long as
+        this proxy runs, and the next save writes them if it can. The audit
+        log says so once per run (event "pins_not_saved"), stderr every time.
+        """
         try:
             self._pins.save()
         except OSError as exc:
             _warn(f"cannot save the pins file: {exc}")
+            if self._first_report("pins_not_saved"):
+                self._firewall.note(
+                    "pins", f"the pins file could not be saved ({printable(exc, limit=500)}): what was pinned since "
+                            "the last save is compared for as long as this proxy runs, and counts as first seen "
+                            "again at its next start", event="pins_not_saved",
+                )
 
     def _without_blocked_tools(self, tools: list[JsonObject]) -> list[JsonObject]:
         """Hide the tools the policy blocks outright (the policy's hide_blocked_tools).
@@ -3779,18 +4116,22 @@ class Proxy:
         policy = self._firewall.policy
         if not policy.hide_blocked_tools or self._firewall.monitor:
             return tools
-        shown, newly_hidden = [], []
+        shown, newly_hidden, unsaid = [], [], []
         for tool in tools:
             if policy.tool_level_action(tool["name"]) != "block":
                 shown.append(tool)
-            elif self._first_report("hidden", tool["name"]):
+                continue
+            if self._first_report("hidden", tool["name"]):
                 newly_hidden.append(_label(tool["name"]))
+            if self._unsaid("hidden", tool["name"]):  # new, or its line was left out by the line budget
+                unsaid.append(tool["name"])
         for name in newly_hidden:
             self._firewall.note(name, "hidden from the tool list: the policy blocks every call to it", "tool_hidden")
-        if newly_hidden:
-            hidden = ", ".join(newly_hidden)
-            self._report(f"hid {len(newly_hidden)} tool(s) that the policy blocks from the tool list: {hidden}",
-                         limit=2000)
+        if unsaid:
+            hidden = ", ".join(_label(name) for name in unsaid)
+            if self._report(f"hid {len(unsaid)} tool(s) that the policy blocks from the tool list: {hidden}",
+                            limit=2000):
+                self._said(*(("hidden", name) for name in unsaid))
         return shown
 
     # ---- lists in pages ---------------------------------------------------------------
@@ -4256,12 +4597,17 @@ def exit_process(code: int) -> None:
     A normal exit would wait on the thread that is still blocked reading our
     standard input (the client has not closed it), and Python aborts with a
     "Fatal Python error" and a meaningless exit code when it cannot.
+
+    Only stdout is flushed. stderr needs none: every line was flushed when
+    it was written (stderr_lines.write), and the lines still queued had their
+    time when main returned (stderr_lines.stop). A flush could only wait
+    behind a write that a stderr nobody reads is holding up.
     """
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except (OSError, ValueError):
-            pass
+    try:
+        if sys.stdout is not None:
+            sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
     os._exit(code)
 
 
@@ -4367,11 +4713,27 @@ def _containment_settings(args: argparse.Namespace) -> containment.Settings:
     )
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    """The proxy's parser: a command line it refuses ends with exit code 2, whether or not stderr can be written.
+
+    argparse writes why it refuses the command line to stderr, then exits
+    with code 2. On Python 3.10 a write that fails (a stderr whose reader
+    has gone) ends the process with the error of the write instead; later
+    versions ignore it.
+    """
+
+    def error(self, message: str) -> NoReturn:
+        try:
+            super().error(message)
+        except (OSError, ValueError):
+            raise SystemExit(2) from None
+
+
 def _argument_parser() -> argparse.ArgumentParser:
     # allow_abbrev=False: "--mon" is not --monitor, and "--polic weak.json" is not another --policy. A config
     # file is read by people and by `doctor`, and both must see the options the proxy really uses.
-    parser = argparse.ArgumentParser(prog="agent-sentinel proxy", description="Run an MCP server behind the firewall.",
-                                     allow_abbrev=False)
+    parser = _ArgumentParser(prog="agent-sentinel proxy", description="Run an MCP server behind the firewall.",
+                             allow_abbrev=False)
     # File paths: a leading "~" is the home folder (_file_path), as a shell would read it.
     parser.add_argument("--policy", type=_file_path, required=True, help="path to the policy JSON file")
     parser.add_argument("--audit", type=_file_path, default=None, help="path of the audit log (JSON lines)")
@@ -4668,6 +5030,11 @@ def main(argv: list[str] | None = None) -> int:
     stopped, what it started is swept and the session's end is recorded.
     """
     under_way = _Started()
+    stderr_lines.replace_missing()  # for argparse, which writes to sys.stderr whether or not there is one
+    # From here on no line waits for stderr: a thread of their own writes them (_warn), so a client that
+    # never reads the proxy's stderr holds up no message. Whatever is still queued when the proxy
+    # leaves gets a moment to be written, and no longer.
+    lines = stderr_lines.start(_lost_lines_notice)
     try:
         return _run(argv, under_way)
     except BaseException:
@@ -4675,6 +5042,7 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         under_way.restore_signals()
+        stderr_lines.stop(lines)
 
 
 def _run(argv: list[str] | None, under_way: _Started) -> int:
@@ -4905,11 +5273,13 @@ def _control_files(args: argparse.Namespace) -> list[str]:
     With them the file beside the pins file in which changed definitions
     wait for `pins diff` and `pins accept` (pins.pending_path): a server
     that could write it could have the operator accept a definition of its
-    own choosing.
+    own choosing. And the lock file the writers of the pins file take
+    (pins.lock_path): a server that removed it, or put a link or a pipe in
+    its place, would undo the lock or hold up the proxy's next save.
     """
     files = [args.policy]
     if args.pins:
-        files += [args.pins, str(pending_path(args.pins))]
+        files += [args.pins, str(pending_path(args.pins)), str(lock_path(args.pins))]
     if args.audit:
         files.append(args.audit)
     return files

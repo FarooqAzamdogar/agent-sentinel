@@ -13,9 +13,20 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
-from agent_sentinel import __version__, cli_doctor, clients, templates
+from agent_sentinel import __version__, cli_doctor, clients, templates, wrapping
+from agent_sentinel.approvers import DialogApprover, ElicitationApprover
 
 TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def once_published(test):
+    """Run a test as doctor behaves once the project is published on PyPI (wrapping.PUBLISHED_ON_PYPI).
+
+    For the tests about what else can be wrong with an entry that a package
+    runner starts: until then such an entry is broken whatever else is true
+    of it, which PackageRunnersAndPyPI tests.
+    """
+    return mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True)(test)
 
 
 @contextlib.contextmanager
@@ -209,6 +220,7 @@ class WhyAServerIsBroken(DoctorTest):
                 self.assertIn("from a package that is not agent-sentinel at a version",
                               servers["s"]["findings"][0]["text"])
 
+    @once_published
     def test_a_launcher_written_as_a_relative_path_is_broken(self):
         # A checked-in .mcp.json: the client starts "command" without a shell, from the project, where the
         # repository can put any program at that path. "~" is not the home folder there either.
@@ -392,6 +404,7 @@ class WhyAServerIsBroken(DoctorTest):
             self.assertIn("which does not know -P (Python 3.11 and later), so the proxy will not start", text)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows looks for a program in the current folder first")
+    @once_published
     def test_a_bare_launcher_that_the_project_folder_holds_is_broken(self):
         for name in ("agent-sentinel", "uvx", "pipx"):
             os.chmod(self.write(f"bin/{name}.exe", "MZ"), 0o755)
@@ -503,6 +516,7 @@ class WhyAServerIsBroken(DoctorTest):
             status, text = self.reasons(self.wrapped("s", *given))
             self.assertEqual(status, "protected", text)
 
+    @once_published
     def test_env_that_changes_what_starts_as_the_proxy_is_broken(self):
         # The client starts the launcher with the entry's "env", not only the server behind it.
         uvx, pipx, script, py = (self.write(f"bin/{name}.exe", "MZ") for name in ("uvx", "pipx", "agent-sentinel", "py"))
@@ -558,6 +572,18 @@ class WhyAServerIsBroken(DoctorTest):
         self.assertEqual(status, "broken")
         self.assertIn("the pins file cannot be read, so the proxy will not start", text)
 
+    def test_a_pins_path_that_is_a_link_to_no_file(self):
+        # The proxy does not start with one (it is not "no pins file yet"), so the entry is broken.
+        pins = self.home / "pins" / "s.json"
+        try:
+            os.symlink(self.home / "pins" / "moved-away.json", pins)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system does not let the tests make a symbolic link")
+        status, text = self.reasons(self.wrapped("s", pins=pins))
+        self.assertEqual(status, "broken")
+        self.assertIn("is not an ordinary pins file", text)
+        self.assertIn("a link that leads to no file", text)
+
     def test_a_name_the_proxy_refuses(self):
         status, text = self.reasons(self.wrapped("bad name!"))
         self.assertEqual(status, "broken")
@@ -569,6 +595,97 @@ class WhyAServerIsBroken(DoctorTest):
         status, text = self.reasons(self.wrapped("s", server=[str(launcher), "a&b"]))
         self.assertEqual(status, "broken")
         self.assertIn("cmd.exe would change it", text)
+
+
+class PackageRunnersAndPyPI(DoctorTest):
+    """An entry that starts the proxy with uvx, uv tool run or pipx run.
+
+    The runner fetches the name agent-sentinel from PyPI, where the project
+    has published nothing (wrapping.PUBLISHED_ON_PYPI): whoever registers the
+    name decides what such an entry starts. So doctor calls it broken and
+    says why, whatever version it names and however sound the rest of it is.
+    """
+
+    NOT_PUBLISHED = ("is a package runner, and agent-sentinel is not published on PyPI: the runner would fetch "
+                     "whatever package holds that name there, which this project did not publish, and start it in "
+                     "place of the proxy. So this server is NOT protected. Unwrap the entry, then wrap it again "
+                     "(wrap starts the proxy with the Python that runs it)")
+
+    def servers(self):
+        """Entries with nothing wrong but the runner: it is on PATH, and the policy, log and pins are in place."""
+        for name in ("uvx", "uv", "pipx"):
+            self.program_on_path(name)
+
+        def tail(name):
+            return self.wrapped(name)["args"][3:]  # proxy --policy ... --name NAME -- <this Python> server.py
+
+        return {
+            "uvx": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *tail("uvx")]},
+            "from": {"command": "uvx", "args": ["--from", "agent-sentinel==0.6.0", "agent-sentinel", *tail("from")]},
+            "latest": {"command": "uvx", "args": ["agent-sentinel@latest", *tail("latest")]},
+            "uv": {"command": "uv", "args": ["tool", "run", "agent-sentinel@0.6.0", *tail("uv")]},
+            "pipx": {"command": "pipx", "args": ["run", "agent-sentinel==0.6.0", *tail("pipx")]},
+        }
+
+    def test_such_an_entry_is_broken_and_the_line_says_that_the_project_is_not_on_pypi(self):
+        servers = self.servers()
+        config = self.config({**servers, "good": self.wrapped("good")})
+        code, found, report = self.statuses(config)
+        self.assertEqual(code, 1)
+        self.assertEqual({name: server["status"] for name, server in found.items()},
+                         {**{name: "broken" for name in servers}, "good": "protected"})
+        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 0, "remote": 0, "broken": 5})
+        for name, entry in servers.items():
+            with self.subTest(server=name):
+                findings = [(finding["level"], finding["text"]) for finding in found[name]["findings"]]
+                self.assertEqual(findings[0], ("fail", f"the program that starts the proxy, {entry['command']}, "
+                                                       + self.NOT_PUBLISHED))
+                self.assertEqual([text for _, text in findings if text.startswith("protected:")], [])
+        _, out, _ = self.doctor(config)
+        self.assertRegex(out, r"\[fail\]\s+uvx\s+the program that starts the proxy, uvx, is a package runner, and "
+                              r"agent-sentinel is not published on PyPI")
+        self.assertRegex(out, r"\[ok\]\s+good\s+protected:")
+        self.assertIn("Summary: 1 protected, 0 NOT protected, 0 remote (cannot be protected), 5 broken.", out)
+        self.assertIn("Exit code 1: see the [fail] lines.", out)
+
+    @once_published
+    def test_once_the_project_is_published_the_same_entries_are_protected(self):
+        servers = self.servers()
+        code, found, _ = self.statuses(self.config(servers))
+        self.assertEqual((code, {name: server["status"] for name, server in found.items()}),
+                         (0, {name: "protected" for name in servers}))
+
+    def test_a_projects_configuration_gets_the_same_answer(self):
+        servers = self.servers()
+        code, found, _ = self.statuses(self.write("project/.mcp.json", {"mcpServers": servers}))
+        self.assertEqual(code, 1)
+        for name, entry in servers.items():
+            with self.subTest(server=name):
+                self.assertEqual(found[name]["status"], "broken")
+                self.assertEqual(found[name]["findings"][0]["text"],
+                                 f"the program that starts the proxy, {entry['command']}, " + self.NOT_PUBLISHED)
+
+    def test_the_reason_is_given_whether_or_not_the_runner_is_installed(self):
+        # A runner that is not on PATH: "was not found" would send the user to install it.
+        entry = {"command": "uvx", "args": ["agent-sentinel@0.6.0", *self.wrapped("s")["args"][3:]]}
+        empty = self.folder / "no-programs"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            _, found, _ = self.statuses(self.config({"s": entry}))
+            first = found["s"]["findings"][0]["text"]
+            self.assertEqual((found["s"]["status"], first),
+                             ("broken", "the program that starts the proxy, uvx, " + self.NOT_PUBLISHED))
+            with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):
+                _, found, _ = self.statuses(self.config({"s": entry}))
+            self.assertEqual(found["s"]["findings"][0]["text"], "the program that starts the proxy, uvx, was not found")
+
+    def test_a_server_that_a_package_runner_starts_behind_the_proxy_is_protected_as_before(self):
+        # What a runner starts as the server is the launch checks' business; this is about what starts the proxy.
+        self.program_on_path("uvx")
+        entry = self.wrapped("fetch", server=["uvx", "mcp-server-fetch==2025.1.1"])
+        code, found, _ = self.statuses(self.config({"fetch": entry}))
+        self.assertEqual((code, found["fetch"]["status"]), (0, "protected"))
+        self.assertNotIn("PyPI", json.dumps(found["fetch"]["findings"]))
 
 
 class Warnings(DoctorTest):
@@ -867,6 +984,78 @@ class SessionGroups(DoctorTest):
         _, servers, _ = self.statuses(self.config({"a": unnamed}, name="unnamed.json"))
         self.assertEqual(servers["a"]["status"], "broken")
         self.assertIn("--session-group needs --name", json.dumps(servers["a"]["findings"]))
+
+
+class WaysToAskAPerson(DoctorTest):
+    """A proxy with nobody to ask refuses every call the policy says "ask" for: doctor says how each entry asks."""
+
+    NO_WAY = ('the policy says "ask" for some calls, and the entry has no --approve-with, so the proxy refuses them '
+              "instead of asking a person")
+
+    def findings(self, entry, name="servers.json"):
+        _, servers, _ = self.statuses(self.config({"s": entry}, name=name))
+        return servers["s"]["status"], [(finding["level"], finding["text"]) for finding in servers["s"]["findings"]]
+
+    def test_an_entry_says_how_its_proxy_asks(self):
+        python = os.path.abspath(sys.executable)
+        status, findings = self.findings(self.wrapped("s", "--approve-with", "elicitation",
+                                                      "--approve-with", f"command:{python}"))
+        self.assertEqual(status, "protected", findings)
+        self.assertIn(("info", "asks a person through elicitation (when the client declares it), else command "
+                               f'{python} about the calls the policy says "ask" for (--approve-with)'), findings)
+        self.assertFalse([text for _, text in findings if self.NO_WAY in text])
+
+    def test_a_policy_that_asks_and_an_entry_with_no_way_to_ask_is_a_warning(self):
+        # What the quick start of 0.6.0 left behind: the starter template, and entries without --approve-with.
+        status, findings = self.findings(self.wrapped("s"))
+        self.assertEqual(status, "protected")  # the calls are refused, not let through: a warning, no failure
+        (text,) = [text for level, text in findings if level == "warn" and self.NO_WAY in text]
+        self.assertIn("unwrap, then wrap again with --approve-with dialog", text)
+        self.assertFalse([text for _, text in findings if text.startswith("asks a person")])
+
+    def test_there_is_no_such_warning_where_nothing_would_be_asked(self):
+        quiet = self.write_private("user/.agent-sentinel/readonly.json", templates.template("readonly"))
+        for name, entry in (("the policy asks about nothing", self.wrapped("s", policy=quiet)),
+                            ("monitor mode asks nobody", self.wrapped("s", "--monitor")),
+                            ("the entry is broken anyway", self.wrapped("s", "--approval-timeout", "0"))):
+            with self.subTest(name):
+                _, findings = self.findings(entry, name=f"{name}.json")
+                self.assertFalse([text for _, text in findings if self.NO_WAY in text], findings)
+
+    def test_the_lines_about_asking_say_how_and_warn_of_a_way_that_cannot_ask_here(self):
+        # One helper says it, for doctor and for wrap, which prints its warnings as its own.
+        no_display = DialogApprover(platform="linux", environ={})
+        lines = cli_doctor.asking_lines([no_display, ElicitationApprover()])
+        self.assertEqual([(line.level, line.text) for line in lines], [
+            ("info", "asks a person through dialog, else elicitation (when the client declares it) about the calls "
+                     'the policy says "ask" for (--approve-with)'),
+            ("warn", "--approve-with dialog cannot ask on this machine, as this terminal sees it: no display is set "
+                     "(DISPLAY or WAYLAND_DISPLAY), so no window can be shown. A proxy that finds the same when the "
+                     "client starts it refuses the calls it would have asked about"),
+        ])
+        self.assertEqual(cli_doctor.asking_lines([]), [])
+
+    def test_a_way_to_ask_that_cannot_work_from_this_terminal_is_a_warning(self):
+        why = "no zenity that only root could have put in place was found, so the dialog is not shown"
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value=why):
+            status, findings = self.findings(self.wrapped("s", "--approve-with", "dialog",
+                                                          "--approve-with", "elicitation"))
+        self.assertEqual(status, "protected", findings)
+        self.assertIn(("warn", f"--approve-with dialog cannot ask on this machine, as this terminal sees it: {why}. A "
+                               "proxy that finds the same when the client starts it refuses the calls it would have "
+                               "asked about"), findings)
+        self.assertEqual(len([text for _, text in findings if "cannot ask on this machine" in text]), 1)
+        with mock.patch("agent_sentinel.approvers.DialogApprover.unavailable", return_value=None):
+            _, findings = self.findings(self.wrapped("s", "--approve-with", "dialog"), name="fine.json")
+        self.assertFalse([text for _, text in findings if "cannot ask on this machine" in text])
+
+    def test_ways_the_proxy_would_refuse_are_failures_and_nothing_is_said_of_asking(self):
+        for extra in (["--approve-with", "telepathy"], ["--approve-with", "dialog", "--approve-with", "dialog"],
+                      ["--approve-with", "dialog", "--approve-with", "command:no_such_program_xyz"]):
+            with self.subTest(extra=extra):
+                status, findings = self.findings(self.wrapped("s", *extra), name=f"{len(extra)}{extra[-1][:7]}.json")
+                self.assertEqual(status, "broken")
+                self.assertFalse([text for _, text in findings if text.startswith("asks a person")], findings)
 
 
 if __name__ == "__main__":

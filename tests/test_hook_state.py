@@ -1,15 +1,21 @@
 """State kept in files for hook mode (agent_sentinel/hook_state.py): rate-limit counts and settings snapshots."""
 
+import contextlib
 import json
 import os
 import threading
+import unittest
 from unittest import mock
 
+import support
 from cli_support import TempFolderTest
-from agent_sentinel import Firewall, Policy, hook_state
+from test_session import with_odd_values
+from agent_sentinel import Firewall, Policy, filelock, hook_state
 from agent_sentinel.hook_state import FileRateLimiter, RateLimitStateError, SettingsSnapshot
 
 START = 1_800_000_000  # a wall-clock second
+# A character that takes twelve bytes of a file written in ASCII: the most one character can take.
+WIDEST = "\U0001F600"
 
 
 class Clock:
@@ -101,6 +107,34 @@ class Counting(RateTest):
             thread.join()
         self.assertEqual(sum(count for _, count in self.stored()["buckets"]["*"]), 100)
 
+    def test_a_call_that_waited_for_the_lock_is_counted_at_the_time_it_got_it(self):
+        # The second was read before the lock was taken. A process that waited then wrote an older second
+        # than the calls counted meanwhile, which were moved back to it and stopped counting too early.
+        real, waited = hook_state.locked, []
+
+        @contextlib.contextmanager
+        def held_up(path, timeout=None):
+            if not waited:  # while this process waits, half a minute passes and another process counts a call
+                waited.append(True)
+                self.clock.now += 30
+                self.count([("*", 2)])
+            with real(path, timeout):
+                yield
+
+        with mock.patch.object(hook_state, "locked", held_up):
+            self.assertIsNone(self.count([("*", 2)]))
+        self.assertEqual(self.stored()["buckets"]["*"], [[START + 30, 2]])
+        self.clock.now = START + 75  # three quarters of a minute after both calls: both still count
+        self.assertEqual(self.count([("*", 2)]), "*")
+
+    def test_a_clock_before_1970_counts_at_second_nought_and_locks_nobody_out(self):
+        # A negative second was written as it was, and the reader refuses one: every later call was refused.
+        self.clock.now = -86_400.5
+        self.assertIsNone(self.count([("*", 2)]))
+        self.assertIsNone(self.count([("*", 2)]))
+        self.assertEqual(self.count([("*", 2)]), "*")
+        self.assertEqual(self.stored()["buckets"]["*"], [[0, 2]])
+
 
 class FailingClosed(RateTest):
     def damage(self, content, session="s1"):
@@ -162,6 +196,18 @@ class FailingClosed(RateTest):
         path.unlink()
         self.assertIsNone(self.count([("*", 10)]))
 
+    def test_no_value_anywhere_in_the_file_makes_the_reader_raise_anything_but_its_own_error(self):
+        document = {**self.good_document(), "buckets": {"*": [[START, 2]], "rule:Bash": [[START - 5, 1], [START, 1]]}}
+        refused = 0
+        for where, odd, changed in with_odd_values(document):
+            with self.subTest(where=where, odd=repr(odd)[:40]):
+                self.damage(changed)
+                try:
+                    self.count([("*", 10)])
+                except RateLimitStateError:
+                    refused += 1
+        self.assertGreater(refused, 100)
+
     def test_too_many_buckets_are_refused(self):
         with mock.patch.object(hook_state, "MAX_BUCKETS", 3):
             self.count([("a", 9), ("b", 9), ("c", 9)])
@@ -172,6 +218,83 @@ class FailingClosed(RateTest):
         for session in ("", "x" * 257, None, 5):
             with self.subTest(session=session), self.assertRaises(ValueError):
                 FileRateLimiter(self.state, session)
+
+
+class WhatIsWrittenIsReadBack(RateTest):
+    """The reader refuses a file that is not exactly what the writer writes, so the writer must write nothing else."""
+
+    def test_a_rate_limit_whose_name_is_longer_than_a_reader_takes_still_counts(self):
+        # A tool rule may have a name of any length. Written as it was, the file was refused at the next
+        # call ("a count is malformed") and at every call after it.
+        long_name = "rule:mcp__" + WIDEST * 2_000
+        limits = [("*", 10), (long_name, 2)]
+        self.assertIsNone(self.count(limits))
+        self.assertIsNone(self.count(limits))
+        self.assertEqual(self.count(limits), long_name)  # named as the policy names it, for the rule id
+        names = list(self.stored()["buckets"])
+        self.assertTrue(all(len(name) <= hook_state.MAX_BUCKET_NAME_CHARS for name in names), names)
+        other = long_name[:-1] + "x"  # another long name is another count
+        self.assertIsNone(self.count([(other, 2)]))
+        self.assertEqual(len(self.stored()["buckets"]), 3)
+
+    def test_names_as_long_as_a_reader_takes_are_written_as_they_are(self):
+        name = "rule:" + "x" * (hook_state.MAX_BUCKET_NAME_CHARS - 5)
+        self.count([(name, 5)])
+        self.assertEqual(list(self.stored()["buckets"]), [name])
+
+    def test_through_the_firewall_a_long_rule_name_is_limited_like_any_other(self):
+        tool = "mcp__" + "x" * 1_200
+        policy = Policy.from_dict({"default": "allow", "tools": {tool: {"action": "allow", "max_calls_per_minute": 2}}})
+        for _ in range(2):
+            self.assertTrue(Firewall(policy, rate_limiter=self.limiter()).check_call(tool, {}).allowed)
+        decision = Firewall(policy, rate_limiter=self.limiter()).check_call(tool, {})
+        self.assertEqual((decision.allowed, decision.rule), (False, f"tools.{tool}.max_calls_per_minute"))
+
+
+class CountsThatBeginWithTheSession(RateTest):
+    """begin() starts a session's counts at nothing; a call that then finds no file says so."""
+
+    def setUp(self):
+        super().setUp()
+        self.missed = []
+
+    def limiter(self, session="s1"):
+        return FileRateLimiter(self.state, session, clock=self.clock, missing=lambda: self.missed.append(session))
+
+    def test_a_session_that_was_begun_counts_from_nothing_and_misses_nothing(self):
+        self.assertTrue(self.limiter().begin())
+        self.assertEqual(self.stored()["buckets"], {})
+        self.assertIsNone(self.count([("*", 1)]))
+        self.assertEqual(self.count([("*", 1)]), "*")
+        self.assertEqual(self.missed, [])
+
+    def test_begin_keeps_the_counts_that_are_there(self):
+        self.limiter().begin()
+        self.count([("*", 1)])
+        self.assertFalse(self.limiter().begin())  # a second SessionStart of the same session
+        self.assertEqual(self.count([("*", 1)]), "*")
+        path = self.limiter().path
+        path.write_bytes(b"{damaged")
+        self.assertFalse(self.limiter().begin())
+        self.assertEqual(path.read_bytes(), b"{damaged")  # never repaired
+
+    def test_a_call_that_finds_no_file_starts_the_counts_and_says_that_it_did(self):
+        self.assertIsNone(self.count([("*", 1)]))  # never begun: hooks installed during the session
+        self.assertEqual(self.missed, ["s1"])
+        self.assertEqual(self.count([("*", 1)]), "*")
+        self.limiter().path.unlink()  # removed during the session
+        self.assertIsNone(self.count([("*", 1)]))
+        self.assertEqual(self.missed, ["s1", "s1"])
+        self.assertIsNone(self.count([]))  # nothing to count: nothing looked for, nothing missed
+        self.assertEqual(self.missed, ["s1", "s1"])
+
+    def test_a_limiter_that_is_given_nobody_to_tell_counts_as_before(self):
+        self.assertIsNone(FileRateLimiter(self.state, "s1", clock=self.clock).over_limit([("*", 1)], 0.0))
+
+    def test_begin_reports_a_folder_that_cannot_be_used(self):
+        self.state = self.write("state", "a file where the folder should be")
+        with self.assertRaisesRegex(RateLimitStateError, "cannot use the rate-limit file"):
+            self.limiter().begin()
 
 
 class WithTheFirewall(RateTest):
@@ -274,6 +397,32 @@ class SettingsSnapshots(TempFolderTest):
         spelled = str(self.settings).upper() if os.name == "nt" else str(self.settings)
         self.assertTrue(self.snapshot().compare(spelled, keep=False).known)
 
+    def test_a_file_with_more_to_note_than_the_snapshot_holds_does_not_cost_the_others_theirs(self):
+        # Two hundred keys of two hundred characters are within what is read of one settings file, and more
+        # than the snapshot file may hold. The whole snapshot was then not written, for any file.
+        large = self.write("other/.claude/settings.json", {WIDEST * 197 + f"{number:03d}": 1 for number in range(200)})
+        self.assertEqual(len(hook_state.read_settings_keys(large, "0" * 32).hashes), 200)
+        self.snapshot().take([self.settings, large])
+        self.assertLessEqual(self.snapshot().path.stat().st_size, hook_state.MAX_SNAPSHOT_BYTES)
+        self.write("project/.claude/settings.json", {"model": "sonnet", "env": {"KEY": "secret-value"}})
+        changes = self.snapshot().compare(self.settings, keep=True)
+        self.assertEqual((changes.known, changes.changed), (True, ("model",)))
+        about_large = self.snapshot().compare(large, keep=True)  # and noting it again loses nothing either
+        self.assertFalse(about_large.known)
+        self.assertIn("more top-level keys than the snapshot holds", about_large.before.problem)
+        self.assertEqual(self.snapshot().compare(self.settings, keep=False).changed, ())
+
+    def test_no_value_anywhere_in_the_snapshot_file_makes_the_reader_raise(self):
+        self.snapshot().take([self.settings, self.folder / "project" / ".claude" / "settings.local.json"])
+        good = json.loads(self.snapshot().path.read_text(encoding="ascii"))
+        tried = 0
+        for where, odd, changed in with_odd_values(good):
+            with self.subTest(where=where, odd=repr(odd)[:40]):
+                self.snapshot().path.write_text(json.dumps(changed), encoding="ascii")
+                self.snapshot().compare(self.settings, keep=False)  # read as it is, or as no snapshot
+                tried += 1
+        self.assertGreater(tried, 200)
+
 
 class PrivateStateFolder(TempFolderTest):
     """Whichever store is the first to need the state folder makes it, and the folders above it, owner-only."""
@@ -366,6 +515,30 @@ class PolicyRecords(TempFolderTest):
         with self.assertRaises(ValueError):
             hook_state.PolicyRecord(self.state, "")
 
+    def test_a_record_says_when_it_was_made_by_the_very_call_that_asked_for_it(self):
+        # For the audit log: a session whose record is made anywhere but at its start has a gap before it.
+        self.assertFalse(self.record().remember(self.FIRST, "block").created)
+        self.assertFalse(self.record().seen(self.FIRST, "block").created)
+        self.assertTrue(self.record("s2").seen(self.FIRST, "block").created)
+        self.assertFalse(self.record("s2").seen(self.SECOND, "audit").created)
+        self.record("s2").path.unlink()
+        again = self.record("s2").seen(self.SECOND, "audit")
+        self.assertEqual((again, again.created), (hook_state.SeenPolicy(self.SECOND, "audit"), True))
+
+    def test_no_value_anywhere_in_the_record_makes_the_reader_raise_anything_but_its_own_error(self):
+        self.record().seen(self.FIRST, "block")
+        path = self.record().path
+        good = json.loads(path.read_text(encoding="utf-8"))
+        refused = 0
+        for where, odd, changed in with_odd_values(good):
+            with self.subTest(where=where, odd=repr(odd)[:40]):
+                path.write_text(json.dumps(changed), encoding="utf-8")
+                try:
+                    self.record().seen(self.FIRST, "block")
+                except hook_state.PolicyRecordError:
+                    refused += 1
+        self.assertGreater(refused, 100)
+
     def test_a_record_in_use_is_kept_fresh_about_once_a_day(self):
         clock = Clock()
         self.record(clock=clock).seen(self.FIRST, "block")
@@ -426,6 +599,58 @@ class OldStateFiles(TempFolderTest):
             self.assertTrue(path.exists(), path)
         self.assertEqual(hook_state.prune_state_files(self.folder / "no-such-folder", now=START), 0)
 
+    def orphan(self, name, age_days):
+        """A temporary file as a hook process that was killed while it wrote `name` leaves it; aged."""
+        before = set(os.listdir(self.state))
+        with mock.patch("agent_sentinel.filelock.os.replace", side_effect=OSError("killed here")), \
+                mock.patch("agent_sentinel.filelock.os.remove"), mock.patch("agent_sentinel.filelock.time.sleep"):
+            with self.assertRaises(OSError):
+                hook_state.replace_file(self.state / name, b"{}")
+        (left,) = set(os.listdir(self.state)) - before
+        self.assertTrue(left.startswith(f".{name}."), left)
+        os.utime(self.state / left, (START - age_days * self.DAY, START - age_days * self.DAY))
+        return self.state / left
+
+    def test_a_temporary_file_a_killed_process_left_is_removed_once_it_is_old(self):
+        # Its name is not a state file's, so it never matched what is pruned, and stayed for ever.
+        old = [self.orphan(f"{kind}-{'a' * 32}.json", 45) for kind in ("session", "rate", "settings", "policy")]
+        recent = self.orphan("session-" + "a" * 32 + ".json", 5)
+        in_use = self.session_files("a" * 32, 0)  # the session these belonged to goes on: its files stay
+        for path in old:
+            self.assertRegex(path.name, r"\A\.(session|rate|settings|policy)-a{32}\.json\.[a-z0-9_]{8}\.tmp\Z")
+        self.assertEqual(hook_state.prune_state_files(self.state, now=START), 4)
+        self.assertEqual([path.exists() for path in old], [False] * 4)
+        self.assertEqual([path.exists() for path in (recent, *in_use)], [True] * 5)
+        self.assertEqual(hook_state.prune_state_files(self.state, now=START + 26 * self.DAY), 1, "now it is old")
+
+    def test_only_the_temporary_names_the_hook_itself_makes_are_removed(self):
+        digest = "a" * 32
+        kept = [self.place(name, 400) for name in (
+            ".notes.txt.abcd1234.tmp", f"session-{digest}.json.abcd1234.tmp", f".session-{digest}.json.tmp",
+            f".session-{digest}.json.abcd1234.tmp.bak", f".audit-{digest}.json.abcd1234.tmp",
+            f".session-{'A' * 32}.json.abcd1234.tmp", ".session-short.json.abcd1234.tmp", ".sessions.lock.abcd1234.tmp",
+            f".session-{digest}.json.ABCD1234.tmp", f".session-{digest}.json.abcd-234.tmp",
+            f".session-{digest}.json.{'a' * 40}.tmp", f".session-{digest}.json.abcd1234.temp",
+        )]
+        folder = self.state / f".rate-{digest}.json.abcd1234.tmp"
+        folder.mkdir()
+        inside = self.state / "more" / f".session-{digest}.json.abcd1234.tmp"
+        inside.parent.mkdir()
+        inside.write_text("{}", encoding="utf-8")
+        os.utime(inside, (0, 0))
+        self.assertEqual(hook_state.prune_state_files(self.state, now=START), 0)
+        for path in (*kept, folder, inside):
+            self.assertTrue(path.exists(), path)
+
+    def test_temporary_files_count_towards_what_one_run_removes(self):
+        for index in range(12):
+            self.place(f".rate-{index:032x}.json.abcd1234.tmp", 60)
+            self.session_files(f"{index:032x}", 60, kinds=("session",))
+        with mock.patch.object(hook_state, "MAX_PRUNED_FILES", 10):
+            self.assertEqual(hook_state.prune_state_files(self.state, now=START), 10)
+            self.assertEqual(hook_state.prune_state_files(self.state, now=START), 10)
+            self.assertEqual(hook_state.prune_state_files(self.state, now=START), 4)
+
     def test_one_run_removes_a_bounded_number_of_files(self):
         for index in range(30):
             self.session_files(f"{index:032x}", 60, kinds=("session", "rate"))
@@ -437,3 +662,87 @@ class OldStateFiles(TempFolderTest):
         with mock.patch.object(hook_state, "MAX_PRUNE_ENTRIES", 0):
             self.session_files("a" * 32, 60)
             self.assertEqual(hook_state.prune_state_files(self.state, now=START), 0)
+
+
+class AStateFileThatIsNotARegularFile(TempFolderTest):
+    """A named pipe or a device where a state file belongs: a reader that opened it plainly would wait for
+    its writer for ever, or read without end. Each reader refuses it as it refuses a damaged file."""
+
+    FIRST = "a" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.folder / "state"
+        self.settings = self.write("project/.claude/settings.json", {"model": "opus"})
+        self.limiter = lambda: FileRateLimiter(self.state, "s1", clock=Clock())
+        self.snapshot = lambda: SettingsSnapshot(self.state, "s1")
+        self.record = lambda: hook_state.PolicyRecord(self.state, "s1")
+
+    def readers(self):
+        """(what, the file, a call that reads it, the error it must raise or None, what must be in the outcome)"""
+        return (
+            ("rate limits", self.limiter().path, lambda: self.limiter().over_limit([("*", 5)], 0.0),
+             RateLimitStateError, "is not a regular file"),
+            ("settings snapshot", self.snapshot().path, lambda: self.snapshot().compare(self.settings, keep=False),
+             None, None),
+            ("policy record", self.record().path, lambda: self.record().seen(self.FIRST, "block"),
+             hook_state.PolicyRecordError, "not a regular file"),
+        )
+
+    def check(self, what, outcome, error, text):
+        kind, value = outcome
+        self.assertNotEqual(kind, "waited", f"reading the {what} waited for the pipe")
+        if error is None:  # the snapshot: as when there is none
+            self.assertEqual(kind, "returned", value)
+            self.assertIsNone(value.before)
+            self.assertFalse(value.known)
+        else:
+            self.assertEqual(kind, "raised", value)
+            self.assertIsInstance(value, error)
+            self.assertIn(text, str(value))
+
+    def test_a_file_that_turns_out_to_be_a_pipe_once_open_is_refused_and_opened_without_waiting(self):
+        self.limiter().over_limit([("*", 5)], 0.0)
+        self.snapshot().take([self.settings])
+        self.record().seen(self.FIRST, "block")
+        for what, path, read, error, text in self.readers():
+            with self.subTest(what):
+                content = path.read_bytes()
+                with support.seen_as_a_named_pipe(path) as flags:
+                    self.check(what, support.outcome_within(30, read), error, text)
+                self.assertTrue(flags, "the file was not opened in the way that can be checked")
+                for used in flags:
+                    self.assertEqual(used & getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NONBLOCK", 0))
+                self.assertEqual(path.read_bytes(), content)  # never repaired
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_is_refused_without_waiting_for_its_writer(self):
+        self.state.mkdir()
+        for what, path, read, error, text in self.readers():
+            with self.subTest(what):
+                os.mkfifo(path, 0o600)
+                self.check(what, support.outcome_within(10, read), error, text)
+
+    @unittest.skipUnless(os.path.exists("/dev/zero") and hasattr(os, "symlink"), "devices are a POSIX matter")
+    def test_a_device_that_never_ends_is_refused(self):
+        self.state.mkdir()
+        for what, path, read, error, text in self.readers():
+            with self.subTest(what):
+                os.symlink("/dev/zero", path)
+                self.check(what, support.outcome_within(10, read), error, text)
+
+    def test_the_one_reader_gives_a_regular_files_bytes_up_to_one_more_than_the_limit(self):
+        path = self.write("file", b"0123456789")
+        self.assertEqual(filelock.read_regular_file(path, 10), b"0123456789")
+        self.assertEqual(filelock.read_regular_file(path, 4), b"01234")  # one more: the caller sees it is too large
+        with self.assertRaises(FileNotFoundError):
+            filelock.read_regular_file(self.folder / "missing", 10)
+        with support.seen_as_a_named_pipe(path), self.assertRaises(filelock.NotARegularFile) as refused:
+            filelock.read_regular_file(path, 10)
+        self.assertIsInstance(refused.exception, OSError)
+        # The hook's reader of settings files is the same one, and gives nothing where that one refuses.
+        self.assertIs(hook_state.read_regular_file, filelock.read_regular_file)
+        with support.seen_as_a_named_pipe(path):
+            self.assertIsNone(hook_state._read_regular_file(path, 10))
+        self.assertEqual(hook_state._read_regular_file(path, 10), b"0123456789")
+        self.assertIsNone(hook_state._read_regular_file(path, 4))

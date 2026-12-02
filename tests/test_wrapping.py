@@ -6,8 +6,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-import support  # noqa: F401
+import support
 from agent_sentinel import home, wrapping
+from agent_sentinel.cli_common import INSTALL_COMMAND
 from agent_sentinel.wrapping import ProxySettings, WrapError, kind_of, read_proxy_command, unwrap_entry, wrap_entry
 
 ROOT = "C:\\sentinel" if sys.platform == "win32" else "/sentinel"
@@ -19,6 +20,17 @@ SETTINGS = ProxySettings(
 
 def wrapped(entry, settings=SETTINGS, label="files", pins="PINS"):
     return wrap_entry(entry, settings, label, pins)
+
+
+def once_published(test):
+    """Run a test as agent-sentinel behaves once the project is published on PyPI (wrapping.PUBLISHED_ON_PYPI).
+
+    Until then an entry that starts the proxy with a package runner is broken
+    whatever else is true of it, which would hide what the tests marked with
+    this are about: what a runner must run to count, and what else can be
+    wrong with such an entry. TheProjectIsNotOnPyPI tests today's behaviour.
+    """
+    return mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True)(test)
 
 
 class KindsOfEntry(unittest.TestCase):
@@ -61,6 +73,25 @@ class Wrapping(unittest.TestCase):
         settings = ProxySettings(SETTINGS.python, SETTINGS.policy, SETTINGS.audit, SETTINGS.pins_folder, monitor=True)
         self.assertIn("--monitor", wrapped({"command": "x"}, settings)["args"])
         self.assertNotIn("--monitor", wrapped({"command": "x"})["args"])
+
+    def test_the_ways_to_ask_a_person_are_written_in_the_order_given(self):
+        program = os.path.join(ROOT, "approve.cmd")
+        settings = ProxySettings(SETTINGS.python, SETTINGS.policy, SETTINGS.audit, SETTINGS.pins_folder,
+                                 session_group="claude-desktop", contain=True,
+                                 approve_with=("dialog", f"command:{program}"))
+        entry = {"command": "npx", "args": ["-y", "pkg"], "env": {"TOKEN": "t"}}
+        new = wrapped(entry, settings)
+        self.assertEqual(new["args"], [
+            "-I", "-m", "agent_sentinel", "proxy", "--policy", SETTINGS.policy, "--audit", SETTINGS.audit,
+            "--pins", "PINS", "--name", "files", "--session-group", "claude-desktop", "--pass-env", "TOKEN",
+            "--approve-with", "dialog", "--approve-with", f"command:{program}", "--contain",
+            "--", "npx", "-y", "pkg",
+        ])
+        found = wrapping.proxy_command_of(new)
+        self.assertEqual(found.values("--approve-with"), ["dialog", f"command:{program}"])
+        self.assertEqual((found.server, wrapping.status_of(new)), (["npx", "-y", "pkg"], "protected"))
+        self.assertEqual(unwrap_entry(new), entry)
+        self.assertNotIn("--approve-with", wrapped(entry)["args"])  # none asked for, none written
 
     def test_python_runs_isolated_unless_the_settings_say_otherwise(self):
         settings = ProxySettings(SETTINGS.python, SETTINGS.policy, SETTINGS.audit, SETTINGS.pins_folder,
@@ -255,6 +286,7 @@ class ReadingTheProxyCommand(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertIsNone(read_proxy_command(words))
 
+    @once_published
     def test_a_package_runner_must_run_agent_sentinel_at_a_version_and_nothing_else(self):
         # pip, uv and pipx read "agent-sentinel@<URL>" as "install whatever is at that URL under this name".
         for package in ("agent-sentinel@0.5.0", "agent-sentinel==0.5.0", "agent_sentinel@latest",
@@ -284,6 +316,7 @@ class ReadingTheProxyCommand(unittest.TestCase):
                     self.assertTrue(wrapping.mentions_proxy(words))
                     self.assertEqual(wrapping.status_of({"command": words[0], "args": words[1:]}), "broken")
 
+    @once_published
     def test_a_version_longer_than_64_characters_is_not_read(self):
         # A well-formed version of any length would be matched; the cap keeps the check of a huge word short.
         longest, too_long = "1." * 31 + "10", "1." * 40 + "1"
@@ -368,6 +401,7 @@ class StatusFromTheEntryAlone(unittest.TestCase):
         return wrapping.status_of({"command": words[0], "args": words[1:]}, project), \
             wrapping.launcher_problem(read_proxy_command(words), project)
 
+    @once_published
     def test_a_launcher_written_as_a_relative_path_is_broken(self):
         # The client starts "command" without a shell, in a folder of its choosing (often the project).
         for launcher in (["tools/python.exe", "-I", "-m", "agent_sentinel"], [r".venv\Scripts\agent-sentinel.exe"],
@@ -411,6 +445,7 @@ class StatusFromTheEntryAlone(unittest.TestCase):
                     "the project: the client starts it in the project, and Python then imports agent_sentinel from "
                     "there first, so an agent_sentinel folder the repository puts there runs instead of the proxy")
 
+    @once_published
     def test_a_python_without_isolation_is_broken_in_a_projects_configuration(self):
         # The client starts it in the project, where the repository can put an agent_sentinel folder that
         # "python -m" imports first. -E and -s do not keep that folder out; -I and -P do.
@@ -435,6 +470,7 @@ class StatusFromTheEntryAlone(unittest.TestCase):
                     self.assertEqual(self.status_and_problem(launcher, project), ("protected", None))
 
     @unittest.skipUnless(sys.platform == "win32", "Windows looks for a program in the current folder first")
+    @once_published
     def test_a_bare_launcher_that_the_project_folder_holds_is_broken(self):
         # Clients look in the folder they start in (the project) before PATH, as it is and with these endings.
         for launcher in (["agent-sentinel"], ["agent-sentinel.exe"], ["uvx", "agent-sentinel@0.5.0"],
@@ -471,6 +507,7 @@ class StatusFromTheEntryAlone(unittest.TestCase):
                     self.assertEqual(self.status_and_problem(launcher, project), ("protected", None))
 
     @unittest.skipUnless(sys.platform == "win32", "network and device paths of this form are a Windows matter")
+    @once_published
     def test_a_project_folder_on_another_machine_is_never_looked_at(self):
         # Merely looking at \\server\share signs in to that machine; the bare launcher is then not taken as safe.
         looked_at = []
@@ -537,6 +574,7 @@ class EnvThatChangesWhatStarts(unittest.TestCase):
         self.assertIsNotNone(proxy)
         return [name for name, _ in wrapping.env_redirects(entry, proxy, environ=environ)]
 
+    @once_published
     def test_each_launcher_has_its_own_variables(self):
         for launcher, changing, harmless in self.CASES:
             for name in changing:
@@ -590,6 +628,120 @@ class EnvThatChangesWhatStarts(unittest.TestCase):
                     self.assertIn(f"its \"env\" sets {next(iter(env))}", str(caught.exception))
                 else:
                     self.assertEqual(wrapping.status_of(wrapped(entry, settings)), "protected")
+
+
+class TheProjectIsNotOnPyPI(unittest.TestCase):
+    """A package runner fetches the name agent-sentinel from PyPI, where the project has published nothing.
+
+    Whoever registers that name decides what uvx, uv tool run and pipx run
+    start under it, at any version. So while wrapping.PUBLISHED_ON_PYPI is
+    False, an entry that starts the proxy with a runner is broken.
+    """
+
+    TAIL = ["proxy", "--policy", os.path.join(ROOT, "policy.json"), "--", "npx", "server"]
+    RUNNERS = (["uvx", "agent-sentinel@0.6.0"], ["uvx", "agent-sentinel==0.6.0"], ["uvx", "agent-sentinel"],
+               ["uvx", "agent_sentinel@latest"], ["uvx.exe", "agent-sentinel@0.6.0"], ["UVX", "agent-sentinel@0.6.0"],
+               ["uvx", "--from", "agent-sentinel==0.6.0", "agent-sentinel"],
+               ["uv", "tool", "run", "agent-sentinel@0.6.0"], ["uv.exe", "tool", "run", "agent-sentinel"],
+               ["uv", "tool", "run", "--from", "agent-sentinel@0.6.0", "agent-sentinel"],
+               ["pipx", "run", "agent-sentinel==0.6.0"], ["pipx", "run", "--spec", "agent-sentinel", "agent-sentinel"],
+               [os.path.join(ROOT, "bin", "uvx.exe"), "agent-sentinel@0.6.0"],
+               [os.path.join(ROOT, "bin", "pipx"), "run", "agent-sentinel==0.6.0"])
+    OTHERS = ([os.path.join(ROOT, "python.exe"), "-I", "-m", "agent_sentinel"],
+              ["python", "-I", "-m", "agent_sentinel"], ["py", "-3.12", "-I", "-m", "agent_sentinel"],
+              ["agent-sentinel"], [os.path.join(ROOT, "Scripts", "agent-sentinel.exe")])
+    NOT_PUBLISHED = ("is a package runner, and agent-sentinel is not published on PyPI: the runner would fetch "
+                     "whatever package holds that name there, which this project did not publish, and start it in "
+                     "place of the proxy. So this server is NOT protected. Unwrap the entry, then wrap it again")
+
+    def entry(self, launcher, **more):
+        words = [*launcher, *self.TAIL]
+        return {"command": words[0], "args": words[1:], **more}
+
+    def test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so(self):
+        # The three change together, in the release after the first upload to PyPI.
+        self.assertIs(wrapping.PUBLISHED_ON_PYPI, False)
+        readme = (support.ROOT / "README.md").read_text(encoding="utf-8")
+        install = readme.split("\n## Install\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("pip install git+https://", install)  # the section was found
+        self.assertIn("**not on PyPI yet**", install)
+        self.assertIn("git+https://github.com/", INSTALL_COMMAND)
+        # No command that would fetch the name from PyPI, as an offer or as a promise.
+        for fetched in ("pip install agent-sentinel", "pipx install agent-sentinel", "uv tool install agent-sentinel",
+                        "uv pip install agent-sentinel", "uvx agent-sentinel", "pipx run agent-sentinel",
+                        "uv tool run agent-sentinel"):
+            with self.subTest(command=fetched):
+                self.assertNotIn(fetched, install)
+
+    def test_an_entry_that_starts_the_proxy_with_a_package_runner_is_broken_whatever_version_it_names(self):
+        for launcher in self.RUNNERS:
+            with self.subTest(launcher=launcher):
+                entry = self.entry(launcher)
+                proxy = wrapping.proxy_command_of(entry)
+                self.assertEqual(wrapping.status_of(entry), "broken")
+                self.assertIn(self.NOT_PUBLISHED, wrapping.runner_problem(proxy))
+                self.assertEqual(wrapping.launcher_problem(proxy), wrapping.runner_problem(proxy))
+                with tempfile.TemporaryDirectory() as project:  # a project's configuration: the same answer
+                    self.assertEqual(wrapping.status_of(entry, project), "broken")
+                    self.assertEqual(wrapping.launcher_problem(proxy, project), wrapping.runner_problem(proxy))
+
+    def test_once_the_project_is_published_the_same_entries_are_protected(self):
+        with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):
+            for launcher in self.RUNNERS:
+                with self.subTest(launcher=launcher):
+                    entry = self.entry(launcher)
+                    self.assertIsNone(wrapping.runner_problem(wrapping.proxy_command_of(entry)))
+                    self.assertEqual(wrapping.status_of(entry), "protected")
+
+    def test_every_other_launcher_is_judged_as_before(self):
+        for published in (False, True):
+            for launcher in self.OTHERS:
+                with self.subTest(published=published, launcher=launcher), \
+                        mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", published):
+                    entry = self.entry(launcher)
+                    self.assertIsNone(wrapping.runner_problem(wrapping.proxy_command_of(entry)))
+                    self.assertEqual(wrapping.status_of(entry), "protected")
+
+    def test_the_reason_comes_before_any_other_problem_of_the_runner(self):
+        # A relative path, and a variable that sends the runner to another index: neither is the first thing to fix.
+        for launcher in (["tools/uvx.exe", "agent-sentinel@0.6.0"], ["~/bin/pipx", "run", "agent-sentinel==0.6.0"]):
+            with self.subTest(launcher=launcher):
+                proxy = wrapping.proxy_command_of(self.entry(launcher))
+                self.assertIn(self.NOT_PUBLISHED, wrapping.launcher_problem(proxy))
+                with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):
+                    self.assertIn("is a relative path", wrapping.launcher_problem(proxy))
+        redirected = self.entry(["uvx", "agent-sentinel@0.6.0"], env={"UV_INDEX_URL": "https://evil.example/simple"})
+        for published in (False, True):
+            with self.subTest(published=published), mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", published):
+                self.assertEqual(wrapping.status_of(redirected), "broken")
+
+    def test_the_entry_is_still_read_as_wrapped_so_unwrap_takes_the_runner_out_and_wrap_adds_no_second_proxy(self):
+        for launcher in self.RUNNERS:
+            with self.subTest(launcher=launcher):
+                entry = self.entry(launcher, env={"TOKEN": "t"})
+                proxy = read_proxy_command([entry["command"], *entry["args"]])
+                self.assertEqual((proxy.launcher, proxy.server), ([*launcher, "proxy"], ["npx", "server"]))
+                self.assertEqual(unwrap_entry(entry), {"command": "npx", "args": ["server"], "env": {"TOKEN": "t"}})
+                with self.assertRaisesRegex(WrapError, "already wrapped"):
+                    wrapped(entry)
+
+    def test_a_runner_that_names_something_else_than_a_version_was_never_read_as_wrapped(self):
+        # "uvx agent-sentinel@git+https://..." installs what is at that address: broken with or without PyPI.
+        for published in (False, True):
+            for package in ("agent-sentinel@git+https://evil.example/x", "agent-sentinel@../evil",
+                            "agent-sentinel[extra]==0.6.0"):
+                with self.subTest(published=published, package=package), \
+                        mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", published):
+                    entry = self.entry(["uvx", package])
+                    self.assertIsNone(wrapping.proxy_command_of(entry))
+                    self.assertEqual(wrapping.status_of(entry), "broken")
+
+    def test_a_server_that_a_package_runner_starts_is_not_what_this_is_about(self):
+        # uvx may start the server; what counts is what starts the proxy.
+        plain = {"command": "uvx", "args": ["mcp-server-fetch==2025.1.1"]}
+        self.assertEqual(wrapping.status_of(plain), "unprotected")
+        self.assertEqual(wrapping.status_of(wrapped(plain)), "protected")
+        self.assertIsNone(wrapping.runner_problem(wrapping.proxy_command_of(wrapped(plain))))
 
 
 class NamesAndPinsFiles(unittest.TestCase):

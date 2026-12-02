@@ -12,6 +12,45 @@ name: release
 #   3. creates the "pypi" environment in the repository settings, with required
 #      reviewers, so that a pushed tag still waits for a person.
 # The publish step also uploads signed attestations of the files (on by default).
+# The release after the first upload sets PUBLISHED_ON_PYPI in
+# agent_sentinel/wrapping.py to True. Until then `doctor` does not take an entry
+# that starts the proxy with uvx or pipx for a protected one. The README is the
+# page PyPI shows for a release, and it cannot be changed afterwards: before the
+# first upload, do what "Releasing to PyPI" in CONTRIBUTING.md says.
+#
+# The build job hands the files to the publish job only when:
+#   - the tag is the package's version, and its commit is on main;
+#   - the source archive holds the files git tracks and no other, and the whole
+#     test suite passes when run from the unpacked archive, on the one system
+#     and the one Python of this job (Ubuntu, Python 3.13);
+#   - the wheel installs into an empty environment with no index to fetch from,
+#     and the installed command starts and runs the demo.
+#
+# What these checks cannot hold, and what the reviewer of the "pypi" environment
+# therefore does by hand:
+#   - A pushed tag runs the release.yml of the tagged commit, not the one on
+#     main. A tag on a commit that is not on main can carry a workflow that has
+#     lost the check for main, and the comparison of the source archive and the
+#     tests with it. PyPI's trusted publisher is matched by the repository, the
+#     name of this file and the "pypi" environment, not by the branch or the
+#     commit. For such a tag only the environment's required reviewer stands
+#     between the push and the upload.
+#   - The tests here run on one system with one Python. Nothing ties this run to
+#     the run of tests.yml for the same commit, which tries Linux and Windows
+#     with every Python the package claims.
+# So before approving the "pypi" environment for a run, its reviewer confirms
+# that the commit of the run is on main (`git branch -r --contains COMMIT`
+# names origin/main), and that tests.yml passed for that very commit on every
+# system and Python. The repository should also have a tag ruleset (Settings,
+# Rules, Rulesets; target: tags named "v*") that limits who may create, move or
+# delete such a tag. A test matrix in this workflow is left for a later release.
+#
+# Two builds of one tag give the same two files: the times in them are the
+# time of the tagged commit (SOURCE_DATE_EPOCH), the source archive names no
+# owner, and the tools that make them have exact versions. Byte for byte this
+# holds for builds on the same system with the same Python and the same zlib,
+# which compress alike: setuptools writes the metadata with the system's line
+# endings (CRLF on Windows), and the wheel keeps each file's mode.
 
 on:
   push:
@@ -27,11 +66,18 @@ jobs:
     name: build and check the package
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    defaults:
+      run:
+        # Named, so that a step stops at the first command that fails, in a pipe too (bash -eo pipefail).
+        shell: bash
     steps:
       # Actions are pinned to exact commits so that a moved tag cannot change what runs here.
+      # tests.yml pins the same commit of each action it shares with this file; a test holds them equal.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Every branch with its history: a step below asks whether the tagged commit is on main.
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -44,18 +90,104 @@ jobs:
             echo "The tag $TAG does not match the package version $version; nothing is published." >&2
             exit 1
           fi
-      - name: run the tests
-        run: python -m unittest discover tests
+      # A tag can be put on any commit, also one that was never reviewed or merged.
+      - name: the tagged commit must be on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "The commit of the tag $TAG is not on main; nothing is published." >&2
+            exit 1
+          fi
+      # The steps below read SOURCE_DATE_EPOCH: the wheel takes the times of its files from it.
+      - name: take the time for the files from the tagged commit
+        run: |
+          epoch="$(git log -1 --format=%ct HEAD)"
+          case "$epoch" in
+            "" | *[!0-9]*)
+              echo "Cannot read the time of the tagged commit; nothing is published." >&2
+              exit 1
+              ;;
+          esac
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+      # Exact versions, so that the tools that make the files are the same for every build of a tag:
+      # build, the two packages it needs, and setuptools. --no-isolation makes build use this setuptools
+      # and not fetch whichever is newest; setuptools in turn uses this packaging. Nothing is checked
+      # against a hash yet: a requirements file with hashes (pip --require-hashes) comes later.
       - name: build the source archive and the wheel
         run: |
-          python -m pip install build
-          python -m build
+          python -m pip install build==1.3.0 pyproject_hooks==1.2.0 packaging==25.0 setuptools==80.10.2
+          python -m build --no-isolation
+      # setuptools writes the time of the build and the runner's user into the source archive, whatever
+      # SOURCE_DATE_EPOCH says. This writes the same files into the archive again, with the commit's
+      # time and no owner. The steps below unpack and test the archive as it is published.
+      - name: give the source archive the commit's time and no owner
+        run: |
+          python - <<'REPACK'
+          import glob
+          import gzip
+          import io
+          import os
+          import tarfile
+
+          epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+          (archive,) = glob.glob("dist/*.tar.gz")
+          with tarfile.open(archive, "r:gz") as source:
+              members = source.getmembers()
+              if not all(member.isfile() or member.isdir() for member in members):
+                  raise SystemExit("the source archive holds something that is neither a file nor a folder")
+              contents = {member.name: source.extractfile(member).read() for member in members if member.isfile()}
+
+          with open(archive, "wb") as raw:
+              with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=epoch) as packed:
+                  with tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as target:
+                      for member in sorted(members, key=lambda member: member.name):
+                          entry = tarfile.TarInfo(member.name)  # no owner, no group
+                          entry.mtime = epoch
+                          if member.isdir():
+                              entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                              target.addfile(entry)
+                          else:
+                              entry.size = len(contents[member.name])
+                              entry.mode = 0o755 if member.mode & 0o100 else 0o644
+                              target.addfile(entry, io.BytesIO(contents[member.name]))
+          REPACK
+      # PKG-INFO, setup.cfg and the .egg-info folder are what the build adds; everything else must be a
+      # tracked file, and every tracked file must be there (MANIFEST.in).
+      - name: the source archive must hold the files git tracks, and no other
+        run: |
+          mkdir "$RUNNER_TEMP/sdist"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1
+          git -c core.quotepath=off ls-files | LC_ALL=C sort > "$RUNNER_TEMP/tracked.txt"
+          (cd "$RUNNER_TEMP/sdist" && find . -type f) | sed 's|^\./||' \
+            | grep -v -x -e 'PKG-INFO' -e 'setup\.cfg' -e 'agent_sentinel\.egg-info/.*' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/packed.txt"
+          diff "$RUNNER_TEMP/tracked.txt" "$RUNNER_TEMP/packed.txt"
+      # The same tests as tests.yml runs, on the files that are published and not on the checkout.
+      - name: run the tests from the unpacked source archive
+        run: |
+          cd "$RUNNER_TEMP/sdist"
+          python -m unittest discover tests
+      # No index: a wheel that needs anything but itself does not install. The commands are run from an
+      # empty folder, so what starts is the installed package and not the checkout.
       - name: install the wheel in an empty environment and start it
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           python -m venv "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke/bin/python" -m pip install --no-index --no-deps dist/*.whl
-          "$RUNNER_TEMP/smoke/bin/agent-sentinel" --version
-          "$RUNNER_TEMP/smoke/bin/agent-sentinel" validate policy.example.json
+          "$RUNNER_TEMP/smoke/bin/python" -m pip install --no-index dist/*.whl
+          mkdir "$RUNNER_TEMP/empty"
+          cd "$RUNNER_TEMP/empty"
+          installed="$("$RUNNER_TEMP/smoke/bin/agent-sentinel" --version)"
+          if [ "$installed" != "agent-sentinel ${TAG#v}" ]; then
+            echo "The installed command says '$installed', not the version of the tag $TAG; nothing is published." >&2
+            exit 1
+          fi
+          "$RUNNER_TEMP/smoke/bin/agent-sentinel" validate "$GITHUB_WORKSPACE/policy.example.json"
+          "$RUNNER_TEMP/smoke/bin/agent-sentinel" demo
+      # In the log, so that two builds of one tag can be compared.
+      - name: print the SHA-256 of each file
+        run: sha256sum dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: distributions

@@ -7,7 +7,10 @@ project's configuration, with its project folder). For Claude Desktop, the Deskt
 Extensions beside it, which cannot be wrapped, and a warning when there are
 two configuration files and it is not clear which one the app reads. And for
 each server, what doctor's launch checks find in its command
-(cli_doctor.launch_lines: known-bad packages, typosquats, risky commands).
+(cli_doctor.launch_lines: known-bad packages, typosquats, risky commands),
+and a line for an entry that starts the proxy with a package runner while
+the project is not published on PyPI (wrapping.runner_problem): such an entry
+looks wrapped and is counted as broken.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from .cli_doctor import launch_lines
 from .clients import CLIENTS, Location
 from .config_file import ConfigError, read_config
 from .textutil import printable
-from .wrapping import command_line, read_proxy_command, status_of
+from .wrapping import command_line, read_proxy_command, runner_problem, status_of
 
 HELP = "list the MCP client configurations on this machine and in this folder, and how many servers are protected"
 DESCRIPTION = (
@@ -103,6 +106,10 @@ def _print_location(location: Location) -> None:
     for name, entry in servers.items():
         words = command_line(entry)
         proxy = read_proxy_command(words) if words is not None else None
+        unpublished = runner_problem(proxy) if proxy is not None else None
+        if unpublished:  # counted as broken above; this says why, since the entry looks wrapped
+            print(f"  {'':24} {printable(name, limit=60)}: fail: the program that starts the proxy, "
+                  f"{printable(proxy.launcher[0], limit=200)}, {unpublished}")
         for line in launch_lines(proxy.server if proxy is not None else words or []):
             print(f"  {'':24} {printable(name, limit=60)}: {line.level}: {line.text}")
     if location.client == "claude-desktop":

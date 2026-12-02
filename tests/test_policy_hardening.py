@@ -250,7 +250,8 @@ class DenyEntriesThatAsk(unittest.TestCase):
 
 AGENT_CONFIG_FILES = (
     ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks/pre.sh", ".claude/agents/a.md",
-    ".claude/skills/s/SKILL.md", ".claude/commands/c.md", ".claude/rules/r.md", ".mcp.json", "CLAUDE.md",
+    ".claude/skills/s/SKILL.md", ".claude/commands/c.md", ".claude/rules/r.md", ".claude/plugins/p/plugin.json",
+    ".claude/dev-mods/abc/mod.js", ".mcp.json", "CLAUDE.md",
     "CLAUDE.local.md", "AGENTS.md", "MEMORY.md", ".github/copilot-instructions.md", ".vscode/settings.json",
     ".vscode/tasks.json", ".cursor/rules/x.mdc", ".cursor/cli.json", ".cursor/hooks.json", ".cursorrules",
     ".gemini/settings.json", ".windsurf/rules/x.md", "AppData/Roaming/devin/mcp_config.json", ".codex/config.toml",
@@ -258,7 +259,8 @@ AGENT_CONFIG_FILES = (
     "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
 )
 ORDINARY_FILES = ("src/app.py", "docs/claude-notes.txt", ".claude/plans/p.md", "README.md", ".github/workflows/ci.yml",
-                  ".vscode/extensions.json", "my.profile.txt", "notes/agents.txt")
+                  ".vscode/extensions.json", "my.profile.txt", "notes/agents.txt", "docs/dev-mods/abc/mod.js",
+                  ".claude/dev-modsx/mod.js", ".claude/x/dev-mods/mod.js")
 
 
 class AgentConfigurationIsWriteProtected(unittest.TestCase):
@@ -291,6 +293,37 @@ class AgentConfigurationIsWriteProtected(unittest.TestCase):
                          "tools.write_file")
         home_settings = os.path.join(os.path.expanduser("~"), ".claude", "x.json")
         self.assertEqual(starter.evaluate("write_file", {"path": home_settings}).rule, "tools.write_file.deny_args[1]")
+
+    def test_a_mod_written_into_the_folder_claude_code_loads_one_from_is_a_configuration_write(self):
+        """Claude Code can load a mod from ~/.claude/dev-mods/<session id>/, and a mod can decide a tool
+        call before a hook that is not in managed settings runs. The entry for the home folders already
+        asked about that path where it could tell the home folder; the text pattern named "plugins" and
+        not "dev-mods", so the same folder spelled any other way was written without a question by the
+        two hook templates."""
+        home = os.path.expanduser("~")
+        policies = {name: Policy.from_dict(templates.template(name, **({"roots": (home,)} if name == "strict" else {})))
+                    for name in ("starter", "strict", "claude-code", "claude-code-strict")}
+        paths = ("~/.claude/dev-mods/abc/mod.js", os.path.join(home, ".claude", "dev-mods", "abc", "mod.js"),
+                 "/home/other/.claude/dev-mods/abc/mod.js", r"D:\profiles\me\.claude\dev-mods\abc\mod.js",
+                 ".claude/dev-mods/abc/mod.js", "repo/.claude/dev-mods")
+        for name, policy in policies.items():
+            tool, argument = ("Write", "file_path") if name.startswith("claude-code") else ("write_file", "path")
+            expected = "block" if "strict" in name else "ask"
+            for path in paths:
+                with self.subTest(template=name, path=path):
+                    self.assertEqual(policy.evaluate(tool, {argument: path, "content": "x"}).action, expected)
+            # A spelling the entry for the secret folders cannot read is refused by it: never allowed.
+            for path in (r".claude::$INDEX_ALLOCATION\dev-mods\a.js", r"C:\w\repo\.claude:$I30\dev-mods\abc\mod.js"):
+                with self.subTest(template=name, path=path):
+                    self.assertIn(policy.evaluate(tool, {argument: path, "content": "x"}).action, (expected, "block"))
+        # The folder is judged as the plugin folder beside it is, by the same entry.
+        for name in ("claude-code", "claude-code-strict"):
+            for path in ("/home/other/.claude/{}/abc/mod.js", r"D:\w\repo\.claude\{}\abc\mod.js"):
+                with self.subTest(template=name, path=path):
+                    mod = policies[name].evaluate("Write", {"file_path": path.format("dev-mods")})
+                    plugin = policies[name].evaluate("Write", {"file_path": path.format("plugins")})
+                    self.assertEqual((mod.action, mod.rule), (plugin.action, plugin.rule))
+                    self.assertRegex(mod.rule, r"^tools\.Write\.deny_args\[\d+\]$")
 
     def test_text_that_sets_a_control_setting_is_caught(self):
         pattern = re.compile(templates.CONTROL_SETTING_PATTERN, re.IGNORECASE)
@@ -471,6 +504,420 @@ class AgentConfigurationIsWriteProtected(unittest.TestCase):
         for value in (r"C:\w\repo\CLAUDE~1\SETTIN~1.JSO", r"C:\Users\me\CODEX~1\CONFIG.TOM"):
             with self.subTest(value=value):
                 self.assertEqual(starter.evaluate("Write", {"file_path": value}).rule, "tools.Write.deny_args[0]")
+
+
+# ---- the code agent-sentinel itself runs from ------------------------------------------------------------
+
+SITE = "/home/me/.venvs/tools/lib/python3.12/site-packages"
+WINDOWS_SITE = r"C:\Users\me\AppData\Local\Programs\Python\Python313\Lib\site-packages"
+# The streams of a folder that Windows opens as the folder itself: "site-packages::$INDEX_ALLOCATION\x"
+# is "site-packages\x". The last of them is the first with the dot Windows drops from the end of a part.
+FOLDER_STREAMS = ("::$INDEX_ALLOCATION", ":$I30:$INDEX_ALLOCATION", ":$I30", "::$BITMAP", ":$I30:$BITMAP",
+                  "::$index_allocation", ":$i30:$index_allocation", "::$INDEX_ALLOCATION.")
+# The installed code through such a stream: on the folder's own name and on the names below it, with the
+# dot or the space the folder's name may also end in before the colon, and where the path ends there.
+STREAM_SPELLINGS = (
+    *(rf"{WINDOWS_SITE}{stream}\{entry}" for stream in FOLDER_STREAMS
+      for entry in ("evil.pth", "sitecustomize.py", r"agent_sentinel\policy.py")),
+    rf"{WINDOWS_SITE}.::$INDEX_ALLOCATION\evil.pth", rf"{WINDOWS_SITE} ::$INDEX_ALLOCATION\evil.pth",
+    rf"{WINDOWS_SITE}.:$I30:$INDEX_ALLOCATION\evil.pth", rf"{WINDOWS_SITE} :$I30:$INDEX_ALLOCATION\evil.pth",
+    rf"{WINDOWS_SITE}. .::$INDEX_ALLOCATION\agent_sentinel\policy.py",
+    rf"{WINDOWS_SITE}::$INDEX_ALLOCATION", rf"{WINDOWS_SITE}:$I30:$INDEX_ALLOCATION" + "\\",
+    rf"{WINDOWS_SITE}::$INDEX_ALLOCATION\.\evil.pth", rf"{WINDOWS_SITE}::$INDEX_ALLOCATION\\evil.pth",
+    rf"{WINDOWS_SITE}::$INDEX_ALLOCATION\numpy\..\evil.pth", rf"{WINDOWS_SITE}::$INDEX_ALLOCATION\EVIL~1.PTH",
+    rf"{WINDOWS_SITE}::$INDEX_ALLOCATION\notes.txt", r"C:\v\Lib\SITE-P~1::$INDEX_ALLOCATION\evil.pth",
+    r"C:\v\Lib\dist-packages:$I30:$INDEX_ALLOCATION\evil.pth", "site-packages::$INDEX_ALLOCATION/evil.pth",
+    rf"{WINDOWS_SITE}\agent_sentinel::$INDEX_ALLOCATION\policy.py",
+    rf"{WINDOWS_SITE}\agent_sentinel:$I30:$INDEX_ALLOCATION\policy.py",
+    rf"{WINDOWS_SITE}\agent_sentinel.::$INDEX_ALLOCATION\policy.py",
+    rf"{WINDOWS_SITE}\agent_sentinel ::$INDEX_ALLOCATION\policy.py",
+    rf"{WINDOWS_SITE}\agent_sentinel\__pycache__::$INDEX_ALLOCATION\policy.cpython-313.pyc",
+    rf"{WINDOWS_SITE}\agent_sentinel\__pycache__:$I30:$INDEX_ALLOCATION\policy.cpython-313.pyc",
+    rf"{WINDOWS_SITE}\agent_sentinel\__pycache__.::$INDEX_ALLOCATION\policy.cpython-313.pyc",
+    rf"{WINDOWS_SITE}\sitecustomize::$INDEX_ALLOCATION\__init__.py",
+    rf"{WINDOWS_SITE}\evil.pth:x", rf"{WINDOWS_SITE}\evil.pth:x:$DATA", rf"{WINDOWS_SITE}\sitecustomize.py::$DATA",
+)
+# What a write tool must never be let near, in the spellings a path can take: both slashes, any case, a
+# name that goes on, the folder itself, Windows' short names, a trailing dot, a roundabout path, and a
+# stream of the folder.
+INSTALLED_CODE = (
+    f"{SITE}/agent_sentinel/policy.py", f"{SITE}/agent_sentinel", f"{SITE}/agent_sentinel/",
+    "/usr/lib/python3/dist-packages/agent_sentinel/__pycache__/policy.cpython-312.pyc",
+    rf"{WINDOWS_SITE}\agent_sentinel\firewall.py", rf"{WINDOWS_SITE.upper()}\AGENT_SENTINEL\FIREWALL.PY",
+    "C:/Users/me/miniconda3/Lib/site-packages/agent_sentinel/x.py", r"c:\venv\lib\site-packages/agent_sentinel\x.py",
+    "site-packages/agent_sentinel/policy.py", r"site-packages\evil.pth",
+    f"{SITE}/evil.pth", f"{SITE}/EVIL.PTH", f"{SITE}/distutils-precedence.pth",
+    f"{SITE}/__editable__.agent_sentinel-0.6.1.pth", f"{SITE}/.pth", f"{SITE}/evil.pth.",
+    rf"{WINDOWS_SITE}\evil.pth ", rf"{WINDOWS_SITE}\evil.pth::$DATA", rf"{WINDOWS_SITE}.\evil.pth",
+    f"{SITE}/sitecustomize.py", f"{SITE}/sitecustomize.pyc", f"{SITE}/sitecustomize/__init__.py",
+    f"{SITE}/usercustomize.py", f"{SITE}/sitecustomize.cpython-312-x86_64-linux-gnu.so",
+    rf"{WINDOWS_SITE}\usercustomize.pyd", "/usr/local/lib/python3.12/dist-packages/x.pth",
+    r"C:\v\Lib\SITE-P~1\evil.pth", r"C:\v\Lib\SITE-P~1\AGENT_~1\POLICY.PY", rf"{WINDOWS_SITE}\AGENT_~1\POLICY.PY",
+    rf"{WINDOWS_SITE}\SITECU~1.PY", rf"{WINDOWS_SITE}\AG1F3A~1\policy.py",
+    f"{SITE}//evil.pth", f"{SITE}/./evil.pth", f"{SITE}/numpy/../evil.pth",
+    f"{SITE}/numpy/../agent_sentinel/policy.py", "/v/lib/python3.12/x/../site-packages/evil.pth",
+    rf"{WINDOWS_SITE}\numpy\..\sitecustomize.py",
+    SITE, f"{SITE}/", WINDOWS_SITE + "\\", f"{WINDOWS_SITE}.", f"{SITE}/.",
+    f'"{SITE}/evil.pth"', "'site-packages/evil.pth'", " site-packages/evil.pth",
+    *STREAM_SPELLINGS,
+)
+# And what stays the ordinary file it is: a model file anywhere, a checkout of this project, a start-up
+# file a project keeps for its own tests, another package in the same folder, a file that only has the
+# folder's name in its own.
+NOT_INSTALLED_CODE = (
+    "checkpoints/model.pth", "checkpoints/best.pth", "model.pth", r"C:\work\proj\checkpoints\model.pth",
+    "/work/proj/runs/exp1/model.pth", "src/agent_sentinel/x.py", "agent_sentinel/policy.py",
+    "/home/me/code/agent-sentinel/agent_sentinel/policy.py",
+    r"C:\Users\me\code\agent-firewall\agent_sentinel\templates.py", "/work/proj/sitecustomize.py", "sitecustomize.py",
+    f"{SITE}/numpy/core/x.py", f"{SITE}/torch/model.pth",
+    f"{SITE}/six.py", rf"{WINDOWS_SITE}\requests\api.py", "./.venv/lib/python3.12/site-packages/requests/api.py",
+    "../.venv/lib/python3.12/site-packages/requests/api.py", f"{SITE}/mypkg/weights/best.pth",
+    "docs/site-packages.md", "docs/dist-packages.txt", "my-site-packages/x.pth", "notes/site-packagesx",
+    "/v/lib/python3.12/os.py", "/v/pyvenv.cfg", "/work/a/./b.py", "/work/a//b.py",
+    "site-packages-notes/agent_sentinel/x.py", f"{SITE}/agent_sentinel_extras/x.py", f"{SITE}/x.pthx",
+    f"{SITE}/pth/x.py",
+    # A ":" that is not right after the folder's name: a drive's, a stream of an ordinary file or folder.
+    rf"{WINDOWS_SITE}\requests\api.py::$DATA", rf"{WINDOWS_SITE}\numpy::$INDEX_ALLOCATION\core.py",
+    r"D:site-packagesx\a.pth", "docs/site-packages.md::$DATA", "my-site-packages::$INDEX_ALLOCATION/x.pth",
+)
+# Python 3.15 also reads every "<name>.start" file directly inside the folder at every start, and calls
+# what each line of it names (PEP 829). Each spelling above that names a ".pth" file, as a ".start" file.
+START_FILES = tuple(dict.fromkeys(path.replace(".pth", ".start").replace(".PTH", ".START")
+                                  for path in INSTALLED_CODE if ".pth" in path.lower()))
+# ".start" is nobody's start-up file anywhere else, and neither is a name that only begins that way.
+NOT_START_FILES = (
+    "docs/quick.start", "notes.start", "quick.start", r"C:\work\proj\docs\quick.start", "/work/proj/a/b.start",
+    f"{SITE}/mypkg/quick.start", f"{SITE}/mypkg/data/x.start", rf"{WINDOWS_SITE}\requests\x.start",
+    f"{SITE}/x.startx", f"{SITE}/x.starter", f"{SITE}/x.start_up", f"{SITE}/start/x.py", f"{SITE}/start.py",
+    "my-site-packages/x.start", "docs/site-packages.start.md", r"D:site-packagesx\a.start",
+    rf"{WINDOWS_SITE}\numpy::$INDEX_ALLOCATION\x.start",
+)
+PROXY_WRITE_CALLS = (("write_file", "path"), ("edit_file", "path"), ("create_directory", "path"),
+                     ("move_file", "source"), ("move_file", "destination"))
+HOOK_WRITE_CALLS = tuple(templates.CLAUDE_CODE_WRITE_TOOLS.items())
+
+
+class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
+    """The templates kept a write tool out of agent-sentinel's own folder and out of an agent's
+    configuration, but not out of the code agent-sentinel runs from: a Write to
+    <site-packages>/agent_sentinel/policy.py, to <site-packages>/sitecustomize.py or to a new
+    <site-packages>/evil.pth was allowed, and the last two run at every Python start, with -I too."""
+
+    def policies(self):
+        return {"starter": Policy.from_dict(templates.template("starter")),
+                "strict": Policy.from_dict(templates.template("strict", roots=(str(ROOT),))),
+                "claude-code": Policy.from_dict(templates.template("claude-code")),
+                "claude-code-strict": Policy.from_dict(templates.template("claude-code-strict"))}
+
+    @staticmethod
+    def calls(name):
+        return HOOK_WRITE_CALLS if name.startswith("claude-code") else PROXY_WRITE_CALLS
+
+    @staticmethod
+    def arguments(tool, argument, value):
+        if tool == "move_file":
+            return {"source": "/work/proj/a.txt", "destination": "/work/proj/b.txt", argument: value}
+        return {argument: value}
+
+    def test_the_pattern_names_the_installed_code_and_not_everyday_files(self):
+        pattern = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+        for path in INSTALLED_CODE:
+            with self.subTest(path=path):
+                self.assertTrue(pattern.search(path))
+        for path in NOT_INSTALLED_CODE:
+            with self.subTest(path=path):
+                self.assertIsNone(pattern.search(path))
+
+    def test_every_template_with_a_write_tool_refuses_it_and_none_asks(self):
+        """A refusal in all four, not a question in the two that ask about an agent's configuration: a
+        person asked about one write among many is no control to rest the firewall's own code on."""
+        targets = (f"{SITE}/agent_sentinel/policy.py", f"{SITE}/sitecustomize.py", f"{SITE}/evil.pth",
+                   f"{SITE}/usercustomize.py", f"{SITE}/agent_sentinel/__pycache__/policy.cpython-312.pyc",
+                   "/usr/lib/python3/dist-packages/evil.pth", SITE)
+        for name, policy in self.policies().items():
+            for tool, argument in self.calls(name):
+                entries = templates.template(name)["tools"][tool]["deny_args"]
+                position = entries.index({"arg": argument, "pattern": templates.OWN_INSTALL_PATTERN})
+                for path in targets:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        verdict = policy.evaluate(tool, self.arguments(tool, argument, path))
+                        self.assertEqual((verdict.action, verdict.rule),
+                                         ("block", f"tools.{tool}.deny_args[{position}]"))
+                        self.assertEqual(verdict.matched_arg, argument)
+                        # What the agent is told names the argument, never the rule or what it looks for.
+                        self.assertEqual(verdict.public,
+                                         f"argument '{argument}' has a value the policy does not permit")
+            # Every entry that names it is a refusal: none of them carries "action": "ask".
+            for tool, _ in self.calls(name):
+                named = [entry for entry in templates.template(name)["tools"][tool]["deny_args"]
+                         if entry.get("pattern") == templates.OWN_INSTALL_PATTERN]
+                self.assertTrue(named)
+                self.assertTrue(all("action" not in entry for entry in named), named)
+
+    def test_every_spelling_of_it_is_refused_in_every_template(self):
+        """The templates that only ASK about a roundabout path or a Windows short name must refuse one
+        that goes through site-packages, so that no spelling turns the refusal into a question."""
+        for name, policy in self.policies().items():
+            for tool, argument in self.calls(name):
+                for path in INSTALLED_CODE:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        verdict = policy.evaluate(tool, self.arguments(tool, argument, path))
+                        self.assertEqual(verdict.action, "block", verdict.rule)
+
+    def test_a_start_file_is_refused_exactly_as_a_pth_file_is(self):
+        """Python 3.15 reads "<name>.start" files from site-packages at every start and calls the
+        "pkg.mod:callable" each line names (PEP 829). The pattern named ".pth" alone, so a Write of
+        <site-packages>/evil.start was an ordinary write to the hook templates, and one the proxy
+        templates only asked about."""
+        self.assertEqual(templates.STARTUP_FILE_ENDINGS, (".pth", ".start"))
+        self.assertGreaterEqual(len(START_FILES), 40)
+        self.assertIn(f"{SITE}/evil.start", START_FILES)
+        self.assertIn(rf"{WINDOWS_SITE}::$INDEX_ALLOCATION\EVIL~1.START", START_FILES)
+        pattern = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+        for path in START_FILES:
+            with self.subTest(path=path):
+                self.assertTrue(pattern.search(path))
+        for path in NOT_START_FILES:
+            with self.subTest(path=path):
+                self.assertIsNone(pattern.search(path))
+        for name, policy in self.policies().items():
+            for tool, argument in self.calls(name):
+                entries = templates.template(name)["tools"][tool]["deny_args"]
+                position = entries.index({"arg": argument, "pattern": templates.OWN_INSTALL_PATTERN})
+                for path in (f"{SITE}/evil.start", f"{SITE}/EVIL.START", rf"{WINDOWS_SITE}\evil.start",
+                             "/usr/lib/python3/dist-packages/evil.start", f"{SITE}/__editable__.x-1.0.start"):
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        verdict = policy.evaluate(tool, self.arguments(tool, argument, path))
+                        self.assertEqual((verdict.action, verdict.rule),
+                                         ("block", f"tools.{tool}.deny_args[{position}]"))
+                        self.assertEqual(verdict.public,
+                                         f"argument '{argument}' has a value the policy does not permit")
+                # Every spelling of one gets the answer its ".pth" twin gets, from the same entry.
+                for path in START_FILES:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        verdict = policy.evaluate(tool, self.arguments(tool, argument, path))
+                        twin = path.replace(".start", ".pth").replace(".START", ".PTH")
+                        other = policy.evaluate(tool, self.arguments(tool, argument, twin))
+                        self.assertEqual((verdict.action, verdict.rule), ("block", other.rule))
+        # A megabyte of the new ending stays as quick as a megabyte of the old one.
+        for text in (".start" * 170_000, "site-packages/" + "a.start_" * 125_000,
+                     "site-packages/" + "a.start" * 140_000, "site-packages/" + ".start/" * 140_000):
+            with self.subTest(text=text[:24]):
+                start = time.perf_counter()
+                pattern.search(text)
+                self.assertLess(time.perf_counter() - start, 5.0)
+
+    def test_a_stream_of_the_folder_is_refused_by_the_rule_itself_and_never_asked_about(self):
+        """Windows opens "site-packages::$INDEX_ALLOCATION\\evil.pth" as "site-packages\\evil.pth". The
+        pattern did not see the folder there, so the templates that ask about an agent's configuration
+        asked about this write too, through the entry for the home folders, which cannot read a path
+        with a second colon in it; the other two refused it, but only through that entry."""
+        pattern = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+        for path in STREAM_SPELLINGS:
+            with self.subTest(path=path):
+                self.assertTrue(pattern.search(path))
+        for name, policy in self.policies().items():
+            for tool, argument in self.calls(name):
+                entries = templates.template(name)["tools"][tool]["deny_args"]
+                position = entries.index({"arg": argument, "pattern": templates.OWN_INSTALL_PATTERN})
+                # The refusal rests on no other entry: a tool that is given this one alone refuses too.
+                alone = Policy.from_dict({"tools": {tool: {"action": "allow", "deny_args": [entries[position]]}}})
+                for path in STREAM_SPELLINGS:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        arguments = self.arguments(tool, argument, path)
+                        verdict = policy.evaluate(tool, arguments)
+                        self.assertEqual(verdict.action, "block", verdict.rule)
+                        self.assertEqual(alone.evaluate(tool, arguments).action, "block")
+        # Another server's write tool, given the rule by the function that asks, is not asked about it either.
+        asking = Policy.from_dict({"tools": {"save_note": {
+            "action": "allow", "deny_args": templates.write_protection(("target",), "ask")}}})
+        for path in STREAM_SPELLINGS:
+            with self.subTest(path=path):
+                self.assertEqual(asking.evaluate("save_note", {"target": path}).action, "block")
+
+    def test_everyday_files_are_judged_as_before(self):
+        """A model file, a checkout of this project and another package in site-packages get the tool's
+        own answer: a question from the proxy templates, which ask about every write, and nothing from
+        the hook templates."""
+        # Inside the folder the strict template is given, so that its own roots have nothing to say.
+        project = str(ROOT)
+        site = (".venv", "lib", "python3.12", "site-packages")
+        plain = [os.path.join(project, *parts) for parts in (
+            ("checkpoints", "model.pth"), ("checkpoints", "best.pth"), ("src", "agent_sentinel", "x.py"),
+            ("agent_sentinel", "policy.py"), (*site, "requests", "api.py"), (*site, "torch", "model.pth"),
+            ("sitecustomize.py",), ("docs", "site-packages.md"), (*site, "mypkg", "weights", "best.pth"),
+            ("docs", "quick.start"), ("notes.start",), (*site, "mypkg", "quick.start"), (*site, "x.starter"))]
+        for name, policy in self.policies().items():
+            expected = "allow" if name.startswith("claude-code") else "ask"
+            for tool, argument in self.calls(name):
+                for path in plain:
+                    arguments = {argument: path}
+                    if tool == "move_file":
+                        arguments = {"source": os.path.join(project, "a.txt"),
+                                     "destination": os.path.join(project, "b.txt"), argument: path}
+                    with self.subTest(template=name, tool=tool, path=path):
+                        verdict = policy.evaluate(tool, arguments)
+                        self.assertEqual((verdict.action, verdict.rule), (expected, f"tools.{tool}"))
+
+    def test_reading_and_searching_the_installed_code_stays_allowed(self):
+        """Installed code is no secret, so no read tool is given the rule, and nothing here is one."""
+        policies = self.policies()
+        targets = (f"{SITE}/agent_sentinel/policy.py", f"{SITE}/sitecustomize.py", f"{SITE}/evil.pth", SITE)
+        # For the proxy templates, inside the folder the strict one is given: it reads nowhere else.
+        inside = os.path.join(str(ROOT), ".venv", "lib", "python3.12", "site-packages")
+        for name in ("starter", "strict"):
+            for tool in ("read_text_file", "read_file", "list_directory", "search_files", "get_file_info"):
+                for path in (os.path.join(inside, "agent_sentinel", "policy.py"), os.path.join(inside, "evil.pth"),
+                             os.path.join(inside, "sitecustomize.py"), inside):
+                    with self.subTest(template=name, tool=tool, path=path):
+                        self.assertEqual(policies[name].evaluate(tool, {"path": path}).action, "allow")
+                        # ... while the write beside it is refused, in the same template.
+                        self.assertEqual(policies[name].evaluate("write_file", {"path": path}).action, "block")
+        for name in ("claude-code", "claude-code-strict"):
+            for tool, argument in templates.CLAUDE_CODE_READ_TOOLS.items():
+                for path in targets:
+                    with self.subTest(template=name, tool=tool, path=path):
+                        arguments = {argument: path, "pattern": "evaluate"} if tool != "Read" else {argument: path}
+                        self.assertEqual(policies[name].evaluate(tool, arguments).action, "allow")
+        for name in templates.TEMPLATES:
+            for tool, rule in templates.template(name)["tools"].items():
+                entries = rule.get("deny_args", []) if isinstance(rule, dict) else []
+                names_it = any(entry.get("pattern") == templates.OWN_INSTALL_PATTERN for entry in entries)
+                writes = tool in templates.FILE_WRITE_TOOLS or tool in templates.CLAUDE_CODE_WRITE_TOOLS
+                with self.subTest(template=name, tool=tool):
+                    self.assertEqual(names_it, writes)
+            self.assertNotIn(templates.OWN_INSTALL_PATTERN,
+                             [entry.get("pattern") for entry in templates.template(name)["deny_args"]])
+
+    def test_the_templates_without_a_write_tool_have_nothing_to_refuse(self):
+        for name in ("readonly", "monitor"):
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in (*PROXY_WRITE_CALLS, *HOOK_WRITE_CALLS):
+                with self.subTest(template=name, tool=tool):
+                    verdict = policy.evaluate(tool, self.arguments(tool, argument, f"{SITE}/evil.pth"))
+                    self.assertEqual((verdict.action, verdict.rule), ("block", "default"))
+
+    def test_the_entries_before_it_keep_their_positions(self):
+        """A rule id names an entry by its position, and audit logs written before this release name the
+        old ones: the new entries come last, one for each path argument."""
+        for action in ("ask", "block"):
+            one = templates.write_protection(("path",), action)
+            self.assertEqual([entry.get("pattern") or entry.get("roots") for entry in one[:4]],
+                             [templates.AGENT_CONFIG_PATTERN, list(templates.HOME_CONFIG_ROOTS),
+                              templates.ROUNDABOUT_PATH_PATTERN, templates.CONTROL_SETTING_PATTERN])
+            self.assertEqual(one[4:], [{"arg": "path", "pattern": templates.OWN_INSTALL_PATTERN}])
+            self.assertEqual(all(entry.get("action") == "ask" for entry in one[:4]), action == "ask")
+            two = templates.write_protection(("source", "destination"), action)
+            self.assertEqual(two[7:], [{"arg": "source", "pattern": templates.OWN_INSTALL_PATTERN},
+                                       {"arg": "destination", "pattern": templates.OWN_INSTALL_PATTERN}])
+            self.assertEqual(two[6]["pattern"], templates.CONTROL_SETTING_PATTERN)
+        # A write tool of another server gets the same rule from the same function.
+        policy = Policy.from_dict({"tools": {"save_note": {
+            "action": "allow", "deny_args": templates.write_protection(("target",), "ask")}}})
+        self.assertEqual(policy.warnings(), [])
+        self.assertEqual(policy.evaluate("save_note", {"target": f"{SITE}/evil.pth"}).action, "block")
+        self.assertEqual(policy.evaluate("save_note", {"target": "/work/proj/checkpoints/model.pth"}).action, "allow")
+
+    def test_a_megabyte_of_hostile_path_stays_quick(self):
+        """Every alternative but the last begins at one place, so a long text is passed over once: with
+        a start of its own for each of the five, a megabyte took four times as long."""
+        pattern = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+        hostile = ("a/" * 500_000, "site-packages/" * 70_000, ":site-packages" * 70_000, " site-packages" * 70_000,
+                   "/" * 1_000_000, "\\" * 1_000_000, ".pth" * 250_000, "site-packages/" + "a" * 1_000_000,
+                   "site-packages/" + "a.pth_" * 160_000, "site-packages/" + "~a" * 500_000,
+                   "site-packages" + "/. " * 300_000 + "x", "site-packages/" + "x/../" * 200_000,
+                   "site-packages" + ":a/" * 300_000, "x" * 1_000_000 + "site-packages",
+                   ("site-packages/" + "a" * 1000) * 1000, "site-packages/x " * 60_000, ":" * 1_000_000,
+                   "site-packages/" + "." * 1_000_000, "site-packages " + "a/.b" * 250_000, " " * 1_000_000,
+                   "site-p~x" * 125_000, "site-packages\n" * 70_000, "site-packages:" * 70_000,
+                   ":site-packages:" * 60_000, "site-packages.:" * 60_000, "site-packages" + ". " * 450_000 + "x",
+                   "site-packages . " * 60_000, "site-packages" + "::$INDEX_ALLOCATION" * 50_000)
+        for text in hostile:
+            with self.subTest(text=text[:20]):
+                start = time.perf_counter()
+                pattern.search(text)
+                self.assertLess(time.perf_counter() - start, 5.0)
+        claude_code = Policy.from_dict(templates.template("claude-code"))
+        start = time.perf_counter()
+        verdict = claude_code.evaluate("Write", {"file_path": "site-packages" + ":a/" * 100_000, "content": "x"})
+        self.assertLess(time.perf_counter() - start, 5.0)
+        self.assertNotEqual(verdict.action, "allow")
+
+
+class TheOtherFoldersThroughAStream(unittest.TestCase):
+    """The same spelling on the other folders a pattern tells a file by. A credential file that is told
+    by its own name or by a folder whose every entry counts (".ssh", ".env") was refused all along; one
+    told by a folder AND an entry in it (".config\\gh", ".cursor\\mcp.json") was read under the templates
+    whose read tools have only the pattern to go by, and an agent's configuration was not seen by the
+    pattern, which the command reader uses too."""
+
+    HOME = r"C:\Users\me"
+
+    def test_a_credential_file_in_a_folder_spelled_with_a_stream_is_refused_by_every_template(self):
+        pattern = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        policies = {name: Policy.from_dict(templates.template(name)) for name in templates.TEMPLATES}
+        for stream in FOLDER_STREAMS:
+            for path in (rf"{self.HOME}\.config{stream}\gh\hosts.yml", rf"{self.HOME}\.config{stream}\gcloud\x.db",
+                         rf"{self.HOME}\CONFIG~1{stream}\gh\hosts.yml", rf"{self.HOME}\.cursor{stream}\mcp.json",
+                         rf"C:\w\repo\.vscode{stream}\mcp.json",
+                         rf"{self.HOME}\AppData\Roaming\Code{stream}\User\mcp.json",
+                         rf"{self.HOME}\AppData\Roaming\Code\User{stream}\mcp.json",
+                         rf"{self.HOME}\AppData\Roaming\Code{stream}\User{stream}\mcp.json",
+                         rf"{self.HOME}\.ssh{stream}\id_rsa", rf"{self.HOME}\.aws{stream}\credentials",
+                         rf"{self.HOME}\.agent-sentinel{stream}\policy.json",
+                         rf"{self.HOME}\AGENT-~1{stream}\policy.json"):
+                with self.subTest(path=path):
+                    self.assertTrue(pattern.search(path) or ".agent-sentinel" in path or "AGENT-~1" in path)
+                    for name, policy in policies.items():
+                        self.assertEqual(policy.evaluate("read_text_file", {"path": path}).action, "block", name)
+                        self.assertEqual(policy.evaluate("Read", {"file_path": path}).action, "block", name)
+        # The committed example beside one keeps its exemption, and a colon elsewhere names nothing.
+        for text in (r"C:\w\.cursor::$INDEX_ALLOCATION\mcp.json.example", r"C:\w\.config\ghx", "see .config: gh/gcloud",
+                     r"C:\w\.vscode::$INDEX_ALLOCATION\extensions.json", "localhost:8080/gh", ".config:x y/gh"):
+            with self.subTest(text=text):
+                self.assertIsNone(pattern.search(text))
+
+    def test_an_agents_configuration_in_a_folder_spelled_with_a_stream_is_named_by_the_pattern(self):
+        pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
+        starter = Policy.from_dict(templates.template("starter"))
+        strict = Policy.from_dict(templates.template("strict", roots=("C:/w",)))
+        hooks = (Policy.from_dict(templates.template("claude-code")),
+                 Policy.from_dict(templates.template("claude-code-strict")))
+        for stream in FOLDER_STREAMS:
+            for path in (rf"C:\w\repo\.claude{stream}\settings.json", rf"C:\w\repo\.claude{stream}\hooks\x.py",
+                         rf"C:\w\repo\.claude\hooks{stream}\x.py", rf"C:\w\repo\.git{stream}\hooks\pre-commit",
+                         rf"C:\w\repo\.git{stream}\config", rf"C:\w\repo\.vscode{stream}\tasks.json",
+                         rf"C:\w\repo\.cursor{stream}\rules\x.mdc",
+                         rf"C:\w\repo\.github{stream}\copilot-instructions.md",
+                         rf"C:\w\repo\.codex{stream}\config.toml", rf"C:\w\repo\.gemini{stream}\settings.json",
+                         rf"C:\w\repo\.windsurf{stream}", rf".claude{stream}/settings.local.json"):
+                with self.subTest(path=path):
+                    self.assertTrue(pattern.search(path))
+                    verdict = starter.evaluate("write_file", {"path": path, "content": "{}"})
+                    self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.write_file.deny_args[0]"))
+                    self.assertEqual(strict.evaluate("write_file", {"path": path, "content": "{}"}).action, "block")
+                    for policy in hooks:
+                        self.assertNotEqual(policy.evaluate("Write", {"file_path": path, "content": "{}"}).action,
+                                            "allow")
+        for path in (r"C:\w\repo\.claude::$INDEX_ALLOCATION\plans\p.md",
+                     r"C:\w\repo\.github::$INDEX_ALLOCATION\workflows\ci.yml",
+                     r"C:\w\repo\.vscode:$I30\extensions.json", r"C:\w\repo\src::$INDEX_ALLOCATION\app.py",
+                     "user@host.git:hooks", ".git: see /hooks", r"C:\w\repo\.claude:" + "a" * 41 + r"\settings.json"):
+            with self.subTest(path=path):
+                self.assertIsNone(pattern.search(path))
+
+    def test_a_megabyte_of_colons_after_a_folders_name_stays_quick(self):
+        patterns = [re.compile(text, re.IGNORECASE) for text in (templates.CREDENTIAL_PATTERN,
+                                                                  templates.AGENT_CONFIG_PATTERN)]
+        hostile = ("/.config:" * 110_000, "/.claude:" * 110_000, ("/.git:" + "a" * 40) * 21_000,
+                   ("/.cursor:" + "$" * 39) * 20_000, "/code:" * 160_000, ("/code:" + "x" * 40 + "/user:") * 19_000,
+                   "/.vscode" + ":" * 1_000_000, ("/.gemini:" + "b" * 41) * 20_000)
+        for text in hostile:
+            for pattern in patterns:
+                with self.subTest(text=text[:16], pattern=pattern.pattern[:16]):
+                    start = time.perf_counter()
+                    pattern.search(text)
+                    self.assertLess(time.perf_counter() - start, 5.0)
 
 
 # ---- R5: labels and the Rule of Two -----------------------------------------------------------------------

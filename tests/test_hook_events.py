@@ -272,6 +272,8 @@ class Elicitations(HookTest):
                 self.assertEqual(record["rule"], "injection")
 
     def test_a_field_that_may_ask_for_a_secret_is_noted_and_left_to_the_dialog(self):
+        self.session = recorded("elicitation_form.json")["session_id"]
+        self.start_session()  # else a note says that the hook did not see the session start
         code, answer, _ = self.elicit(requested_schema=form(pin={"type": "string", "title": "Room PIN"}))
         self.assertEqual((code, answer), (0, None))
         notes = [record for record in self.records() if record["action"] == "note"]
@@ -326,6 +328,8 @@ class ElicitationAnswers(HookTest):
         return self.hook(recorded("elicitation_result.json", **changes))
 
     def test_a_plain_answer_goes_through_and_is_not_recorded(self):
+        self.session = recorded("elicitation_result.json")["session_id"]
+        self.start_session()  # else a note says that the hook did not see the session start
         self.assertEqual(self.answer()[:2], (0, None))
         self.assertEqual(self.records(), [])
 

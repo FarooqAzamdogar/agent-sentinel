@@ -1,0 +1,25 @@
+# What the source archive (the sdist) holds besides what setuptools puts in by
+# itself: the package, README.md, LICENSE, pyproject.toml, this file and
+# tests/test*.py.
+#
+# The archive holds every file git tracks and no other. The whole test suite
+# then runs from an unpacked archive, and the archive can be compared with the
+# repository at its tag. tests/test_packaging.py reads this file and fails when
+# a tracked file is in no rule, when a rule finds no tracked file, when a rule
+# would take in a file that .gitignore keeps out, and when a line is one it
+# cannot read. (setuptools only prints a warning for a line it cannot use.)
+#
+# Each rule names a folder and the kinds of file in it, so that a stray file of
+# another kind stays out. A new kind of file needs a rule here.
+
+include .gitattributes .gitignore
+include CHANGELOG.md CONTRIBUTING.md SECURITY.md policy.example.json
+recursive-include .github *.yml
+recursive-include docs *.css *.html *.js *.png *.svg *.txt *.woff2 *.xml .nojekyll
+recursive-include examples *.py
+recursive-include tests *.json *.md *.py
+
+# What .gitignore keeps out stays out. Of its names only pins.json is of a kind
+# a rule above takes in. (In a clean checkout there is none, and the build says
+# so in a warning.)
+global-exclude pins.json

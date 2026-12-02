@@ -19,11 +19,27 @@ repeated; for each call the first backend that can ask at that moment is used):
 * "command:<program>": the operator's own program. It gets the request as one
   line of JSON on its standard input (see ApprovalRequest.as_json) and
   approves only by exiting with code 0 after printing exactly "approve". It is
-  started without a shell and without arguments.
+  started without a shell and without arguments, in its own folder.
 * "elicitation": a form the MCP client shows its user (elicitation/create),
   used only when the client declared that it can show one. The proxy sends
   the question and reads the answer itself (mcp_proxy.py); this module builds
   the question and reads the answer.
+
+Whatever shows the question decides the call (zenity approves by exiting
+with code 0). So none of it is taken from a place the agent's own tools could
+write to, and they can write wherever the user can. zenity is looked for
+once, when it is first needed (the proxy asks as it starts whether the dialog
+can be shown), and run from then on by the full path found then; it is used
+only when nobody but root could have put it there or could replace it
+(`plantable` has the exact rule) and the proxy does not itself run as root,
+and when there is no such zenity the dialog cannot ask. osascript is run by
+its full path in the system's own folder, and user32 is loaded from the
+Windows system folder only. A command approver is the operator's own choice
+and is not held to that rule, but its program is found once, when the proxy
+starts, and never in the current folder; and it is started in its own folder
+rather than in the proxy's, which is often a project the agent writes to, so
+that what it starts by a relative path, or cmd.exe by a bare name, is not
+taken from there.
 
 Whatever the backend, only an explicit yes approves. A timeout, an error, a
 window that is closed, or an answer in any other form refuses the call. The
@@ -32,10 +48,15 @@ program said no or did not answer in time, or nobody could be asked because
 the backend failed.
 
 What the person is shown: the tool and every argument, quoted as JSON and
-passed through `printable`. A long value is cut, with a note that says how
-much was left out, so a long body cannot push a "bcc" argument out of sight;
-a call with more arguments than fit on a screen is refused instead of asked
-about (NotShowable).
+passed through `printable`. Of a long value the start and the end are shown,
+with a note between them that says how many characters were left out: a long
+body cannot push a "bcc" argument out of sight, and a command cannot be
+padded until its last words fall past a cut. What lies between is not shown,
+so the question also carries a digest of the exact call (the start of the
+SHA-256 of the tool's name and the arguments: session_limits.approval_digest),
+and the audit record of the answer carries the same digest and the name of
+the backend that asked. A call with more arguments than fit on a screen is
+refused instead of asked about (NotShowable).
 
 The agent must never be able to approve its own call. No backend reads
 anything the agent can write: a dialog and a program answer on this machine,
@@ -49,14 +70,17 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Union
 
-from .textutil import printable
+from .textutil import printable, printable_ends
 
 DIALOG = "dialog"
 ELICITATION = "elicitation"
@@ -65,11 +89,17 @@ COMMAND_PREFIX = "command:"
 
 # What a person can be asked to read. A call with more arguments is refused, not shown in part.
 MAX_SHOWN_ARGUMENTS = 20
+# A name or a value is shown whole up to this many characters, as JSON writes it. Of a longer one this many
+# are shown too: half from its start and half from its end, with how much was left out between them
+# (textutil.printable_ends).
 MAX_SHOWN_NAME_CHARS = 80
 MAX_SHOWN_VALUE_CHARS = 200
-# The session's marks and the call's destinations: how many are shown, and how long each may be.
+# The session's marks and the call's destinations: how many are shown, and how long each may be (the end
+# of a long one is shown as well as its start: the end of a host's name says whose it is).
 MAX_SHOWN_CONTEXT = 10
 MAX_SHOWN_CONTEXT_CHARS = 160
+# The digest of the call: the firewall gives 16 hex characters; no more than a whole SHA-256 is ever shown.
+MAX_SHOWN_DIGEST_CHARS = 64
 
 # A command approver approves by printing this word on its own (one line end allowed).
 APPROVE_OUTPUTS = (b"approve", b"approve\n", b"approve\r\n")
@@ -111,6 +141,20 @@ _IDOK = 1
 _IDCANCEL = 2
 _MB_TIMEDOUT = 32000  # what MessageBoxTimeoutW returns when nobody answered in time
 
+# user32 is loaded from the Windows system folder and from nowhere else (LOAD_LIBRARY_SEARCH_SYSTEM32):
+# never from the folder of the Python that runs the proxy, which may be a virtual environment in a project.
+_LOAD_FROM_SYSTEM32_ONLY = 0x800
+
+# The program that shows the dialog on Linux, and the bounds of the search for it (find_dialog_program).
+ZENITY = "zenity"
+MAX_PATH_FOLDERS = 64  # the folders of PATH that are looked in
+MAX_LINKS_FOLLOWED = 16  # the symbolic links on the way to one program
+MAX_PARTS_LOOKED_AT = 128  # the folders, links and files looked at on the way to one program
+MAX_SKIPPED_NAMED = 3  # the programs passed over that the reason names; the rest are counted
+_ROOT_USER = 0
+_GROUP_OR_OTHERS_MAY_WRITE = stat.S_IWGRP | stat.S_IWOTH
+
+# osascript by its full path, in the system's own folder: it is never looked up on PATH.
 _OSASCRIPT = "/usr/bin/osascript"
 # Runs osascript's display dialog with the text and title as arguments, never
 # as part of the script, so nothing in them can be read as AppleScript.
@@ -122,9 +166,10 @@ _OSASCRIPT_LINES = (
 )
 _OSASCRIPT_ALLOWED = b"button returned:Allow, gave up:false"
 
-# Runs a program: (argv, standard input, timeout in seconds) -> (exit code, or None after a
-# timeout, standard output, standard error). Injected in tests.
-Runner = Callable[[list, bytes, float], "tuple[int | None, bytes, bytes]"]
+# Runs a program: (argv, standard input, timeout in seconds, cwd=the folder to start it in, when it is
+# not to be the proxy's own) -> (exit code, or None after a timeout, standard output, standard error).
+# Injected in tests.
+Runner = Callable[..., "tuple[int | None, bytes, bytes]"]
 
 
 class NotShowable(ValueError):
@@ -151,6 +196,10 @@ class ApprovalRequest:
                only ("untrusted"), not the tools and servers that set them.
     destinations: where the call would send data, as the url, email and path
                matchers read its arguments. Shown everywhere.
+    digest:    the digest of the call, as the firewall worked it out from the
+               tool and the arguments it checked (Decision.call_digest). Shown
+               everywhere, and recorded with the answer. The proxy asks about
+               no call without one.
     """
 
     tool: str
@@ -161,11 +210,13 @@ class ApprovalRequest:
     method: str | None = None
     marks: tuple[str, ...] = ()
     destinations: tuple[str, ...] = ()
+    digest: str = ""
 
     def as_json(self, timeout: float) -> dict[str, Any]:
         """What a command approver reads on its standard input (one line of JSON, ASCII only).
 
-        "marks" and "destinations" (lists of texts, added in 0.6) are there only when they list something.
+        "marks" and "destinations" (lists of texts, added in 0.6) are there only when they list something,
+        and "digest" (text, added in 0.6.1) only when the request has one, as every request of the proxy has.
         """
         data: dict[str, Any] = {
             "version": COMMAND_INPUT_VERSION,
@@ -179,7 +230,10 @@ class ApprovalRequest:
         }
         for key, entries in (("marks", self.marks), ("destinations", self.destinations)):
             if entries:
-                data[key] = [printable(entry, limit=MAX_SHOWN_CONTEXT_CHARS) for entry in entries[:MAX_SHOWN_CONTEXT]]
+                data[key] = [printable_ends(entry, limit=MAX_SHOWN_CONTEXT_CHARS)
+                             for entry in entries[:MAX_SHOWN_CONTEXT]]
+        if self.digest:
+            data["digest"] = _shown_digest(self.digest)
         return data
 
 
@@ -228,7 +282,7 @@ def _spelled(value: Any) -> str:
 
 
 def argument_lines(arguments: Mapping[str, Any]) -> list[str]:
-    """One line per argument: its name and its value, each as JSON, made printable and cut to a readable length.
+    """One line per argument: its name and its value, each as JSON, made printable and kept to a readable length.
 
     Written as JSON so that every value is quoted: a value cannot look like
     the end of one argument and the start of another, and a line break in it
@@ -237,8 +291,10 @@ def argument_lines(arguments: Mapping[str, Any]) -> list[str]:
     check_showable(arguments)
     lines = []
     for name, value in arguments.items():
-        shown_name = printable(json.dumps(str(name), ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)
-        lines.append(f"  {shown_name}: {printable(_spelled(value), limit=MAX_SHOWN_VALUE_CHARS)}")
+        shown_name = printable_ends(json.dumps(str(name), ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)
+        # Not simply cut: what a cut hides is the end, and that is where a padded command or address
+        # carries what matters. The start and the end of a long value are shown, as JSON wrote them.
+        lines.append(f"  {shown_name}: {printable_ends(_spelled(value), limit=MAX_SHOWN_VALUE_CHARS)}")
     return lines or ["  (none)"]
 
 
@@ -250,7 +306,7 @@ def _what_is_called(request: ApprovalRequest) -> str:
         return "read a resource"
     if tool == "prompts/get":
         return "fetch a prompt"
-    return f"call the tool {printable(json.dumps(tool, ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)}"
+    return f"call the tool {printable_ends(json.dumps(tool, ensure_ascii=False), limit=MAX_SHOWN_NAME_CHARS)}"
 
 
 def approval_text(request: ApprovalRequest, timeout: float, how_to_answer: str = "", for_client: bool = False) -> str:
@@ -271,7 +327,7 @@ def approval_text(request: ApprovalRequest, timeout: float, how_to_answer: str =
     lines = [
         f"The agent wants to {_what_is_called(request)}{where}.",
         "",
-        "Arguments, as the agent wrote them (long values are cut):",
+        "Arguments, as the agent wrote them (of a long value, only the start and the end are shown):",
         arguments,
         "",
     ]
@@ -282,6 +338,8 @@ def approval_text(request: ApprovalRequest, timeout: float, how_to_answer: str =
         lines.append(f"What the agent has read in this session: {_context_list(marks)}")
     if not for_client:
         lines.append(f"Why you are asked: {printable(request.reason, limit=300)}")
+    if request.digest:
+        lines.append(f"Digest of this call: {_shown_digest(request.digest)}")
     lines.append(
         f"If nobody answers within {_seconds(timeout)}, the call is refused. Reference: {request.ref}"
     )
@@ -300,10 +358,15 @@ def _mark_labels(marks: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _context_list(entries: tuple[str, ...]) -> str:
-    """The marks or destinations of a question on one line: printable, each cut short, and at most MAX_SHOWN_CONTEXT."""
-    shown = [printable(entry, limit=MAX_SHOWN_CONTEXT_CHARS) for entry in entries[:MAX_SHOWN_CONTEXT]]
+    """The marks or destinations of a question on one line: printable, each kept short, at most MAX_SHOWN_CONTEXT."""
+    shown = [printable_ends(entry, limit=MAX_SHOWN_CONTEXT_CHARS) for entry in entries[:MAX_SHOWN_CONTEXT]]
     more = len(entries) - len(shown)
     return "; ".join(shown) + (f"; ... (+{more} more)" if more > 0 else "")
+
+
+def _shown_digest(digest: str) -> str:
+    """The digest of the call as it is shown: the firewall's is 16 hex characters; a caller's own is kept short."""
+    return printable(digest, limit=MAX_SHOWN_DIGEST_CHARS)
 
 
 _MARKUP = {"&": "\\u0026", "<": "\\u003c", ">": "\\u003e", "[": "\\u005b", "]": "\\u005d", "`": "\\u0060"}
@@ -319,13 +382,16 @@ def _title(request: ApprovalRequest) -> str:
 
 # ---- running a program ------------------------------------------------------------
 
-def run_program(argv: list, data: bytes, timeout: float) -> tuple[int | None, bytes, bytes]:
+def run_program(
+    argv: list, data: bytes, timeout: float, cwd: str | None = None,
+) -> tuple[int | None, bytes, bytes]:
     """Run a program without a shell, give it `data` on standard input, and wait at most `timeout` seconds.
 
     Returns (exit code, standard output, standard error); the exit code is
     None when the program did not finish in time. It is then stopped together
     with whatever it started (a .cmd file's interpreter, a dialog it opened),
     so a window it left open cannot be answered after the call was refused.
+    cwd: the folder it is started in; None for the proxy's own.
     """
     options: dict[str, Any] = {}
     if sys.platform == "win32":
@@ -333,7 +399,7 @@ def run_program(argv: list, data: bytes, timeout: float) -> tuple[int | None, by
     else:
         options["start_new_session"] = True  # its own process group, so all of it can be stopped
     process = subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False, **options
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False, cwd=cwd, **options
     )
     try:
         out, err = process.communicate(data, timeout=timeout)
@@ -365,23 +431,166 @@ def _first_line(data: bytes) -> str:
     return printable(lines[0], limit=120) if lines else ""
 
 
-def find_program(name: str, environ: Mapping[str, str] = os.environ) -> str | None:
-    """Find a program on PATH, looking only in absolute folders and never in the current one.
+# ---- the program that shows the dialog -------------------------------------------------
 
-    The proxy often runs in a project folder, where an agent with a file tool
-    could plant a program of the same name.
-    """
+def _effective_user() -> int | None:
+    """The number of the user the proxy runs as, or None on a system without user numbers (Windows)."""
     try:
-        here = os.path.realpath(os.getcwd())
-    except OSError:
-        here = None
-    for folder in environ.get("PATH", "").split(os.pathsep):
-        if not os.path.isabs(folder) or os.path.realpath(folder) == here:
+        return os.geteuid()
+    except AttributeError:
+        return None
+
+
+def find_dialog_program(
+    name: str, environ: Mapping[str, str] = os.environ,
+    lstat: Callable[[str], Any] = os.lstat, readlink: Callable[[str], str] = os.readlink,
+    euid: Callable[[], int | None] = _effective_user,
+) -> tuple[str | None, str]:
+    """Find the program that shows the dialog (zenity) where nobody but root could have put it.
+
+    Returns (its full path, "") or (None, why there is no such program).
+
+    The program's exit code is the answer, so one that the agent's tools
+    could write would approve every call, and those tools write wherever the
+    user can: ~/.local/bin, a virtual environment's bin, a project's
+    node_modules/.bin are all on a usual PATH. So the folders of PATH are
+    tried in order, the full ones only (a relative folder and an empty one
+    mean the folder the proxy runs in), at most MAX_PATH_FOLDERS of them, and
+    a program found in one is taken only when `plantable` finds nothing wrong
+    on the whole way to it. One that fails is passed over, not run, and the
+    reason names it (at most MAX_SKIPPED_NAMED of them). The first that
+    passes is returned as it was found, to be run by that full path from
+    then on (DialogApprover asks once). But a proxy that runs as root takes
+    none: the agent's tools run as it does, and root can write every folder,
+    so no place is one they could not have put a program in.
+
+    lstat, readlink: how the file system is read; euid: who the proxy runs as
+    (tests give stand-ins). POSIX paths only: the dialog is a program only on
+    Linux and its like.
+    """
+    as_root = euid() == _ROOT_USER
+    skipped: dict[str, str] = {}
+    for folder in environ.get("PATH", "").split(":")[:MAX_PATH_FOLDERS]:
+        if not folder.startswith("/"):
             continue
-        candidate = os.path.join(folder, name)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+        candidate = posixpath.join(folder, name)
+        if candidate in skipped:
+            continue
+        try:
+            lstat(candidate)
+        except OSError:
+            continue  # this folder has no program of that name
+        problem = plantable(candidate, lstat, readlink)
+        if problem is None and as_root:
+            return None, (f"the proxy runs as root, so the dialog is not shown: the agent's tools can then write to "
+                          f"every folder, that of {_shown_path(candidate)} too, and a program they wrote would "
+                          "approve every call")
+        if problem is None:
+            return candidate, ""
+        skipped[candidate] = problem
+    if not skipped:
+        return None, f"{name} was not found in the folders of PATH (it shows the dialog on Linux)"
+    named = [f"{_shown_path(candidate)} ({problem})"
+             for candidate, problem in list(skipped.items())[:MAX_SKIPPED_NAMED]]
+    more = len(skipped) - len(named)
+    return None, (
+        f"no {name} that only root could have put in place was found, so the dialog is not shown: a program that "
+        "the agent's tools can write would approve every call. Skipped: " + "; ".join(named)
+        + (f"; and {more} more" if more > 0 else "")
+    )
+
+
+def plantable(
+    path: str, lstat: Callable[[str], Any] = os.lstat, readlink: Callable[[str], str] = os.readlink,
+) -> str | None:
+    """Why someone other than root could have put the program at `path` there, or could replace it; None when
+    only root could.
+
+    The rule, for everything on the way from the root folder to the program:
+    every folder, every symbolic link and the program file itself is owned
+    by root (user 0), and no folder and not the file can be written by its
+    group or by others. A link is followed to where it leads, one step at a
+    time as the system follows it, and that way is held to the same rule; at
+    most MAX_LINKS_FOLLOWED links and MAX_PARTS_LOOKED_AT parts in all. At
+    the end there must be a regular file that may be run.
+
+    So a home folder never qualifies (the user owns it), nor does /tmp
+    (anyone may write there, and may hard-link a file of root's into it), nor
+    a link of root's that leads into either. Only the mode bits are read: an
+    access list that lets someone else write shows in the group's bits, which
+    refuses the folder. When the proxy itself runs as root, this proves
+    nothing, since every file is then one its own processes could have
+    written: find_dialog_program then takes no program at all.
+    """
+    if not path.startswith("/"):
+        return "it is not written as a full path"
+    here = "/"  # the folder reached so far: it holds no link, and every part of it passed
+    waiting = _names_backwards(path)  # the names still to go through, the next one last
+    try:
+        problem = _others_can_change(here, lstat(here))
+    except OSError:
+        return "/ cannot be looked at"
+    if problem is not None:
+        return problem
+    looked_at = links = 0
+    while waiting:
+        name = waiting.pop()
+        if name == "..":
+            here = posixpath.dirname(here)  # the folder above a folder that holds no link: already checked
+            continue
+        looked_at += 1
+        if looked_at > MAX_PARTS_LOOKED_AT:
+            return f"the way to it has more than {MAX_PARTS_LOOKED_AT} parts"
+        entry = posixpath.join(here, name)
+        try:
+            found = lstat(entry)
+        except OSError:
+            return f"{_shown_path(entry)} cannot be looked at"
+        problem = _others_can_change(entry, found)
+        if problem is not None:
+            return problem
+        if stat.S_ISLNK(found.st_mode):
+            links += 1
+            if links > MAX_LINKS_FOLLOWED:
+                return f"the way to it goes through more than {MAX_LINKS_FOLLOWED} links"
+            try:
+                target = readlink(entry)
+            except OSError:
+                return f"the link {_shown_path(entry)} cannot be read"
+            if target.startswith("/"):
+                here = "/"
+            waiting.extend(_names_backwards(target))
+        elif stat.S_ISDIR(found.st_mode):
+            here = entry
+        elif waiting:
+            return f"{_shown_path(entry)} is not a folder"
+        elif not stat.S_ISREG(found.st_mode):
+            return f"{_shown_path(entry)} is not a program file"
+        elif not found.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+            return f"{_shown_path(entry)} may not be run"
+        else:
+            return None
+    return f"{_shown_path(here)} is a folder, not a program"
+
+
+def _others_can_change(entry: str, found: Any) -> str | None:
+    """Why someone other than root can replace or rewrite this folder, link or file, or None."""
+    if found.st_uid != _ROOT_USER:
+        return f"{_shown_path(entry)} is owned by user {found.st_uid}, not by root"
+    # A link has no mode of its own to speak of: who may replace it is decided by the folder it is in.
+    if not stat.S_ISLNK(found.st_mode) and found.st_mode & _GROUP_OR_OTHERS_MAY_WRITE:
+        return f"{_shown_path(entry)} can be written by its group or by others"
     return None
+
+
+def _names_backwards(path: str) -> list[str]:
+    """The names a path goes through, last one first (to pop them in order); "" and "." name nothing."""
+    return [name for name in reversed(path.split("/")) if name not in ("", ".")]
+
+
+def _shown_path(path: str) -> str:
+    """A path for a reason the operator reads: a folder's name is whatever someone gave it."""
+    return printable(path, limit=200)
 
 
 # ---- the backends -----------------------------------------------------------------
@@ -395,22 +604,27 @@ class DialogApprover:
         self,
         platform: str = sys.platform,
         environ: Mapping[str, str] = os.environ,
-        find: Callable[[str], str | None] | None = None,
+        find: Callable[[str], tuple[str | None, str]] | None = None,
         run: Runner | None = None,
         message_box: Callable[[str, str, int], int] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """The defaults are the real system; tests pass fakes, so that no test ever opens a window.
 
+        find:        the name of the dialog program -> (its full path, "") or (None, why
+                     there is none): find_dialog_program, asked once (see _zenity).
         message_box: (text, title, timeout in milliseconds) -> the Windows answer code.
         clock:       seconds, for how long the dialog was open (MIN_SECONDS_TO_APPROVE).
         """
         self._platform = platform
         self._environ = environ
-        self._find = find if find is not None else (lambda name: find_program(name, environ))
+        self._find = find if find is not None else (lambda name: find_dialog_program(name, environ))
         self._run = run if run is not None else run_program
         self._message_box = message_box
         self._clock = clock
+        # What the one search for zenity found (see _zenity); None until it is first needed.
+        self._found: tuple[str | None, str] | None = None
+        self._finding = threading.Lock()
 
     def describe(self) -> str:
         return DIALOG
@@ -420,14 +634,27 @@ class DialogApprover:
         if self._platform == "win32":
             if self._message_box is not None or _user32_loads():
                 return None
-            return "the Windows dialog library (user32) cannot be loaded"
+            return "the Windows dialog library (user32) cannot be loaded from the Windows system folder"
         if self._platform == "darwin":
             return None if os.path.isfile(_OSASCRIPT) else f"{_OSASCRIPT} was not found"
         if not (self._environ.get("DISPLAY") or self._environ.get("WAYLAND_DISPLAY")):
             return "no display is set (DISPLAY or WAYLAND_DISPLAY), so no window can be shown"
-        if self._find("zenity") is None:
-            return "zenity was not found on PATH (it shows the dialog on Linux)"
-        return None
+        zenity, why_not = self._zenity()
+        return None if zenity is not None else why_not
+
+    def _zenity(self) -> tuple[str | None, str]:
+        """zenity's full path, or None and why there is none to run. Looked for once, and kept.
+
+        The proxy asks at startup whether the dialog can be shown, so the
+        search is made then. Keeping its answer means that a program put on
+        PATH later, while the proxy runs, is never looked at, and that every
+        question is shown by the very file that passed the check. It also
+        means that a zenity installed later is found only by the next start.
+        """
+        with self._finding:
+            if self._found is None:
+                self._found = self._find(ZENITY)
+            return self._found
 
     def ask(self, request: ApprovalRequest, timeout: float) -> Answer:
         """Show the dialog and wait. An approval given sooner than MIN_SECONDS_TO_APPROVE is refused."""
@@ -470,9 +697,9 @@ class DialogApprover:
         return Answer(False, _program_detail("osascript", code, out, err, timeout), asked=asked)
 
     def _ask_zenity(self, request: ApprovalRequest, timeout: float) -> Answer:
-        zenity = self._find("zenity")
+        zenity, why_not = self._zenity()
         if zenity is None:
-            return Answer(False, "zenity was not found", asked=False)
+            return Answer(False, why_not, asked=False)
         text = approval_text(request, timeout, "Choose Allow to allow this call, or Refuse to refuse it.")
         argv = [
             zenity, "--question", "--title", _title(request),
@@ -497,11 +724,23 @@ def _program_detail(program: str, code: int | None, out: bytes, err: bytes, time
     return f"{program} exited with code {code}" + (f": {problem}" if problem else "")
 
 
+def _user32() -> Any:
+    """user32, taken from the Windows system folder and from nowhere else.
+
+    A library named without a folder is otherwise also looked for in the
+    folder of the Python that runs the proxy, which can be a virtual
+    environment inside a project. Windows takes user32 from its own folder
+    whatever the search order (it is one of its known DLLs); the flag says
+    so here rather than leaving it to that list.
+    """
+    import ctypes
+
+    return ctypes.WinDLL("user32", winmode=_LOAD_FROM_SYSTEM32_ONLY)
+
+
 def _user32_loads() -> bool:
     try:
-        import ctypes
-
-        ctypes.WinDLL("user32")
+        _user32()
     except (ImportError, OSError, AttributeError):
         return False
     return True
@@ -518,7 +757,7 @@ def _windows_message_box(text: str, title: str, timeout_ms: int) -> int:
     """
     import ctypes
 
-    user32 = ctypes.WinDLL("user32")
+    user32 = _user32()
     flags = _MB_OKCANCEL | _MB_ICONWARNING | _MB_DEFBUTTON2 | _MB_TOPMOST
     box = getattr(user32, "MessageBoxTimeoutW", None)
     if box is not None:
@@ -533,7 +772,11 @@ def _windows_message_box(text: str, title: str, timeout_ms: int) -> int:
 
 
 class CommandApprover:
-    """Asks the operator's own program (see the module docstring for what it reads and must print)."""
+    """Asks the operator's own program (see the module docstring for what it reads and must print).
+
+    program: its full path, as parse_backend found it when the proxy started. It is run by that path
+             for every question, in its own folder.
+    """
 
     name = COMMAND
 
@@ -549,7 +792,10 @@ class CommandApprover:
 
     def ask(self, request: ApprovalRequest, timeout: float) -> Answer:
         data = json.dumps(request.as_json(timeout), ensure_ascii=True).encode("ascii") + b"\n"
-        code, out, err = self._run([self.program], data, timeout)
+        # In its own folder, not the proxy's: that is often the project, where the agent's tools write. A
+        # wrapper that starts a helper by a bare name (cmd.exe looks in the current folder first) or by a
+        # relative path would otherwise run whatever was put there under that name.
+        code, out, err = self._run([self.program], data, timeout, cwd=os.path.dirname(self.program) or None)
         if code is None:
             return Answer(False, f"no answer within {_seconds(timeout)}")
         if code != 0:

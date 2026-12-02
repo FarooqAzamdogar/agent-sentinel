@@ -11,11 +11,16 @@ session state, rate-limit counts, client configurations).
 `make_private_folder` is how every folder agent-sentinel creates is made:
 readable by its owner only (mode 0700 on POSIX), the missing folders above
 it too.
+
+`read_regular_file` is how every file agent-sentinel keeps its state in is
+read (pins, session state, rate-limit counts, the hook's records): a named
+pipe or a device put where one belongs is refused, and never waited for.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import sys
@@ -31,6 +36,12 @@ LOCK_TIMEOUT_SECONDS = 10.0
 # scanner, a file indexer, a reader of the file) has the file open.
 REPLACE_ATTEMPTS = 5
 REPLACE_PAUSE_SECONDS = 0.1
+# The temporary file replace_file writes is named "." + the file's name + "." + eight characters that
+# tempfile.mkstemp chooses + ".tmp". A process killed in the middle of a write leaves it behind;
+# TEMPORARY_NAME_ENDING is a regular expression for what follows the file's name in it, for whoever
+# clears such files away (hook_state.prune_state_files).
+_TEMPORARY_SUFFIX = ".tmp"
+TEMPORARY_NAME_ENDING = r"\.[a-z0-9_]{8}" + re.escape(_TEMPORARY_SUFFIX)
 # The folders agent-sentinel creates are its owner's only; and how many missing ones above it are created at most.
 PRIVATE_FOLDER_MODE = 0o700
 MAX_FOLDERS_CREATED = 64
@@ -114,6 +125,30 @@ else:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+class NotARegularFile(OSError):
+    """What read_regular_file was given is a folder, a named pipe, a device: anything but a regular file."""
+
+
+def read_regular_file(path: str | Path, limit: int) -> bytes:
+    """The first `limit` + 1 bytes of a regular file (more than `limit` of them: the file is larger than that).
+
+    NotARegularFile for anything else, FileNotFoundError when nothing is
+    there, OSError when it cannot be read. Opened without waiting (O_NONBLOCK
+    where there is one) and looked at once open: a named pipe put where the
+    file belongs would hold a plain open() until somebody wrote to it, and a
+    device such as /dev/zero never ends.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    handle = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise NotARegularFile(f"{path} is not a regular file")
+        with os.fdopen(handle, "rb", closefd=False) as stream:
+            return stream.read(limit + 1)
+    finally:
+        os.close(handle)
+
+
 @contextmanager
 def locked(path: str | Path, timeout: float | None = None) -> Iterator[None]:
     """Hold the lock on the file at `path` (created if missing) for the duration of a `with` block.
@@ -145,7 +180,7 @@ def replace_file(path: str | Path, data: bytes, keep_mode: bool = False) -> None
     keep_mode copies the permissions of the file it replaces.
     """
     path = Path(path)
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=_TEMPORARY_SUFFIX)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(data)

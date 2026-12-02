@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import stat
 import sys
 import unittest
@@ -16,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from cli_support import SCRIPTED_SERVER, IsolatedHomeTest, run_cli
+from cli_support import SCRIPTED_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
 from agent_sentinel.cli_common import shown_path
 from test_cli_doctor import DoctorTest
 from agent_sentinel import cli_hook, control_plane, doctor_baseline, home, templates
@@ -136,6 +137,40 @@ class LaunchChecks(DoctorTest):
                                                        if finding["level"] == "fail"))
         self.assertEqual(found["remote"]["status"], "protected")
         self.assertIn("npx mcp-remote@0.1.15 has a known vulnerability, fixed in 0.1.16", texts(found["remote"]))
+
+    def test_a_reference_server_is_judged_by_its_release_line(self):
+        # The npm reference servers were numbered by date and went back to 1.0.0: 2.4.0 is the fixed release,
+        # and the dated ones, which a package manager ranks above it, never got the fix.
+        for program in ("npx", "uvx"):
+            self.program_on_path(program)  # the advisories are what is checked here, not the PATH lookup
+        files = "@modelcontextprotocol/server-filesystem"
+        code, servers, _ = self.statuses(self.config({
+            "dated": self.wrapped("dated", server=["npx", "-y", f"{files}@2026.8.31"]),
+            "early": self.wrapped("early", server=["npx", "-y", f"{files}@2.3.0"]),
+            "fixed": self.wrapped("fixed", server=["npx", "-y", f"{files}@2.4.0"]),
+            "git": self.wrapped("git", server=["uvx", "mcp-server-git==2026.11.11"]),
+            "git-fixed": self.wrapped("git-fixed", server=["uvx", "mcp-server-git==2026.11.27"]),
+            "fetch": self.wrapped("fetch", server=["uvx", "mcp-server-fetch==2025.4.7"]),
+            "inspector": self.wrapped("inspector", server=["npx", "-y", "@modelcontextprotocol/inspector@2.15.0"]),
+        }))
+        self.assertEqual(code, 0)  # a known vulnerability warns: only malware fails
+        self.assertEqual({server["status"] for server in servers.values()}, {"protected"})
+        for name, said in (
+            ("dated", f"npx {files}@2026.8.31 has a known vulnerability, and its release line ended at 2026.8.31 "
+                      "without the fix, which is in 2.4.0: "),
+            ("dated", "Change it to 2.4.0, or to a later version numbered like that one"),
+            ("early", f"npx {files}@2.3.0 has a known vulnerability, fixed in 2.4.0: "),
+            ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.11.27: "),
+            ("git", "Update it to 2026.11.27 or later"),
+            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.11.27: "),
+            ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.17.0: "),
+        ):
+            with self.subTest(name=name, said=said[:40]):
+                levels = {finding["level"] for finding in servers[name]["findings"] if said in finding["text"]}
+                self.assertEqual(levels, {"warn"}, texts(servers[name]))
+        for name in ("fixed", "git-fixed"):
+            with self.subTest(name=name):
+                self.assertNotIn("known vulnerability", texts(servers[name]))
 
 
 class FilesInsideTheProject(DoctorTest):
@@ -482,6 +517,28 @@ class WhatDoctorSaysOfALaunch(DoctorTest):
         _, _, report = self.statuses(self.config({"s": self.wrapped("s")}))
         self.assertEqual(report["advisories"]["last_updated"], advisories.LAST_UPDATED)
         self.assertEqual(report["advisories"]["entries"], len(advisories.MALICIOUS) + len(advisories.VULNERABLE))
+
+    def test_the_readme_gives_the_date_the_size_and_the_packages_of_the_list(self):
+        from agent_sentinel import advisories, cli_doctor, launch
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        entries = advisories.MALICIOUS + advisories.VULNERABLE
+        packages = {(entry.ecosystem, entry.name) for entry in entries}
+        # the sample of doctor's own line, and the paragraph under "Known bad packages"
+        self.assertIn(f"\n  [info] {cli_doctor.advisories_line().text}\n", readme)
+        self.assertIn(f"**The list is a snapshot, dated {advisories.LAST_UPDATED}, and it goes stale between "
+                      f"releases.** It holds {len(entries)} entries about {len(packages)} packages, not a database: ",
+                      readme)
+        (paragraph,) = [line for line in readme.splitlines() if line.startswith("**The list is a snapshot, dated ")]
+        for _, name in sorted(packages):
+            with self.subTest(name=name):
+                self.assertIn(f"`{name}`", paragraph)
+        # the sample warnings: what doctor says of those versions, with the entry's own sentence left out
+        for label, words in (("remote", ["npx", "mcp-remote@0.1.10"]),
+                             ("files", ["npx", "@modelcontextprotocol/server-filesystem@2026.8.31"])):
+            with self.subTest(words=words):
+                ((level, text),) = launch.advisory_findings(launch.runner_package(words))
+                start, end = text.split(": ", 1)[0], text.rsplit("). ", 1)[1]
+                self.assertIn(f"\n  [{level}] {label.ljust(7)} {start}: ... {end}\n", readme)
 
 
 class ThePinsFileOfAPinnedServer(DoctorTest):
@@ -918,6 +975,576 @@ class PrivateFolders(IsolatedHomeTest):
                                     (top / ".agent-sentinel" / "hook-state", 0o700)])
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE((top / ".agent-sentinel").stat().st_mode), 0o700)
+
+
+# ---- the installation agent-sentinel runs from ---------------------------------------------------------
+
+def old_template(name, roots=()):
+    """A template as 0.6.0 wrote it: without the rule for agent-sentinel's own installed code."""
+    policy = templates.template(name, roots)
+    for rule in policy["tools"].values():
+        if isinstance(rule, dict) and "deny_args" in rule:
+            rule["deny_args"] = [entry for entry in rule["deny_args"]
+                                 if entry.get("pattern") != templates.OWN_INSTALL_PATTERN]
+    return policy
+
+
+class WhereAgentSentinelIsInstalled(unittest.TestCase):
+    """The installation is told from real paths by the path rules of the system asked about, and from
+    the one declaration of the command reader: what counts as installed code is written down once."""
+
+    LAYOUTS = (
+        ("win32", r"C:\Users\me\AppData\Local\Programs\Python\Python313", ["Lib", "site-packages"], ["Lib"], []),
+        ("win32", r"D:\work\app\.venv", ["Lib", "site-packages"], ["Lib"], ["Scripts"]),
+        ("linux", "/home/me/.venvs/tools", ["lib", "python3.12", "site-packages"], ["lib", "python3.12"], ["bin"]),
+        ("linux", "/usr", ["lib", "python3", "dist-packages"], ["lib", "python3.12"], ["bin"]),
+        ("darwin", "/Library/Frameworks/Python.framework/Versions/3.13",
+         ["lib", "python3.13", "site-packages"], ["lib", "python3.13"], ["bin"]),
+    )
+
+    @staticmethod
+    def join(platform, *parts):
+        return ("\\" if platform == "win32" else "/").join(parts)
+
+    def test_an_installed_copy_is_found_with_its_start_up_files_on_every_system(self):
+        listed = ["EVIL.PTH", "agent_sentinel", "agent_sentinel-0.6.1.dist-info", "distutils-precedence.pth",
+                  "requests", "sitecustomize.py", "six.py", "model.pth.bak", "coverage.start", "quick.start.bak"]
+        for platform, prefix, packages, library, programs in self.LAYOUTS:
+            folder = self.join(platform, prefix, *packages)
+            package = self.join(platform, folder, "agent_sentinel")
+            looked = []
+
+            def names_in(path):
+                looked.append(path)
+                return list(listed)
+
+            found = control_plane.installation_from(
+                package, interpreter=[self.join(platform, prefix, *programs)], prefixes=[prefix, prefix, None],
+                library=[self.join(platform, prefix, *library)] * 2, platform=platform, names_in=names_in,
+                is_file=lambda path: path == self.join(platform, prefix, "pyvenv.cfg"))
+            with self.subTest(platform=platform, prefix=prefix):
+                self.assertEqual(looked, [folder])
+                self.assertEqual(found.package, package)
+                self.assertEqual(found.packages_folder, folder)
+                self.assertEqual(found.startup_files, tuple(self.join(platform, folder, name) for name in (
+                    "EVIL.PTH", "coverage.start", "distutils-precedence.pth", "sitecustomize.py")))
+                self.assertEqual(found.startup_names, tuple(self.join(platform, folder, name) for name in (
+                    "sitecustomize.py", "usercustomize.py", "x.pth", "x.start")))
+                self.assertEqual(found.environment_files, (self.join(platform, prefix, "pyvenv.cfg"),))
+                self.assertEqual(found.library, (self.join(platform, prefix, *library),))
+                self.assertEqual(found.interpreter, (self.join(platform, prefix, *programs),))
+                self.assertEqual(found.prefixes, (prefix,))
+                files = control_plane.installation_files(found, platform)
+                self.assertEqual([(control.what, control.path, control.folder) for control in files], [
+                    ("agent-sentinel package folder", package, True),
+                    ("folder Python runs start-up files from", folder, True),
+                    ("virtual environment's pyvenv.cfg", self.join(platform, prefix, "pyvenv.cfg"), False),
+                    ("folder of the Python installation", prefix, True),
+                    ("standard library", self.join(platform, prefix, *library), True),
+                    ("folder of the Python that runs agent-sentinel", self.join(platform, prefix, *programs), True)])
+                self.assertEqual(files[0].targets, (self.join(platform, package, "policy.py"),))
+                # In the folder of packages only what Python runs at start-up is tried, each name once: not
+                # the package's own metadata, another package, or a name that only goes on from ".pth" or
+                # from ".start" (which Python 3.15 reads from the same folder: PEP 829).
+                self.assertEqual(files[1].targets, tuple(self.join(platform, folder, name) for name in (
+                    "EVIL.PTH", "coverage.start", "distutils-precedence.pth", "sitecustomize.py", "usercustomize.py",
+                    "x.pth", "x.start")))
+                # Windows reads start-up files from the installation's own folder too (site.getsitepackages()
+                # names it beside Lib\site-packages); other systems do not, so any file there will do.
+                expected = ("x.json", "sitecustomize.py", "usercustomize.py", "x.pth", "x.start")
+                self.assertEqual(files[3].targets, tuple(self.join(platform, prefix, name)
+                                                         for name in (expected if platform == "win32" else ())))
+                self.assertEqual(files[4].targets, (self.join(platform, prefix, *library, "os.py"),))
+                # And every one of the first two is a path the templates' rule refuses to a write tool, while
+                # the rest of the installation is not the rule's to name: doctor's dry run is what sees it.
+                rule = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+                for target in (*files[0].targets, *files[1].targets):
+                    self.assertTrue(rule.search(target), target)
+                for target in (*files[3].targets, *files[4].targets):
+                    self.assertIsNone(rule.search(target), target)
+
+    def test_a_checkout_is_a_development_install_and_nothing_beside_it_is_listed(self):
+        for platform, package in (("win32", r"C:\Users\me\code\agent-firewall\agent_sentinel"),
+                                  ("linux", "/home/me/code/agent-sentinel/agent_sentinel"),
+                                  ("linux", "/home/me/code/site-packages-copy/agent_sentinel"),
+                                  # Another package of that name's folder is not the package either.
+                                  ("linux", "/home/me/.venv/lib/python3.12/site-packages/vendor/agent_sentinel")):
+            def names_in(path):
+                raise AssertionError(f"a checkout's folder was listed: {path}")
+
+            found = control_plane.installation_from(package, platform=platform, names_in=names_in,
+                                                    is_file=lambda path: False)
+            with self.subTest(package=package):
+                self.assertEqual((found.packages_folder, found.startup_files, found.startup_names), ("", (), ()))
+                files = control_plane.installation_files(found, platform)
+                self.assertEqual([control.what for control in files], ["agent-sentinel package folder"])
+                (line,) = control_plane.development_install_lines(found)
+                self.assertIn(f"agent-sentinel runs from {package}, which is not inside a site-packages folder", line)
+        installed = control_plane.installation_from("/v/lib/python3.12/site-packages/agent_sentinel", platform="linux",
+                                                    names_in=lambda path: [], is_file=lambda path: False)
+        self.assertEqual(control_plane.development_install_lines(installed), [])
+
+    def test_the_folders_name_is_read_without_case_and_debians_counts(self):
+        for platform, folder in (("win32", r"C:\Py\Lib\Site-Packages"), ("win32", r"C:\PY\LIB\SITE-PACKAGES"),
+                                 ("linux", "/usr/local/lib/python3.12/dist-packages")):
+            package = self.join(platform, folder, "agent_sentinel")
+            found = control_plane.installation_from(package, platform=platform, names_in=lambda path: ["A.PTH"],
+                                                    is_file=lambda path: False)
+            with self.subTest(folder=folder):
+                self.assertEqual(found.packages_folder, folder)
+                self.assertEqual(found.startup_files, (self.join(platform, folder, "A.PTH"),))
+
+    def test_a_folder_that_cannot_be_listed_is_still_tried_by_what_could_be_added(self):
+        def names_in(path):
+            raise PermissionError(path)
+
+        found = control_plane.installation_from("/opt/py/lib/python3.12/site-packages/agent_sentinel",
+                                                platform="linux", names_in=names_in, is_file=lambda path: False)
+        self.assertEqual(found.startup_files, ())
+        self.assertEqual([name.rsplit("/", 1)[-1] for name in found.startup_names],
+                         ["sitecustomize.py", "usercustomize.py", "x.pth", "x.start"])
+
+    def test_the_start_up_files_named_are_bounded(self):
+        many = [f"p{number:04}.pth" for number in range(500)]
+        found = control_plane.installation_from("/v/lib/site-packages/agent_sentinel", platform="linux",
+                                                names_in=lambda path: many, is_file=lambda path: False)
+        self.assertEqual(len(found.startup_files), control_plane.MAX_STARTUP_FILES)
+        files = control_plane.installation_files(found, "linux")
+        self.assertLessEqual(len(files[1].targets), control_plane.MAX_STARTUP_FILES + len(found.startup_names))
+        self.assertEqual(len(found.startup_names), 4)
+
+    def test_what_counts_is_asked_of_the_command_readers_declaration(self):
+        from agent_sentinel import commands
+        modules, endings = commands.installed_code_names("Site-Packages")
+        self.assertEqual((modules, endings),
+                         (("agent_sentinel", "sitecustomize", "usercustomize"), (".pth", ".start")))
+        self.assertIs(endings, templates.STARTUP_FILE_ENDINGS)
+        self.assertEqual(commands.installed_code_names("dist-packages"), (modules, endings))
+        for name in ("lib", "packages", ".claude", "", "site-packages2"):
+            self.assertIsNone(commands.installed_code_names(name))
+            self.assertFalse(commands.is_installed_code(name, "x.pth"))
+            self.assertFalse(commands.is_installed_code(name, "x.start"))
+        # A module in any form Python imports it in, as the templates' pattern reads it.
+        for name in ("sitecustomize.py", "SITECUSTOMIZE.PYC", "sitecustomize", "usercustomize.cpython-312.so",
+                     "agent_sentinel", "agent_sentinel-0.6.1.dist-info", "a.pth", "EVIL.PTH", "a.start",
+                     "COVERAGE.START"):
+            with self.subTest(name=name):
+                self.assertTrue(commands.is_installed_code("site-packages", name))
+        for name in ("sitecustomizer.py", "agent_sentinel_extras", "model.pth.bak", "requests", "pth",
+                     "quick.start.bak", "x.starter", "start"):
+            with self.subTest(name=name):
+                self.assertFalse(commands.is_installed_code("site-packages", name))
+        # doctor names its own package apart, so its forms are left out of the start-up files.
+        own = "agent_sentinel"
+        self.assertFalse(commands.is_installed_code("site-packages", "agent_sentinel-0.6.1.dist-info", own))
+        self.assertTrue(commands.is_installed_code("site-packages", "agent_sentinel.pth", own))
+        self.assertEqual(control_plane.startup_names(own), ("sitecustomize.py", "usercustomize.py", "x.pth", "x.start"))
+
+    def test_the_running_installation_is_this_checkout_and_this_python(self):
+        """The real one, read with the standard library alone: where this module is, and where sysconfig
+        and sys say the library and the interpreter are. The tests run from a checkout, which is the
+        development install doctor must name."""
+        from support import ROOT
+        found = control_plane.running_installation()
+        self.assertEqual(os.path.normcase(found.package), os.path.normcase(str(ROOT / "agent_sentinel")))
+        self.assertEqual(found.packages_folder, "")
+        self.assertEqual(len(control_plane.development_install_lines(found)), 1)
+        library = [os.path.normcase(folder) for folder in found.library]
+        self.assertIn(os.path.normcase(os.path.dirname(os.__file__)), library)
+        self.assertIn(os.path.normcase(os.path.dirname(sys.executable)),
+                      [os.path.normcase(folder) for folder in found.interpreter])
+        self.assertIn(os.path.normcase(sys.prefix), [os.path.normcase(folder) for folder in found.prefixes])
+        for control in control_plane.installation_files(found):
+            self.assertTrue(home.is_absolute(control.path), control.path)
+
+
+class WhatAPolicyLetsAWriteToolDoToTheInstallation(TempFolderTest):
+    """The dry run of a policy for the write tools, with the real files of the installation: a policy
+    that lets Write change the code agent-sentinel runs from is as much a way round the firewall as one
+    that lets it change the policy. The folders are real ones, so that a rule doctor prints can be loaded
+    as a policy here without a warning about a root that is not there."""
+
+    def setUp(self):
+        super().setUp()
+        # The full, long form: a root spelled with Windows short (8.3) names is refused (see IsolatedHomeTest).
+        top = str(self.folder.resolve() / "python")
+        self.top = top
+        self.site = os.path.join(top, "lib", "site-packages")
+        for folder in (os.path.join(self.site, "agent_sentinel"), os.path.join(top, "bin")):
+            os.makedirs(folder)
+        self.installed = control_plane.installation_from(
+            os.path.join(self.site, "agent_sentinel"), interpreter=[os.path.join(top, "bin")], prefixes=[top],
+            library=[os.path.join(top, "lib")], names_in=lambda path: ["agent_sentinel", "distutils-precedence.pth"],
+            is_file=lambda path: path == os.path.join(top, "pyvenv.cfg"))
+        self.checkout = control_plane.installation_from(
+            str(self.folder.resolve() / "work" / "agent-sentinel" / "agent_sentinel"),
+            interpreter=[os.path.join(top, "bin")], prefixes=[top], library=[os.path.join(top, "lib")],
+            names_in=lambda path: [], is_file=lambda path: False)
+
+    def writes(self, policy, installation=None, writable=lambda control: True):
+        files = control_plane.installation_files(installation or self.installed)
+        found = control_plane.installation_writes(Policy.from_dict(policy), files, control_plane.Budget(), writable)
+        return {control.what: tools for control, tools in found}
+
+    def test_the_templates_refuse_the_package_and_the_start_up_files(self):
+        rest = ["virtual environment's pyvenv.cfg", "folder of the Python installation", "standard library",
+                "folder of the Python that runs agent-sentinel"]
+        hook_calls = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+        for name in ("claude-code", "claude-code-strict"):
+            with self.subTest(template=name):
+                # What no pattern can name is all that is left: the rest of the Python installation.
+                self.assertEqual(self.writes(templates.template(name)), dict.fromkeys(rest, hook_calls))
+        for name in ("starter", "strict", "readonly", "monitor"):
+            with self.subTest(template=name):  # these ask about every write, or allow none
+                self.assertEqual(self.writes(templates.template(name)), {})
+
+    def test_a_policy_written_before_the_rule_lets_them_be_written(self):
+        """Which is how someone who upgrades learns that the policy they have lacks the rule."""
+        found = self.writes(old_template("claude-code"))
+        self.assertEqual(list(found), ["agent-sentinel package folder", "folder Python runs start-up files from",
+                                       "virtual environment's pyvenv.cfg", "folder of the Python installation",
+                                       "standard library", "folder of the Python that runs agent-sentinel"])
+        self.assertEqual(self.writes({"default": "allow"})["agent-sentinel package folder"],
+                         [tool for tool, _ in control_plane.WRITE_CALLS])
+
+    def test_a_development_install_is_written_under_the_templates_too(self):
+        for name in ("claude-code", "claude-code-strict"):
+            with self.subTest(template=name):
+                self.assertIn("agent-sentinel package folder", self.writes(templates.template(name), self.checkout))
+
+    def test_nothing_is_said_where_the_account_cannot_write(self):
+        """An installation that root or an administrator owns is no file of the agent's to change,
+        whatever a policy says: both must hold for a finding."""
+        self.assertEqual(self.writes({"default": "allow"}, writable=lambda control: False), {})
+        only = self.writes({"default": "allow"}, writable=lambda control: control.what == "standard library")
+        self.assertEqual(list(only), ["standard library"])
+
+    def test_the_line_names_the_places_and_gives_a_rule_that_closes_them(self):
+        files = control_plane.installation_files(self.installed)
+        policy = templates.template("claude-code")
+        (line,) = control_plane.installation_write_lines("p.json", Policy.from_dict(policy), files,
+                                                         control_plane.Budget(), lambda control: True)
+        self.assertTrue(line.startswith("the policy p.json would let the agent write the installation agent-sentinel "
+                                        "runs from, in places your account can change (the virtual environment's "
+                                        "pyvenv.cfg "), line)
+        self.assertIn("(the running installation): Write, Edit, MultiEdit, NotebookEdit", line)
+        self.assertIn("see \"A hardened install\" in the README", line)
+        from support import ROOT
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("\n### A hardened install\n", readme)  # the section the line sends the operator to
+        self.assertIn("[a hardened install](#a-hardened-install)", readme)  # and the Install section points there
+        self.assertNotIn("agent-sentinel package folder", line)
+        text = line.split("each tool that writes: ", 1)[1]
+        entry, _, others = text.partition(" (and the same entry for ")
+        entry = json.loads(entry)
+        self.assertEqual((entry["arg"], entry["type"]), ("file_path", "path"))
+        self.assertEqual(others.split(")")[0], "'notebook_path'")
+        # The installation's folder holds every other place named, so it is the one root of the rule.
+        self.assertEqual(entry["roots"], [self.top])
+        for tool, argument in templates.CLAUDE_CODE_WRITE_TOOLS.items():
+            policy["tools"][tool]["deny_args"].append(dict(entry, arg=argument))
+        fixed = Policy.from_dict(policy)
+        self.assertEqual(fixed.warnings(), [])
+        self.assertEqual(control_plane.installation_write_lines("p.json", fixed, files, control_plane.Budget(),
+                                                                lambda control: True), [])
+        # And where the policy allows nothing, there is no line at all.
+        starter = Policy.from_dict(templates.template("starter"))
+        self.assertEqual(control_plane.installation_write_lines("p.json", starter, files, control_plane.Budget(),
+                                                                lambda control: True), [])
+
+    def test_the_rule_for_a_development_install_keeps_every_write_tool_out_of_it(self):
+        (line,) = control_plane.development_install_lines(self.checkout)
+        text = line.split("each tool that writes: ", 1)[1]
+        entry, _, others = text.partition(" (and the same entry for ")
+        entry = json.loads(entry)
+        self.assertEqual(entry, {"arg": "file_path", "type": "path", "roots": [self.checkout.package]})
+        self.assertEqual(others.split(")")[0], "'notebook_path', 'path', 'source', 'destination'")
+        policy = {"default": "allow", "tools": {tool: {"action": "allow", "deny_args": [
+            dict(entry, arg=argument) for argument in arguments]} for tool, arguments in control_plane.WRITE_CALLS}}
+        self.assertNotIn("agent-sentinel package folder", self.writes(policy, self.checkout))
+        self.assertIn("agent-sentinel package folder", self.writes({"default": "allow"}, self.checkout))
+
+    def test_a_write_tools_root_that_holds_the_installation_is_named_and_a_read_tools_is_not(self):
+        """A root of a write call that holds a part of the installation the policy does not refuse it is
+        named. A read tool's root is not: installed code is published, and reading it is no way round
+        anything. Nor is a part the call is refused anyway, as the templates refuse the package."""
+        files = control_plane.installation_files(self.installed)
+        root = str(self.folder.resolve())
+        policy = Policy.from_dict(templates.template("strict", roots=(root,)))
+        lines = control_plane.policy_lines("p.json", policy, [], control_plane.Budget(), files, lambda control: True)
+        self.assertEqual([line.split(" inside a root")[0] for line in lines],
+                         [f"the policy p.json: tools.{tool} allows argument '{argument}'" for tool, argument in (
+                             ("write_file", "path"), ("edit_file", "path"), ("move_file", "source"),
+                             ("move_file", "destination"))])
+        for line in lines:
+            self.assertIn(f"the folder of the Python installation {self.top} (the running installation)", line)
+            self.assertNotIn("the agent-sentinel package folder", line)
+            self.assertNotIn("the folder Python runs start-up files from", line)
+        # The same template as 0.6.0 wrote it does let those two be written there.
+        old = Policy.from_dict(old_template("strict", (root,)))
+        lines = control_plane.policy_lines("p.json", old, [], control_plane.Budget(), files, lambda control: True)
+        self.assertIn("inside a root that holds the agent-sentinel package folder", lines[0])
+        elsewhere = Policy.from_dict(templates.template("strict", roots=(os.path.join(root, "work"),)))
+        self.assertEqual(control_plane.policy_lines("p.json", elsewhere, [], control_plane.Budget(), files,
+                                                    lambda control: True), [])
+        index = control_plane.FolderIndex(files)
+        (line,) = control_plane.server_reaches([self.top], index)
+        self.assertIn(f"the server is given the folder {self.top}, which holds the agent-sentinel package folder", line)
+        self.assertEqual(control_plane.server_reaches([os.path.join(self.site, "requests")], index), [])
+
+    def test_the_dry_run_is_bounded(self):
+        files = control_plane.installation_files(self.installed)
+        budget = control_plane.Budget(limit=3)
+        control_plane.installation_writes(Policy.from_dict({"default": "allow"}), files, budget, lambda control: True)
+        self.assertTrue(budget.exceeded)
+
+
+class WhetherThisAccountCanWriteThere(IsolatedHomeTest):
+    """can_write asks the system and writes nothing: a file or folder of one's own, one that is not there,
+    and one the system keeps this account out of."""
+
+    def test_ones_own_files_can_be_changed_and_what_is_not_there_cannot(self):
+        folder = self.folder / "mine"
+        folder.mkdir()
+        file = self.write("mine/a.py", "x = 1\n")
+        before = (file.read_bytes(), sorted(os.listdir(folder)))
+        self.assertTrue(control_plane.can_write(str(folder)))
+        self.assertTrue(control_plane.can_write(str(file)))
+        self.assertFalse(control_plane.can_write(str(folder / "missing.py")))
+        self.assertFalse(control_plane.can_write(str(self.folder / "no-such-folder")))
+        self.assertEqual((file.read_bytes(), sorted(os.listdir(folder))), before)  # nothing was written
+
+    def test_a_read_only_file_cannot(self):
+        if os.name == "posix" and os.geteuid() == 0:
+            self.skipTest("root may write a read-only file")
+        file = self.write("mine/locked.py", "x = 1\n")
+        os.chmod(file, stat.S_IREAD)
+        try:  # given back here, not by a clean-up: those run after the folder is gone
+            self.assertFalse(control_plane.can_write(str(file)))
+        finally:
+            os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
+        self.assertEqual(file.read_text(encoding="utf-8"), "x = 1\n")
+
+    @unittest.skipUnless(os.name == "posix", "a folder's mode decides this on POSIX only")
+    def test_a_folder_without_the_write_bit_cannot(self):
+        if os.geteuid() == 0:
+            self.skipTest("root may write anywhere")
+        folder = self.folder / "theirs"
+        folder.mkdir()
+        os.chmod(folder, 0o500)
+        try:
+            self.assertFalse(control_plane.can_write(str(folder)))
+        finally:
+            os.chmod(folder, 0o700)
+
+    def test_a_part_of_the_installation_counts_by_itself_its_files_or_its_folder(self):
+        folder = self.folder / "lib"
+        folder.mkdir()
+        target = self.write("lib/os.py", "")
+        control = ControlFile("standard library", str(folder), folder=True, targets=(str(target),))
+        self.assertTrue(control_plane.account_can_change(control))
+        with mock.patch.object(control_plane, "can_write", side_effect=lambda path: path == str(target)) as asked:
+            self.assertTrue(control_plane.account_can_change(control))
+            self.assertEqual([call.args[0] for call in asked.call_args_list], [str(folder), str(target)])
+        cfg = ControlFile("virtual environment's pyvenv.cfg", str(self.folder / "venv" / "pyvenv.cfg"))
+        with mock.patch.object(control_plane, "can_write", side_effect=lambda path: path == str(self.folder / "venv")):
+            self.assertTrue(control_plane.account_can_change(cfg))  # the file could be replaced in its folder
+        with mock.patch.object(control_plane, "can_write", return_value=False):
+            self.assertFalse(control_plane.account_can_change(control))
+
+
+class OtherUsersAndTheInstallation(unittest.TestCase):
+    """On POSIX, doctor warns when other users can change a part of the installation or a folder above
+    it. Reading it is no finding: installed code is published."""
+
+    PACKAGE = "/opt/tools/python/lib/python3.12/site-packages/agent_sentinel"
+
+    def lines(self, modes, uid=1000, gid=1000):
+        def stat_of(path):
+            if path not in modes:
+                raise FileNotFoundError(path)
+            mode, owner, group = modes[path]
+            return SimpleNamespace(st_mode=mode, st_uid=owner, st_gid=group)
+
+        files = [ControlFile("agent-sentinel package folder", self.PACKAGE, "the running installation", folder=True),
+                 ControlFile("standard library", "/opt/tools/python/lib/python3.12", "the running installation",
+                             folder=True)]
+        return control_plane.installation_permission_lines(files, stat_of=stat_of, posix=True, uid=uid, gid=gid)
+
+    def folders(self, mode=stat.S_IFDIR | 0o755, owner=1000, group=1000, **changed):
+        chain, path = {}, self.PACKAGE
+        while True:
+            chain[path] = (mode, owner, group)
+            parent = os.path.dirname(path) if "/" in path[1:] else "/"
+            if path == "/":
+                break
+            path = parent
+        chain["/"] = (stat.S_IFDIR | 0o755, 0, 0)
+        chain.update(changed)
+        return chain
+
+    def test_an_installation_only_its_owner_can_change_is_fine(self):
+        self.assertEqual(self.lines(self.folders()), [])
+        self.assertEqual(self.lines(self.folders(owner=0, group=0)), [])  # root's, readable by all
+        # A folder every user has to themselves is made group-writable by default: that says nothing.
+        self.assertEqual(self.lines(self.folders(mode=stat.S_IFDIR | 0o775)), [])
+        # And /tmp, where the sticky bit lets no one but the owner move what is in it.
+        tmp = self.folders(**{"/opt": (stat.S_IFDIR | 0o1777, 0, 0)})
+        self.assertEqual(self.lines(tmp), [])
+
+    def test_a_part_or_a_folder_above_it_that_others_can_change_is_said_once(self):
+        lines = self.lines(self.folders(**{self.PACKAGE: (stat.S_IFDIR | 0o777, 1000, 1000)}))
+        self.assertEqual(lines, [
+            f"the agent-sentinel package folder {self.PACKAGE} (the running installation) can be changed by other "
+            "users (mode 777): whoever can write there can replace the code agent-sentinel runs. Let only its owner "
+            f"change it: chmod go-w {self.PACKAGE}"])
+        above = self.lines(self.folders(**{"/opt/tools": (stat.S_IFDIR | 0o777, 0, 0)}))
+        self.assertEqual(above, [
+            f"the folder /opt/tools, which holds the agent-sentinel package folder {self.PACKAGE} (the running "
+            "installation), can be changed by other users (mode 777): whoever can write there can replace the code "
+            "agent-sentinel runs. Let only its owner change it: sudo chmod go-w /opt/tools"])
+        shared = self.lines(self.folders(mode=stat.S_IFDIR | 0o2775, owner=0, group=50))
+        self.assertEqual(len(shared), control_plane.MAX_SHOWN)  # every folder of it, up to the bound
+        self.assertIn("(mode 2775)", shared[0])
+
+    def test_one_that_another_user_owns_is_said_too(self):
+        (line,) = self.lines(self.folders(**{"/opt/tools/python": (stat.S_IFDIR | 0o755, 1001, 1001)}))
+        self.assertIn("the folder /opt/tools/python, which holds the agent-sentinel package folder", line)
+        self.assertIn("is owned by another user, who can change it (mode 755)", line)
+        self.assertIn("Install agent-sentinel in a folder of your own, or of root", line)
+        self.assertEqual(self.lines(self.folders(**{"/opt/tools/python": (stat.S_IFDIR | 0o755, 1001, 1001)}),
+                                    uid=1001, gid=1001)[0].count("owned by another"), 1)  # theirs is not mine
+
+    def test_a_path_is_quoted_for_a_shell_and_windows_has_no_such_check(self):
+        files = [ControlFile("agent-sentinel package folder", "/opt/my tools/$(x)/agent_sentinel", folder=True)]
+        found = SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_uid=1000, st_gid=1000)
+        (line, *_rest) = control_plane.installation_permission_lines(files, stat_of=lambda path: found, posix=True,
+                                                                    uid=1000, gid=1000)
+        self.assertTrue(line.endswith("chmod go-w '/opt/my tools/$(x)/agent_sentinel'"), line)
+        self.assertEqual(control_plane.installation_permission_lines(files, stat_of=lambda path: found,
+                                                                     posix=False), [])
+
+    @unittest.skipUnless(os.name == "posix", "mode bits are a POSIX matter")
+    def test_real_folders_on_this_system(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "site-packages" / "agent_sentinel"
+            package.mkdir(parents=True)
+            files = [ControlFile("agent-sentinel package folder", str(package), folder=True)]
+            self.assertEqual(control_plane.installation_permission_lines(files), [])
+            os.chmod(package.parent, 0o777)
+            (line,) = control_plane.installation_permission_lines(files)
+            self.assertIn(f"the folder {package.parent}, which holds the agent-sentinel package folder", line)
+
+
+class DoctorAndTheInstallation(DoctorTest):
+    """doctor checks the installation it runs from the four ways it checks agent-sentinel's own files."""
+
+    def plane(self, *paths):
+        code, _, report = self.statuses(*paths)
+        self.assertEqual({line["level"] for line in report["control_plane"]} - {"warn"}, set())
+        return code, " | ".join(line["text"] for line in report["control_plane"])
+
+    def hook_policy(self, policy):
+        path = self.write_private("user/.agent-sentinel/hook-policy.json", policy)
+        handler = cli_hook.hook_handler(sys.executable, True, str(path), str(self.home / "audit.jsonl"),
+                                        str(self.home / "hook-state"))
+        self.write("user/.claude/settings.json", {"hooks": cli_hook.hook_groups(handler)})
+        return path
+
+    def test_an_installation_of_which_nothing_is_there_adds_nothing(self):
+        self.hook_policy({"default": "allow"})
+        _, text = self.plane(self.config({"s": self.wrapped("s")}))
+        self.assertNotIn("the installation agent-sentinel runs from", text)
+        self.assertNotIn("development or editable install", text)
+
+    def test_a_policy_that_lets_a_write_tool_change_it_is_a_warning_like_one_for_the_policy_file(self):
+        installed = self.install(environment=True)
+        policy = self.hook_policy(templates.template("claude-code"))
+        code, text = self.plane(self.config({"s": self.wrapped("s")}))
+        self.assertEqual(code, 0)  # a warning, as the same finding about the policy file is
+        self.assertIn(f"the policy {policy} would let the agent write the installation agent-sentinel runs from, in "
+                      "places your account can change", text)
+        self.assertIn(f"the standard library {installed.library[0]} (the running installation): Write, Edit, "
+                      "MultiEdit, NotebookEdit", text)
+        self.assertIn(f"the virtual environment's pyvenv.cfg {installed.environment_files[0]}", text)
+        self.assertIn(f"the folder of the Python installation {installed.prefixes[0]}", text)
+        self.assertIn(f"the folder of the Python that runs agent-sentinel {installed.interpreter[0]}", text)
+        # The rule printed is the installation's folder alone, which holds every other place named.
+        self.assertIn(json.dumps({"arg": "file_path", "type": "path", "roots": [installed.prefixes[0]]}), text)
+        # The template itself refuses the package and the start-up files, so those are not in the list.
+        self.assertNotIn("the agent-sentinel package folder", text)
+        self.assertNotIn("the folder Python runs start-up files from", text)
+        self.assertNotIn("development or editable install", text)
+        code, out, _ = self.doctor(self.config({"s": self.wrapped("s")}))
+        self.assertIn("Control plane (agent-sentinel's own files: policies, pins, audit logs, hook state, approvers; "
+                      "and the installation it runs from):", out)
+        self.assertRegex(out, r"\[warn\] the policy .* would let the agent write the installation")
+
+    def test_a_policy_written_by_0_6_0_is_told_what_it_lacks(self):
+        installed = self.install()
+        self.hook_policy(old_template("claude-code"))
+        _, text = self.plane(self.config({"s": self.wrapped("s")}))
+        self.assertIn(f"the agent-sentinel package folder {installed.package} (the running installation): Write, "
+                      "Edit, MultiEdit, NotebookEdit", text)
+        self.assertIn(f"the folder Python runs start-up files from {installed.packages_folder}", text)
+        self.assertIn("agent-sentinel init --template NAME writes a policy with that rule", text)
+
+    def test_where_the_account_cannot_write_there_is_nothing_to_say(self):
+        self.install()
+        self.hook_policy({"default": "allow"})
+        with mock.patch.object(control_plane, "can_write", return_value=False):
+            _, text = self.plane(self.config({"s": self.wrapped("s")}))
+        self.assertNotIn("the installation agent-sentinel runs from", text)
+        _, text = self.plane(self.config({"s": self.wrapped("s")}))
+        self.assertIn("the installation agent-sentinel runs from", text)
+
+    def test_a_development_install_is_said_plainly_with_the_rule_to_add(self):
+        installed = self.install(development=True)
+        _, text = self.plane(self.config({"s": self.wrapped("s")}))  # the starter policy, which asks about writes
+        self.assertIn(f"agent-sentinel runs from {installed.package}, which is not inside a site-packages folder: "
+                      "a development or editable install", text)
+        self.assertIn('{"arg": "file_path", "type": "path", "roots": [', text)
+        self.assertIn("(and the same entry for 'notebook_path', 'path', 'source', 'destination')", text)
+        self.assertNotIn("would let the agent write the installation", text)
+        policy = self.hook_policy(templates.template("claude-code-strict"))
+        _, text = self.plane(self.config({"s": self.wrapped("s")}))
+        self.assertIn(f"the policy {policy} would let the agent write the installation", text)
+        self.assertIn(f"the agent-sentinel package folder {installed.package} (the running installation)", text)
+
+    def test_a_server_or_a_root_that_holds_it_is_named(self):
+        installed = self.install()
+        python = self.folder / "python"
+        server = self.wrapped("files", server=["npx", "-y", "@modelcontextprotocol/server-filesystem@2025.7.1",
+                                               str(python)])
+        strict = self.write("policies/strict.json", templates.template("strict", (str(python),)))
+        _, servers, report = self.statuses(self.config({"files": server, "s": self.wrapped("s", policy=strict)}))
+        self.assertIn(f"the server is given the folder {python}, which holds the agent-sentinel package folder "
+                      f"{installed.package} (the running installation)", texts(servers["files"]))
+        self.assertNotIn("the server is given the folder", texts(servers["s"]))
+        plane = " | ".join(line["text"] for line in report["control_plane"])
+        # The root lets write_file reach the installation's folder; the package in it the template refuses,
+        # and a tool that only reads is no finding at all.
+        self.assertIn(f"tools.write_file allows argument 'path' inside a root that holds the folder of the Python "
+                      f"installation {python}", plane)
+        self.assertNotIn("inside a root that holds the agent-sentinel package folder", plane)
+        self.assertNotIn("tools.read_file", plane)
+        elsewhere = self.wrapped("files", server=["npx", "-y", "@modelcontextprotocol/server-filesystem@2025.7.1",
+                                                  str(self.project)])
+        _, servers, _ = self.statuses(self.config({"files": elsewhere}))
+        self.assertNotIn("the server is given the folder", texts(servers["files"]))
+
+    def test_the_installation_is_checked_whatever_else_there_is_to_check(self):
+        """Its handful of folders is kept apart from the files a configuration names, so a configuration
+        with more of those than doctor checks cannot crowd it out."""
+        self.install()
+        self.hook_policy({"default": "allow"})
+        many = {f"s{number}": self.wrapped(f"s{number}", audit=self.folder / "logs" / f"{number}.jsonl")
+                for number in range(30)}
+        with mock.patch.object(control_plane, "MAX_CONTROL_FILES", 10):
+            _, text = self.plane(self.config(many))
+        self.assertIn("not every one was checked", text)
+        self.assertIn("would let the agent write the installation agent-sentinel runs from", text)
 
 
 if __name__ == "__main__":

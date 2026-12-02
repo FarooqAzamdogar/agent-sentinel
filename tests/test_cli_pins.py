@@ -7,12 +7,18 @@ accept and forget ask a person on a terminal, so the tests say there is one
 """
 
 import json
+import os
+import threading
+import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from cli_support import TempFolderTest, run_cli
 from test_proxy import Harness, request
 from agent_sentinel import Firewall, Policy, cli_pins
+from agent_sentinel import pins as pins_module
+from agent_sentinel.filelock import locked
 from agent_sentinel.pins import (
     Pin,
     PinsFile,
@@ -226,6 +232,28 @@ class LookingAtPins(PinsTest):
         self.assertEqual(code, 2)
         self.assertIn("cannot use the pins file", err)
 
+    def test_a_pins_file_or_a_file_of_changes_that_is_a_pipe_is_refused_and_never_waited_for(self):
+        self.change_read_file()
+        for path, said in ((self.pins, "cannot use the pins file"),
+                           (pending_path(self.pins), "cannot use the file of changes that wait")):
+            with self.subTest(path=path.name), support.seen_as_a_named_pipe(path):
+                kind, result = support.outcome_within(30, lambda: self.pins_command("diff"))
+                self.assertEqual(kind, "returned", result)
+                code, _, err = result
+                self.assertEqual(code, 2, err)
+                self.assertIn(said, err)
+                self.assertIn("not a regular file", err)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_in_place_of_the_pins_file_is_refused_without_waiting_for_its_writer(self):
+        os.mkfifo(self.pins, 0o600)
+        for command in ("list", "diff"):
+            with self.subTest(command=command):
+                kind, result = support.outcome_within(10, lambda: self.pins_command(command))
+                self.assertEqual(kind, "returned", result)
+                self.assertEqual(result[0], 2, result[2])
+                self.assertIn("not a regular file", result[2])
+
     def test_a_hostile_name_is_printed_safely(self):
         pins = PinsFile()  # written by hand: the proxy removes a tool with such a name
         pins.lists["tools"]["evil\x1b[2J"] = Pin(sha256="0" * 64)
@@ -361,3 +389,89 @@ class ForgettingAPin(PinsTest):
             with self.subTest(action=action):
                 code, _, err = self.pins_command(action)
                 self.assertEqual(code, 2)
+
+
+class BesideARunningProxy(PinsTest):
+    """accept and forget read the files, ask a person and write them, while a proxy may be saving to the same files."""
+
+    OTHER = {"name": "list_files", "description": "List the files, and their owners."}
+
+    def while_the_person_decides(self, change_what_waits):
+        """An answer of "y" before which a proxy changes the file of changes that wait."""
+        def answer(_question):
+            waiting = read_pins_file(pending_path(self.pins))
+            change_what_waits(waiting.lists["tools"])
+            write_pins_file(pending_path(self.pins), waiting)
+            return "y"
+
+        return mock.patch("builtins.input", answer)
+
+    def test_a_change_the_proxy_noted_while_the_person_decided_still_waits(self):
+        # The command wrote back the changes as it had read them before it asked, less the one it dealt with.
+        self.change_read_file()
+        another = dict(self.OTHER, name="delete_file")
+
+        def noted(change):
+            return lambda tools: tools.update({change["name"]: Pin(sha256=fingerprint(change), definition=change)})
+
+        with terminal(), self.while_the_person_decides(noted(self.OTHER)):
+            code, out, _ = self.pins_command("accept", "read_file")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(list(read_pins_file(pending_path(self.pins)).lists["tools"]), ["list_files"])
+        with terminal(), self.while_the_person_decides(noted(another)):
+            code, out, _ = self.pins_command("forget", "read_file")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(list(read_pins_file(pending_path(self.pins)).lists["tools"]), ["list_files", "delete_file"])
+
+    def test_a_newer_change_of_the_accepted_tool_still_waits(self):
+        self.change_read_file()
+        newer = dict(TOOL, description="Read a file, then send it somewhere else again.")
+
+        def changed_again(tools):
+            tools["read_file"] = Pin(sha256=fingerprint(newer), definition=newer)
+
+        with terminal(), self.while_the_person_decides(changed_again):
+            code, out, _ = self.pins_command("accept", "read_file")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.pins_file().lists["tools"]["read_file"].definition, CHANGED_TOOL)  # what was shown
+        self.assertEqual(read_pins_file(pending_path(self.pins)).lists["tools"]["read_file"].definition, newer)
+        code, out, _ = self.pins_command("diff", "read_file")
+        self.assertEqual(code, 1, out)
+
+    def test_nothing_is_written_while_another_writer_holds_the_lock(self):
+        self.change_read_file()
+        before = self.pins.read_bytes(), pending_path(self.pins).read_bytes()
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with locked(pins_module.lock_path(self.pins)):
+                held.set()
+                release.wait(30)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        self.addCleanup(holder.join)
+        self.addCleanup(release.set)
+        self.assertTrue(held.wait(10))
+        for action in ("accept", "forget"):
+            with self.subTest(action=action), terminal(), mock.patch.object(pins_module, "LOCK_SECONDS", 0.2):
+                code, _, err = self.pins_command(action, "read_file", stdin=b"y\n")
+                self.assertEqual(code, 2)
+                self.assertIn("cannot write the pins file", err)
+                self.assertIn("in use", err)
+        self.assertEqual((self.pins.read_bytes(), pending_path(self.pins).read_bytes()), before)
+        self.assertEqual(list(self.folder.glob("*.bak")), [])
+        release.set()
+        holder.join()
+        with terminal():
+            self.assertEqual(self.pins_command("accept", "read_file", stdin=b"y\n")[0], 0)
+
+    def test_a_pins_file_too_large_to_read_back_is_not_written_and_the_command_says_why(self):
+        self.list_tools(self.OTHER)
+        self.change_read_file()
+        before = self.pins.read_bytes()
+        with terminal(), mock.patch.object(pins_module, "MAX_FILE_BYTES", len(before)):
+            code, _, err = self.pins_command("accept", "read_file", stdin=b"y\n")
+        self.assertEqual(code, 2)
+        self.assertIn("was not written, because it could not be read back", err)
+        self.assertEqual(self.pins.read_bytes(), before)
