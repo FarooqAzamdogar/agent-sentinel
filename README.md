@@ -255,6 +255,7 @@ It also looks at things around the servers. Each of these is a `[warn]` line unl
 - **Control plane**: can the agent reach agent-sentinel's own files? `doctor` reports a server that is given a folder holding the policy, the pins, the audit log or its key, and a policy that would let a write tool change them. In a project's configuration, an approver program or `--env-file` inside the project folder is a `[fail]`.
 - **The installation it runs from**: the `agent_sentinel` package folder, the `site-packages` folder that holds it with the `.pth`, `.start` and `sitecustomize` files Python runs at every start, a virtual environment's `pyvenv.cfg`, and the folders of the Python installation, its standard library and its program. `doctor` reports a policy that would let a write tool change one of them where your account can write it (a per-user, conda or Homebrew Python, or a virtual environment of your own), a write tool's root or a server that holds one, and on macOS and Linux a folder of it that other users can change. When agent-sentinel runs from a checkout or an editable install, which the templates' rule cannot see, it says so and prints the deny rule to add. Run `doctor` with the Python your clients start: it checks the installation it runs from.
 - **Permissions**: on macOS and Linux, a policy, pins file, key or state folder that other users can read or change. On Windows, a home folder outside your user profile. On every system, an `AGENT_SENTINEL_HOME` whose folder is not named `.agent-sentinel`, since the templates keep the agent out of these files by that name; the line prints the deny rule to add for the name you chose.
+- **Claude Code hooks**: where your account or the current folder has a `.claude` folder, a section says what can switch agent-sentinel's hooks off or decide a call before them. Are the hooks in managed settings, or in your own or a project's file, where a mod comes first? Does a `disableAllHooks` or `allowManagedHooksOnly` that Claude Code uses switch them off (a `[fail]`, and exit code 1)? Is there any managed settings source on this machine (without one, Claude Code's built-in guard is probably not loaded), and can your own account change it? Which folders are under `~/.claude/dev-mods`, and which plugins are enabled? Does each hook entry have `"onFailure": "block"`, start its program by full path without a shell, and cover every event? `doctor` never starts Claude Code: give it the version with `--claude-code-version 2.1.334` (what `claude --version` prints) and it says what that version does not do for the hooks. See [A managed install](#a-managed-install).
 - **Baseline**: with `--baseline FILE`, anything added, changed or removed since you saved that file is a `[fail]` (see below).
 
 Lines you may see:
@@ -664,6 +665,8 @@ It adds one handler for seven events: SessionStart, PreToolUse, PostToolUse, Pos
 | `--audit-max-bytes BYTES` | Start a new log file past about this size (65536 to 268435456). Nothing is deleted. |
 | `--scan-all-results` | Scan what every tool returns, not only web and MCP tools. |
 | `--scan-subagent-reports` | Also scan a subagent's report (`Agent`, `SubagentHandback`). A flagged report stops the whole agent, so this is off by default. Not together with `--scan-all-results`. |
+| `--managed` | Write the hooks as a managed-settings file to `--out FILE`, for an administrator to put in place. Not together with `--settings` or `--apply`. See [A managed install](#a-managed-install). |
+| `--out FILE` | With `--managed`: the new file to write. Never one of the places Claude Code reads managed settings from, and never over a file that exists. |
 
 `agent-sentinel hook claude-code`, the command Claude Code runs, takes `--policy`, `--audit`, `--state-dir`, `--no-log-args` and the three `--audit-...` options. `hook install` writes them into each handler for you.
 
@@ -676,6 +679,34 @@ Good to know:
 - Each session's flow marks, rate-limit counts, session limits, settings snapshot and the hash of the policy it began with are kept in `hook-state/` in the home folder (`--state-dir` to change it). Since 0.6 it also holds the last 512 characters of the last tool output, with the secrets the guard knows replaced, so that an injection split over two outputs is seen. The folder is made owner-only, and files of sessions not used for 30 days are removed. Keep it out of the agent's reach.
 - Every hook run is a new Python process, so each tool call takes a little longer (about 0.1 to 0.3 seconds).
 - Only Claude Code is supported. Hooks for Codex, Cursor, VS Code (Copilot) and the Antigravity CLI are not built yet.
+
+### A managed install
+
+Hooks in your own settings file, or in a project's, run only as long as nothing switches them off or gets in before them:
+
+- `"disableAllHooks": true` in any settings file switches off every hook that is not in managed settings. A project's `.claude/settings.json` outranks yours, so a repository can carry it.
+- A **mod** (an extension of Claude Code) answers a tool call before those hooks run and can keep them from running. Unless Claude Code's built-in guard is loaded, a mod can also approve a call a hook blocked. Claude Code loads mods from plugins and from `~/.claude/dev-mods/`, and in the `auto` and `bypassPermissions` modes it can load one the agent wrote during the session, without asking.
+
+Hooks in **managed settings** are the exception: Claude Code runs them before every mod, a mod cannot approve what they blocked, and `disableAllHooks` in another file leaves them on. A managed settings file also makes Claude Code load the built-in guard. Only an administrator can write there, so agent-sentinel writes the file somewhere else and tells you where it goes:
+
+```bash
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --managed --out managed-settings.json
+```
+
+| System | Where an administrator puts it |
+|---|---|
+| Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
+| macOS | `/Library/Application Support/ClaudeCode/managed-settings.json` |
+| Linux | `/etc/claude-code/managed-settings.json` |
+
+- The file holds `"hooks"` and nothing else. If a `managed-settings.json` is already there, merge the `"hooks"` into it by hand. It must stay valid JSON: Claude Code refuses to start with a managed file that is not.
+- `--out` is refused when it is inside one of those folders, and an existing file is never overwritten.
+- Afterwards, take agent-sentinel's entries out of your own settings file (with both, a call may be checked twice), start a new session, and run `agent-sentinel doctor`.
+- It does not refuse a user's mods. That is `allowManagedModsOnly`, which the administrator adds as Claude Code's documentation on mods describes. The calls a mod makes itself pass no hook, managed or not.
+- Where device management sets Claude Code's policy (the Windows registry under `HKLM\SOFTWARE\Policies\ClaudeCode`, macOS managed preferences, or settings Claude Code's server manages), that source comes first and by default Claude Code reads only it: the hooks then belong there. `C:\ProgramData\ClaudeCode` is not read.
+- The hooks still run your Python with your policy, audit log and state folder. Keep the agent out of them ([A hardened install](#a-hardened-install)); `hook install --managed` warns when your account can change the installation.
+
+More in [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md), under "Claude Code hooks and the library integrations".
 
 ### Hook settings in the policy
 
@@ -706,6 +737,7 @@ Three settings are read only by the hook. All are optional:
 - **Approval memory does nothing here.** The hook never sees your answer in Claude Code's prompt, so it cannot remember a refusal (see [Asking a person](#asking-a-person-approval)).
 - **Schema checks, `server_labels` and the call timeout are proxy features.** The hook ignores those keys.
 - **Reading a command is not a sandbox.** The command checks raise the bar; they do not follow variables, scripts or aliases set earlier. See [Command rules](#command-rules).
+- **The hooks run only while Claude Code runs them.** `disableAllHooks` switches them off, and a mod can decide a call before them, unless they are in managed settings. `doctor` says which of these applies to you; see [A managed install](#a-managed-install).
 
 ## Use it as a library
 
@@ -1255,8 +1287,8 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `clients` | List the MCP client configurations on this machine and how many servers are protected, with a line for each server whose launch looks risky. | `agent-sentinel clients` |
 | `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME` and `--no-session-group` choose what the entries get, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
 | `unwrap` | Give each wrapped server its own command back. | `agent-sentinel unwrap --client cursor --apply` |
-| `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, and who can reach agent-sentinel's own files and the installation it runs from. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. | `agent-sentinel doctor --format json` |
-| `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
+| `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, who can reach agent-sentinel's own files and the installation it runs from, and what can switch its Claude Code hooks off. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. `--claude-code-version VERSION` tells it which Claude Code to judge the hooks by. | `agent-sentinel doctor --format json` |
+| `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. `--managed --out FILE` writes them as a managed-settings file for an administrator to put in place. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
 | `hook claude-code` | Answer one Claude Code hook event (what Claude Code runs). | `agent-sentinel hook claude-code --policy policy.json < event.json` |
 | `pins list` / `show` | Show what a proxy has pinned: tools, prompts, templates, instructions and, with `--pin-server`, the server itself. | `agent-sentinel pins list --pins ~/.agent-sentinel/pins/claude-desktop-github-1a2b3c4d.json` |
 | `pins diff` | Show what changed in a tool, prompt or template the proxy removed, or with `--server` in the server itself. Exit code 1 when a change waits. | `agent-sentinel pins diff --pins PINS create_issue` |
@@ -1317,7 +1349,7 @@ A few more details:
 - **`explain --last N`** explains the last N blocks (the default, with N=3). `--ref` explains one instead.
 - **`report` and `explain`** start with a line about the log's hash chain, such as `Integrity: hash chain intact, seq 0 to 13; MACs not checked here (audit verify --key-file checks them).` They read the current log file only. The one exception: when `explain --ref` finds the reference nowhere in the log, it looks in the newest files the log was rotated to and says where it found it, since just after a rotation the record is there. In `report --format json` the integrity line is under `integrity`.
 - **`suggest`** never loosens a block that has a reason (a deny rule, a secret, an injection, a refused approval, a command class, a schema check, a flow exception). It only proposes exact rules for tools that the default blocked. `--as ask` proposes `"action": "ask"` for each one instead of `allow`, `--no-limits` leaves `max_calls_per_minute` out of the proposal, and `--server NAME` reads only that server's calls from a log several servers share.
-- **`doctor --format json`** has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `control_plane`, `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
+- **`doctor --format json`** has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `control_plane`, `claude_code` (the lines of the Claude Code hooks section), `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
 - **`audit verify`** is described under [The audit log](#the-audit-log).
 
 ## Proxy options
