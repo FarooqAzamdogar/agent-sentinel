@@ -29,14 +29,13 @@ import re
 import sys
 import textwrap
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from . import stderr_lines
 from .jsonutil import MAX_INT_DIGITS, bounded_int, strict_loads  # noqa: F401  (MAX_INT_DIGITS, bounded_int: shared)
 from .leaks import redact
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message, quoted
-from .proxy_report import shell_line  # noqa: F401  (shared by the commands)
 from .textutil import printable
 
 EXIT_OK = 0
@@ -182,6 +181,17 @@ def shown_path(path: str | Path) -> str:
     """A path as a person would type it on a command line: printable, and in double quotes if it has a space."""
     text = printable(str(path), limit=500)
     return f'"{text}"' if " " in text else text
+
+
+def shell_line(words: Sequence[str], platform: str | None = None) -> str:
+    """Words as one command line for this system's shell (proxy_report.shell_line), shared by the commands.
+
+    The proxy's module is loaded when a command first prints such a line: the Claude Code hook loads this
+    module for every event and prints none.
+    """
+    from .proxy_report import shell_line as proxy_shell_line
+
+    return proxy_shell_line(words, platform)
 
 
 def shown_command(words: list[str], limit: int = 2000) -> str:

@@ -47,7 +47,7 @@ from urllib.parse import urlsplit
 
 from . import commands
 from .policy_errors import PolicyError, did_you_mean, listed, quoted, type_name
-from .textutil import percent_decoded
+from .textutil import LazyPattern, percent_decoded
 
 # The keys that choose a matcher. An entry has exactly one of them.
 MATCHER_KEYS = ("pattern", "contains", "one_of", "starts_with", "ends_with", "no_options", "type")
@@ -71,7 +71,7 @@ DECODE_ROUNDS = 3
 
 # What percent-decoding would change. Looking for it first means a text with no
 # escapes in it ("100% done", or megabytes of bare "%") is not copied.
-_PERCENT_ESCAPE = re.compile("%[0-9A-Fa-f]{2}")
+_PERCENT_ESCAPE = LazyPattern("%[0-9A-Fa-f]{2}")
 
 
 def decoded_spellings(text: str) -> Iterator[str | None]:
@@ -155,7 +155,7 @@ class PatternMatcher(Matcher):
 
 
 # A ".." path segment, which climbs out of the folder a value starts with.
-_DOT_DOT_SEGMENT = re.compile(r"(^|[\\/])\.\.([\\/]|$)")
+_DOT_DOT_SEGMENT = LazyPattern(r"(^|[\\/])\.\.([\\/]|$)")
 
 
 @dataclass(frozen=True)
@@ -244,14 +244,14 @@ class NoOptionsMatcher(Matcher):
 MAX_PATH_CHARS = 4096
 # A component of a Windows short (8.3) name, such as "PROGRA~1" or "ID_ED2~1".
 # Windows opens the long name it stands for, which text rules cannot see.
-_SHORT_NAME = re.compile(r"~[0-9]")
+_SHORT_NAME = LazyPattern(r"~[0-9]")
 # Names Windows opens as devices, in any folder and with any extension.
 _DEVICE_NAMES = frozenset(
     ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"]
     + [f"{device}{suffix}" for device in ("COM", "LPT") for suffix in "0123456789\u00b9\u00b2\u00b3"]
 )
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-_WINDOWS_DRIVE_URI_PATH = re.compile(r"/[A-Za-z]:")
+_WINDOWS_DRIVE_URI_PATH = LazyPattern(r"/[A-Za-z]:")
 
 # Folders that every system has under a second name, with no link the agent
 # made: through them a value reaches a root without naming it. Windows keeps
@@ -311,23 +311,23 @@ _MAX_ALIAS_CHARS = 16 * 1024
 # On Linux, /proc/<process>/root, cwd, fd ... lead into another process's view of
 # the files (/dev/fd is /proc/self/fd), where a root can be reached by any name.
 # A path through them cannot be read with certainty.
-_PROC_LINKS = re.compile(r"(?:^|/)(?:proc/[^/]+(?:/task/[^/]+)?/(?:root|cwd|fd|fdinfo|map_files|exe)|dev/fd)(?:/|$)")
+_PROC_LINKS = LazyPattern(r"(?:^|/)(?:proc/[^/]+(?:/task/[^/]+)?/(?:root|cwd|fd|fdinfo|map_files|exe)|dev/fd)(?:/|$)")
 # On macOS, /etc, /tmp and /var are links into /private.
 _MACOS_PRIVATE = ("etc", "tmp", "var")
 # Spellings that a shell, os.path.expandvars or a Windows program replaces before it
 # opens the file: $NAME, ${...} and $(...), and %NAME% (cmd). A lone "$" is not one.
-_SHELL_VARIABLE = re.compile(r"\$[A-Za-z_{(]")
+_SHELL_VARIABLE = LazyPattern(r"\$[A-Za-z_{(]")
 # "%" then a name then "%", looked for at every "%" (the lookahead lets them overlap).
-_PERCENT_VARIABLE = re.compile(r"%(?=([A-Za-z_][^%\\/\"<>|*?\r\n]{0,63})%)")
+_PERCENT_VARIABLE = LazyPattern(r"%(?=([A-Za-z_][^%\\/\"<>|*?\r\n]{0,63})%)")
 # cmd's batch parameters: %~dp0, %~f1, %*, and %0 to %9 when no hex digit follows (%2e is a percent escape).
-_BATCH_PARAMETER = re.compile(r"%~|%[0-9*](?![0-9A-Fa-f])")
+_BATCH_PARAMETER = LazyPattern(r"%~|%[0-9*](?![0-9A-Fa-f])")
 # cmd's delayed expansion: !NAME!.
-_DELAYED_VARIABLE = re.compile(r"!(?=[A-Za-z_][^!\\/\"<>|*?\r\n]{0,63}!)")
+_DELAYED_VARIABLE = LazyPattern(r"!(?=[A-Za-z_][^!\\/\"<>|*?\r\n]{0,63}!)")
 # Two hex digits between "%" signs are a percent escape ("caf%C3%A9"), not a variable.
-_HEX_PAIR = re.compile(r"[0-9A-Fa-f]{2}")
+_HEX_PAIR = LazyPattern(r"[0-9A-Fa-f]{2}")
 # MSYS2, Git Bash and Cygwin spellings of a Windows drive: "/c/Users", "/cygdrive/c", "/mnt/c".
 # On Windows such a path is never meant as written: those tools turn it into C:\Users.
-_MSYS_DRIVE = re.compile(r"/(cygdrive(/|$)|mnt/[A-Za-z](/|$)|[A-Za-z](/|$))")
+_MSYS_DRIVE = LazyPattern(r"/(cygdrive(/|$)|mnt/[A-Za-z](/|$)|[A-Za-z](/|$))")
 
 
 def _names_a_variable(path: str) -> bool:
@@ -692,16 +692,16 @@ class PathMatcher(Matcher):
 
 MAX_URL_CHARS = 8192
 MAX_EMAIL_CHARS = 254
-_DNS_LABEL = re.compile(r"[a-z0-9_-]{1,63}")
+_DNS_LABEL = LazyPattern(r"[a-z0-9_-]{1,63}")
 # Host names that always mean this machine or a cloud metadata service. The
 # url matcher never accepts them, whatever the hosts list says.
 _LOCAL_NAMES = ("localhost", "metadata", "metadata.google.internal", "metadata.goog", "instance-data")
 _SCHEMES_WITHOUT_HOST = ("mailto", "file", "data", "javascript", "about", "blob", "tel", "sms", "urn")
-_SCHEME = re.compile(r"[a-z][a-z0-9+.-]{0,31}")
+_SCHEME = LazyPattern(r"[a-z][a-z0-9+.-]{0,31}")
 # A conservative local part: what real mailboxes use. Quoted local parts and
 # the old routing characters ("%", "!") are refused.
-_LOCAL_PART = re.compile(r"[A-Za-z0-9_+'-]+(\.[A-Za-z0-9_+'-]+)*")
-_AUTHORITY = re.compile(r"(?P<host>\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::(?P<port>[0-9]{1,5}))?")
+_LOCAL_PART = LazyPattern(r"[A-Za-z0-9_+'-]+(\.[A-Za-z0-9_+'-]+)*")
+_AUTHORITY = LazyPattern(r"(?P<host>\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::(?P<port>[0-9]{1,5}))?")
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 

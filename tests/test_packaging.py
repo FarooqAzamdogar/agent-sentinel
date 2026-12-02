@@ -302,7 +302,8 @@ class TheSourceArchive(unittest.TestCase):
         # Not by what setuptools adds itself: it takes tests/test*.py and leaves the helpers they import.
         tracked = self.tracked()
         named = taken_in(rules_of(self.text), tracked)
-        needed = [path for path in tracked if path.startswith(("tests/", "examples/", "docs/", ".github/"))]
+        needed = [path for path in tracked
+                  if path.startswith(("tests/", "examples/", "benchmarks/", "docs/", ".github/"))]
         needed += ["CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "policy.example.json"]
         self.assertGreater(len(needed), 200)
         self.assertEqual(sorted(set(needed) - named), [])

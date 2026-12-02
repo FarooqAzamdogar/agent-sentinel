@@ -409,6 +409,81 @@ class ThePackage(unittest.TestCase):
                 self.assertTrue(hasattr(agent_sentinel, name))
         self.assertEqual(len(agent_sentinel.__all__), len(set(agent_sentinel.__all__)))
 
+    def test_importing_the_package_loads_none_of_its_modules(self):
+        """The hook starts anew for every event: the package itself must cost nothing (PEP 562 in __init__)."""
+        code = ("import sys, agent_sentinel\n"
+                "print(sorted(name for name in sys.modules if name.startswith('agent_sentinel.')))\n"
+                "print(agent_sentinel.__version__)\n")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertEqual(done.stdout.split("\n")[:2], ["[]", agent_sentinel.__version__], done.stderr)
+
+    def test_every_public_name_is_loaded_when_it_is_first_read(self):
+        """Each name of __all__, with the package loaded anew for each, from the module that defines it."""
+        modules = {"BlockedError": "firewall", "CheckedResult": "firewall", "Decision": "firewall",
+                   "Firewall": "firewall", "FileSessionStore": "session", "MemorySessionStore": "session",
+                   "SessionStateError": "session", "Finding": "detector", "scan": "detector", "Policy": "policy",
+                   "PolicyError": "policy", "claude_sdk_hooks": "claude_hooks", "guard": "tool_guard",
+                   "printable": "textutil"}
+        self.assertEqual(sorted(modules), sorted(agent_sentinel.__all__))
+        code = ("import importlib, sys\n"
+                "for name, module in zip(sys.argv[1::2], sys.argv[2::2]):\n"
+                "    for loaded in list(sys.modules):\n"
+                "        if loaded.startswith('agent_sentinel'):\n"
+                "            del sys.modules[loaded]\n"
+                "    import agent_sentinel\n"
+                "    assert name not in vars(agent_sentinel), name\n"
+                "    scope = {}\n"
+                "    exec('from agent_sentinel import ' + name, scope)\n"
+                "    home = importlib.import_module('agent_sentinel.' + module)\n"
+                "    assert scope[name] is getattr(home, name) is getattr(agent_sentinel, name), name\n"
+                "    assert vars(agent_sentinel)[name] is scope[name], name\n"
+                "    assert getattr(agent_sentinel, module) is home, module\n"
+                "scope = {}\n"
+                "exec('from agent_sentinel import *', scope)\n"
+                "assert sorted(name for name in scope if name != '__builtins__') == sorted(agent_sentinel.__all__)\n"
+                "print('ok')\n")
+        words = [word for pair in modules.items() for word in pair]
+        done = subprocess.run([sys.executable, "-c", code, *words], capture_output=True, text=True, timeout=300,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertEqual(done.stdout.strip(), "ok", done.stderr)
+
+    def test_the_documented_imports_work(self):
+        """Every import line the README and the examples show."""
+        lines = set()
+        for path in (ROOT / "README.md", *sorted((ROOT / "examples").glob("*.py"))):
+            lines.update(re.findall(r"^\s*(from agent_sentinel[\w.]* import [\w, ]+)", path.read_text(encoding="utf-8"),
+                                    re.MULTILINE))
+        self.assertGreaterEqual(len(lines), 5)
+        for line in sorted(lines):
+            with self.subTest(line=line):
+                scope = {}
+                exec(line, scope)
+                for name in re.split(r",\s*", line.split(" import ")[1].strip()):
+                    self.assertIn(name, scope)
+
+    def test_the_package_lists_its_names_and_refuses_one_it_does_not_have(self):
+        listed = dir(agent_sentinel)
+        self.assertEqual(listed, sorted(listed))
+        for name in (*agent_sentinel.__all__, "__version__", "__all__", "firewall", "policy", "detector", "matchers"):
+            self.assertIn(name, listed)
+        with self.assertRaises(AttributeError) as caught:
+            agent_sentinel.no_such_name
+        self.assertEqual(str(caught.exception), "module 'agent_sentinel' has no attribute 'no_such_name'")
+        with self.assertRaises(ImportError):
+            exec("from agent_sentinel import no_such_name", {})
+
+    def test_the_modules_a_plain_import_gave_before_are_still_attributes(self):
+        """Before 0.7.0 `import agent_sentinel` loaded these, so `agent_sentinel.firewall.Firewall` worked."""
+        import importlib
+
+        for name in ("audit_chain", "auditlog", "claude_hooks", "commands", "detector", "elicitation", "filelock",
+                     "firewall", "hook_state", "jsonutil", "leaks", "matchers", "mcp_protocol", "policy",
+                     "policy_errors", "session", "session_limits", "stderr_lines", "tail_scan", "templates",
+                     "textutil", "tool_guard"):
+            with self.subTest(name=name):
+                self.assertIs(getattr(agent_sentinel, name), importlib.import_module(f"agent_sentinel.{name}"))
+
     def test_the_version_is_a_plain_release_number(self):
         self.assertRegex(agent_sentinel.__version__, r"\A\d+\.\d+\.\d+\Z")
 

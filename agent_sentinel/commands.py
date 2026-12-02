@@ -243,7 +243,7 @@ from .templates import (
     ROUNDABOUT_PATH_PATTERN,
     STARTUP_FILE_ENDINGS,
 )
-from .textutil import printable
+from .textutil import LazyPattern, printable
 
 NETWORK = "network"
 INSTALL = "install"
@@ -498,9 +498,9 @@ class _Splitter:
 
 
 # The words that begin and end a Bash case statement, for the ")" that ends each of its patterns.
-_CASE_HEADER = re.compile(r"(^|[\s;&|])case($|[\s;])")
-_CASE_IN = re.compile(r"(^|\s)in($|\s)")
-_ESAC = re.compile(r"(^|[\s;&|])esac($|[\s;&|])")
+_CASE_HEADER = LazyPattern(r"(^|[\s;&|])case($|[\s;])")
+_CASE_IN = LazyPattern(r"(^|\s)in($|\s)")
+_ESAC = LazyPattern(r"(^|[\s;&|])esac($|[\s;&|])")
 
 
 def _nested_splitter(shell: str) -> type:
@@ -940,7 +940,7 @@ def _powershell_skip_double_quoted(text: str, start: int, depth: int) -> int:
 
 # A redirection operator on its own (shlex keeps them apart from words): >, >>, &>, >|, 2>, *> ..., and
 # <>, which opens its file for reading AND writing (echo x 1<> f overwrites the start of f).
-_REDIRECT = re.compile(r"([0-9]*|\*|&)>>?[|&]?|[0-9]*<>")
+_REDIRECT = LazyPattern(r"([0-9]*|\*|&)>>?[|&]?|[0-9]*<>")
 
 
 def _bash_words(segment: str) -> tuple[list[str], list[str]]:
@@ -1078,7 +1078,7 @@ _KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while"
 _COMPOUND_STARTS = frozenset({"{", "while", "until", "if", "for", "select", "case", "[["})
 # Commands whose words are not a program to run: a loop header lists values.
 _HEADERS = frozenset({"for", "select", "case", "in", "esac"})
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
+_ASSIGNMENT = LazyPattern(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 # Programs that run the program named after them, and their options that take a value.
 _WRAPPERS: dict[str, frozenset[str]] = {
     "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "--user", "--group", "--chdir"}),
@@ -1146,9 +1146,9 @@ _CASELESS_OPTIONS = frozenset({"start", "start-process", "saps"})
 _STRIPPED_EXTENSIONS = (".exe", ".cmd", ".bat", ".ps1")
 # What makes Bash expand a program's name into another one: *, ?, {a,b} or {a..b}; and [...], which
 # _check_program_word looks for without a pattern (a pattern would scan the rest of the word from every "[").
-_BASH_PATTERN = re.compile(r"[*?]|\{[^{}]*(,|\.\.)[^{}]*\}")
+_BASH_PATTERN = LazyPattern(r"[*?]|\{[^{}]*(,|\.\.)[^{}]*\}")
 # A variable of cmd in a program's name: %name% (with its :~0,2 and :a=b forms) and the delayed !name!.
-_CMD_VARIABLE = re.compile(r"%[^%\s]+%|![^!\s]+!")
+_CMD_VARIABLE = LazyPattern(r"%[^%\s]+%|![^!\s]+!")
 
 
 def _program_name(word: str) -> str:
@@ -1171,7 +1171,7 @@ def _runtime_chosen(word: str) -> bool:
 
 # A "name=value" where a program word is expected, quoted key and all ("a=$i", "'Set-Content:Force'=$true"):
 # PowerShell has no such statement, and an entry of a one-line hashtable is what it is (_check_program_word).
-_POWERSHELL_PAIR = re.compile(r"""(['"]?)[A-Za-z_][\w.:\- ]*\1=""")
+_POWERSHELL_PAIR = LazyPattern(r"""(['"]?)[A-Za-z_][\w.:\- ]*\1=""")
 
 
 def _check_program_word(word: str, shell: str) -> None:
@@ -1399,7 +1399,7 @@ _PARAMETER_ALIASES = {
 }
 # A word PowerShell reads as a parameter: -Name, or -Name:value. A quoted "-c iwr x" has a space and a
 # quoted list '-c','iwr' a comma, so they are values.
-_PARAMETER = re.compile(r"-([A-Za-z]\w*)(:.*)?", re.DOTALL)
+_PARAMETER = LazyPattern(r"-([A-Za-z]\w*)(:.*)?", re.DOTALL)
 
 
 def _cmdlet_arguments(cmdlet: str, words: list[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -1630,7 +1630,7 @@ _FISH_LONG_OPTIONS = {
     "print-debug-categories": "",
 }
 # A word a shell may take for its -c: -c, -ec, +c, -xc ... (bash and dash run the command for +c too).
-_C_OPTION = re.compile(r"[-+][A-Za-z]*c[A-Za-z]*")
+_C_OPTION = LazyPattern(r"[-+][A-Za-z]*c[A-Za-z]*")
 # The names under which a program reads its standard input as a file.
 _STDIN_NAMES = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 # Programs that run the command text after -c (or --command) with a shell: su -c 'x', script -qc 'x'.
@@ -1643,7 +1643,7 @@ _POWERSHELL_OPTIONS_WITH_VALUE = frozenset({
     "psconsolefile", "custompipename", "encodedcommand", "e", "ec", "en", "enc", "enco", "encodedarguments", "ea",
 })
 # cmd.exe runs what follows its first /c, /k or /r, wherever it is and whatever is glued to it.
-_CMD_RUN_SWITCH = re.compile(r"/([ckr])", re.IGNORECASE)
+_CMD_RUN_SWITCH = LazyPattern(r"/([ckr])", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -1819,7 +1819,7 @@ def _encoded_command_option(option: str) -> bool:
 
 # git settings whose value is a command git runs (an alias that starts with "!", core.sshCommand ...), or,
 # for an alias without "!", git words ("alias.x=push" makes "git x" a push).
-_GIT_COMMAND_SETTING = re.compile(
+_GIT_COMMAND_SETTING = LazyPattern(
     r"alias\..+|core\.(sshcommand|fsmonitor|pager|editor|askpass)|credential\..*helper|diff\.external|"
     r"(diff|merge|filter)\..+\.(command|driver|textconv|clean|smudge|process)|gpg(\..+)?\.program|"
     r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|(difftool|mergetool|man)\..+\.cmd",
@@ -1877,23 +1877,23 @@ _LOCAL_UNLESS_REMOTE = frozenset({"rsync", "scp"})
 _NEEDS_SOMETHING_TO_REACH = frozenset({"ssh", "sftp"})
 # A word that names another machine: a scheme, "host:path" (a colon before any separator, as rsync and
 # scp read it), rsync's "host::module", or a UNC path, which names a share of another machine.
-_REMOTE_WORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://|^[^\s\\/:]*:|::|^\\\\[^\\]|^//[^/]")
+_REMOTE_WORD = LazyPattern(r"^[A-Za-z][A-Za-z0-9+.-]*://|^[^\s\\/:]*:|::|^\\\\[^\\]|^//[^/]")
 # The git subcommands whose first word after them is the repository they work against, and the paths of
 # this machine it may be: git copies locally for those (git clone ../other-repo, git push /srv/mirror
 # main). A remote's NAME ("origin") says nothing about where it points, a UNC path names another
 # machine's share, and anything with a ":" in it may be an scp-style remote, so all three stay network
 # calls. The other network subcommands ("git send-email ./p.patch") are not read this way.
 _GIT_REMOTE_FIRST = frozenset({"clone", "fetch", "pull", "push", "ls-remote"})
-_LOCAL_GIT_PATH = re.compile(r"^(\.{1,2}([\\/]|$)|[\\/](?![\\/])|~[\\/])[^:]*$")
+_LOCAL_GIT_PATH = LazyPattern(r"^(\.{1,2}([\\/]|$)|[\\/](?![\\/])|~[\\/])[^:]*$")
 # Programs that open what they are given in a browser or a mail client: given a URL, they send a request
 # that carries whatever its path and query hold (explorer https://x/?q=<secret>).
 _URL_OPENERS = frozenset({
     "invoke-item", "ii", "explorer", "xdg-open", "open", "wslview", "sensible-browser", "x-www-browser",
     "www-browser", "gio", "kde-open", "gnome-open", "rundll32", "msedge", "chrome", "firefox", "brave", "iexplore",
 })
-_URL_WORD = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://|mailto:)", re.IGNORECASE)
+_URL_WORD = LazyPattern(r"([A-Za-z][A-Za-z0-9+.-]*://|mailto:)", re.IGNORECASE)
 # A URL that names this machine's own file system, which a fetching program reads without a request.
-_LOCAL_URL = re.compile(r"file:", re.IGNORECASE)
+_LOCAL_URL = LazyPattern(r"file:", re.IGNORECASE)
 
 
 def _opens_url(word: str) -> bool:
@@ -1935,14 +1935,14 @@ _PACKAGE_OPTIONS_WITH_VALUE = frozenset({"--prefix", "-C", "--dir", "--cwd", "-w
                                          "--registry"})
 _RUNNERS = frozenset({"npx", "pnpx", "bunx", "uvx", "iex", "invoke-expression", "install-package", "install-module",
                       "install-script"})
-_PYTHONS = re.compile(r"(python|py)([0-9.]*|w)")
-_PIPS = re.compile(r"pip[0-9.]*")
+_PYTHONS = LazyPattern(r"(python|py)([0-9.]*|w)")
+_PIPS = LazyPattern(r"pip[0-9.]*")
 # python -m <module> for these runs that package manager.
-_PYTHON_PACKAGE_MODULES = re.compile(r"(pip[0-9.]*|pipx|uv)")
+_PYTHON_PACKAGE_MODULES = LazyPattern(r"(pip[0-9.]*|pipx|uv)")
 # deno subcommands that run or install code; run, compile and cache count when they name a remote module.
 _DENO_INSTALL = frozenset({"install", "i", "add", "x"})
 _DENO_RUN = frozenset({"run", "compile", "cache", "bundle", "test", "eval"})
-_REMOTE_MODULE = re.compile(r"(https?|npm|jsr):", re.IGNORECASE)
+_REMOTE_MODULE = LazyPattern(r"(https?|npm|jsr):", re.IGNORECASE)
 # Programs that give a folder or a file a second name: cmd's mklink, which makes a link where its first
 # path is, as ln does (a hard link, /h, and a junction, /j, need no administrator), and the ones that
 # put a drive letter or another folder onto a folder - subst, PowerShell's New-PSDrive (ndr, and mount
@@ -1980,7 +1980,7 @@ _CD_PROGRAMS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-lo
 # Folders that hold an agent's or a tool's configuration, git's hooks and settings, or keys: a command
 # line that changes into one and then writes may write a file there by a plain relative name. The name
 # may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
-_PROTECTED_FOLDER = re.compile(
+_PROTECTED_FOLDER = LazyPattern(
     r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|agent-sentinel)" + FOLDER_STREAM
     + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
@@ -2003,26 +2003,25 @@ _GIT_READ_ONLY = frozenset({"status", "log", "diff", "show", "blame", "grep", "l
 # Redirection targets that are not files: discarded output, or the terminal.
 _NOT_FILES = frozenset({"/dev/null", "nul", "$null", "/dev/stdout", "/dev/stderr", "/dev/tty", "con"})
 # .NET file writes in PowerShell words: [IO.File]::WriteAllText(...), [IO.File]::Copy(...), a StreamWriter.
-_DOTNET_WRITE = re.compile(
+_DOTNET_WRITE = LazyPattern(
     r"::(write\w*|append\w*|create\w*|copy|move|replace|open|openwrite)\b|streamwriter|filestream",
     re.IGNORECASE,
 )
 # The PowerShell profile, which PowerShell runs at every start: $PROFILE, $PROFILE.CurrentUserAllHosts ...
-_PROFILE_VARIABLE = re.compile(r"\$\{?profile\b", re.IGNORECASE)
+_PROFILE_VARIABLE = LazyPattern(r"\$\{?profile\b", re.IGNORECASE)
 # Bash opens a network connection for a redirection to /dev/tcp/<host>/<port> or /dev/udp/<host>/<port>.
-_DEV_SOCKET = re.compile(r"(?:^|[<>&])/dev/(?:tcp|udp)/([^/\s]*)")
-_ROUNDABOUT_PATH = re.compile(ROUNDABOUT_PATH_PATTERN)
+_DEV_SOCKET = LazyPattern(r"(?:^|[<>&])/dev/(?:tcp|udp)/([^/\s]*)")
+_ROUNDABOUT_PATH = LazyPattern(ROUNDABOUT_PATH_PATTERN)
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _ENV_LISTERS = frozenset({"get-childitem", "gci", "dir", "ls", "get-item", "gi", "get-content", "gc", "cat", "type"})
-_DECODERS = frozenset({"base64", "openssl", "xxd", "certutil"})
 # .NET calls in PowerShell words.
-_DOTNET_NETWORK = re.compile(
+_DOTNET_NETWORK = LazyPattern(
     r"net\.webclient|httpclient|downloadstring|downloadfile|downloaddata|uploadstring|uploadfile|uploaddata|"
     r"uploadvalues|net\.sockets|\[(system\.)?net\.dns\]|webrequest\]::create",
     re.IGNORECASE,
 )
-_DOTNET_DECODE = re.compile(r"frombase64string", re.IGNORECASE)
-_DOTNET_ENVIRONMENT = re.compile(r"\[(system\.)?environment\]::getenvironmentvariables", re.IGNORECASE)
+_DOTNET_DECODE = LazyPattern(r"frombase64string", re.IGNORECASE)
+_DOTNET_ENVIRONMENT = LazyPattern(r"\[(system\.)?environment\]::getenvironmentvariables", re.IGNORECASE)
 
 # ---- what this module protects -------------------------------------------------------------------------
 #
@@ -2181,19 +2180,21 @@ def _whole_folder_pattern(sides: tuple[str, ...]) -> str:
 # anything under an agent's own folder is a write of its configuration, while a read of one is a read of
 # a credential only for the folders whose every entry is one; and the folders that are not secret (the
 # code agent-sentinel runs from) are in the write test alone, so that reading them takes no class.
-_SECRET_WORD = re.compile(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                          + _whole_folder_pattern(("both",)), re.IGNORECASE)
-_PROTECTED_TARGET = re.compile(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                               f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
+# Like every pattern of this module they are compiled when a command first needs them (LazyPattern): they
+# are the longest, and a policy that judges no command, or a call of another tool, never reads them.
+_SECRET_WORD = LazyPattern(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
+                           + _whole_folder_pattern(("both",)), re.IGNORECASE)
+_PROTECTED_TARGET = LazyPattern(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
+                                f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
 # The same text test for the installed code alone: what a path names once the folder's own name is known
 # (_may_be_an_entry_of), and whether a find is handed that folder (_names_installed_code).
-_INSTALLED_CODE = re.compile(OWN_INSTALL_PATTERN, re.IGNORECASE)
+_INSTALLED_CODE = LazyPattern(OWN_INSTALL_PATTERN, re.IGNORECASE)
 # A part of a path that is a Windows short (8.3) name: CLAUDE~1, SETTIN~1.JSO, MCP~1.JSO, GIT~1. Windows
 # opens the long name it stands for (.claude, settings.json ...), which the patterns cannot see, so a write
 # to one, or a change into one, counts as protected (the path matcher refuses such names for the same
 # reason). Only the words a command writes to or changes into are looked at: git log HEAD~1 is not. A ":"
 # ends the part as a separator does: it begins a stream of the file or the folder the name stands for.
-_SHORT_NAME = re.compile(r"(^|[\\/:])[^\\/:.~\s]{1,8}~[0-9]{1,6}(\.[^\\/:.~\s]{1,3})?([\\/:]|$)")
+_SHORT_NAME = LazyPattern(r"(^|[\\/:])[^\\/:.~\s]{1,8}~[0-9]{1,6}(\.[^\\/:.~\s]{1,3})?([\\/:]|$)")
 # The two sorts of folder the declaration holds (see there): the hidden ones, and the ones with an
 # ordinary name, which are read by rules of their own (_may_reach_installed_code).
 _HIDDEN = tuple(folder for folder in _PROTECTED_FOLDERS if folder.name.startswith("."))
@@ -2241,7 +2242,7 @@ _ANY_ONE, _ANY_GLOB, _ANY_TEXT, _ANY_NAME = 1, 2, 3, 4
 _EXPANSION_CHARACTERS = "*?[{}$%!" + _SUBST + _GROUP + _UNKNOWN
 # One scan for any of them. This runs on every word of every command, so a character class is worth
 # having over looking each character up in the word in turn.
-_AN_EXPANSION = re.compile(f"[{re.escape(_EXPANSION_CHARACTERS)}]")
+_AN_EXPANSION = LazyPattern(f"[{re.escape(_EXPANSION_CHARACTERS)}]")
 _PATH_SEPARATORS = "\\/:=@"  # and "," in PowerShell, where a list of paths is one word
 _MAX_PATH_PARTS = 256  # of one word; a word with more is not a path
 # Of one ${...}, %...%, !...!, [...] or brace list. Where the bound is reached the expansion is not read
@@ -2255,7 +2256,7 @@ _FIND_NAME_TESTS = frozenset({"-name", "-iname"})
 _FIND_RUNNERS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # Variables that name agent-sentinel's own folder or Claude Code's: a path through one is protected whatever
 # follows ($AGENT_SENTINEL_HOME/policy.json, ${CLAUDE_CONFIG_DIR}/settings.json, %AGENT_SENTINEL_HOME%).
-_PROTECTED_VARIABLE = re.compile(r"(\$\{?(env:)?|%)(agent_sentinel_home|claude_config_dir)\b", re.IGNORECASE)
+_PROTECTED_VARIABLE = LazyPattern(r"(\$\{?(env:)?|%)(agent_sentinel_home|claude_config_dir)\b", re.IGNORECASE)
 
 
 class _Part(NamedTuple):
@@ -2323,7 +2324,7 @@ def _expansion_end(word: str, i: int, shell: str, globs: bool, braces: bool = Tr
 # ".claude::$INDEX_ALLOCATION\\x" as ".claude\\x" (templates.FOLDER_STREAM). The parts of a path leave it out,
 # so that the entry after it is read as the folder's entry; only the streams a folder has are taken, since
 # a ":" is in everyday words too (a host and its path, a drive, PATH's entries).
-_FOLDER_STREAM_IN_A_PATH = re.compile(
+_FOLDER_STREAM_IN_A_PATH = LazyPattern(
     r"(?<=[^\\/:=@,\s]):(\$i30(:\$(index_allocation|bitmap))?|:\$(index_allocation|bitmap))[. ]*(?=[\\/])",
     re.IGNORECASE)
 
@@ -2762,8 +2763,8 @@ _MAX_BRACE_ALTERNATIVES = 16  # of one brace list, put in one at a time (_brace_
 _MAX_BRACE_READINGS = 64  # readings of one word the brace lists in it add
 # Programs that set a variable for the rest of the line: Bash's export and the like, cmd's set.
 _VALUE_SETTERS = frozenset({"export", "declare", "typeset", "local", "readonly", "set", "setenv", "env"})
-_VARIABLE_NAME = re.compile(r"[A-Za-z_]\w*")
-_POWERSHELL_VARIABLE = re.compile(r"\$\{?(?:env:)?([A-Za-z_][\w:.]*)\}?", re.IGNORECASE)
+_VARIABLE_NAME = LazyPattern(r"[A-Za-z_]\w*")
+_POWERSHELL_VARIABLE = LazyPattern(r"\$\{?(?:env:)?([A-Za-z_][\w:.]*)\}?", re.IGNORECASE)
 # The words a shell may write before an assignment, which hide it from a reader that only looks at the
 # first word: a brace group or a loop's body ("{ p=x; ...", "do p=x"), the branches of an if, a case's
 # "in", and "time", which Bash allows before one. A subshell, "&&", "||", "|" and ";;" end a command of
@@ -3241,10 +3242,10 @@ def _find_changes_what_it_finds(command: _Command) -> bool:
     return False
 
 # The host part of a URL, and a word that is a host name (with a user, a port or an scp path).
-_URL_HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@\s]*@)?([^/?#:\s]*)")
-_BARE_HOST = re.compile(r"(?:[^@\s/:]+@)?([A-Za-z0-9\x00_-]+(?:\.[A-Za-z0-9\x00_-]+)+)\.?(?::\S*)?")
-_HEX_LABEL = re.compile(r"[0-9a-f]{16,}")
-_BASE32_LABEL = re.compile(r"[a-z2-7]{20,}")
+_URL_HOST = LazyPattern(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@\s]*@)?([^/?#:\s]*)")
+_BARE_HOST = LazyPattern(r"(?:[^@\s/:]+@)?([A-Za-z0-9\x00_-]+(?:\.[A-Za-z0-9\x00_-]+)+)\.?(?::\S*)?")
+_HEX_LABEL = LazyPattern(r"[0-9a-f]{16,}")
+_BASE32_LABEL = LazyPattern(r"[a-z2-7]{20,}")
 _LONG_LABEL = 32
 
 
@@ -3680,11 +3681,11 @@ def _obfuscation(command: _Command, earlier: list[_Command], values: dict[str, l
 
 # Languages that run code given inline (python -c, node -e, perl -ne ...), a script file, or their input.
 _INLINE_CODE_OPTIONS = {
-    "node": re.compile(r"-[ep]+|--(eval|print)(=.*)?", re.DOTALL),
-    "perl": re.compile(r"-[A-Za-z]*[eE]"),
-    "ruby": re.compile(r"-[A-Za-z]*e"),
-    "php": re.compile(r"-[A-Za-z]*[rBRE]"),
-    "lua": re.compile(r"-e"),
+    "node": LazyPattern(r"-[ep]+|--(eval|print)(=.*)?", re.DOTALL),
+    "perl": LazyPattern(r"-[A-Za-z]*[eE]"),
+    "ruby": LazyPattern(r"-[A-Za-z]*e"),
+    "php": LazyPattern(r"-[A-Za-z]*[rBRE]"),
+    "lua": LazyPattern(r"-e"),
 }
 _INLINE_CODE_OPTIONS["nodejs"] = _INLINE_CODE_OPTIONS["node"]
 _INLINE_CODE_OPTIONS["luajit"] = _INLINE_CODE_OPTIONS["lua"]

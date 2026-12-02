@@ -64,15 +64,52 @@ Module map:
 # Set before the imports below, so that a module can read it while the package is being imported.
 __version__ = "0.6.1"
 
-from .claude_hooks import claude_sdk_hooks  # noqa: E402
-from .detector import Finding, scan  # noqa: E402
-from .firewall import BlockedError, CheckedResult, Decision, Firewall  # noqa: E402
-from .policy import Policy, PolicyError  # noqa: E402
-from .session import FileSessionStore, MemorySessionStore, SessionStateError  # noqa: E402
-from .textutil import printable  # noqa: E402
-from .tool_guard import guard  # noqa: E402
+# The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
+# __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that
+# loaded the whole core for a name nobody read would pay for it on every tool call.
+_PUBLIC = {
+    "BlockedError": "firewall", "CheckedResult": "firewall", "Decision": "firewall", "Firewall": "firewall",
+    "FileSessionStore": "session", "MemorySessionStore": "session", "SessionStateError": "session",
+    "Finding": "detector", "scan": "detector",
+    "Policy": "policy", "PolicyError": "policy",
+    "claude_sdk_hooks": "claude_hooks", "guard": "tool_guard", "printable": "textutil",
+}
+
+# The modules that `import agent_sentinel` alone made attributes of the package before 0.7.0, when it
+# loaded them all: `agent_sentinel.firewall.Firewall` after a plain import still works.
+_MODULES = frozenset({
+    "audit_chain", "auditlog", "claude_hooks", "commands", "detector", "elicitation", "filelock", "firewall",
+    "hook_state", "jsonutil", "leaks", "matchers", "mcp_protocol", "policy", "policy_errors", "session",
+    "session_limits", "stderr_lines", "tail_scan", "templates", "textutil", "tool_guard",
+})
 
 __all__ = [
     "BlockedError", "CheckedResult", "Decision", "FileSessionStore", "Finding", "Firewall", "MemorySessionStore",
     "Policy", "PolicyError", "SessionStateError", "claude_sdk_hooks", "guard", "printable", "scan",
 ]
+
+
+def _module(name: str):
+    """The module of the package with this name, loaded if it was not."""
+    import sys
+
+    full_name = f"{__name__}.{name}"
+    __import__(full_name)  # the import statement's own way in, so that `python -X importtime` times it
+    return sys.modules[full_name]
+
+
+def __getattr__(name: str):
+    """Load a public name, or one of the modules above, the first time it is read; it is then kept."""
+    if name in _PUBLIC:
+        value = getattr(_module(_PUBLIC[name]), name)
+    elif name in _MODULES:
+        value = _module(name)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """What the package has, whether loaded yet or not: its public names and the modules above with the rest."""
+    return sorted({*globals(), *__all__, *_MODULES})

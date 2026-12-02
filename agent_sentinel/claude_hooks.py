@@ -169,7 +169,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
-from . import __version__, audit_chain, elicitation
+from . import __version__, audit_chain
 from .auditlog import SESSION_START as SESSION_START_RECORD
 from .firewall import (
     MAX_CALL_ID_CHARS,
@@ -192,7 +192,6 @@ from .hook_state import (
     prune_state_files,
 )
 from .jsonutil import strict_loads
-from .mcp_protocol import ShapeError
 from .policy import (
     RULE_HOOK_CONFIG_CHANGES,
     RULE_HOOK_FAILED,
@@ -579,8 +578,10 @@ def event_label(event: dict[str, Any]) -> str:
         shown = printable(command, limit=_MAX_ORIGIN_FIELD_CHARS) if _text(command, MAX_TOOL_NAME_CHARS) else "?"
         return f"prompt:{shown}"
     if name in ELICITATION_EVENTS:
+        from .elicitation import ELICITATION_CREATE  # loaded for an elicitation only, as in _elicitation_refusal
+
         server = event.get("mcp_server_name")
-        return f"{server if _text(server, MAX_SERVER_NAME_CHARS) else '?'}:{elicitation.ELICITATION_CREATE}"
+        return f"{server if _text(server, MAX_SERVER_NAME_CHARS) else '?'}:{ELICITATION_CREATE}"
     if name == CONFIG_CHANGE:
         source = event.get("source")
         return f"config:{source if _text(source, MAX_SOURCE_CHARS) else '?'}"
@@ -1420,7 +1421,12 @@ def _elicitation_delivered(firewall: Firewall, label: str, decision: Decision) -
 
 def _elicitation_refusal(firewall: Firewall, label: str, params: dict[str, Any]) -> Decision | None:
     """The policy's server_requests rule, then what the elicitation asks (as the proxy checks it); None to go on."""
-    verdict = firewall.policy.server_request_verdict(elicitation.ELICITATION_CREATE)
+    # Loaded here, with the protocol's shapes: only an elicitation needs what the proxy knows of them.
+    # A failure to load them is an error of the check, which declines (answer_with).
+    from .elicitation import ELICITATION_CREATE, review_request
+    from .mcp_protocol import ShapeError
+
+    verdict = firewall.policy.server_request_verdict(ELICITATION_CREATE)
     if verdict.action == "block":
         decision = firewall.block(
             label, verdict.reason, event="server_request", public_reason=_INPUT_REFUSAL,
@@ -1428,7 +1434,7 @@ def _elicitation_refusal(firewall: Firewall, label: str, params: dict[str, Any])
         )
         return None if decision.allowed else decision
     try:
-        review = elicitation.review_request(params, None)
+        review = review_request(params, None)
     except ShapeError as exc:
         return firewall.refuse(
             label, f"malformed elicitation: {exc}", event="server_request", public_reason=_INPUT_REFUSAL,

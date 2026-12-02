@@ -37,8 +37,6 @@ import sys
 from typing import Any
 
 from . import __version__, shortened_options, stderr_lines
-from .cli_common import EXIT_ERROR, CommandError, print_error
-from .textutil import printable
 
 # The commands, in the order --help lists them: each is run by the module agent_sentinel/cli_<name>.py.
 _COMMAND_NAMES = (
@@ -96,10 +94,16 @@ def _keep_the_exit_code() -> None:
             setattr(sys, name, stderr_lines.Nowhere())
 
 
-def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
-    """The parser, and the parser of each command (for error messages that show the command's usage)."""
+def _top_parser() -> argparse.ArgumentParser:
+    """The parser before any command is added to it: all that `agent-sentinel --version` needs."""
     parser = argparse.ArgumentParser(prog="agent-sentinel", description="A firewall for AI agent tool calls.")
     parser.add_argument("--version", action="version", version=f"agent-sentinel {__version__}")
+    return parser
+
+
+def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
+    """The parser, and the parser of each command (for error messages that show the command's usage)."""
+    parser = _top_parser()
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     commands.add_parser("proxy", help="run an MCP server behind the firewall (see: proxy --help)")
     command_parsers = {}
@@ -152,8 +156,12 @@ def _run(argv: list[str]) -> int:
 
         mcp_proxy.exit_process(mcp_proxy.main(argv[1:]))  # does not return: see exit_process for why
 
-    parser, command_parsers = _build_parser()
-    argv, server_command = _split_server_command(argv)
+    if argv == ["--version"]:
+        # Answered by the same parser action as ever, without loading every command to build the rest.
+        parser, command_parsers, server_command = _top_parser(), {}, None
+    else:
+        parser, command_parsers = _build_parser()
+        argv, server_command = _split_server_command(argv)
     try:
         # parse_known_args, so that `check` can take name=value arguments after its options as
         # well as before them (argparse alone would refuse "check p.json tool --proxy a=1").
@@ -164,18 +172,36 @@ def _run(argv: list[str]) -> int:
             args.server_command = server_command
         take_extras = getattr(args.module, "take_extra_arguments", None)
         if extras and (take_extras is None or not take_extras(args, extras)):
+            from .textutil import printable
+
             command_parsers[args.command].error(f"unrecognized arguments: {printable(' '.join(extras), limit=200)}")
         return args.func(args)
-    except CommandError as exc:
+    except KeyboardInterrupt:
+        return _EXIT_INTERRUPTED
+    except Exception as exc:
+        code = _exit_code_of(exc)
+        if code is None:
+            raise
+        return code
+
+
+def _exit_code_of(exc: Exception) -> int | None:
+    """Say what stopped a command and give its exit code; None for an error that is not one a command reports.
+
+    What the commands share is loaded here and not with this module: `--version` and the hook's events
+    do not need it.
+    """
+    from .cli_common import EXIT_ERROR, CommandError, print_error
+
+    if isinstance(exc, CommandError):
         print_error(str(exc))
         return EXIT_ERROR
-    except OSError as exc:
+    if isinstance(exc, OSError):
         # argparse's own as well: on Python 3.10 it fails over a stderr that cannot be written, where
         # it means to refuse the command line with this same exit code.
         print_error(f"{exc.strerror or type(exc).__name__}: {exc.filename}" if exc.filename else str(exc))
         return EXIT_ERROR
-    except KeyboardInterrupt:
-        return _EXIT_INTERRUPTED
+    return None
 
 
 if __name__ == "__main__":

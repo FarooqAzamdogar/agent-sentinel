@@ -86,7 +86,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `doctor_baseline.py` | `doctor --save-baseline` and `--baseline`: what was added, changed or removed since. |
 | `demo_server.py` | The deliberately poisoned server of `agent-sentinel demo`. |
 
-Other folders: `examples/` (the library demo, the fake MCP server the tests use, and the Claude Agent SDK and LangChain recipes), `docs/` (the website, served by GitHub Pages: plain HTML, CSS and a little JavaScript, no build step), `.github/workflows/` (tests, and the release to PyPI on a version tag).
+Other folders: `benchmarks/` (`hook_speed.py`, which measures one hook call: see "Keeping a hook call fast" below), `examples/` (the library demo, the fake MCP server the tests use, and the Claude Agent SDK and LangChain recipes), `docs/` (the website, served by GitHub Pages: plain HTML, CSS and a little JavaScript, no build step), `.github/workflows/` (tests, and the release to PyPI on a version tag).
 
 `MANIFEST.in` says what the source archive (the sdist) holds besides the package: every other file git tracks, so that the tests run from an unpacked archive. A file of a new kind, or in a new folder, needs a rule there, and `tests/test_packaging.py` fails until it has one. The release workflow builds the archive, checks that it holds the tracked files and no other, and runs the tests from it. Its header says what else it checks before anything is published.
 
@@ -327,6 +327,17 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 4. Give the README the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
 5. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
 6. Add a line to CHANGELOG.md. Go through the list before every release: every package on it, and all the advisories its repository has published since (the `source` of the reference servers' and the Inspector's entries lists them, newest first).
+
+## Keeping a hook call fast
+
+Claude Code starts `agent-sentinel hook claude-code` anew for every event, so whatever a module does when it is imported is paid at every tool call. Four habits keep that small, and a test holds each:
+
+- **Import where it is needed.** A module that only some events or some commands need is imported inside the function that needs it, with a comment that says why it is there. `TheCommandClaudeCodeRuns` in `tests/test_cli_hook.py` holds the list of package modules a plain PreToolUse call loads: a new module in that list needs a reason.
+- **The package loads nothing.** `agent_sentinel/__init__.py` maps each public name to its module and imports the module when the name is first read. A new public name goes into `_PUBLIC` and `__all__`.
+- **Patterns are compiled when first used.** A module-level pattern is a `textutil.LazyPattern`, which has the methods of a compiled pattern and compiles at the first call; a detector rule's patterns go through `detector._compiled`. A pattern that cannot be compiled then fails at its first use and not at import, inside whatever handler surrounds that use: the hook answers such a failure with a refusal, never with an allowed call, and tests show it. Where code compares `match.re` with a pattern, compare with `.compiled`.
+- **Measure before and after.** `python benchmarks/hook_speed.py` prints wall time, import time and peak memory for a few calls; run it on the old and the new tree close together, because a busy machine moves the numbers more than most changes do. No test holds a time: times are not the same on two machines.
+
+A change of this kind must not change an answer: the same verdict, message, rule id, audit record and exit code as before.
 
 ## Style
 
