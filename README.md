@@ -938,14 +938,14 @@ The templates name the tools of the reference servers. A pack adds the rules for
 agent-sentinel init --template starter --pack github --pack playwright
 ```
 
-`--pack NAME` goes with `--template starter`, `strict` or `readonly`, and may be repeated. A pack allows the tools that read, asks about the tools that write, post or act for you (the `readonly` template leaves those out), and writes no rule for the rest, so the policy's default refuses them. The read and write tools get flow labels, so the template's flow rule holds across servers: with `starter`, once the agent has read a GitHub issue and a private file, it may no longer post to Slack or send the browser anywhere. `init` prints, for each pack, the version it was written from and what it decided. The `monitor` template takes no pack, and neither do the Claude Code templates, where an MCP tool is named `mcp__SERVER__TOOL` with a server name that only your configuration knows.
+`--pack NAME` goes with `--template starter`, `strict` or `readonly` (the table says which packs go with fewer), and may be repeated. A pack allows the tools that read, asks about the tools that write, post or act for you (the `readonly` template leaves those out), and writes no rule for the rest, so the policy's default refuses them. The read and write tools get flow labels, so the template's flow rule holds across servers: with `starter`, once the agent has read a GitHub issue and a private file, it may no longer post to Slack or send the browser anywhere. `init` prints, for each pack, the version it was written from and what it decided. The `monitor` template takes no pack, and neither do the Claude Code templates, where an MCP tool is named `mcp__SERVER__TOOL` with a server name that only your configuration knows.
 
 | Pack | Server | Written from | What it does |
 |---|---|---|---|
 | `github` | GitHub's MCP server (github/github-mcp-server) | v2.3.0, read on 2026-12-03 from its [documentation](https://github.com/github/github-mcp-server/blob/v2.3.0/README.md) | 55 allowed, 33 asked about, 7 left refused. Reading repositories, issues, pull requests, discussions, Actions, alerts and searches is allowed. Writing, commenting, merging, forking and starting a workflow are asked about. Deleting a file or a repository, the secret-scanning alerts, rulesets and custom properties are left refused. |
 | `playwright` | Playwright MCP (microsoft/playwright-mcp) | v0.0.86, read on 2026-12-03 from its [documentation](https://github.com/microsoft/playwright-mcp/blob/v0.0.86/README.md) | 14 allowed, 7 asked about, 51 left refused. Going to an address (never this machine or the local network), snapshots, screenshots, console and network lists are allowed; saving one to a file is asked about, and refused for an agent's settings and instruction files. Clicking, typing, keys, forms and dialogs are asked about. Running code in the page, uploading files and every tool behind `--caps` (cookies and storage among them) are left refused. `starter` only. |
 | `context7` | Context7 (upstash/context7, @upstash/context7-mcp) | @upstash/context7-mcp@4.9.2, read on 2026-12-03 from its [documentation](https://github.com/upstash/context7/blob/%40upstash/context7-mcp%404.9.2/README.md) | 2 allowed, 0 asked about, 0 left refused. Both tools are allowed. They send the agent's words to Context7 and return documentation that third parties wrote, so they count as untrusted and as sending out. `starter` only. |
-| `postgres` | The archived reference PostgreSQL server (@modelcontextprotocol/server-postgres) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/postgres/index.ts) | 1 allowed, 0 asked about, 0 left refused. The one tool, `query`, is allowed for a single statement: text after a `;` is refused, because a second statement can end the server's read-only transaction. |
+| `postgres` | The archived reference PostgreSQL server (@modelcontextprotocol/server-postgres) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/postgres/index.ts) | 1 allowed, 0 asked about, 0 left refused. The one tool, `query`, is allowed for a single statement: text after a `;` is refused, because a second statement can end the server's read-only transaction. The pack does not read SQL, and one statement can send or run a program, so `query` counts as sending out as well as private: the flow rule refuses it once the session has read what that rule names. `starter` and `strict` only. |
 | `sqlite` | The archived reference SQLite server (mcp-server-sqlite) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/sqlite/src/mcp_server_sqlite/server.py) | 3 allowed, 3 asked about, 0 left refused. Reading (`read_query`, `list_tables`, `describe_table`) is allowed. `write_query`, `create_table` and `append_insight` are asked about. |
 | `slack` | The archived reference Slack server (@modelcontextprotocol/server-slack) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/slack/index.ts) | 5 allowed, 3 asked about, 0 left refused. Reading channels, history, threads and users is allowed. Posting, replying and adding a reaction are asked about. |
 
@@ -956,7 +956,7 @@ What a pack is not:
 - **A rule names a tool, not a server.** No two packs name the same tool, but a policy with the `github` pack allows `get_me` from whatever server its proxy stands in front of. Use one policy per server where that matters. The proxy also takes every tool name a policy writes out, and that its own server has not listed, for another server's tool: a description that gives an order about such a name is a medium finding (`foreign_tool_reference`), which the `strict` template blocks. A GitHub server started with only some of its toolsets may describe one tool by naming another that it does not list; `inspect` shows whether a tool is removed for it.
 - **GitHub and Slack reads count as untrusted and private at once**, because the tool cannot say who wrote an issue or a message, or whether the repository is private. With `starter`, the write tools are therefore refused after the first read. If your token reaches only public repositories, take `"private"` out of the read rules.
 - **The browser is checked by the address the agent names.** A page can redirect, and a click can lead, to the local network. Pages count as untrusted, not as private: a browser profile that is signed in somewhere makes them private, so run the server with `--isolated` or add `"private"` to the rules.
-- **The database packs do not read SQL.** Give the server a database user that can only do what the agent should do. Rows are labelled private, not untrusted; add `"untrusted"` if other people write them.
+- **The database packs do not read SQL.** The `postgres` rule refuses text after a `;` and looks at nothing else. One PostgreSQL statement can do far more than read a table when the database user may: `COPY (SELECT ...) TO PROGRAM '...'` runs a program on the database host, `dblink(...)` and foreign tables open a connection to another host and can carry rows there, `pg_read_file(...)` reads the server's files, and a lone `COMMIT` ends the read-only transaction the server opened. The server's read-only transaction stops writes to tables and none of these. So `query` is labelled a sink as well as private: with `starter` it is refused once the session has also read untrusted content (a web page, an issue), and with `strict` after any untrusted content. Until then every statement passes. The pack does not go with `readonly`, which has no flow rule. What really limits a statement is the database user: give the server one that can only read the tables the agent needs, that is no superuser, is in neither `pg_execute_server_program` nor `pg_read_server_files`, and may not call `dblink`. Rows are labelled private, not untrusted; add `"untrusted"` if other people write them.
 - **The `postgres`, `sqlite` and `slack` packs are for the archived reference servers**, which get no fixes any more. The servers that Slack, Notion, Sentry and Linear host themselves have no pack: their tool lists were not confirmed from a primary page for this release.
 
 ## Policy reference
@@ -1802,7 +1802,7 @@ What the words mean:
 The proxy keeps a closed table of the methods and notifications of the revisions it knows (`mcp_protocol.METHODS`; the rows above name each one). Two eras have a table: the revisions opened with `initialize`, which share one, and 2026-07-28. Whatever is not in the table of the session's era is not passed on, in either direction:
 
 - a request from the client is answered "method not found" (-32601) with the usual neutral sentence and a reference; a request from the server is answered "request refused"; a notification is dropped;
-- each refusal is recorded with the rule `protocol.method`. Notifications are recorded as the first of every 10 seconds and a count of the rest, like other dropped messages;
+- each refusal is recorded with the rule `protocol.method`. Notifications are recorded as the first of every 10 seconds and a count of the rest, like other dropped messages. Monitor mode forwards every one of them and records them in the same way: the first of every 10 seconds as `would_block`, then one `would_block` record for each side that says how many more it let through;
 - the policy cannot change this: a `client_requests` or `server_requests` rule that allows such a method, by name or with `*`, lets nothing more through.
 
 So the methods of every MCP extension are refused, because the proxy implements none of them: Skills (`skills/list`, `skills/get`, `resources/directory/read`), Events (`events/list`, `events/poll`, `events/stream`, `events/subscribe`), Tasks and MCP Apps (`ui/*`). So is an invented method, and in a 2026-07-28 session what that revision removed (`ping`, `logging/setLevel`, `resources/subscribe`). Before 0.7.0 all of these were forwarded, and only the reply was scanned.
@@ -2233,8 +2233,8 @@ ref 7f3a9c21  2026-12-02T22:06:06+00:00  BLOCKED  call send_email
   reason:      argument 'to' has a value the policy does not permit
   policy now:  BLOCK (tools.send_email.allow_args[0]), for the arguments as logged
   to allow:    The value of argument 'to' is not one that the tool rule 'send_email' accepts. ...
-  draft:       The narrowest change to the policy that lets this one call through. Nothing was written:
-               explain never changes a policy file.
+  draft:       The narrowest change to the policy after which it no longer refuses this call. Each change says
+               what else it lets through. Nothing was written: explain never changes a policy file.
                1. Replace "tools" > "send_email" > "allow_args" > [0] > "domains" (line 15) with:
                    [
                      "example.com",
@@ -2250,12 +2250,12 @@ What a draft is, by the rule that refused the call:
 
 | The call was refused by | The draft |
 |---|---|
-| the default, or a wildcard rule that blocks (`default`, `tools.delete_*`) | An exact rule for that one tool whose `allow_args` hold every argument to the value this call had, with `"other_args": "block"`. Nothing else passes it. |
-| an exact rule that blocks (`tools.NAME`) | The same rule with `"action": "allow"` and those entries added. |
+| the default, or a wildcard rule that blocks (`default`, `tools.delete_*`) | An exact rule for that one tool whose `allow_args` hold every argument to the value this call had, with `"other_args": "block"`. Nothing else passes it. When an argument cannot be held to one value (a nested value, null, an empty list, a name with a `*` or with spaces around it), the rule says `"ask"` instead of `"allow"`: every call of the tool then goes to a person, none passes unasked, and the draft names the argument and the reason. |
+| an exact rule that blocks (`tools.NAME`) | None. The policy blocks that tool by name, and no draft turns that into an allow: change the rule by hand if you mean to. |
 | an `allow_args` entry (`tools.NAME.allow_args[0]`) | The value added to the entry's `one_of`; for an e-mail entry its domain, and for a URL entry its host, which let through more than the one call; `"optional": true` for an argument the call left out. A `pattern`, `starts_with`, `ends_with` or path entry gets no draft: widen it by hand. |
 | an argument the rule does not name (`tools.NAME.other_args`) | One more `allow_args` entry for that argument, with this value only. |
 | a command class (`tools.NAME.command.network` or `.install`) | An `allow_programs` entry for the program and its first words. |
-| a deny rule you wrote (`deny_args[0]`, `tools.NAME.deny_args[0]`) | `"action": "ask"` on that entry, so that what it matches goes to a person. A deny rule has no exception for one value. |
+| a deny rule you wrote (`deny_args[0]`, `tools.NAME.deny_args[0]`) | `"action": "ask"` on that entry, so that what it matches goes to a person. A deny rule has no exception for one value. None for a deny rule the templates or a pack ship (see below). |
 | a flow rule (`flows[0]`) | `unless_args` that hold every argument to this call's value. |
 | `server_requests`, `client_requests`, `hook.mcp_prompts` | An exact entry with `"allow"` for that method or prompt. |
 
@@ -2264,6 +2264,7 @@ Each change comes with a sentence on what else it lets through. A draft is tried
 No exception is drafted, and `explain` says why, for:
 
 - a call that names a file agent-sentinel protects: a credential file, an agent's configuration or instruction file, agent-sentinel's own folder or the code it runs from. This holds whatever rule refused the call, and for the deny rules the templates ship;
+- the address checks the templates ship for a tool that fetches (`fetch`, `WebFetch`, the `playwright` pack's `browser_navigate` and `browser_tabs`): this machine, the local network and the cloud metadata services. And a pack's own check, such as the `postgres` pack's one statement;
 - the secret guard, canaries and known values (`secrets`, `secrets.*`);
 - content withheld for prompt injection (`injection`), and tools removed from the list (`quarantine`, `schema.remote_refs`);
 - the command classes that are about what a command does: `secret_read`, `config_write`, `obfuscation`, `encoded_host`, and a command that cannot be read (`unreadable`);
@@ -2271,7 +2272,11 @@ No exception is drafted, and `explain` says why, for:
 - changes to the settings or the policy during a session (`hook.config_changes`, `hook.policy_changes`), a server from an unlisted source (`tools.NAME.sources`), elicitations, schema checks, and everything no policy setting decides (`malformed`, `unscannable`, `session`, `hook_failed`, `audit_required`, `include_context`);
 - a call a person refused, or that nobody could be asked about;
 - limits, which are numbers you choose;
-- a log whose hash chain is broken, or a record found in a rotated file, whose chain `explain` does not check.
+- a log whose hash chain is broken, or a record found in a rotated file, whose chain `explain` does not check;
+- a record on a line without chain fields: a log that agent-sentinel 0.5 wrote, one that another program wrote, or one whose chain fields were taken away. Every version since 0.6 chains each record, and nothing tells these cases apart, so none is drafted from. In a log that 0.5 began and a later version continued, the records after the chain begins are drafted from as usual;
+- a record with more arguments than the firewall writes into a log (100000 characters of JSON). Such a record is not checked against the policy again either, so one long line cannot keep `explain` busy.
+
+The block is explained in each of these cases; only the draft is left out.
 
 A known bad package is refused by `doctor` and the launch check before the server starts. That is no block in the audit log, so there is nothing to look up and nothing to draft.
 
