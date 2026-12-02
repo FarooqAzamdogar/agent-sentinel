@@ -812,6 +812,30 @@ class WaysToAskAPerson(WrapTest):
         self.assertEqual([args[index + 1] for index, word in enumerate(args) if word == "--approve-with"],
                          ["elicitation", "dialog"])
 
+    def test_an_entry_to_paste_says_who_is_asked_as_a_wrapped_configuration_does(self):
+        def printed(*options):
+            code, out, err = run_cli("wrap", "--client", "claude-code", "--policy", self.policy, *options,
+                                     "--name", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github")
+            self.assertEqual(code, 0, err)
+            return out
+
+        out = printed()  # the entry has no --approve-with, and the starter policy asks about every writing tool
+        self.assertNotIn("--approve-with\",", out)
+        self.assertIn("The policy's 'ask' rules are refused by the proxy unless it is started with an approver "
+                      "(--approve-with): add --approve-with dialog to this command (or elicitation, or "
+                      "command:PROGRAM).\n", out)
+        out = printed("--approve-with", "elicitation", "--approve-with", "dialog")
+        self.assertIn("The policy's 'ask' rules are asked about through elicitation, else dialog (--approve-with).\n",
+                      out)
+        self.assertNotIn("are refused by the proxy unless", out)
+        out = printed("--approve-with", "dialog", "--monitor")
+        self.assertIn("asked about through dialog (--approve-with), once the proxies run without --monitor: monitor "
+                      "mode asks nobody.\n", out)
+        self.policy.write_text(json.dumps({"tools": {"write_file": "allow"}}), encoding="utf-8")
+        for options in ((), ("--approve-with", "dialog")):  # a policy that never asks: nothing to say
+            with self.subTest(options=options):
+                self.assertNotIn("'ask' rules", printed(*options))
+
     def test_doctor_clients_and_unwrap_know_an_entry_that_has_them(self):
         self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
         original = self.config.read_bytes()

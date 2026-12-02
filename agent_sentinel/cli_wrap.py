@@ -480,13 +480,9 @@ def _print_header(config: ConfigFile, client: str, settings: ProxySettings, poli
     warnings = policy.warnings()
     note = f"; {len(warnings)} warning(s): agent-sentinel validate {shown_path(policy_path)}" if warnings else ""
     print(f"Policy: {shown_path(policy_path)} (default {policy.default}, {len(policy.tools)} tool rule(s){note})")
-    if policy.may_ask() and approvers:
-        print(f"  Its 'ask' rules are asked about through {_ways_to_ask(list(settings.approve_with))} "
-              "(--approve-with)" + (", once the proxies run without --monitor: monitor mode asks nobody."
-                                    if settings.monitor else "."))
-    elif policy.may_ask():
-        print("  Its 'ask' rules are refused by the proxy unless it is started with an approver (--approve-with): "
-              "add --approve-with dialog to this command (or elicitation, or command:PROGRAM).")
+    asks = _ask_rules(policy, settings, approvers)
+    if asks:
+        print(f"  Its {asks}")
     for warning in approver_warnings(approvers):
         print(warning)
     print(f"Each wrapped server logs to {shown_path(settings.audit)}")
@@ -505,6 +501,18 @@ def _print_header(config: ConfigFile, client: str, settings: ProxySettings, poli
     if settings.contain:
         print("Contained: each server, and the processes it starts, end with its proxy (--contain; cleanup, "
               "not isolation).")
+
+
+def _ask_rules(policy: Policy, settings: ProxySettings, approvers: Sequence[ApprovalBackend]) -> str:
+    """What becomes of the policy's 'ask' rules with the entries this run writes or prints: who is asked, or that
+    the proxy refuses them and how to give it someone to ask. Empty for a policy that never asks."""
+    if not policy.may_ask():
+        return ""
+    if approvers:
+        return (f"'ask' rules are asked about through {_ways_to_ask(list(settings.approve_with))} (--approve-with)"
+                + (", once the proxies run without --monitor: monitor mode asks nobody." if settings.monitor else "."))
+    return ("'ask' rules are refused by the proxy unless it is started with an approver (--approve-with): "
+            "add --approve-with dialog to this command (or elicitation, or command:PROGRAM).")
 
 
 def approver_warnings(approvers: Sequence[ApprovalBackend]) -> list[str]:
@@ -616,6 +624,9 @@ def _print_snippet(args: argparse.Namespace) -> int:
     for line in clients.snippet(args.client, args.name, wrapped).splitlines():
         print(printable(line, limit=5000))
     print("If the server needs environment variables, keep them in the entry's env as before.")
+    asks = _ask_rules(loaded[1], settings, approvers)
+    if asks:  # as for a configuration that is wrapped: an entry without an approver refuses every "ask"
+        print(f"The policy's {asks}")
     for warning in launch_warnings(command):
         print(warning[0].upper() + warning[1:])
     for warning in approver_warnings(approvers):

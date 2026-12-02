@@ -196,10 +196,10 @@ Use the `--client` value for your client:
 For Claude Code's user scope (all your projects), print the command to run instead:
 
 ```bash
-agent-sentinel wrap --client claude-code --policy ~/.agent-sentinel/policy.json --name github -- npx -y @modelcontextprotocol/server-github
+agent-sentinel wrap --client claude-code --policy ~/.agent-sentinel/policy.json --approve-with dialog --name github -- npx -y @modelcontextprotocol/server-github
 ```
 
-It prints a `.mcp.json` entry and a `claude mcp add --scope user github -- ...` line.
+It prints a `.mcp.json` entry and a `claude mcp add --scope user github -- ...` line. Both carry `--approve-with dialog`, as in step 3. Without the option the printed entry has none, and `wrap` says that its "ask" calls will be refused.
 
 What `wrap` does and does not do:
 
@@ -1944,7 +1944,7 @@ The proxy prints the reason after these words when it starts, and refuses every 
 The Microsoft Store version of Claude Desktop reads its configuration from `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json`, not from `%APPDATA%\Claude\`. If both files exist, `wrap` stops and lists both. Choose the one your app uses:
 
 ```bash
-agent-sentinel wrap --client claude-desktop --config "C:\Users\me\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json" --policy C:\Users\me\.agent-sentinel\policy.json
+agent-sentinel wrap --client claude-desktop --config "C:\Users\me\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json" --policy C:\Users\me\.agent-sentinel\policy.json --approve-with dialog
 ```
 
 The folder name after `Claude_` may differ on your machine; the message from `wrap` and the list from `agent-sentinel clients` show the real path. This is also why the home folder is `%USERPROFILE%\.agent-sentinel` and not under `%APPDATA%`.
