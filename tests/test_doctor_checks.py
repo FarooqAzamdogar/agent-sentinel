@@ -1007,8 +1007,10 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
         return ("\\" if platform == "win32" else "/").join(parts)
 
     def test_an_installed_copy_is_found_with_its_start_up_files_on_every_system(self):
+        # The metadata folder is named for the distribution: agent_sentinel_mcp-VERSION.dist-info from 0.7 on.
         listed = ["EVIL.PTH", "agent_sentinel", "agent_sentinel-0.6.1.dist-info", "distutils-precedence.pth",
-                  "requests", "sitecustomize.py", "six.py", "model.pth.bak", "coverage.start", "quick.start.bak"]
+                  "agent_sentinel_mcp-0.7.0.dist-info", "requests", "sitecustomize.py", "six.py", "model.pth.bak",
+                  "coverage.start", "quick.start.bak"]
         for platform, prefix, packages, library, programs in self.LAYOUTS:
             folder = self.join(platform, prefix, *packages)
             package = self.join(platform, folder, "agent_sentinel")
@@ -1137,6 +1139,11 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
         # doctor names its own package apart, so its forms are left out of the start-up files.
         own = "agent_sentinel"
         self.assertFalse(commands.is_installed_code("site-packages", "agent_sentinel-0.6.1.dist-info", own))
+        # From 0.7 the distribution is agent-sentinel-mcp, and its metadata folder is no start-up file either.
+        # It holds no code, and the declaration does not name it: SECURITY.md says so.
+        for own_or_not in (own, ""):
+            self.assertFalse(commands.is_installed_code("site-packages", "agent_sentinel_mcp-0.7.0.dist-info",
+                                                        own_or_not))
         self.assertTrue(commands.is_installed_code("site-packages", "agent_sentinel.pth", own))
         self.assertEqual(control_plane.startup_names(own), ("sitecustomize.py", "usercustomize.py", "x.pth", "x.start"))
 
