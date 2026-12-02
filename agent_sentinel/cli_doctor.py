@@ -72,6 +72,24 @@ server given a folder that holds them, other users who can change them; and
 a development install, which the templates' rule cannot see, is said so. All
 of these are warnings, as the same findings about the policy file are.
 
+Claude Code hooks (control_plane.override_lines), when Claude Code has a
+.claude folder for this account or this project: what can switch
+agent-sentinel's hooks off, or decide a call before them. Whether the hooks
+are in managed settings (the only place where they run before every mod and
+no setting switches them off) or in a user's or a project's file; the
+"disableAllHooks" of each settings file and the one Claude Code uses, and
+"allowManagedHooksOnly": hooks that do not run are a failure (exit code 1);
+whether a managed source is there at all (without one Claude Code's
+built-in guard is probably not loaded) and whether this account can change
+it; the folders under ~/.claude/dev-mods, by name, and the enabled plugins;
+each hook entry (its "onFailure", whether a shell reads it, whether it
+starts its program by full path) and the events it is installed for. The
+managed sources are the system's (control_plane.managed_sources): a file
+and a drop-in folder, on Windows two registry values, on macOS the managed
+preferences, which are found and not read. Claude Code is never started,
+so its version is judged only when --claude-code-version gives it, and what
+only a running Claude Code knows is said to be unknown.
+
 --save-baseline FILE records what the configurations, Claude Code's
 settings and the servers of its ~/.claude.json hold; --baseline FILE fails
 on anything added, changed or removed since (doctor_baseline.py). Saving
@@ -90,9 +108,10 @@ that machine with the user's credentials. Neither is a device path
 printed through `printable`.
 
 Exit codes: 0 every stdio server is protected; 1 a server is not protected
-or is broken, a configuration cannot be read, a policy does not load, or
-something differs from the --baseline; 2 a --config file does not exist, or
-the --baseline cannot be read.
+or is broken, a configuration cannot be read, a policy does not load, a
+setting switches agent-sentinel's Claude Code hooks off, or something
+differs from the --baseline; 2 a --config file does not exist, or the
+--baseline cannot be read.
 """
 
 from __future__ import annotations
@@ -143,11 +162,13 @@ DESCRIPTION = (
     "Check every MCP client configuration (or the files given with --config): is each server protected, would "
     "the proxy start, do the policies load, can the logs and pins be written, are packages pinned, is a server "
     "launched in a risky way or from a package with a known problem, and could the agent reach agent-sentinel's "
-    "own files or the installation it runs from. Read-only (--save-baseline writes its one file)."
+    "own files or the installation it runs from; and, where Claude Code is used, what can switch agent-sentinel's "
+    "hooks off or decide a call before them. Read-only (--save-baseline writes its one file)."
 )
 EPILOG = """\
-exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, or differs
-from the --baseline; 2 a --config file does not exist, or the --baseline file is missing or is not a baseline
+exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, a setting
+switches agent-sentinel's Claude Code hooks off, or something differs from the --baseline; 2 a --config file does
+not exist, or the --baseline file is missing or is not a baseline
 
 A configuration may come from someone else (a project's .mcp.json), so doctor never starts a program it names
 (only the Python running doctor is asked which agent-sentinel it has) and never opens a path on another machine
@@ -227,6 +248,7 @@ class Extras:
     """What doctor checks beyond each server: the control plane, and the baseline."""
 
     control_plane: list[Line] = field(default_factory=list)
+    claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     baseline_file: str | None = None  # --baseline
     drift: list[str] = field(default_factory=list)  # what differs from it (names only)
@@ -246,6 +268,22 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     baseline.add_argument("--baseline", metavar="FILE",
                           help="fail on any server, hook or setting added, changed or removed since --save-baseline "
                                "wrote FILE (names are shown, never values)")
+    parser.add_argument("--claude-code-version", type=_claude_code_version, metavar="VERSION",
+                        help="the version of Claude Code, as `claude --version` prints it (2.1.334), to judge what "
+                             "its hooks do; doctor never starts Claude Code to ask")
+
+
+# How a version of Claude Code is written: three numbers, each short, at the start of what it prints.
+_CLAUDE_CODE_VERSION = re.compile(r"\s*v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?![\d.])")
+
+
+def _claude_code_version(text: str) -> tuple[int, int, int]:
+    """The three numbers of a Claude Code version: "2.1.334", or the whole line `claude --version` prints."""
+    found = _CLAUDE_CODE_VERSION.match(text[:200])
+    if found is None:
+        raise argparse.ArgumentTypeError("--claude-code-version takes a version of three numbers, such as 2.1.334")
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
 
 
 def run(args: argparse.Namespace) -> int:
@@ -259,7 +297,15 @@ def run(args: argparse.Namespace) -> int:
         report.lines += no_group_lines(report, policies)
     shared = shared_pins(reports)
     settings = control_plane.claude_settings()
-    extras = Extras(control_plane=check_control_plane(reports, policies, settings), advisory_list=advisories_line())
+    # The system's managed settings are looked at only where Claude Code has been used: its hooks are what
+    # they matter to.
+    uses_claude_code = control_plane.claude_code_present()
+    managed = control_plane.managed_sources() if uses_claude_code else []
+    extras = Extras(control_plane=check_control_plane(reports, policies, settings, managed),
+                    advisory_list=advisories_line())
+    if uses_claude_code:
+        extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
+            settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -273,7 +319,8 @@ def run(args: argparse.Namespace) -> int:
         key = doctor_baseline.new_key()
         doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
         extras.saved_baseline = str(target)
-    code = EXIT_FAIL if extras.drift else exit_code(reports, policies)
+    switched_off = any(line.level == "fail" for line in extras.claude_code)
+    code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
     else:
@@ -1225,12 +1272,14 @@ def control_files(reports: list[ConfigReport], hooks: list[tuple[str, str]]) -> 
 
 
 def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyReport],
-                        settings: list[control_plane.SettingsFile]) -> list[Line]:
+                        settings: list[control_plane.SettingsFile],
+                        managed: Sequence[control_plane.ManagedSource] = ()) -> list[Line]:
     """Whether servers, policies or other users can reach agent-sentinel's own files (control_plane.py).
 
-    Lines about one server go into its report; the rest are returned.
+    Lines about one server go into its report; the rest are returned. `managed`: Claude Code's managed
+    sources, whose hooks name a policy, a log and a state folder as those of a settings file do.
     """
-    hooks = control_plane.hook_paths(settings)
+    hooks = control_plane.hook_paths([*settings, *managed])
     files, too_many = control_plane.unique(control_files(reports, hooks))
     # The installation this doctor itself runs from: a handful of real folders, kept apart from the files
     # above so that a configuration naming a thousand of those cannot crowd it out.
@@ -1356,6 +1405,10 @@ def _print_extras(extras: Extras) -> None:
               "the installation it runs from):")
         for line in extras.control_plane:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.claude_code:
+        print("\nClaude Code hooks (what can switch them off, or decide a call before them):")
+        for line in extras.claude_code:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
         if not extras.drift:
@@ -1422,6 +1475,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
                        "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
+        "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,

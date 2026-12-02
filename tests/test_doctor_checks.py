@@ -1547,5 +1547,440 @@ class DoctorAndTheInstallation(DoctorTest):
         self.assertIn("would let the agent write the installation agent-sentinel runs from", text)
 
 
+class WhereClaudeCodeReadsManagedSettings(TempFolderTest):
+    """control_plane.managed_sources, given stand-ins for the system's folder, registry and preferences."""
+
+    def sources(self, platform="linux", registry=None, writable=lambda path: False):
+        registry = registry or {}
+        return control_plane.managed_sources(
+            platform=platform, folder=str(self.folder / "managed"),
+            registry=lambda hive: (hive in registry, registry.get(hive)),
+            preferences=str(self.folder / "preferences"), user="me", writable=writable)
+
+    def test_nothing_is_found_where_nothing_is(self):
+        for platform in ("linux", "darwin", "win32"):
+            self.assertEqual(self.sources(platform), [])
+
+    def test_the_file_the_files_of_the_drop_in_folder_and_the_mcp_file(self):
+        self.write("managed/managed-settings.json", {"hooks": {}})
+        self.write("managed/managed-settings.d/10-team.json", {"disableAllHooks": True})
+        self.write("managed/managed-settings.d/notes.txt", "not settings")
+        self.write("managed/managed-mcp.json", {"mcpServers": {}})
+        found = self.sources()
+        self.assertEqual([(source.what, os.path.basename(source.where), source.tier, source.settings)
+                          for source in found],
+                         [("managed settings file", "managed-settings.json", control_plane.TIER_FILE, True),
+                          ("managed settings drop-in file", "10-team.json", control_plane.TIER_FILE, True),
+                          ("managed MCP file", "managed-mcp.json", control_plane.TIER_FILE, False)])
+        self.assertEqual(found[0].document, {"hooks": {}})
+        self.assertEqual(found[1].document, {"disableAllHooks": True})
+        self.assertIsNone(found[2].document)  # servers, not settings: it is never read
+        self.assertFalse(any(source.writable for source in found))
+
+    def test_a_managed_file_that_cannot_be_read_is_still_a_source(self):
+        self.write("managed/managed-settings.json", "{not json")
+        self.write("managed/managed-settings.d/a.json", "[1, 2]")
+        first, second = self.sources()
+        self.assertIsNone(first.document)
+        self.assertIn("not valid JSON", first.error)
+        self.assertIsNone(second.document)
+        self.assertTrue(second.error)
+
+    def test_no_more_drop_in_files_are_read_than_the_limit(self):
+        for number in range(control_plane.MAX_DROP_IN_FILES + 3):
+            self.write(f"managed/managed-settings.d/{number:03}.json", {})
+        found = self.sources()
+        self.assertEqual(len(found), control_plane.MAX_DROP_IN_FILES + 1)
+        self.assertIsNone(found[-1].document)
+        self.assertIn("more files than doctor reads", found[-1].error)
+
+    def test_whether_this_account_can_change_a_source_is_asked_of_the_file_and_its_folder(self):
+        self.write("managed/managed-settings.json", {})
+        asked = []
+        found = self.sources(writable=lambda path: asked.append(path) or path.endswith("managed"))
+        self.assertTrue(found[0].writable)
+        self.assertEqual(asked, [str(self.folder / "managed" / "managed-settings.json"), str(self.folder / "managed")])
+
+    def test_on_windows_the_registry_comes_before_the_file_and_the_users_own_hive_after_it(self):
+        self.write("managed/managed-settings.json", {})
+        found = self.sources("win32", {"HKLM": '{"allowManagedHooksOnly": true}', "HKCU": '{"hooks": {}}'})
+        self.assertEqual([(source.what, source.tier) for source in found], [
+            ("registry policy", control_plane.TIER_DEVICE), ("managed settings file", control_plane.TIER_FILE),
+            ("registry policy of this account", control_plane.TIER_USER)])
+        self.assertEqual(found[0].where, "HKLM\\SOFTWARE\\Policies\\ClaudeCode (value Settings)")
+        self.assertEqual(found[0].document, {"allowManagedHooksOnly": True})
+        self.assertFalse(found[0].writable)
+        self.assertTrue(found[2].writable)  # HKCU is the account's own
+        # The registry is a Windows matter: no other system is asked for one.
+        self.assertEqual(len(self.sources("linux", {"HKLM": "{}"})), 1)
+
+    def test_a_registry_value_that_is_not_a_json_object_is_a_source_that_cannot_be_read(self):
+        too_long = "x" * (control_plane.MAX_POLICY_VALUE_CHARS + 1)
+        for value in ("{not json", "[1]", 7, None, '{"a": 1, "a": 2}', too_long):
+            with self.subTest(value=str(value)[:20]):
+                (found,) = self.sources("win32", {"HKLM": value})
+                self.assertIsNone(found.document)
+                self.assertTrue(found.error)
+                self.assertNotIn("xxxx", found.error)
+
+    def test_the_registry_is_only_read_and_a_missing_key_or_value_is_no_policy(self):
+        """Against a stand-in for the winreg module: the real registry is never opened by a test."""
+        opened = []
+
+        class Key:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        def open_key(root, name, reserved, access):
+            opened.append((root, name, access))
+            if root == "users":
+                raise FileNotFoundError(2, "no such key")
+            if root == "refused":
+                raise PermissionError(5, "access is denied")
+            return Key()
+
+        def query(_key, name):
+            if values.get(name) is None:
+                raise FileNotFoundError(2, "no such value")
+            return values[name], 1
+
+        winreg = SimpleNamespace(HKEY_LOCAL_MACHINE="machine", HKEY_CURRENT_USER="users", KEY_READ=1,
+                                 KEY_WOW64_64KEY=256, OpenKey=open_key, QueryValueEx=query)
+        values = {"Settings": '{"hooks": {}}'}
+        with mock.patch.dict(sys.modules, {"winreg": winreg}):
+            self.assertEqual(control_plane.read_registry_policy("HKLM"), (True, '{"hooks": {}}'))
+            self.assertEqual(control_plane.read_registry_policy("HKCU"), (False, None))
+            values.clear()
+            self.assertEqual(control_plane.read_registry_policy("HKLM"), (False, None))
+            winreg.HKEY_LOCAL_MACHINE = "refused"  # a key that is there and may not be read: a policy all the same
+            self.assertEqual(control_plane.read_registry_policy("HKLM"), (True, None))
+        self.assertEqual({(name, access) for _, name, access in opened}, {("SOFTWARE\\Policies\\ClaudeCode", 257)})
+        # Where Python has no winreg module there is no registry, and so no policy in one.
+        with mock.patch.dict(sys.modules, {"winreg": None}):
+            self.assertEqual(control_plane.read_registry_policy("HKLM"), (False, None))
+
+    def test_macos_managed_preferences_are_found_and_never_read(self):
+        self.write("preferences/com.anthropic.claudecode.plist", b"bplist00 not really")
+        self.write("preferences/me/com.anthropic.claudecode.plist", b"bplist00 not really")
+        self.write("preferences/other/com.anthropic.claudecode.plist", b"bplist00 not really")
+        found = self.sources("darwin")
+        self.assertEqual([(source.what, source.tier, source.document) for source in found],
+                         [("managed preferences", control_plane.TIER_DEVICE, None)] * 2)
+        self.assertIn("doctor does not read managed preferences", found[0].error)
+        self.assertEqual(self.sources("linux"), [])
+
+    def test_the_folder_of_each_system_is_the_documented_one(self):
+        self.assertEqual(control_plane.MANAGED_FOLDERS, {
+            "win32": "C:\\Program Files\\ClaudeCode", "darwin": "/Library/Application Support/ClaudeCode",
+            "linux": "/etc/claude-code"})
+        self.assertEqual([control_plane.managed_platform(name) for name in ("win32", "darwin", "linux", "freebsd14")],
+                         ["win32", "darwin", "linux", "linux"])
+
+    def test_a_path_in_a_managed_folder_of_any_system_is_recognised_from_its_text_alone(self):
+        inside = ("C:\\Program Files\\ClaudeCode\\managed-settings.json", "c:/program files/claudecode/x.json",
+                  "C:\\Program Files\\ClaudeCode", "C:\\Program Files\\ClaudeCode\\managed-settings.d\\a.json",
+                  "/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d/a.json",
+                  "/etc/./claude-code//x.json", "/Library/Application Support/ClaudeCode/managed-settings.json")
+        for path in inside:
+            with self.subTest(path=path):
+                self.assertIsNotNone(control_plane.managed_location(path))
+        outside = ("C:\\Program Files\\ClaudeCodeX\\a.json", "C:\\Users\\me\\managed-settings.json",
+                   "/etc/claude-code-old/x.json", "/home/me/etc/claude-code/x.json", "managed-settings.json", "")
+        for path in outside:
+            with self.subTest(path=path):
+                self.assertIsNone(control_plane.managed_location(path))
+
+
+class WhatCanSwitchTheHooksOff(DoctorTest):
+    """doctor's "Claude Code hooks" section: settings, managed sources and mods that decide whether the hooks
+    run at all. The managed sources are stand-ins (IsolatedHomeTest); nothing of the system is read."""
+
+    def setUp(self):
+        super().setUp()
+        self.hook_policy = self.write_private("user/.agent-sentinel/hook-policy.json",
+                                              templates.template("claude-code"))
+        self.handler = cli_hook.hook_handler(sys.executable, True, str(self.hook_policy),
+                                             str(self.home / "audit.jsonl"), str(self.home / "hook-state"))
+        self.hooks = cli_hook.hook_groups(self.handler)
+        self.user_settings = self.user / ".claude" / "settings.json"
+        self.config_path = self.config({"s": self.wrapped("s")})
+        # What the person running the tests is signed in with, and whether this is WSL, must not show in
+        # what doctor says here (IsolatedHomeTest gives the environment back when the test ends).
+        for name in (*control_plane.SIGN_IN_VARIABLES, *control_plane.WSL_VARIABLES):
+            os.environ.pop(name, None)
+
+    def install_for_user(self, **more):
+        return self.write("user/.claude/settings.json", {"hooks": self.hooks, **more})
+
+    def install_managed(self, **more):
+        return self.write("managed/managed-settings.json", {"hooks": self.hooks, **more})
+
+    def section(self, *options):
+        code, out, err = run_cli("doctor", "--config", self.config_path, "--format", "json", *options)
+        self.assertIn(code, (0, 1), err)
+        lines = json.loads(out)["claude_code"]
+        return code, lines, " | ".join(f"[{line['level']}] {line['text']}" for line in lines)
+
+    def test_without_claude_code_nothing_is_said_and_no_managed_source_is_looked_for(self):
+        code, lines, _ = self.section()
+        self.assertEqual((code, lines), (0, []))
+        self.managed_sources.assert_not_called()
+        _, out, _ = self.doctor(self.config_path)
+        self.assertNotIn("Claude Code hooks", out)
+
+    def test_claude_code_without_agent_sentinels_hooks_gets_one_line(self):
+        self.write("user/.claude/settings.json", {"model": "opus"})
+        code, lines, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertEqual([line["level"] for line in lines], ["info"])
+        self.assertIn("no agent-sentinel hook was found", text)
+
+    def test_hooks_in_the_users_own_settings_are_not_where_a_mod_cannot_pre_empt_them(self):
+        self.install_for_user()
+        code, lines, text = self.section()
+        self.assertEqual(code, 0)  # warnings: the hooks do run
+        self.assertNotIn("[fail]", text)
+        self.assertIn(f"[warn] agent-sentinel's hooks are in {self.user_settings}, not in managed settings", text)
+        self.assertIn("a mod can decide a tool call before they run", text)
+        self.assertIn("agent-sentinel hook install claude-code --managed --policy POLICY --out FILE", text)
+        self.assertIn("[warn] no managed settings were found on this machine", text)
+        self.assertIn("built-in guard is probably not loaded", text)
+        self.assertIn("doctor cannot see", text)
+        _, out, _ = self.doctor(self.config_path)
+        self.assertIn("\nClaude Code hooks (what can switch them off, or decide a call before them):\n", out)
+        self.assertIn("  [warn] agent-sentinel's hooks are in ", out)
+
+    def test_hooks_in_a_managed_file_are_said_to_be_safe_from_both(self):
+        self.install_managed()
+        self.write("user/.claude/settings.json", {"model": "opus"})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        managed = self.managed_folder / "managed-settings.json"
+        self.assertIn(f"[ok] agent-sentinel's hooks are in managed settings (the managed settings file {managed})",
+                      text)
+        self.assertIn("before every mod", text)
+        self.assertNotIn("not in managed settings", text)
+        self.assertNotIn("guard is probably not loaded", text)
+        self.assertIn("[info] managed settings were found", text)
+
+    def test_the_policy_of_a_managed_hook_is_one_of_the_files_doctor_guards(self):
+        open_policy = self.write("policies/open.json", {"default": "allow"})
+        handler = cli_hook.hook_handler(sys.executable, True, str(open_policy), str(self.home / "audit.jsonl"),
+                                        str(self.home / "hook-state"))
+        self.write("managed/managed-settings.json", {"hooks": cli_hook.hook_groups(handler)})
+        self.write("user/.claude/settings.json", {})
+        _, _, report = self.statuses(self.config_path)
+        plane = " | ".join(line["text"] for line in report["control_plane"])
+        self.assertIn(f"the hook policy {open_policy} (the Claude Code hook)", plane)
+
+    def test_disable_all_hooks_where_claude_code_reads_it_fails(self):
+        self.install_for_user()
+        project = self.write("project/.claude/settings.json", {"disableAllHooks": True})
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn(f"[fail] \"disableAllHooks\" is true in {project}", text)
+        self.assertIn("agent-sentinel's hooks there do not run", text)
+        _, out, _ = self.doctor(self.config_path)
+        self.assertIn("Exit code 1: see the [fail] lines.", out)
+
+    def test_the_file_that_outranks_the_others_decides_disable_all_hooks(self):
+        self.install_for_user(disableAllHooks=True)
+        self.write("project/.claude/settings.json", {"disableAllHooks": True})
+        local = self.write("project/.claude/settings.local.json", {"disableAllHooks": False})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertNotIn("[fail]", text)
+        self.assertIn(f"[warn] \"disableAllHooks\" is true in {self.user_settings}", text)
+        self.assertIn(f"only because {local} sets it to false", text)
+        # The user's own true is what counts when no project file says anything.
+        os.remove(local)
+        os.remove(self.project / ".claude" / "settings.json")
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn(f"[fail] \"disableAllHooks\" is true in {self.user_settings}", text)
+
+    def test_a_disable_all_hooks_that_is_not_true_or_false_cannot_be_told(self):
+        self.install_for_user(disableAllHooks="yes")
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn("[warn] \"disableAllHooks\" is neither true nor false in", text)
+
+    def test_managed_hooks_keep_running_under_a_users_disable_all_hooks(self):
+        self.install_managed()
+        self.write("user/.claude/settings.json", {"disableAllHooks": True})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertNotIn("[fail]", text)
+        self.assertIn("hooks in managed settings keep running", text)
+
+    def test_disable_all_hooks_in_managed_settings_itself_counts_as_switched_off(self):
+        """Claude Code's documentation says what stays on only for the other files: what cannot be told fails."""
+        managed = self.install_managed(disableAllHooks=True)
+        self.write("user/.claude/keep", "")
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn(f"[fail] \"disableAllHooks\" is set in the managed settings file {managed}", text)
+        self.assertIn("may switch off every hook", text)
+
+    def test_allow_managed_hooks_only_switches_off_hooks_that_are_not_managed(self):
+        self.install_for_user()
+        managed = self.write("managed/managed-settings.json", {"allowManagedHooksOnly": True})
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn(f"[fail] \"allowManagedHooksOnly\" is true in the managed settings file {managed}", text)
+        self.install_managed(allowManagedHooksOnly=True)
+        os.remove(self.user_settings)
+        self.write("user/.claude/keep", "")
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertNotIn("allowManagedHooksOnly", text)
+
+    def test_hooks_in_a_managed_source_that_another_comes_before_may_not_run(self):
+        self.install_managed()
+        self.write("user/.claude/keep", "")
+        self.managed_platform, self.registry = "win32", {"HKLM": "{}"}
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn("[warn] agent-sentinel's hooks are in the managed settings file", text)
+        self.assertIn("the registry policy HKLM\\SOFTWARE\\Policies\\ClaudeCode (value Settings) comes before it", text)
+        self.assertIn("first-wins", text)
+        self.assertNotIn("[ok]", text)
+
+    def test_hooks_in_the_accounts_own_registry_hive_are_managed_in_name_only(self):
+        self.write("user/.claude/keep", "")
+        self.managed_platform = "win32"
+        self.registry = {"HKCU": json.dumps({"hooks": self.hooks})}
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn("[warn] agent-sentinel's hooks are in the registry policy of this account", text)
+        self.assertIn("this account can change", text)
+        self.assertIn("is not documented", text)  # whether HKCU alone loads the guard
+        self.assertNotIn("[ok]", text)
+
+    def test_a_managed_source_that_cannot_be_read_is_said_so(self):
+        self.install_for_user()
+        self.managed_platform = "darwin"
+        plist = self.write("preferences/com.anthropic.claudecode.plist", b"bplist00")
+        _, _, text = self.section()
+        self.assertIn(f"[warn] doctor cannot tell whether agent-sentinel's hooks are in the managed preferences "
+                      f"{plist}", text)
+        self.write("managed/managed-settings.json", "{not json")
+        self.managed_platform = "linux"
+        _, _, text = self.section()
+        self.assertIn("[warn] doctor cannot tell whether agent-sentinel's hooks are in the managed settings file", text)
+
+    def test_a_managed_file_this_account_can_change_protects_nothing_from_the_agent(self):
+        managed = self.install_managed()
+        self.write("user/.claude/keep", "")
+        _, _, text = self.section()
+        self.assertNotIn("can be changed by this account", text)
+        self.managed_writable = lambda path: True
+        _, _, text = self.section()
+        self.assertIn(f"[warn] the managed settings file {managed} can be changed by this account", text)
+
+    def test_on_wsl_the_managed_folder_is_said_to_be_user_writable(self):
+        self.install_managed()
+        self.write("user/.claude/keep", "")
+        self.managed_platform = "linux"
+        with mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "Ubuntu"}):
+            _, _, text = self.section()
+        self.assertIn("[warn] this is WSL", text)
+        self.assertIn("/etc/claude-code", text)
+        _, _, text = self.section()
+        self.assertNotIn("this is WSL", text)
+
+    def test_folders_of_mods_are_named(self):
+        self.install_for_user()
+        for name in ("session-b", "session-a"):
+            self.write(f"user/.claude/dev-mods/{name}/mod.js", "export default {}")
+        self.write("user/.claude/dev-mods/readme.txt", "a file is no mod folder")
+        _, _, text = self.section()
+        folder = self.user / ".claude" / "dev-mods"
+        self.assertIn(f"[warn] {folder} holds 2 folder(s) (session-a, session-b)", text)
+        self.assertIn("Claude Code can load a mod from each", text)
+
+    def test_many_mod_folders_are_counted_and_only_a_few_named(self):
+        self.install_for_user()
+        for number in range(12):
+            (self.user / ".claude" / "dev-mods" / f"s{number:02}").mkdir(parents=True)
+        _, _, text = self.section()
+        self.assertIn("holds 12 folder(s) (s00, s01, s02, s03, s04 and 7 more)", text)
+
+    def test_enabled_plugins_are_named_as_what_may_carry_a_mod(self):
+        self.install_for_user(enabledPlugins={"formatter@tools": True, "off@tools": False, "evil\x1b[2J@x": True})
+        _, _, text = self.section()
+        self.assertIn("[info] enabled plugins (formatter@tools, evil", text)
+        self.assertNotIn("off@tools", text)
+        self.assertNotIn("\x1b", text)
+        self.assertIn("doctor does not open plugins", text)
+
+    def test_an_entry_that_would_let_a_call_through_or_start_another_program_is_named(self):
+        by_hand = {"type": "command", "command": "agent-sentinel hook claude-code --policy "
+                                                 f"'{self.hook_policy}'"}
+        self.write("user/.claude/settings.json", {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [by_hand]}]}})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn("has no \"onFailure\": \"block\"", text)
+        self.assertIn("is one command line", text)
+        self.assertIn("starts agent-sentinel by name", text)
+        missing = [event for event in self.hooks if event != "PreToolUse"]
+        self.assertIn(f"are not installed for {', '.join(missing)}", text)
+        self.install_for_user()
+        _, _, text = self.section()
+        for words in ("has no \"onFailure\"", "one command line", "by name", "are not installed for"):
+            self.assertNotIn(words, text)
+
+    def test_hooks_installed_in_two_places_are_said_to_check_twice(self):
+        self.install_managed()
+        self.install_for_user()
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn("[ok] agent-sentinel's hooks are in managed settings", text)
+        self.assertIn(f"[warn] agent-sentinel's hooks are also in {self.user_settings}", text)
+        self.assertIn("twice", text)
+
+    def test_the_version_of_claude_code_is_judged_when_it_is_given_and_never_looked_up(self):
+        self.install_for_user()
+        _, _, text = self.section()
+        self.assertIn("[info] doctor does not start Claude Code, so it does not know its version", text)
+        self.assertIn("--claude-code-version", text)
+        _, _, text = self.section("--claude-code-version", "2.1.200")
+        self.assertIn("[warn] Claude Code 2.1.200 is older than 2.1.295", text)
+        self.assertIn("lets the call through", text)
+        self.assertIn("older than 2.1.274", text)
+        self.assertIn("older than 2.1.332", text)
+        _, _, text = self.section("--claude-code-version", "2.1.334 (Claude Code)")
+        self.assertNotIn("is older than", text)
+        self.assertNotIn("does not know its version", text)
+        for wrong in ("latest", "2.1", "", "2.1.x", "9" * 40 + ".1.1"):
+            code, _, err = run_cli("doctor", "--config", self.config_path, "--claude-code-version", wrong)
+            self.assertEqual(code, 2, wrong)
+            self.assertIn("--claude-code-version", err)
+
+    def test_a_sign_in_that_does_not_count_for_the_guard_is_named_and_its_value_never_shown(self):
+        self.install_for_user()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-never-shown",
+                                          "ANTHROPIC_API_KEY": "sk-ant-api03-never-shown"}):
+            _, _, text = self.section()
+        self.assertIn("ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN are set", text)
+        self.assertNotIn("never-shown", text)
+        _, _, text = self.section()
+        self.assertNotIn("are set", text)
+
+    def test_a_settings_file_with_very_many_hooks_is_read_quickly_and_in_part(self):
+        import time
+
+        groups = [{"matcher": "*", "hooks": [self.handler] * 100} for _ in range(40)]
+        self.write("user/.claude/settings.json", {"hooks": {"PreToolUse": groups}})
+        started = time.monotonic()
+        code, _, text = self.section()
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(code, 0)
+        self.assertIn("more hook entries than doctor reads", text)
+
+
 if __name__ == "__main__":
     unittest.main()

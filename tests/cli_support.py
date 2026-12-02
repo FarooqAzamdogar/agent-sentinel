@@ -99,6 +99,7 @@ class IsolatedHomeTest(TempFolderTest):
                              side_effect=lambda: self.installation)
         running.start()
         self.addCleanup(running.stop)
+        self._stand_in_for_managed_settings()
         environment = mock.patch.dict(os.environ, {
             "HOME": str(self.user), "USERPROFILE": str(self.user), "APPDATA": str(self.appdata),
             "LOCALAPPDATA": str(self.local_appdata), "XDG_CONFIG_HOME": str(self.user / ".config"),
@@ -113,6 +114,33 @@ class IsolatedHomeTest(TempFolderTest):
     def tearDown(self):
         os.chdir(self._previous_folder)  # before the folder is deleted: Windows cannot delete the current folder
         super().tearDown()
+
+    def _stand_in_for_managed_settings(self):
+        """Point `doctor` at stand-ins for the places Claude Code reads managed settings from.
+
+        The real ones are system locations (the ClaudeCode folder in Program Files, /etc/claude-code, the
+        registry, macOS managed preferences), which no test may read. A test writes its managed files under
+        `self.managed_folder`, sets `self.registry` (hive -> the text of the policy's value) and
+        `self.managed_platform`, and puts a managed-preferences file under `self.preferences`; nothing of
+        them exists until it does. `self.managed_writable` says which of them this account can change.
+        """
+        from agent_sentinel import control_plane
+
+        self.managed_folder = self.folder / "managed"
+        self.preferences = self.folder / "preferences"
+        self.registry = {}
+        self.managed_platform = sys.platform
+        self.managed_writable = lambda path: False
+        real = control_plane.managed_sources
+
+        def stand_in(*_args, **_kwargs):
+            return real(platform=self.managed_platform, folder=str(self.managed_folder),
+                        registry=lambda hive: (hive in self.registry, self.registry.get(hive)),
+                        preferences=str(self.preferences), writable=lambda path: self.managed_writable(path))
+
+        managed = mock.patch("agent_sentinel.control_plane.managed_sources", side_effect=stand_in)
+        self.managed_sources = managed.start()
+        self.addCleanup(managed.stop)
 
     @property
     def home(self):
