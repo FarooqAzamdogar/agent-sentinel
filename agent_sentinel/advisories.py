@@ -42,7 +42,17 @@ How doctor, clients, wrap and inspect use it (launch.py does the matching):
 
 Versions are compared as dotted numbers (1.0.16, 2025.7.1), so 2.4.0 comes
 before 2025.1.14 whichever of them was released first; a pre-release
-(1.0.16-beta.1, 2025.12.18rc1) comes before its release.
+(1.0.16-beta.1, 2025.12.18rc1) comes before its release. Each registry's own
+spellings are read: for PyPI those of PEP 440 (V2026.1.14 and 0!2026.1.14 are
+2026.1.14; 2026.1.14-1 and 2026.1.14.rev1 are post-releases of it, not
+pre-releases; a version with an epoch, 1!0.1, comes after every version
+without one), and for npm semantic versions, where "-" starts a pre-release.
+A pinned version of a listed package that cannot be read this way is not
+taken for a safe one: doctor warns that it could not be compared.
+
+Where a package has a release line numbered above its fix (`last_affected`),
+the advice of its other entry, "FIXED or later", names that line as the
+releases to leave out.
 """
 
 from __future__ import annotations

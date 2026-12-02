@@ -902,10 +902,11 @@ def _first_plain_index(args: list[str], value_options: frozenset[str]) -> int | 
 # ---- the version a spec names, or the highest it allows ------------------------------------------
 
 # A PEP 440 version written in full (no "*", no range): 2025.1, 1.2.3.4, 1.0.0rc1, 2025.1.1.post1, 1.0+local.
+# Its parts are named for _pypi_version_key, so that every version taken for exact here can be compared there.
 _PYPI_EXACT = re.compile(
-    r"(?i)v?(?:[0-9]{1,18}!)?[0-9]{1,18}(?:\.[0-9]{1,18}){0,7}"
-    r"(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]{0,18})?"
-    r"(?:[-_.]?(?:post|rev|r)[-_.]?[0-9]{0,18}|-[0-9]{1,18})?(?:[-_.]?dev[-_.]?[0-9]{0,18})?"
+    r"(?i)v?(?:(?P<epoch>[0-9]{1,18})!)?(?P<release>[0-9]{1,18}(?:\.[0-9]{1,18}){0,7})"
+    r"(?P<pre>[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]{0,18})?"
+    r"(?P<post>[-_.]?(?:post|rev|r)[-_.]?[0-9]{0,18}|-[0-9]{1,18})?(?P<dev>[-_.]?dev[-_.]?[0-9]{0,18})?"
     r"(?:\+[a-z0-9]{1,64}(?:[-_.][a-z0-9]{1,64}){0,16})?")
 # The numbers of a version or of part of one, npm's wildcards too: "1.2.3", "v1.2", "1.x", "1.2.*", "1.2.3-rc.1".
 _VERSION_NUMBERS = re.compile(r"v?([0-9]{1,18})(?:\.([0-9]{1,18}|[xX*]))?(?:\.([0-9]{1,18}|[xX*]))?(?:[-+].*)?")
@@ -1116,8 +1117,9 @@ def unpinned_spec(ref: PackageRef) -> tuple[str, str] | None:
 
 # ---- advisories and typosquats ----------------------------------------------------------------
 
-_VERSION_PARTS = re.compile(r"v?([0-9]{1,18}(?:\.[0-9]{1,18}){0,7})(.*)", re.DOTALL)
-_NOT_A_PRE_RELEASE = ("+", ".post", "-post", "post")
+# What follows the numbers may not go on with a number: one with too many digits, or a ninth, is not read in part.
+_VERSION_PARTS = re.compile(r"v?([0-9]{1,18}(?:\.[0-9]{1,18}){0,7})((?!\.?[0-9]).*)", re.DOTALL)
+_NOT_A_PRE_RELEASE = ("+", ".post", "post")  # to npm "-" starts a pre-release, whatever follows it ("-post1")
 
 
 def _version_key(text: str, length: int) -> tuple[tuple[int, ...], int] | None:
@@ -1131,10 +1133,33 @@ def _version_key(text: str, length: int) -> tuple[tuple[int, ...], int] | None:
     return numbers + (0,) * (length - len(numbers)), 0 if pre_release else 1
 
 
-def version_before(version: str, bound: str) -> bool | None:
-    """Whether `version` comes before `bound` (1.0.15 before 1.0.16, 1.0.16-rc.1 too); None when it cannot be read."""
+def _pypi_version_key(text: str, length: int) -> tuple[tuple[int, ...], int] | None:
+    """A PyPI version as something to compare, read as PEP 440 spells it; None when it is not such a version.
+
+    The epoch comes first ("0!" is none, and a version with one comes after
+    every version without), then the numbers, then 0 for a version that
+    comes before its release (1.0rc1, 1.0.dev1) and 1 for the release and
+    what follows it: a post-release, however it is spelled (1.0.post1, 1.0-1,
+    1.0_post1, 1.0.rev1, 1.0r1), and a local version (1.0+local).
+    """
+    found = _PYPI_EXACT.fullmatch(text.strip())
+    if found is None:
+        return None
+    numbers = tuple(int(part) for part in found.group("release").split("."))
+    before_its_release = bool(found.group("pre")) or bool(found.group("dev") and not found.group("post"))
+    return ((int(found.group("epoch") or 0),) + numbers + (0,) * (length - len(numbers)),
+            0 if before_its_release else 1)
+
+
+def version_before(version: str, bound: str, ecosystem: str = NPM) -> bool | None:
+    """Whether `version` comes before `bound` (1.0.15 before 1.0.16, 1.0.16-rc.1 too); None when it cannot be read.
+
+    A PyPI version is read as PEP 440 spells it, and any other as dotted
+    numbers where "-" starts a pre-release, as in npm's semantic versions.
+    """
     length = 8
-    ours, theirs = _version_key(version, length), _version_key(bound, length)
+    key = _pypi_version_key if ecosystem == PYPI else _version_key
+    ours, theirs = key(version, length), key(bound, length)
     if ours is None or theirs is None:
         return None
     return ours < theirs
@@ -1153,7 +1178,7 @@ def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
     for advisory in advisories.MALICIOUS:
         if not _same_package(ref, advisory):
             continue
-        before = version_before(ref.version, advisory.first_bad) if ref.version else None
+        before = version_before(ref.version, advisory.first_bad, ref.ecosystem) if ref.version else None
         if before:
             found.append(("warn", f"{shown}: {advisory.summary} ({advisory.ids}; {advisory.source}). This version "
                                   "is older than the malicious ones, but comes from the same place: remove it"))
@@ -1161,35 +1186,61 @@ def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
             how = "is a malicious version" if ref.version else "does not pin an exact version, so it may fetch one"
             found.append(("fail", f"{shown} {how}: {advisory.summary} ({advisory.ids}; {advisory.source}). "
                                   "Remove this server, and treat what it could reach as exposed"))
+    uncompared = False
     for advisory in advisories.VULNERABLE:
         if not _same_package(ref, advisory):
             continue
         fixed, about = advisory.fixed, f"{advisory.summary} ({advisory.ids}; {advisory.source})"
-        if ref.version and _counts(advisory, ref.version):
+        counted = _counts(advisory, ref.version) if ref.version else False
+        if counted is None:  # what cannot be read is not counted as safe; said once, with the package's first entry
+            if not uncompared:
+                found.append(("warn", f"{shown} pins a version that could not be compared with the versions of its "
+                                      f"known vulnerability, so it is counted as one of them: {about}. Write the "
+                                      f"version in plain numbers, as {fixed} is, to have it compared"))
+            uncompared = True
+        elif counted:
             if advisory.last_affected:  # a release line numbered above the fix: "or later" would name it again
                 found.append(("warn", f"{shown} has a known vulnerability, and its release line ended at "
                                       f"{advisory.last_affected} without the fix, which is in {fixed}: {about}. "
                                       f"Change it to {fixed}, or to a later version numbered like that one"))
             else:
                 found.append(("warn", f"{shown} has a known vulnerability, fixed in {fixed}: {about}. Update it to "
-                                      f"{fixed} or later"))
+                                      f"{fixed} or later{_but_not(advisory, 'to ')}"))
         elif not ref.version and ref.highest is not None and _only_before_the_fix(ref.highest, advisory):
             which = f"and those from {advisory.introduced} on" if advisory.introduced else "which"
             found.append(("warn", f"{shown} can only fetch versions before {fixed}, {which} have a known "
-                                  f"vulnerability: {about}. Allow {fixed} or later"))
+                                  f"vulnerability: {about}. Allow {fixed} or later{_but_not(advisory)}"))
     return found
 
 
-def _counts(advisory: advisories.Advisory, version: str) -> bool:
+def _but_not(advisory: advisories.Advisory, to: str = "") -> str:
+    """What "FIXED or later" must leave out: a release line of the same package that ended without the fix and is
+    numbered above it (another entry, with `last_affected`), which "or later" would name. Empty when there is none."""
+    for other in advisories.VULNERABLE:
+        if (other.last_affected and (other.ecosystem, other.name) == (advisory.ecosystem, advisory.name)
+                and version_before(advisory.fixed or "", other.last_affected, advisory.ecosystem)):
+            return (f", but not {to}{other.introduced} to {other.last_affected}: those releases are numbered above "
+                    "it and do not have the fix")
+    return ""
+
+
+def _counts(advisory: advisories.Advisory, version: str) -> bool | None:
     """Whether a VULNERABLE entry counts this exact version (advisories.py says which versions an entry counts).
 
-    A version that cannot be read is not counted.
+    None for a version that cannot be read as its registry writes versions:
+    it cannot be said to be outside the entry, so the caller counts it, and
+    says that it could not be compared.
     """
-    if advisory.introduced and version_before(version, advisory.introduced) is not False:
+    def before(one: str, other: str) -> bool | None:
+        return version_before(one, other, advisory.ecosystem)
+
+    if before(version, version) is None:
+        return None
+    if advisory.introduced and before(version, advisory.introduced) is not False:
         return False  # from before the first version the advisories count
     if advisory.last_affected:  # a release line that ended without the fix: up to its last version
-        return version_before(advisory.last_affected, version) is False
-    return version_before(version, advisory.fixed or "") is True
+        return before(advisory.last_affected, version) is False
+    return before(version, advisory.fixed or "") is True
 
 
 def _only_before_the_fix(highest: tuple[tuple[int, ...], bool], advisory: advisories.Advisory) -> bool:
