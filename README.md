@@ -930,6 +930,35 @@ agent-sentinel check policy.example.json read_file "path=~/.ssh/id_rsa" --show-r
 
 `check` exits with 0 (allow), 1 (block) or 3 (ask), and prints the rule that decided, what the agent would be told, and a hint. To try a call in the middle of a session, give the earlier calls and results with `--history FILE` (see [Commands](#commands)).
 
+### Packs for common MCP servers
+
+The templates name the tools of the reference servers. A pack adds the rules for the tools of one more server, so that you do not start from an empty policy for it:
+
+```bash
+agent-sentinel init --template starter --pack github --pack playwright
+```
+
+`--pack NAME` goes with `--template starter`, `strict` or `readonly`, and may be repeated. A pack allows the tools that read, asks about the tools that write, post or act for you (the `readonly` template leaves those out), and writes no rule for the rest, so the policy's default refuses them. The read and write tools get flow labels, so the template's flow rule holds across servers: with `starter`, once the agent has read a GitHub issue and a private file, it may no longer post to Slack or send the browser anywhere. `init` prints, for each pack, the version it was written from and what it decided. The `monitor` template takes no pack, and neither do the Claude Code templates, where an MCP tool is named `mcp__SERVER__TOOL` with a server name that only your configuration knows.
+
+| Pack | Server | Written from | What it does |
+|---|---|---|---|
+| `github` | GitHub's MCP server (github/github-mcp-server) | v2.3.0, read on 2026-12-03 from its [documentation](https://github.com/github/github-mcp-server/blob/v2.3.0/README.md) | 55 allowed, 33 asked about, 7 left refused. Reading repositories, issues, pull requests, discussions, Actions, alerts and searches is allowed. Writing, commenting, merging, forking and starting a workflow are asked about. Deleting a file or a repository, the secret-scanning alerts, rulesets and custom properties are left refused. |
+| `playwright` | Playwright MCP (microsoft/playwright-mcp) | v0.0.86, read on 2026-12-03 from its [documentation](https://github.com/microsoft/playwright-mcp/blob/v0.0.86/README.md) | 14 allowed, 7 asked about, 51 left refused. Going to an address (never this machine or the local network), snapshots, screenshots, console and network lists are allowed; saving one to a file is asked about, and refused for an agent's settings and instruction files. Clicking, typing, keys, forms and dialogs are asked about. Running code in the page, uploading files and every tool behind `--caps` (cookies and storage among them) are left refused. `starter` only. |
+| `context7` | Context7 (upstash/context7, @upstash/context7-mcp) | @upstash/context7-mcp@4.9.2, read on 2026-12-03 from its [documentation](https://github.com/upstash/context7/blob/%40upstash/context7-mcp%404.9.2/README.md) | 2 allowed, 0 asked about, 0 left refused. Both tools are allowed. They send the agent's words to Context7 and return documentation that third parties wrote, so they count as untrusted and as sending out. `starter` only. |
+| `postgres` | The archived reference PostgreSQL server (@modelcontextprotocol/server-postgres) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/postgres/index.ts) | 1 allowed, 0 asked about, 0 left refused. The one tool, `query`, is allowed for a single statement: text after a `;` is refused, because a second statement can end the server's read-only transaction. |
+| `sqlite` | The archived reference SQLite server (mcp-server-sqlite) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/sqlite/src/mcp_server_sqlite/server.py) | 3 allowed, 3 asked about, 0 left refused. Reading (`read_query`, `list_tables`, `describe_table`) is allowed. `write_query`, `create_table` and `append_insight` are asked about. |
+| `slack` | The archived reference Slack server (@modelcontextprotocol/server-slack) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/slack/index.ts) | 5 allowed, 3 asked about, 0 left refused. Reading channels, history, threads and users is allowed. Posting, replying and adding a reaction are asked about. |
+
+What a pack is not:
+
+- **A pack was not run against its server.** Every tool name and argument name in it was read from the server's own page on the day in the table, and a test holds the pack to that list (`tests/pack_tool_lists/`). No server was installed or started for it. Run `agent-sentinel inspect --policy FILE -- <server command>` to see what the policy does with the tools your server lists.
+- **A pack is for one version.** A tool that a later version adds or renames has no rule, so it is refused and hidden: the pack never allows more than it was written for, but an ordinary call can be refused until you add a rule. A tool whose meaning changes under the same name is not noticed by the pack; `--pins` notices a changed definition.
+- **A rule names a tool, not a server.** No two packs name the same tool, but a policy with the `github` pack allows `get_me` from whatever server its proxy stands in front of. Use one policy per server where that matters. The proxy also takes every tool name a policy writes out, and that its own server has not listed, for another server's tool: a description that gives an order about such a name is a medium finding (`foreign_tool_reference`), which the `strict` template blocks. A GitHub server started with only some of its toolsets may describe one tool by naming another that it does not list; `inspect` shows whether a tool is removed for it.
+- **GitHub and Slack reads count as untrusted and private at once**, because the tool cannot say who wrote an issue or a message, or whether the repository is private. With `starter`, the write tools are therefore refused after the first read. If your token reaches only public repositories, take `"private"` out of the read rules.
+- **The browser is checked by the address the agent names.** A page can redirect, and a click can lead, to the local network. Pages count as untrusted, not as private: a browser profile that is signed in somewhere makes them private, so run the server with `--isolated` or add `"private"` to the rules.
+- **The database packs do not read SQL.** Give the server a database user that can only do what the agent should do. Rows are labelled private, not untrusted; add `"untrusted"` if other people write them.
+- **The `postgres`, `sqlite` and `slack` packs are for the archived reference servers**, which get no fixes any more. The servers that Slack, Notion, Sentry and Linear host themselves have no pack: their tool lists were not confirmed from a primary page for this release.
+
 ## Policy reference
 
 ### Top-level keys

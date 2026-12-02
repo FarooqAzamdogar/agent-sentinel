@@ -410,7 +410,7 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
     return entries
 
 
-def _fetch_denies(limits: dict[str, int] | None = None) -> list[dict[str, Any]]:
+def fetch_denies(limits: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """A fetch tool's url argument: never this machine, the local network or a cloud metadata service."""
     return [
         {"arg": "url", "type": "url", "hosts": list(_LOCAL_HOSTS), **(limits or {})},
@@ -424,7 +424,7 @@ def _starter() -> dict[str, Any]:
     tools.update(_rules(FILE_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
     tools.update(_rules(GIT_READ_TOOLS, {"action": "allow", "labels": ["private"], "deny_args": [NO_OPTIONS]}))
     tools.update(_rules(MEMORY_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
-    tools["fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": _fetch_denies()}
+    tools["fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": fetch_denies()}
     for name in FILE_WRITE_TOOLS:
         tools[name] = {"action": "ask", "labels": ["sink"], "deny_args": write_protection(_PATH_ARGUMENTS[name], "ask")}
     tools["delete_*"] = "block"
@@ -534,7 +534,7 @@ def _claude_code(strict: bool) -> dict[str, Any]:
         command["labels_by_class"] = copy.deepcopy(COMMAND_LABELS)
         tools[name] = {"action": "allow", "labels": ["private"], "deny_args": [setting], "command": command}
     tools["WebFetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
-                         "deny_args": _fetch_denies(STRICT_URL_LIMITS if strict else None)}
+                         "deny_args": fetch_denies(STRICT_URL_LIMITS if strict else None)}
     # A search query, a resource URI and a server name all leave the machine.
     for name in ("WebSearch", "ReadMcpResourceTool", "ListMcpResourcesTool"):
         tools[name] = {"action": "allow", "labels": ["untrusted", "sink"]}
