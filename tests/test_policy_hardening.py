@@ -568,8 +568,10 @@ INSTALLED_CODE = (
     # RECORD and entry_points.txt, and the folder 0.6 and earlier had under the package's own name.
     f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/entry_points.txt",
     f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info", f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/",
-    f"{SITE}/agent_sentinel-0.6.1.dist-info/RECORD", "/usr/lib/python3/dist-packages/agent_sentinel_mcp-0.7.0.dist-info/x",
-    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info\RECORD", "site-packages/agent_sentinel_mcp-1.0.dist-info/RECORD",
+    f"{SITE}/agent_sentinel-0.6.1.dist-info/RECORD",
+    "/usr/lib/python3/dist-packages/agent_sentinel_mcp-0.7.0.dist-info/x",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info\RECORD",
+    "site-packages/agent_sentinel_mcp-1.0.dist-info/RECORD",
     rf"{WINDOWS_SITE.upper()}\AGENT_SENTINEL_MCP-0.7.0.DIST-INFO\ENTRY_POINTS.TXT",
     rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info::$INDEX_ALLOCATION\RECORD",
     rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info.\RECORD", rf"{WINDOWS_SITE}\AGENT_~2\RECORD",

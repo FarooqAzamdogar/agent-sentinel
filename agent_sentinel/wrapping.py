@@ -434,6 +434,21 @@ def _fetched_by(launcher: list[str], runner: list[str]) -> str | None:
     return _package_of(launcher[index]) if index < len(launcher) else None
 
 
+def _command_is_plain(launcher: list[str], runner: list[str]) -> bool:
+    """Whether the command a runner is given after --from or --spec PACKAGE is the name alone, with no version.
+
+    "uvx --from agent-sentinel-mcp agent-sentinel@0.6.0" names a version twice,
+    the second time on the name that on PyPI is another project's. What a
+    runner fetches for that is not confirmed, so runner_problem does not call
+    it protected. True when there is no --from or --spec: the one word is the
+    package then, which _fetched_by judges.
+    """
+    index = len(runner)
+    if not (launcher[index:index + 1] and launcher[index] in _RUNNER_PACKAGE_OPTIONS):
+        return True
+    return re.fullmatch(r"(?i:agent[-_]sentinel)", launcher[index + 2] if index + 2 < len(launcher) else "") is not None
+
+
 def runner_problem(proxy: ProxyCommand) -> str | None:
     """Why an entry that starts the proxy with a package runner is not protected, or None. As doctor says it.
 
@@ -444,8 +459,10 @@ def runner_problem(proxy: ProxyCommand) -> str | None:
     (DISTRIBUTION). While the project has published nothing under it
     (PUBLISHED_ON_PYPI), that name is not the project's either, and the
     version in the entry does not help: whoever registers the name can
-    upload any version under it. None for every other launcher, and for a
-    runner that fetches agent-sentinel-mcp once the project is published.
+    upload any version under it. A command that carries a version of its
+    own after --from PACKAGE is a problem too (_command_is_plain). None for
+    every other launcher, and for a runner that fetches agent-sentinel-mcp
+    once the project is published.
     """
     runner = _runner_of(proxy.launcher)
     if runner is None:
@@ -456,6 +473,10 @@ def runner_problem(proxy: ProxyCommand) -> str | None:
                 f"belongs to another project, not to this one (this project's package is {DISTRIBUTION}): the "
                 "runner starts that project's code in place of the proxy, at any version. So this server is NOT "
                 f"protected, and no later release changes that. {fix}")
+    if not _command_is_plain(proxy.launcher, runner):
+        return ("is a package runner that is given a package and then a command with a version of its own: which "
+                "package the runner then fetches and starts is not known to be this project's. So this server is "
+                f"NOT protected. {fix}")
     if PUBLISHED_ON_PYPI:
         return None
     return (f"is a package runner, and {DISTRIBUTION} is not published on PyPI: the runner would fetch whatever "
