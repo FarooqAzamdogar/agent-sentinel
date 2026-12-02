@@ -38,6 +38,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [The audit log](#the-audit-log)
 - [The secret guard](#the-secret-guard)
 - [What the detector looks for](#what-the-detector-looks-for)
+- [Performance](#performance)
 - [Troubleshooting](#troubleshooting)
 - [Contributing](#contributing)
 
@@ -2084,6 +2085,30 @@ What the proxy passes on is cleaned too: besides escape codes and control charac
 With the default policy only high findings block; medium and low findings are logged. With `injection.warn_severity: "medium"`, a medium finding in a result also puts a [notice](#the-notice-for-a-warning) in front of it. `agent-sentinel scan` exits with 1 for the new medium findings too.
 
 The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 87 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
+
+## Performance
+
+Claude Code starts `agent-sentinel hook claude-code` anew for every event, so the time of one call is mostly the time Python takes to start and to load the package. 0.7 loads less: the package itself loads nothing until a name is read, a command loads only its own modules, an event loads only what that event needs, and a pattern is compiled when it is first used. No answer changed for it: the same verdicts, messages, rule ids and audit records.
+
+These are measurements on one machine, made with `benchmarks/hook_speed.py`, which is in the repository. They are not a promise for yours.
+
+| Per call, median of 25 | Python 3.13, before | Python 3.13, after | Python 3.10, before | Python 3.10, after |
+| --- | --- | --- | --- | --- |
+| `python -c pass` (Python alone) | 45 ms | 38 ms | 40 ms | 40 ms |
+| `agent-sentinel --version` | 406 ms | 73 ms | 469 ms | 83 ms |
+| hook, PreToolUse for `Read` | 319 ms | 222 ms | 384 ms | 246 ms |
+| hook, PreToolUse for `Bash` | 322 ms | 231 ms | 382 ms | 259 ms |
+| hook, PostToolUse for `WebFetch` (the result is scanned) | 317 ms | 241 ms | 377 ms | 281 ms |
+| hook, PreToolUse for `Read`, no compiled bytecode | 1195 ms | 862 ms | 887 ms | 716 ms |
+
+- **The machine:** a laptop with an Intel Core processor (family 6, model 142, stepping 12; 8 logical processors) and 15.8 GiB of memory, Windows 11, CPython 3.13.12 and CPython 3.10.22. It was not idle: other work was running, three quarters of its memory was in use, and the first row moved by 7 ms between two runs for that reason alone. A first round made a few minutes earlier gave 412 ms and 230 ms for the `Read` call on Python 3.13, so read differences of a few tens of milliseconds as noise.
+- **The method:** each call is a new process that is given the event on standard input, as Claude Code gives it, with the `claude-code` policy template in a temporary home folder. Two calls are made and not counted, then 25 are timed; the table gives the median. "Before" is the source tree this work started from and "after" the tree with it, measured one after the other within a few minutes.
+- **Memory:** the most memory a hook call held stayed where it was (about 45 MiB on Python 3.13, 42 MiB on 3.10: most of it is Python and the patterns one call compiles). `--version` went from 35 MiB to 18 MiB. The tables the detector keeps for the characters it has seen are now bounded: a long-running proxy that is sent every Unicode character keeps about 20 MiB for them, where it kept about 200 MiB.
+- **What is left:** of the 222 ms, 38 ms is Python starting, and most of the rest is loading about 150 modules (24 of them the package's own) and compiling the patterns the call uses. A call on Linux or macOS, where a process starts faster, was not measured.
+
+**Compiled bytecode matters more than all of the above.** The last row is a call where Python finds no compiled bytecode for the package and may not write any: it compiles every module from source at every call, which took three to four times as long here. That happens when the package is installed where your user cannot write (an install made by an administrator, a read-only image), or when Python is told to write none (`-B`, `PYTHONDONTWRITEBYTECODE`). `agent-sentinel doctor` says so in one `[info]` line when it finds it, with the command that compiles the package once (`python -m compileall` on the package folder, run by a user who may write there). `uv` compiles nothing when it installs unless told (`--compile-bytecode`, or `UV_COMPILE_BYTECODE=1`); where your user can write to the environment, Python then compiles each module the first time it is loaded and keeps the result.
+
+To measure your own machine: `python benchmarks/hook_speed.py` (from a checkout; `--runs N` for more calls, `--modules` to list what one call loads). It uses a temporary home folder and reads nothing of yours.
 
 ## Troubleshooting
 
