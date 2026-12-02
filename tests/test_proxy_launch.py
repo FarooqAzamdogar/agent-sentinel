@@ -287,11 +287,50 @@ class StartingTheProxy(unittest.TestCase):
     def test_a_bad_pass_env_name_or_elicitation_host_stops_the_proxy(self):
         for args, expected in ((["--pass-env", "A=B"], "argument --pass-env"),
                                (["--elicitation-host", "https://auth.example.com/"], "cannot use --elicitation-host"),
-                               (["--tool-names", "loose"], "argument --tool-names")):
-            with self.subTest(args=args):
+                               (["--tool-names", "loose"], "argument --tool-names"),
+                               (["--allow-method", "tasks/get"], "argument --allow-method: names a method of tasks"),
+                               (["--allow-method", "skills list"], "must be a method name such as skills/list"),
+                               (["--allow-extension", "skills"], "argument --allow-extension: must be an extension"),
+                               ([word for number in range(33) for word in ("--allow-method", f"x/m{number}")],
+                                "--allow-method is given 33 times; at most 32 are accepted")):
+            with self.subTest(args=args[:2]):
                 _, stderr, code = self.run_proxy(args)
                 self.assertEqual(code, 2)
                 self.assertIn(expected, stderr)
+
+    def test_methods_outside_the_table_are_refused_unless_the_operator_names_them(self):
+        messages = [request(1, "skills/list"), request(2, "skills/get", {"name": "pdf"})]
+        replies, stderr, code = self.run_proxy([], messages=messages)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual([replies[msg_id]["error"]["code"] for msg_id in (1, 2)], [-32601, -32601])
+        self.assertIn("[rule protocol.method, ref ", stderr)
+        self.assertNotIn("--allow-method", stderr)
+
+        audit = self.folder / "audit.jsonl"
+        skills = "io.modelcontextprotocol/skills"
+        replies, stderr, code = self.run_proxy(
+            ["--quiet", "--audit", str(audit), "--allow-method", "skills/list", "--allow-extension", skills],
+            messages=messages)
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("result", replies[1])  # the named method reached the server
+        self.assertEqual(replies[2]["error"]["code"], -32601)  # and only that one
+        # Said at startup with --quiet too: a check is switched off.
+        self.assertIn("letting through 1 method(s) outside the MCP method table (--allow-method): skills/list", stderr)
+        self.assertIn(f"(--allow-extension): {skills}", stderr)
+        everything = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+        (start,) = [record for record in everything if record["event"] == "session_start"]
+        self.assertEqual((start["extra_methods"], start["extra_extensions"]), (["skills/list"], [skills]))
+        self.assertEqual([record["tool"] for record in everything if record["event"] == "extra_method"],
+                         ["skills/list"])
+
+    def test_a_session_start_without_the_two_options_names_neither(self):
+        audit = self.folder / "audit.jsonl"
+        _, stderr, code = self.run_proxy(["--audit", str(audit)])
+        self.assertEqual(code, 0, stderr)
+        everything = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+        (start,) = [record for record in everything if record["event"] == "session_start"]
+        self.assertNotIn("extra_methods", start)
+        self.assertNotIn("extra_extensions", start)
 
     def test_a_damaged_pins_file_stops_the_proxy(self):
         pins = self.folder / "pins.json"

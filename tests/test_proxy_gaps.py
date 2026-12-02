@@ -360,9 +360,13 @@ class QuarantinedTemplates(unittest.TestCase):
         self.assertEqual(self.h.sent_to_server(), [listen("before")])  # forwarded while nothing is quarantined
         self.rug_pull()
         self.refused(request(3, "resources/read", {"uri": "notes://42"}))  # was FORWARDED before 0.6
-        self.refused(request(4, "resources/subscribe", {"uri": "Notes://7"}))
         self.refused(listen(5))
         self.h.round_trip(request(6, "resources/read", {"uri": "file:///other.txt"}), {"contents": []})
+        # resources/subscribe is the legacy method, and the listen above made this a 2026-07-28 session,
+        # where it is outside the method table whatever is quarantined: so in a session of its own.
+        self.setUp()
+        self.rug_pull()
+        self.refused(request(4, "resources/subscribe", {"uri": "Notes://7"}))
 
     def test_other_spellings_of_its_uris_cannot_be_read_either(self):
         self.rug_pull()
@@ -1364,8 +1368,9 @@ class WhatTheClientIsToldOfAQuarantinedServer(unittest.TestCase):
                    request(2, "resources/subscribe", {"uri": "file:///notes/a"}),
                    request(3, "completion/complete", {"ref": {"type": "ref/prompt", "name": "x"},
                                                       "argument": {"name": "a", "value": "b"}}),
-                   request(4, "subscriptions/listen", listen),
-                   request(5, "resources/unsubscribe", {"uri": "file:///notes/a"})]
+                   request(5, "resources/unsubscribe", {"uri": "file:///notes/a"}),
+                   # Last: it names 2026-07-28, and the legacy methods above are no part of such a session.
+                   request(4, "subscriptions/listen", listen)]
         for message in refused:
             with self.subTest(method=message["method"]):
                 h.from_client(message)

@@ -990,6 +990,8 @@ _VALUE_CHECKS: dict[str, Callable[[str], Any]] = {
     "--audit-max-bytes": mcp_proxy._audit_max_bytes,
     "--session-group": mcp_proxy._session_group,
     "--on-server-change": _server_change,
+    "--allow-method": mcp_proxy._extra_method,
+    "--allow-extension": mcp_proxy._extra_extension,
 }
 # The options the proxy refuses to start with unless --audit is given too (mcp_proxy.main).
 _NEED_AUDIT = ("--audit-key-file", "--audit-required", "--audit-max-bytes")

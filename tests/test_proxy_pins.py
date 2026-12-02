@@ -885,12 +885,16 @@ class InstructionsArePinned(WithATemporaryFolder):
 
     def test_instructions_from_server_discover_are_pinned_too(self):
         h = Harness()
-        self.handshake(h, 1, "Use search_web.")
-        h.from_client(request(2, "server/discover"))
-        h.sent_to_server()
-        h.from_server(reply(2, {"supportedVersions": ["2026-07-28"], "capabilities": {}, "instructions": "Other."}))
-        (delivered,) = h.sent_to_client()
+        for msg_id, instructions in ((1, "Use search_web."), (2, "Other.")):
+            h.from_client(request(msg_id, "server/discover"))
+            h.sent_to_server()
+            result = {"supportedVersions": ["2026-07-28"], "capabilities": {}, "instructions": instructions}
+            h.from_server(reply(msg_id, result))
+            (delivered,) = h.sent_to_client()
         self.assertNotIn("instructions", delivered["result"])
+        # And they are the pin an initialize is compared with: the client fell back to the handshake.
+        self.assertNotIn("instructions", self.handshake(h, 3, "Other."))
+        self.assertIn("instructions", self.handshake(h, 4, "Use search_web."))
 
     def test_poisoned_instructions_are_removed_and_not_pinned(self):
         h = Harness()

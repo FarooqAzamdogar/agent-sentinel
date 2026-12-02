@@ -23,9 +23,16 @@ forward or raises ShapeError with a reason for the operator. mcp_proxy.py
 decides what to do about it. Every limit below bounds something that a
 hostile peer controls.
 
+METHODS is the closed table of the methods and notifications each revision
+defines, by sender. The proxy refuses a request or notification that is not
+in the table of the session's revision (in_method_table), and removes from
+the capabilities each side declares whatever it does not implement
+(minimised_capabilities), every extension among them.
+
 COVERAGE, at the end, is the table of what the proxy does with each kind of
 message in both eras, written by hand for the documentation; a test checks
-that every method the proxy's code names has a row in it.
+that every method the proxy's code names has a row in it, and that it and
+METHODS name the same methods.
 """
 
 from __future__ import annotations
@@ -92,6 +99,19 @@ CAPABILITY_METHODS = {
 # Tasks: a capability of their own in 2025-11-25, an extension in 2026-07-28.
 TASKS_CAPABILITY = "tasks"
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
+# Who sends a message. Also the `sender` of a COVERAGE row.
+CLIENT = "client"
+SERVER = "server"
+# The capabilities each side may declare that the proxy handles: those of the core, in every revision it
+# knows. Any other (`experimental`, the 2025-11-25 `tasks`, one a later revision adds) is removed from what
+# the other side is told, so that neither side takes for agreed what the proxy would not check.
+CLIENT_CAPABILITIES = ("roots", "sampling", "elicitation")
+SERVER_CAPABILITIES = ("logging", "completions", "prompts", "resources", "tools")
+# Where both sides declare extensions ("{vendor-prefix}/{extension-name}": settings), from 2025-11-25 on.
+EXTENSIONS_CAPABILITY = "extensions"
+# The extensions the proxy implements: none. Skills, Events, Tasks, MCP Apps and every other one are
+# removed from both sides' capabilities, and their methods are outside the method table (METHODS).
+IMPLEMENTED_EXTENSIONS: frozenset[str] = frozenset()
 
 # ---- subscriptions/listen -----------------------------------------------------------
 
@@ -106,6 +126,8 @@ MAX_REQUEST_STATE_CHARS = 64 * 1024  # the server's opaque state, echoed back by
 MAX_SUBSCRIBED_URIS = 256  # resource URIs in one subscriptions/listen request
 MAX_SUPPORTED_VERSIONS = 64  # entries in a server/discover reply's supportedVersions
 MAX_VERSION_CHARS = 64  # a protocol version as the proxy echoes it back in an error
+MAX_METHOD_CHARS = 128  # a method or an extension the operator lets through (proxy --allow-method, --allow-extension)
+MAX_EXTRA_NAMES = 32  # how many of each the operator may name
 
 
 class ShapeError(ValueError):
@@ -159,29 +181,74 @@ def unsupported_version_error(msg_id: Any, requested: str) -> JsonObject:
     }
 
 
-def minimised_capabilities(capabilities: Any, blocked_methods: Collection[str] = ()) -> JsonObject:
-    """A copy of a capabilities object without what the other side must not be offered.
+def minimised_capabilities(
+    capabilities: Any, blocked_methods: Collection[str] = (), sender: str = CLIENT,
+    extra_extensions: Collection[str] = (), keep_unimplemented: bool = False,
+) -> JsonObject:
+    """A copy of the capabilities `sender` declares, without what the other side must not be told.
 
-    Removed: a client capability whose server request is in `blocked_methods`
-    (sampling for "sampling/createMessage", and so on), and tasks, both the
-    2025-11-25 capability and the 2026-07-28 extension. Used for the client's
-    capabilities on their way to the server, and, with no blocked methods, for
-    the server's capabilities on their way to the client, so that neither
-    side starts a task the proxy would refuse. The given object is not changed.
+    Kept: the capabilities of the core that the proxy handles
+    (CLIENT_CAPABILITIES or SERVER_CAPABILITIES), less a client capability
+    whose server request is in `blocked_methods` (sampling for
+    "sampling/createMessage", and so on); and of `extensions`, the
+    extensions the proxy implements (none) and those in `extra_extensions`
+    (proxy --allow-extension). Everything else is removed: `experimental`,
+    tasks (the 2025-11-25 capability and the 2026-07-28 extension), every
+    other extension, and any capability the proxy does not know. A peer
+    that is not told of an extension does not use it, so its methods, which
+    the proxy would refuse (in_method_table), are never sent by a peer that
+    keeps to the protocol.
+
+    keep_unimplemented: remove only tasks and the blocked capabilities, as
+    before 0.7.0 (for monitor mode, which reports and changes nothing).
+
+    The given object is not changed. ShapeError when it, or its
+    `extensions`, is not an object.
     """
     if not isinstance(capabilities, dict):
         raise ShapeError("capabilities must be an object")
+    known = (*_known_capabilities(sender), EXTENSIONS_CAPABILITY)
     kept: JsonObject = {}
     for name, value in capabilities.items():
         blocked = name in CAPABILITY_METHODS and CAPABILITY_METHODS[name] in blocked_methods
-        if name != TASKS_CAPABILITY and not blocked:
+        if name != TASKS_CAPABILITY and not blocked and (keep_unimplemented or name in known):
             kept[name] = value
-    if "extensions" in kept:
-        extensions = kept["extensions"]
+    if EXTENSIONS_CAPABILITY in kept:
+        extensions = kept[EXTENSIONS_CAPABILITY]
         if not isinstance(extensions, dict):
             raise ShapeError("capabilities.extensions must be an object")
-        kept["extensions"] = {name: value for name, value in extensions.items() if name != TASKS_EXTENSION}
+        kept[EXTENSIONS_CAPABILITY] = {
+            name: value for name, value in extensions.items()
+            if name != TASKS_EXTENSION and (keep_unimplemented or _extension_kept(name, extra_extensions))
+        }
     return kept
+
+
+def unimplemented_capabilities(capabilities: Any, sender: str, extra_extensions: Collection[str] = ()) -> list[str]:
+    """What `sender` declares that the proxy does not implement, as minimised_capabilities removes it.
+
+    A capability by its name, an extension as "extensions: <identifier>", in
+    the order they were declared. The names are the peer's own text: make
+    them printable, and show only some of a long list.
+    """
+    if not isinstance(capabilities, dict):
+        return []
+    known = (*_known_capabilities(sender), EXTENSIONS_CAPABILITY)
+    found = [name for name in capabilities if name not in known]
+    extensions = capabilities.get(EXTENSIONS_CAPABILITY)
+    if isinstance(extensions, dict):
+        found.extend(
+            f"{EXTENSIONS_CAPABILITY}: {name}" for name in extensions if not _extension_kept(name, extra_extensions)
+        )
+    return found
+
+
+def _known_capabilities(sender: str) -> tuple[str, ...]:
+    return CLIENT_CAPABILITIES if sender == CLIENT else SERVER_CAPABILITIES
+
+
+def _extension_kept(name: str, extra_extensions: Collection[str]) -> bool:
+    return name != TASKS_EXTENSION and (name in IMPLEMENTED_EXTENSIONS or name in extra_extensions)
 
 
 def check_retry_params(params: JsonObject) -> None:
@@ -516,6 +583,152 @@ def name_skeleton(name: str) -> str:
     return fold_lookalikes(name).translate(_ASCII_LOOKALIKES)
 
 
+# ---- the methods of each revision (the closed method table) ---------------------------------
+
+# The two eras (see the top of this module): every legacy revision has one set of methods here.
+LEGACY = "legacy"
+MODERN = "modern"
+ERAS = (LEGACY, MODERN)
+# What a row of the table is.
+REQUEST = "request"
+NOTIFICATION = "notification"
+# 2026-07-28: asked for inside an input_required result (input_requests), never sent as a request.
+INPUT_REQUEST = "input request"
+# The audit rule id of a message refused for being outside the table.
+RULE_METHOD = "protocol.method"
+
+_BOTH_ERAS = (LEGACY, MODERN)
+_LEGACY_ERA = (LEGACY,)
+_MODERN_ERA = (MODERN,)
+
+
+class Method(NamedTuple):
+    """One row of the method table: a method or notification, who sends it, and in which eras."""
+
+    name: str
+    sender: str  # CLIENT or SERVER
+    kind: str  # REQUEST, NOTIFICATION or INPUT_REQUEST
+    eras: tuple[str, ...]  # of ERAS
+
+
+# Every method and notification of the revisions the proxy knows, and nothing else. The modern rows are
+# the 21 methods of the 2026-07-28 schema; the legacy rows are those of them that 2026-07-28 did not add,
+# and the ones it removed (initialize, notifications/initialized, ping, logging/setLevel,
+# resources/subscribe, resources/unsubscribe, notifications/roots/list_changed,
+# notifications/elicitation/complete). The methods of tasks (2025-11-25, and an extension since) and of
+# every other extension are left out on purpose: the proxy does not implement them.
+#
+# A 2026-07-28 server sends no request on stdio, so there a notification that only answers one side's
+# requests has one sender: the client cancels, the server reports progress.
+#
+# tests/test_protocol_coverage.py holds this table, COVERAGE and the proxy's handling to one another.
+METHODS = (
+    # ---- requests from the client ----
+    Method("initialize", CLIENT, REQUEST, _LEGACY_ERA),
+    Method("ping", CLIENT, REQUEST, _LEGACY_ERA),
+    Method("server/discover", CLIENT, REQUEST, _MODERN_ERA),
+    Method("tools/list", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("tools/call", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("prompts/list", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("prompts/get", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("resources/list", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("resources/templates/list", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("resources/read", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("resources/subscribe", CLIENT, REQUEST, _LEGACY_ERA),
+    Method("resources/unsubscribe", CLIENT, REQUEST, _LEGACY_ERA),
+    Method("subscriptions/listen", CLIENT, REQUEST, _MODERN_ERA),
+    Method("completion/complete", CLIENT, REQUEST, _BOTH_ERAS),
+    Method("logging/setLevel", CLIENT, REQUEST, _LEGACY_ERA),
+    # ---- notifications from the client ----
+    Method("notifications/initialized", CLIENT, NOTIFICATION, _LEGACY_ERA),
+    Method("notifications/cancelled", CLIENT, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/progress", CLIENT, NOTIFICATION, _LEGACY_ERA),
+    Method("notifications/roots/list_changed", CLIENT, NOTIFICATION, _LEGACY_ERA),
+    # ---- requests from the server (legacy), and what a modern server asks for inside a reply ----
+    Method("ping", SERVER, REQUEST, _LEGACY_ERA),
+    Method("sampling/createMessage", SERVER, REQUEST, _LEGACY_ERA),
+    Method("elicitation/create", SERVER, REQUEST, _LEGACY_ERA),
+    Method("roots/list", SERVER, REQUEST, _LEGACY_ERA),
+    Method("sampling/createMessage", SERVER, INPUT_REQUEST, _MODERN_ERA),
+    Method("elicitation/create", SERVER, INPUT_REQUEST, _MODERN_ERA),
+    Method("roots/list", SERVER, INPUT_REQUEST, _MODERN_ERA),
+    # ---- notifications from the server ----
+    Method("notifications/cancelled", SERVER, NOTIFICATION, _LEGACY_ERA),
+    Method("notifications/progress", SERVER, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/message", SERVER, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/tools/list_changed", SERVER, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/prompts/list_changed", SERVER, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/resources/list_changed", SERVER, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/resources/updated", SERVER, NOTIFICATION, _BOTH_ERAS),
+    Method("notifications/subscriptions/acknowledged", SERVER, NOTIFICATION, _MODERN_ERA),
+    Method("notifications/elicitation/complete", SERVER, NOTIFICATION, _LEGACY_ERA),
+)
+# What may arrive as a message of its own in each era: (sender, kind, name).
+_ON_THE_WIRE = {
+    era: frozenset((row.sender, row.kind, row.name) for row in METHODS if era in row.eras and row.kind != INPUT_REQUEST)
+    for era in ERAS
+}
+
+
+def era_of(version: str) -> str | None:
+    """The era of a protocol revision: LEGACY, MODERN, or None for a revision the proxy does not know."""
+    if version in LEGACY_VERSIONS:
+        return LEGACY
+    return MODERN if version in MODERN_VERSIONS else None
+
+
+def methods_of(version: str) -> tuple[Method, ...]:
+    """The rows of the method table for one protocol revision (none for a revision the proxy does not know)."""
+    era = era_of(version)
+    return tuple(row for row in METHODS if era in row.eras)
+
+
+def in_method_table(method: str, sender: str, is_request: bool, era: str | None) -> bool:
+    """Whether `sender` may send this request (or notification) as a message of its own in a session of `era`.
+
+    era None: the session has not shown its revision yet (no initialize, no
+    request naming 2026-07-28). Then the message must be in the table of
+    either era; nothing else is ever let through.
+    """
+    key = (sender, REQUEST if is_request else NOTIFICATION, method)
+    return any(key in _ON_THE_WIRE[one] for one in (ERAS if era is None else (era,)))
+
+
+# A method name, or the two parts of an extension identifier: what the specification's own names are made of.
+_NAME_PART = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+_METHOD_NAME = re.compile(rf"{_NAME_PART}(/{_NAME_PART})*")
+_EXTENSION_NAME = re.compile(rf"{_NAME_PART}/{_NAME_PART}")
+
+
+def extra_method(text: str) -> str:
+    """Check a method the operator lets through although the table does not hold it (proxy --allow-method).
+
+    ValueError, with what to write instead, for a name that is no method
+    name, and for a method of tasks: a task's result could not be tied to
+    its tool, so tasks stay refused whatever is allowed here.
+    """
+    if len(text) > MAX_METHOD_CHARS or not _METHOD_NAME.fullmatch(text):
+        raise ValueError("must be a method name such as skills/list (letters, digits, '_', '-', '.' and '/'; at "
+                         f"most {MAX_METHOD_CHARS} characters)")
+    if text.startswith(TASKS_METHOD_PREFIX) or text.startswith("notifications/" + TASKS_METHOD_PREFIX):
+        raise ValueError("names a method of tasks, which the proxy never lets through")
+    return text
+
+
+def extra_extension(text: str) -> str:
+    """Check an extension the operator leaves in both sides' capabilities (proxy --allow-extension).
+
+    ValueError, with what to write instead, for a text that is no extension
+    identifier ("vendor-prefix/extension-name"), and for the tasks extension.
+    """
+    if len(text) > MAX_METHOD_CHARS or not _EXTENSION_NAME.fullmatch(text):
+        raise ValueError("must be an extension identifier such as io.modelcontextprotocol/skills (a prefix, '/', a "
+                         f"name; at most {MAX_METHOD_CHARS} characters)")
+    if text == TASKS_EXTENSION:
+        raise ValueError("names the tasks extension, which the proxy never lets through")
+    return text
+
+
 # ---- what the proxy does with each kind of message (the protocol coverage table) -----------
 
 # The revisions a row applies to.
@@ -537,27 +750,31 @@ class Coverage(NamedTuple):
     """One row of the coverage table: a kind of message, and what the proxy does with it."""
 
     message: str  # a method or notification as the proxy matches it ("tasks/*": every tasks method), or a kind
-    sender: str  # "client", "server" or "proxy"
+    sender: str  # CLIENT, SERVER or "proxy"
     revisions: str  # ALL_REVISIONS, LEGACY_ONLY, MODERN_ONLY, or another range in words
     handling: tuple[str, ...]  # the HANDLINGS words that apply, the main one first
     detail: str  # what exactly happens, for the documentation
 
 
 # Every method and notification the proxy treats in a way of its own, both eras, written by hand.
-# tests/test_protocol_coverage.py checks that every method the proxy's code names is a row here,
-# so the table cannot fall behind the code. The README and the website show it.
+# tests/test_protocol_coverage.py checks that every method the proxy's code names is a row here, and
+# that every row of METHODS has one, so the table cannot fall behind the code. The README and the
+# website show it.
 COVERAGE = (
     # ---- from the client ----
     Coverage("initialize", "client", LEGACY_ONLY, (REWRITTEN, SCANNED),
              "Needs params.protocolVersion (else refused, -32602); a version the proxy cannot pass on becomes "
              f"{NEWEST_LEGACY_VERSION}. The server's copy of the client's capabilities loses sampling, elicitation "
-             "and roots when server_requests blocks their request, and always loses tasks. Reply: protocolVersion "
-             "must be a legacy version the proxy knows (else refused); tasks removed from the server's "
-             "capabilities; serverInfo icons cleaned and an unsafe websiteUrl dropped; instructions scanned with "
+             "and roots when server_requests blocks their request, and always loses what the proxy does not "
+             "implement: experimental, tasks, every extension not named with --allow-extension, and any "
+             "capability the core does not define. Reply: protocolVersion must be a legacy version the proxy "
+             "knows (else refused); the server's capabilities cut down in the same way; serverInfo icons cleaned "
+             "and an unsafe websiteUrl dropped; instructions scanned with "
              "the metadata rules, pinned, and removed if either fails (or, unpinned, if the server is quarantined "
              "by --pin-server); the whole reply scanned."),
     Coverage("server/discover", "client", MODERN_ONLY, (FORWARDED, SCANNED),
-             "Reply: supportedVersions cut down to the versions the proxy knows (none left: refused); tasks removed; "
+             "Reply: supportedVersions cut down to the versions the proxy knows (none left: refused); the server's "
+             "capabilities cut down as for initialize (the client's, in the _meta of every request, too); "
              "serverInfo icons cleaned and an unsafe websiteUrl dropped; instructions checked as for initialize. The "
              "session becomes a 2026-07-28 one."),
     Coverage("tools/list", "client", ALL_REVISIONS, (FORWARDED, SCANNED),
@@ -591,8 +808,10 @@ COVERAGE = (
              "--pin-server. Checked like a call of a tool named 'resources/read' with the argument uri. Reply "
              "scanned, also together with the end of the reply before it; secrets.in_results; flow marks (as "
              "for tools/call)."),
-    Coverage("resources/subscribe", "client", ALL_REVISIONS, (CHECKED,),
+    Coverage("resources/subscribe", "client", LEGACY_ONLY, (CHECKED,),
              "Checked as a resources/read of the same URI. Update notifications are scanned."),
+    Coverage("resources/unsubscribe", "client", LEGACY_ONLY, (FORWARDED,),
+             "The policy's client_requests may refuse it ('method not found'). The reply is scanned."),
     Coverage("subscriptions/listen", "client", MODERN_ONLY, (CHECKED,),
              "Shape checked (-32602). Each URI in resourceSubscriptions is checked as a resources/read; one refusal "
              "refuses the request; never held for approval. The acknowledgement and notifications are scanned."),
@@ -612,13 +831,28 @@ COVERAGE = (
     Coverage("notifications/cancelled", "client", ALL_REVISIONS, (FORWARDED,),
              "One that cancels a call held for approval refuses that call and is not forwarded (the server never "
              "saw the call); otherwise forwarded."),
-    Coverage("logging/setLevel", "client", ALL_REVISIONS, (FORWARDED,),
+    Coverage("notifications/initialized", "client", LEGACY_ONLY, (FORWARDED,),
+             "Forwarded; the policy's client_requests may drop it, as any notification from the client."),
+    Coverage("notifications/progress", "client", LEGACY_ONLY, (FORWARDED,),
+             "Forwarded; the policy's client_requests may drop it. A 2026-07-28 server sends no request whose "
+             "progress a client could report, so there it is outside the method table."),
+    Coverage("notifications/roots/list_changed", "client", LEGACY_ONLY, (FORWARDED,),
+             "Forwarded; the policy's client_requests may drop it, as any notification from the client."),
+    Coverage("logging/setLevel", "client", LEGACY_ONLY, (FORWARDED,),
              "The policy's client_requests may refuse it ('method not found'). With the handshake, ping and the "
              "lists, the only request a server quarantined by --pin-server is still sent."),
-    Coverage("any other request or notification", "client", ALL_REVISIONS, (FORWARDED,),
-             "ping, resources/unsubscribe, notifications/initialized and the rest: the policy's client_requests may "
-             "refuse them ('method not found'; a notification is dropped). Replies are scanned. A server quarantined "
-             "by --pin-server is sent none of these requests but ping (refused, with a reference)."),
+    Coverage("ping", "client", LEGACY_ONLY, (FORWARDED,),
+             "The policy's client_requests may refuse it ('method not found'). The reply is scanned. Still sent to "
+             "a server quarantined by --pin-server."),
+    Coverage("a request or notification outside the method table", "client", ALL_REVISIONS, (REFUSED,),
+             "A method that mcp_protocol.METHODS does not give the client in the session's era (a legacy session: "
+             "one that sent initialize; a 2026-07-28 session: no initialize, and a request that named 2026-07-28; "
+             "neither yet: either era's table): skills/*, events/*, resources/directory/read, ui/*, an invented "
+             "name, and in a 2026-07-28 session ping, logging/setLevel, resources/subscribe and the other legacy "
+             "methods. A request is answered 'method not found' (-32601) with a reference, never forwarded; a "
+             "notification is dropped, the first of a stretch with a record and the rest counted. Rule "
+             "protocol.method. Monitor mode records and forwards. --allow-method NAME lets a named method through "
+             "(recorded once), after which client_requests decides and the reply is scanned."),
     Coverage("reply to a server request", "client", LEGACY_ONLY, (CHECKED, REWRITTEN),
              "Must answer a request the server made, else dropped. Rebuilt from its result or error; passes the "
              "secret guard (refused: the server is told 'request refused'). The answer to one of the proxy's own "
@@ -645,17 +879,40 @@ COVERAGE = (
              "Scanned."),
     Coverage("roots/list", "server", LEGACY_ONLY, (CHECKED, SCANNED),
              "server_requests decides; scanned. The client's answer passes the secret guard."),
-    Coverage("any other server request", "server", LEGACY_ONLY, (CHECKED, SCANNED),
-             "ping and the rest: server_requests decides; scanned. Always refused: tasks/*, an id the proxy keeps "
-             "for its own questions, and every request in a 2026-07-28 session (a modern server may not send any)."),
+    Coverage("ping", "server", LEGACY_ONLY, (CHECKED, SCANNED),
+             "server_requests decides; scanned. Not refused from a server quarantined by --pin-server."),
+    Coverage("a request or notification outside the method table", "server", ALL_REVISIONS, (REFUSED,),
+             "A method that mcp_protocol.METHODS does not give the server in the session's era. A request is "
+             "answered 'request refused' (-32601) and the client is told nothing; a notification is dropped, the "
+             "first of a stretch with a record and the rest counted. Rule protocol.method. Monitor mode records "
+             "and lets it go on to the checks of every server message. --allow-method NAME lets a named method go "
+             "on to those checks. Refused whatever is allowed: tasks/*, an id the proxy keeps for its own "
+             "questions, and every request in a 2026-07-28 session (a modern server may not send any)."),
     Coverage("notifications from the server", "server", ALL_REVISIONS, (CHECKED, SCANNED),
-             "Progress, log messages, list_changed, resources/updated, "
-             "notifications/subscriptions/acknowledged and the rest: server_requests may block them (dropped); "
+             "Those of the method table, each named below: server_requests may block them (dropped); "
              "the serverInfo in params._meta cleaned as in a reply; scanned, also together with the end of the "
              "notification or request before it; one that is delivered sets the server's server_labels marks "
              "and the content's (injection.mark_at). notifications/cancelled also forgets "
              "the server request it cancels. A server quarantined by --pin-server has every notification but "
              "notifications/cancelled dropped."),
+    Coverage("notifications/cancelled", "server", LEGACY_ONLY, (CHECKED, SCANNED),
+             "As every notification from the server; it also forgets the server request it cancels."),
+    Coverage("notifications/progress", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
+    Coverage("notifications/message", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "A log message: as every notification from the server (see that row)."),
+    Coverage("notifications/tools/list_changed", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
+    Coverage("notifications/prompts/list_changed", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
+    Coverage("notifications/resources/list_changed", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
+    Coverage("notifications/resources/updated", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
+    Coverage("notifications/subscriptions/acknowledged", "server", MODERN_ONLY, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
+    Coverage("notifications/elicitation/complete", "server", LEGACY_ONLY, (CHECKED, SCANNED),
+             "As every notification from the server (see that row)."),
     Coverage("input_required result", "server", MODERN_ONLY, (CHECKED, SCANNED),
              "Only in reply to tools/call, prompts/get or resources/read of a request that named 2026-07-28. Each "
              "inputRequests entry (elicitation/create, sampling/createMessage, roots/list) passes server_requests, "
