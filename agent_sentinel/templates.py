@@ -171,7 +171,11 @@ ROUNDABOUT_PATH_PATTERN = (
 # day, and a text pattern cannot tell that checkout from the one a development install runs from;
 # `doctor` says so when it finds one, with the rule to add. One start serves every alternative but
 # the last, so that a megabyte of text is passed over once and not five times.
-_OWN_CODE = r"(agent_sentinel|sitecustomize|usercustomize)\b"
+# "agent_sentinel" is the package, and the metadata folder of 0.6 and earlier ("agent_sentinel-0.6.1.dist-info");
+# "agent_sentinel_mcp" is the metadata folder from 0.7 on, when the distribution took that name
+# ("agent_sentinel_mcp-0.7.0.dist-info"). It holds RECORD and entry_points.txt, which say what the installed
+# package is and what the agent-sentinel command starts, so it is kept from a write as the package is.
+_OWN_CODE = r"(agent_sentinel(_mcp)?|sitecustomize|usercustomize)\b"
 STARTUP_FILE_ENDINGS = (".pth", ".start")  # each a "." and letters, which the pattern below takes as they are
 _STARTUP_FILE = r"[^\\/]*(\.(" + "|".join(ending[1:] for ending in STARTUP_FILE_ENDINGS) + r")\b|~[0-9])"
 OWN_INSTALL_PATTERN = (

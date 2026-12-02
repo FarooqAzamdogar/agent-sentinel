@@ -564,6 +564,17 @@ INSTALLED_CODE = (
     f"{SITE}/numpy/../agent_sentinel/policy.py", "/v/lib/python3.12/x/../site-packages/evil.pth",
     rf"{WINDOWS_SITE}\numpy\..\sitecustomize.py",
     SITE, f"{SITE}/", WINDOWS_SITE + "\\", f"{WINDOWS_SITE}.", f"{SITE}/.",
+    # The metadata folder of the distribution: agent_sentinel_mcp-VERSION.dist-info from 0.7 on, which holds
+    # RECORD and entry_points.txt, and the folder 0.6 and earlier had under the package's own name.
+    f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/entry_points.txt",
+    f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info", f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/",
+    f"{SITE}/agent_sentinel-0.6.1.dist-info/RECORD", "/usr/lib/python3/dist-packages/agent_sentinel_mcp-0.7.0.dist-info/x",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info\RECORD", "site-packages/agent_sentinel_mcp-1.0.dist-info/RECORD",
+    rf"{WINDOWS_SITE.upper()}\AGENT_SENTINEL_MCP-0.7.0.DIST-INFO\ENTRY_POINTS.TXT",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info::$INDEX_ALLOCATION\RECORD",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info.\RECORD", rf"{WINDOWS_SITE}\AGENT_~2\RECORD",
+    f"{SITE}/numpy/../agent_sentinel_mcp-0.7.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcp.egg-info/PKG-INFO",
+    f"{SITE}/__editable__.agent_sentinel_mcp-0.7.0.pth",
     f'"{SITE}/evil.pth"', "'site-packages/evil.pth'", " site-packages/evil.pth",
     *STREAM_SPELLINGS,
 )
@@ -581,6 +592,11 @@ NOT_INSTALLED_CODE = (
     "docs/site-packages.md", "docs/dist-packages.txt", "my-site-packages/x.pth", "notes/site-packagesx",
     "/v/lib/python3.12/os.py", "/v/pyvenv.cfg", "/work/a/./b.py", "/work/a//b.py",
     "site-packages-notes/agent_sentinel/x.py", f"{SITE}/agent_sentinel_extras/x.py", f"{SITE}/x.pthx",
+    # The metadata of another package, and this one's where it is not an installed copy's.
+    f"{SITE}/requests-2.32.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcpx-1.0.dist-info/RECORD",
+    f"{SITE}/agent_sentinel_mcp_extras/x.py", "build/agent_sentinel_mcp-0.7.0.dist-info/RECORD",
+    "agent_sentinel_mcp-0.7.0.dist-info/RECORD", "agent_sentinel_mcp.egg-info/PKG-INFO",
+    "dist/agent_sentinel_mcp-0.7.0-py3-none-any.whl",
     f"{SITE}/pth/x.py",
     # A ":" that is not right after the folder's name: a drive's, a stream of an ordinary file or folder.
     rf"{WINDOWS_SITE}\requests\api.py::$DATA", rf"{WINDOWS_SITE}\numpy::$INDEX_ALLOCATION\core.py",

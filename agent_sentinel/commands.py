@@ -2049,6 +2049,10 @@ class _Folder(NamedTuple):
     whole: str = ""  # "": only those entries; "write": every entry, for a write; "both": for a read as well
     endings: tuple[str, ...] = ()  # an entry directly inside it whose name ENDS this way is protected too (".pth")
     # (the templates' own list of them, STARTUP_FILE_ENDINGS, which their pattern is built from)
+    # A distribution whose metadata folder directly inside it ("NAME-VERSION.dist-info") is protected as a
+    # module is: the name, then a character that ends it. It is no module, and Python runs nothing from it
+    # at start-up, so `doctor` does not list it among the start-up files (installed_code_names).
+    metadata: tuple[str, ...] = ()
     secret: bool = True  # False: what it holds is code and no secret, so only a WRITE to an entry counts
 
 
@@ -2119,7 +2123,11 @@ _PROTECTED_FOLDERS = (
     _Folder(".docker", whole="both"),
     _Folder(".gnupg", whole="both"),
     _Folder(".kube", whole="both"),
-    *(_Folder(name, ("agent_sentinel", "sitecustomize", "usercustomize"), endings=STARTUP_FILE_ENDINGS, secret=False)
+    # "agent_sentinel_mcp": the metadata folder of this project's distribution, agent-sentinel-mcp, which is
+    # written "agent_sentinel_mcp-VERSION.dist-info". It holds RECORD and entry_points.txt. (Up to 0.6 the
+    # distribution had the package's name, and the package's entry covered "agent_sentinel-0.6.1.dist-info".)
+    *(_Folder(name, ("agent_sentinel", "sitecustomize", "usercustomize"), endings=STARTUP_FILE_ENDINGS, secret=False,
+              metadata=("agent_sentinel_mcp",))
       for name in ("site-packages", "dist-packages")),
 )
 # The files, which are protected in whatever folder they stand. ".cursorrules" is here and not among
@@ -2224,7 +2232,7 @@ _NAMES_A_CUT_MAY_HIDE = tuple(dict.fromkeys((*_EVERY_PROTECTED_NAME, *(folder.na
 # The longest name the declaration holds: a part of a path with more characters of its own than that can
 # spell none of them, which is worth knowing before looking at each name in turn.
 _LONGEST_PROTECTED_NAME = max(len(name) for name in (
-    *_NAMES_A_CUT_MAY_HIDE, *(entry for folder in _PLAIN_FOLDERS for entry in folder.entries)))
+    *_NAMES_A_CUT_MAY_HIDE, *(entry for folder in _PLAIN_FOLDERS for entry in (*folder.entries, *folder.metadata))))
 # What a part of a path may become when the shell expands it: any one character (? and [...]), any text from
 # a wildcard (*), any text from a variable, a brace list or a command's output, and any text at all where the
 # reader could not work out what the line sets a name to (_UNKNOWN). Other characters stand for themselves,
@@ -2641,13 +2649,15 @@ def _may_be_an_entry_of(folder: _Folder, part: _Part) -> bool:
     Spelled out, it is what the text pattern says of the path with the folder's own name put in, so that
     a name after "site-pack*" is judged exactly as the same name after "site-packages" is. Through a
     wildcard or a variable, it is any of the folder's modules the part could give, in any form
-    (_could_be_module: "agent_sent*", "sitecustom?ze"), and any name it could give that ends as the
+    (_could_be_module: "agent_sent*", "sitecustom?ze"), the metadata folder of a distribution the
+    declaration names, read the same way ("agent_sentinel_mcp-0.7.?.dist-info"), and any name it could
+    give that ends as the
     folder's "endings" say ("evil.pt?", "*.pth", "*", "$name"): the folder is named, so what such a
     part may reach there is not in doubt.
     """
     if part.plain:
         return bool(_INSTALLED_CODE.search(f"{folder.name}/{part.text}"))
-    return any(_could_be_module(part.tokens, name) for name in folder.entries) or any(
+    return any(_could_be_module(part.tokens, name) for name in (*folder.entries, *folder.metadata)) or any(
         _could_end(part.tokens, ending) for ending in folder.endings)
 
 

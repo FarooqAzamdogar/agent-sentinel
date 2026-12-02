@@ -1058,6 +1058,9 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
                 self.assertEqual(files[3].targets, tuple(self.join(platform, prefix, name)
                                                          for name in (expected if platform == "win32" else ())))
                 self.assertEqual(files[4].targets, (self.join(platform, prefix, *library, "os.py"),))
+                # So is the metadata folder that pip keeps beside the package, under the distribution's name.
+                self.assertTrue(re.search(templates.OWN_INSTALL_PATTERN, self.join(
+                    platform, folder, "agent_sentinel_mcp-0.7.0.dist-info", "RECORD"), re.IGNORECASE))
                 # And every one of the first two is a path the templates' rule refuses to a write tool, while
                 # the rest of the installation is not the rule's to name: doctor's dry run is what sees it.
                 rule = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
@@ -1141,10 +1144,16 @@ class WhereAgentSentinelIsInstalled(unittest.TestCase):
         own = "agent_sentinel"
         self.assertFalse(commands.is_installed_code("site-packages", "agent_sentinel-0.6.1.dist-info", own))
         # From 0.7 the distribution is agent-sentinel-mcp, and its metadata folder is no start-up file either.
-        # It holds no code, and the declaration does not name it: SECURITY.md says so.
+        # Python runs nothing from it, so doctor does not list it; the declaration names it apart, and the
+        # templates' rule and the command reader keep a write out of it as they do out of the package.
         for own_or_not in (own, ""):
             self.assertFalse(commands.is_installed_code("site-packages", "agent_sentinel_mcp-0.7.0.dist-info",
                                                         own_or_not))
+        self.assertEqual({folder.metadata for folder in commands._PLAIN_FOLDERS}, {("agent_sentinel_mcp",)})
+        rule = re.compile(templates.OWN_INSTALL_PATTERN, re.IGNORECASE)
+        for name in ("agent_sentinel_mcp-0.7.0.dist-info/RECORD", "agent_sentinel_mcp-0.7.0.dist-info",
+                     "agent_sentinel-0.6.1.dist-info/RECORD"):
+            self.assertTrue(rule.search(f"/v/lib/python3.12/site-packages/{name}"), name)
         self.assertTrue(commands.is_installed_code("site-packages", "agent_sentinel.pth", own))
         self.assertEqual(control_plane.startup_names(own), ("sitecustomize.py", "usercustomize.py", "x.pth", "x.start"))
 
