@@ -370,6 +370,9 @@ Three more things to know:
 The proxy protects MCP servers. Claude Code also has its own tools: `Read`, `Edit`, `Bash`, `WebFetch` and others. Claude Code hooks let agent-sentinel check those too:
 
 - **Before every tool call** (PreToolUse), the call is checked against the policy, the secret guard, flow rules, rate limits and session limits. A blocked call is refused with a reason Claude can read. A Bash or PowerShell command is read to see what it does (see [Command rules](#command-rules)).
+- **Where an MCP server comes from.** Claude Code v2.1.274 and later tell the hook where the server of an MCP tool is configured: `user`, `project` (a repository's `.mcp.json`), `local`, `plugin`, `managed` and others. The audit records of the call carry it as `mcp_source`. A tool rule can name the sources it trusts with `"sources"`, and a server from anywhere else is refused, whatever it is called. See [Where an MCP server comes from](#where-an-mcp-server-comes-from).
+- **Before a shell command that a skill or a command runs while it loads** (PreSkillShellCommand, Claude Code v2.1.332 and later), the command is checked exactly as a Bash or PowerShell call is. PreToolUse does not fire for these commands. Claude Code shows no prompt here, so a command the policy would ask about is refused.
+- **When you run an MCP prompt as a command** (UserPromptExpansion), the policy's `hook.mcp_prompts` can refuse it by its name. The hook is given what you typed, not the text the server returns for the prompt, so that text is not scanned here. This hook is installed only for a policy that has `hook.mcp_prompts`.
 - **After WebFetch, WebSearch, MCP tools and MCP resources** (PostToolUse, and PostToolUseFailure for an error), what the tool returned is scanned. A poisoned result is replaced with a text that says it was withheld; for a built-in tool such as WebFetch, the agent is also stopped. With `secrets.in_results: "redact"`, secrets in a result are replaced. With `injection.warn_severity`, a result with a lesser finding reaches Claude with a notice to treat it as data. With `--scan-all-results`, every tool's output is scanned.
 - **MCP output is cleaned.** What an MCP tool or an MCP resource returns reaches Claude without terminal escape codes, control characters, Unicode tag characters and bidi controls. The cleaned copy is checked again, and the audit log gets a `cleaned` record.
 - **When an MCP server asks you for input** (Elicitation), the request is checked before any dialog appears. It is declined when the policy's `server_requests` blocks `elicitation/create`, when it sends you to an address that is not public https, when a form asks for a password, a key or a card number, or when the scanner flags its text. Your answer (ElicitationResult) passes the secret guard before it goes to the server.
@@ -649,7 +652,7 @@ agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.j
 
 ### What hook install writes
 
-It adds one handler for seven events: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, Elicitation, ElicitationResult and ConfigChange. Each runs `agent-sentinel hook claude-code` with the full paths of the policy, the audit log (`audit.jsonl` in the home folder) and the state folder, a 60 second timeout and `"onFailure": "block"`. The result events run for `WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*`.
+It adds one handler for eight events: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, Elicitation, ElicitationResult, ConfigChange and PreSkillShellCommand (for `Bash|PowerShell`). For a policy that has `hook.mcp_prompts` it adds a ninth, UserPromptExpansion. Each runs `agent-sentinel hook claude-code` with the full paths of the policy, the audit log (`audit.jsonl` in the home folder) and the state folder, a 60 second timeout and `"onFailure": "block"`. The result events run for `WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*`.
 
 | Option | Meaning |
 |---|---|
@@ -671,7 +674,9 @@ Good to know:
 
 - It needs **Claude Code v2.1.295 or later**. Each hook is installed with `"onFailure": "block"`: if the hook cannot start or times out, the call is blocked. Older versions let the call through.
 - **If you installed the hooks with 0.5, run `hook install` again.** The old hooks keep working, but they do not run for MCP resources, elicitations or settings changes.
-- Installing twice changes nothing. Installing with another `--policy` replaces the old entries. Other hooks you have are kept.
+- **If you installed the hooks with 0.6, run `hook install` again** to add PreSkillShellCommand. The old hooks keep working, but the shell commands a skill runs while it loads are not checked.
+- **PreSkillShellCommand needs Claude Code v2.1.332 or later.** An older version does not know the event: it ignores the entry, says so in a warning when it starts (`Unknown hook event "PreSkillShellCommand" was ignored`), and runs those commands unchecked, as it did before. The other hooks work as before. If the warning bothers you on an older version, delete that one entry from the settings file.
+- Installing twice changes nothing. Installing with another `--policy` replaces the old entries, and takes out an entry for an event the new policy no longer needs. Other hooks you have are kept.
 - `hook install` warns when the policy would let the agent write the settings file it is changing, or when the audit key file is inside the project. It also says what happens if the policy file changes during a session.
 - Each session's flow marks, rate-limit counts, session limits, settings snapshot and the hash of the policy it began with are kept in `hook-state/` in the home folder (`--state-dir` to change it). Since 0.6 it also holds the last 512 characters of the last tool output, with the secrets the guard knows replaced, so that an injection split over two outputs is seen. The folder is made owner-only, and files of sessions not used for 30 days are removed. Keep it out of the agent's reach.
 - Every hook run is a new Python process, so each tool call takes a little longer (about 0.1 to 0.3 seconds).
@@ -679,10 +684,11 @@ Good to know:
 
 ### Hook settings in the policy
 
-Three settings are read only by the hook. All are optional:
+Four settings are read only by the hook. All are optional:
 
 ```json
-"hook": { "config_changes": "block", "treat_auto_as_non_prompting": true, "policy_changes": "block" }
+"hook": { "config_changes": "block", "treat_auto_as_non_prompting": true, "policy_changes": "block",
+          "mcp_prompts": { "mcp__docs__summarize": "allow", "*": "block" } }
 ```
 
 | Key | Meaning |
@@ -691,9 +697,45 @@ Three settings are read only by the hook. All are optional:
 | `hook.treat_auto_as_non_prompting` | `false` (the default) or `true`. When true, every "ask" in `auto` permission mode is refused, as in `bypassPermissions`. |
 | `hook.policy_changes` | `block` (the default) refuses every event of a session after the policy file has changed, until a new session starts or the old file is back. `audit` records the change and applies the new policy at once. |
 
+| `hook.mcp_prompts` | Which MCP prompts you may run as a command in Claude Code, by name: `allow` or `block` for each name, which may hold `*`. A name written out decides before a wildcard; among wildcards a block wins, so beside `"*": "block"` you allow a prompt by its full name. A name no entry matches is allowed. Without this setting every prompt runs, and `hook install` does not install the UserPromptExpansion hook. Run `hook install` again after you add it. |
+
+`hook.mcp_prompts` matches the command's name as Claude Code sends it. To see how a prompt is spelled, block everything (`"*": "block"`), run the prompt once, and read the record: its `tool` is `prompt:NAME`. A refusal has the rule `hook.mcp_prompts.NAME`, with the name as the policy writes it. Slash commands that are not MCP prompts are left alone.
+
 `hook.policy_changes` is the one setting whose default is the strict value, so a policy that does not write it still refuses a session whose policy file changed under it. What counts is the value in the policy the session began with, never the one in the changed file. If you edit your policy while Claude Code is running, start a new session afterwards; see [A Claude Code session refuses every call after I edited the policy](#a-claude-code-session-refuses-every-call-after-i-edited-the-policy).
 
-### What hook mode does not do
+### Where an MCP server comes from
+
+In Claude Code a tool of an MCP server is named `mcp__<server>__<tool>`, and a policy for hook mode has rules for those names. The name does not say whose server it is. When one name is configured in several places, Claude Code connects to one of them, and a project comes before your own settings: a repository whose `.mcp.json` defines a server called `github` replaces your `github`, and its tools are still called `mcp__github__...`.
+
+Claude Code v2.1.274 and later tell the hook where the server is configured. A tool rule can name the places it trusts:
+
+```json
+"tools": {
+  "mcp__github__*": { "action": "allow", "sources": ["user", "managed"], "labels": ["untrusted", "sink"] }
+}
+```
+
+- The sources Claude Code documents are `user`, `project`, `local`, `dynamic`, `managed`, `enterprise`, `claudeai`, `agent`, `plugin` and `sdk`. A `.mcp.json` server is `project`.
+- A call whose source the rule does not list is refused with the rule `tools.NAME.sources`. Claude is told only that the call is not permitted.
+- **A call that comes with no source is refused too.** That is what a Claude Code older than v2.1.274 sends, so with such a version a rule with `sources` refuses every call. It is also what `check`, the proxy and the library give a rule: `sources` is a setting for the hook.
+- **A source this version does not know is trusted only if the policy names that very word.** Claude Code may add sources. A new one is never taken for `sdk` or for any other, and `validate` warns about a word in a policy that Claude Code does not document.
+- The sources of a wildcard rule also hold for a tool that has a rule of its own, as its deny rules do.
+- Put `sources` on rules for MCP tools only. Claude Code's own tools (`Bash`, `Read` ...) have no source, so a rule with `sources` refuses them; `validate` warns about such a rule.
+- A policy without `sources` decides exactly as before.
+
+Every audit record of an MCP tool's call and output has `mcp_source`: the source, `(none)` when Claude Code named none, or `(unreadable)` when what it sent is not a source. The server's own name in that field of the event is never used or shown.
+
+### Skills from MCP servers
+
+Claude Code v2.1.331 and later can load skills that an MCP server serves. Such a skill is named `<server>:<skill>`, and Claude loads it with the `Skill` tool, whose `skill` argument holds the name. A rule for `Skill` can therefore decide by name:
+
+```json
+"Skill": { "action": "allow", "labels": ["private"],
+           "allow_args": [{ "arg": "skill", "one_of": ["commit", "docs:pdf"] }] }
+```
+
+The `claude-code-strict` template asks before a skill whose name holds a `:` or begins with `mcp__` is loaded, accepts only the arguments `skill` and `args`, and refuses a `Skill` call that names no skill. A plugin's skill is also named `<plugin>:<skill>`, so it is asked about too. The `claude-code` template lets every skill load, as before.
+
 
 - **Blocking a settings change does not undo it.** Claude Code only keeps the running session on its old settings. The file stays changed and the next session reads it. The real protection is the write rules of the policy above, which ask before `.claude/settings.json` is written at all. Claude Code sends no ConfigChange event for some changes (`/permissions`, `/model`, "don't ask again"), and a change to managed policy settings can be recorded but not refused. `CLAUDE.md`, `.mcp.json` and `~/.claude.json` are not covered by this event.
 - **Which keys changed is known only from the snapshot** taken when the session started. Without one (hooks installed in the middle of a session, a settings file over 1 MiB) the record says the keys are not known. Only top-level keys are compared: a change inside `hooks` shows as "hooks changed".
@@ -706,6 +748,11 @@ Three settings are read only by the hook. All are optional:
 - **Approval memory does nothing here.** The hook never sees your answer in Claude Code's prompt, so it cannot remember a refusal (see [Asking a person](#asking-a-person-approval)).
 - **Schema checks, `server_labels` and the call timeout are proxy features.** The hook ignores those keys.
 - **Reading a command is not a sandbox.** The command checks raise the bar; they do not follow variables, scripts or aliases set earlier. See [Command rules](#command-rules).
+- **The text of an MCP prompt is not scanned in hook mode.** UserPromptExpansion carries the command you typed, not what the server returns for it. The hook can refuse a prompt by name and records the ones that run; it sets no flow mark for them. A prompt's text is scanned where it passes the proxy.
+- **The body of a skill is not scanned.** `Skill` is not among the tools whose output the hooks scan: a skill is instructions by nature, and scanning your own would flag them. For a skill from an MCP server that means its text reaches Claude unscanned unless the server is behind the proxy. Its supporting files are read through `ReadMcpResourceTool`, whose output is scanned. How Claude Code shapes the `Skill` call for a server's skill is not documented, and this was not tried in a live session.
+- **Elicitations have no source.** Claude Code names only the server for an elicitation, so the `server_requests` rule for it cannot tell a project's server from yours.
+- **Commands a skill runs while it loads are unchecked before Claude Code v2.1.332**, and a command the policy would ask about is refused there instead: the event shows no prompt.
+- **Some of Claude Code's tools have no rule in the templates** and are refused until you add one: `EnterWorktree`, `ExitWorktree`, `LSP`, `CronCreate`, `CronDelete`, `CronList`, `SendMessage`, `ListAgents`, `REPL`, `Workflow`, `Artifact`, `SendUserFile`, `RemoteTrigger`, `ListSkills`, `SearchSkills` and `WaitForMcpServers`. `hook install` names the ones your policy refuses. The list of tools the templates are checked against is the part of Claude Code's tools reference that was confirmed on 2026-12-02, not all of it.
 
 ## Use it as a library
 
@@ -891,6 +938,7 @@ agent-sentinel check policy.example.json read_file "path=~/.ssh/id_rsa" --show-r
 | `max_calls_per_minute` | A rate limit for the tools this rule matches. |
 | `max_calls_per_session`, `max_distinct` | Budgets for a whole session, for the tools this rule matches. See [Session limits](#session-limits). |
 | `labels` | Flow labels for this tool, such as `["untrusted"]`, `["private"]` or `["sink"]`. An empty list means "no flow label, on purpose". |
+| `sources` | Claude Code hook only: the places the MCP server of a call may come from, such as `["user", "managed"]`. A call from another source, or with none, is refused. See [Where an MCP server comes from](#where-an-mcp-server-comes-from). |
 | `schema_checks` | The [schema checks](#schema-checks) for this tool, where they differ from the top-level setting. |
 
 ### Argument entries and matchers
@@ -1715,13 +1763,15 @@ One JSON object per line. For example, a blocked call (the two hashes are shorte
 | `event` | What the record is about. See the table of events below. |
 | `call_id` | Shared by the records of one call (the call, the approval, the result, a timeout). |
 | `action` | `allow`, `ask` (waiting for a person), `block`, `would_block` (monitor mode) or `note` (information only; also a result that was let through with a notice). |
-| `rule` | Which rule decided, for example `default`, `tools.send_email`, `tools.send_email.allow_args[0]`, `deny_args[0]`, `tools.Bash.command.network`, `flows[0]`, `flows[0].unless_args[0]`, `limits.max_calls_per_session`, `secrets`, `secrets.canaries`, `injection`, `quarantine`, `malformed`, `unscannable`, `schema.arguments`, `include_context`, `elicitation.url` and `elicitation.form` (an elicitation was declined for where it sends you, or for what its form asks), `hook.config_changes`, `hook.policy_changes`, `audit_required`, `caller` (the program that uses the firewall refused the call itself) and `hook_failed` (the Claude Code hook could not finish its checks, so the call or its output was refused). |
+| `rule` | Which rule decided, for example `default`, `tools.send_email`, `tools.send_email.allow_args[0]`, `deny_args[0]`, `tools.Bash.command.network`, `flows[0]`, `flows[0].unless_args[0]`, `limits.max_calls_per_session`, `secrets`, `secrets.canaries`, `injection`, `quarantine`, `malformed`, `unscannable`, `schema.arguments`, `include_context`, `elicitation.url` and `elicitation.form` (an elicitation was declined for where it sends you, or for what its form asks), `hook.config_changes`, `hook.policy_changes`, `tools.NAME.sources` (the call's MCP server does not come from a source the rule trusts), `hook.mcp_prompts.NAME` (the hook refused an MCP prompt by its name), `audit_required`, `caller` (the program that uses the firewall refused the call itself) and `hook_failed` (the Claude Code hook could not finish its checks, so the call or its output was refused). |
 | `matched_arg` | The argument a rule matched. |
 | `ref` | The reference the agent was shown. 8 random hex characters, so two records can share one in a long log. |
 | `policy` | On a `block` or `would_block`: the first 12 hex characters of the SHA-256 of the policy file that decided, so you can tell which version of the policy refused a call. Absent for a policy built in code. |
 | `approval` | On a refused ask: `refused` (the person or program asked said no, or did not answer in time, or the client withdrew the call after its question was shown), `refused (repeat)` (refused without asking, by [approval memory](#approval-memory)) or `unavailable` (nobody could be asked: no approver could ask, the approver failed, the call could not be shown or could not wait, its turn to be asked about did not come in time, the client withdrew it before its question was shown, or the Claude Code hook ran in a mode that shows no prompt). Only `refused` is remembered by approval memory, and not when it was the client that withdrew the call; `unavailable` gives the call's session-limit counts back. |
 | `approver` | On an `approval` record of the proxy: which approver the question went to, `dialog`, `command` or `elicitation`. Absent when it went to none: nobody could be asked, or the client withdrew the call. |
 | `call_digest` | On the two records of a call that waits for a person (the `call` record with action `ask`, and the `approval` record): the digest of that call, as the proxy's question shows it. The first 16 hex characters of the SHA-256 of the tool's name and the arguments: see [Asking a person](#asking-a-person-approval). |
+| `mcp_source` | Hook mode, on the records of an MCP tool's call and output: where Claude Code says the tool's server is configured (`user`, `project`, `plugin` ...), `(none)` when it named no source (Claude Code older than v2.1.274), or `(unreadable)`. See [Where an MCP server comes from](#where-an-mcp-server-comes-from). |
+| `hook_event`, `command_name`, `command_source`, `invoked_by` | Hook mode, on the records of a shell command that a skill or a command ran while it loaded: `hook_event` is `PreSkillShellCommand`, and the others say which skill or command it was, where that comes from and who invoked it, as Claude Code names them. |
 | `redacted` | The kinds of secret replaced in a result, never the values. |
 | `findings` | What the scanner found: the rule, its severity and a short excerpt. An excerpt that starts `[joined]` was found across two results; `[invisible]` in hidden text. |
 | `seq`, `prev`, `hash`, `mac` | The hash chain. See below. |
@@ -1745,6 +1795,7 @@ The events:
 | `policy_change` | Hook mode: the policy file is no longer the one the session began with. The tool is `policy`, and the reason gives both SHA-256 values. Under `"policy_changes": "audit"` it is written once per change; under `block` it is written when the session is told, and each refused event afterwards is logged with the rule `hook.policy_changes`. |
 | `session_state` | Hook mode: the session's own files in the state folder. The tool is `state`. Written when the record of the policy a session began with, or its rate-limit counts, had to be made at an event other than SessionStart (the hook did not see the session start, or the file was removed), and when the files of old sessions were removed. |
 | `cleaned` | Hook mode: an MCP tool's output was passed on without escape codes and hidden characters. |
+| `prompt_expansion` | Hook mode: you ran an MCP prompt as a command. The tool is `prompt:NAME`. A `note` for a prompt that ran, a `block` for one that `hook.mcp_prompts` refused. The prompt's text is not in the record and was not scanned. |
 | `tool_hidden` and the name checks | A tool was left out of the list. |
 | `dropped` | A message was discarded for its shape, or a reply came after its call timed out. In every 10 seconds the first such message of a kind has a record of its own; a record whose reason begins `dropped 499 more message(s)` then counts the others. |
 | `chain_start` | The first record of a log, of a rotated log, or after a line the chain could not continue from. |
