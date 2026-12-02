@@ -58,7 +58,7 @@ class PrintingTheSnippet(InstallTest):
         snippet = json.loads(out[out.index("{"):out.index("\nWhich file:")])
         hooks = snippet["hooks"]
         self.assertEqual(set(hooks), {"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-                                      "Elicitation", "ElicitationResult", "ConfigChange"})
+                                      "Elicitation", "ElicitationResult", "ConfigChange", "PreSkillShellCommand"})
         self.assertEqual(hooks["PreToolUse"][0]["matcher"], "*")
         self.assertEqual(hooks["PostToolUse"][0]["matcher"],
                          "WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*")
@@ -237,7 +237,7 @@ class ChangingASettingsFile(InstallTest):
         hooks = document["hooks"]
         self.assertEqual(hooks["Stop"], EXISTING["hooks"]["Stop"])
         self.assertEqual(hooks["PreToolUse"][0], EXISTING["hooks"]["PreToolUse"][0], "the user's own hook stays first")
-        self.assertEqual(len(self.our_handlers(document)), 7)
+        self.assertEqual(len(self.our_handlers(document)), 8)
         self.assertTrue((self.home / "hook-state").is_dir())
         self.assertIn("Backup of the original", out)
 
@@ -252,7 +252,7 @@ class ChangingASettingsFile(InstallTest):
         other = self.write("other-policy.json", POLICY)
         run_cli("hook", "install", "claude-code", "--policy", other, "--settings", self.settings, "--apply")
         handlers = self.our_handlers(json.loads(self.settings.read_text(encoding="utf-8")))
-        self.assertEqual(len(handlers), 7)
+        self.assertEqual(len(handlers), 8)
         self.assertTrue(all(str(other) in handler["args"] for handler in handlers))
 
     def test_a_missing_settings_file_is_created_only_with_apply(self):
@@ -471,3 +471,80 @@ class TheCommandClaudeCodeRuns(InstallTest):
         self.assertEqual(code, 0)
         self.assertIn("usage: agent-sentinel hook claude-code", out)
         self.assertIn("--audit-required", out)
+
+
+class TheEventsAddedIn07(InstallTest):
+    def hooks(self, policy=None):
+        if policy is not None:
+            self.policy = self.write("policy.json", policy)
+        code, out, err = self.install()
+        self.assertEqual(code, 0, err)
+        return json.loads(out[out.index("{"):out.index("\nWhich file:")])["hooks"], out
+
+    def test_the_skill_command_hook_is_installed_for_both_shells_and_blocks_when_it_fails(self):
+        hooks, out = self.hooks()
+        (group,) = hooks["PreSkillShellCommand"]
+        self.assertEqual(group["matcher"], "Bash|PowerShell")
+        # The same handler as every other event: a command hook that blocks when it cannot run.
+        self.assertEqual(group["hooks"], hooks["PreToolUse"][0]["hooks"])
+        self.assertEqual((group["hooks"][0]["type"], group["hooks"][0]["onFailure"]), ("command", "block"))
+        self.assertIn("PreSkillShellCommand (shell commands that run while a skill or a command loads) needs "
+                      "v2.1.332 or later", out)
+
+    def test_prompt_expansions_are_installed_only_for_a_policy_that_judges_them(self):
+        hooks, out = self.hooks()
+        self.assertNotIn("UserPromptExpansion", hooks)
+        self.assertNotIn("UserPromptExpansion", out)
+        hooks, out = self.hooks({**POLICY, "hook": {"mcp_prompts": {"*": "block"}}})
+        self.assertEqual(hooks["UserPromptExpansion"], [{"matcher": "*", "hooks": hooks["PreToolUse"][0]["hooks"]}])
+        self.assertIn("UserPromptExpansion is installed because the policy has hook.mcp_prompts", out)
+        self.assertIn("Its text is not seen by the hook", out)
+
+    def test_every_event_installed_is_one_the_hook_answers(self):
+        from agent_sentinel import claude_hooks
+
+        handler = cli_hook.hook_handler("python", True, "p", "a", "s")
+        groups = cli_hook.hook_groups(handler, prompt_expansions=True)
+        self.assertEqual(set(groups), set(claude_hooks.HANDLED_EVENTS))
+        self.assertEqual(set(cli_hook.hook_groups(handler)),
+                         set(claude_hooks.HANDLED_EVENTS) - {"UserPromptExpansion"})
+
+    def test_applying_adds_them_and_installing_again_changes_nothing(self):
+        self.policy = self.write("policy.json", {**POLICY, "hook": {"mcp_prompts": {"*": "block"}}})
+        self.place()
+        code, _, err = self.install("--settings", self.settings, "--apply")
+        self.assertEqual(code, 0, err)
+        written = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(self.our_handlers(written)), 9)
+        self.assertEqual(written["hooks"]["Stop"], EXISTING["hooks"]["Stop"])
+        self.assertIn("PreSkillShellCommand", written["hooks"])
+        self.assertIn("UserPromptExpansion", written["hooks"])
+        code, out, _ = self.install("--settings", self.settings, "--apply")
+        self.assertIn("Nothing to change", out)
+        # A policy that no longer judges prompts: installing again takes the entry out with the old ones.
+        self.policy = self.write("policy.json", POLICY)
+        self.install("--settings", self.settings, "--apply")
+        written = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(self.our_handlers(written)), 8)
+        self.assertNotIn("UserPromptExpansion", written["hooks"])
+        self.assertEqual(written["hooks"]["Stop"], EXISTING["hooks"]["Stop"])
+
+    def test_an_entry_of_ours_under_an_event_no_longer_installed_is_taken_out_and_others_are_kept(self):
+        handler = cli_hook.hook_handler("python", True, "p", "a", "s")
+        theirs = {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/my-check"}]}
+        existing = {
+            "UserPromptExpansion": [{"matcher": "*", "hooks": [handler]}, theirs],
+            "Stop": [{"hooks": [handler]}],
+            "Notification": "not a list, and not ours to read",
+        }
+        merged = cli_hook.merged_hooks(existing, cli_hook.hook_groups(handler))
+        self.assertEqual(merged["UserPromptExpansion"], [theirs])
+        self.assertNotIn("Stop", merged)  # nothing else was under it
+        self.assertEqual(merged["Notification"], existing["Notification"])
+
+    def test_a_policy_with_sources_is_told_which_claude_code_it_needs(self):
+        _, out = self.hooks()
+        self.assertNotIn('Rules with "sources"', out)
+        _, out = self.hooks({"default": "block", "tools": {"mcp__github__*": {"action": "allow",
+                                                                             "sources": ["user"]}}})
+        self.assertIn('Rules with "sources" need v2.1.274 or later', out)

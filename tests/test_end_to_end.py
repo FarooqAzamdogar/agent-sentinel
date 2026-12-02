@@ -1166,7 +1166,8 @@ class TheHook(EndToEndTest):
         written = json.loads(settings.read_text(encoding="utf-8"))
         self.assertEqual(written["model"], "x")
         self.assertEqual(sorted(written["hooks"]), ["ConfigChange", "Elicitation", "ElicitationResult", "PostToolUse",
-                                                    "PostToolUseFailure", "PreToolUse", "SessionStart", "Stop"])
+                                                    "PostToolUseFailure", "PreSkillShellCommand", "PreToolUse",
+                                                    "SessionStart", "Stop"])
         self.assertEqual(len(list(settings.parent.glob("settings.json.agent-sentinel-*.bak"))), 1)
         code, out, _ = self.cli("hook", "install", "claude-code", "--policy", self.policy, "--settings", settings,
                                 "--apply")

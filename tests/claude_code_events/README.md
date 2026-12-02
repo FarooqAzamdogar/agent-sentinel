@@ -6,3 +6,8 @@ test needs it.
 The documentation shows no output of ReadMcpResourceTool. Its tool_response in
 post_tool_use_read_mcp_resource.json has the shape of an MCP resources/read result ("contents"),
 which is an assumption.
+
+pre_skill_shell_command.json and user_prompt_expansion.json are built from the field lists of the
+hooks reference, not from an example or a captured event. How Claude Code spells the `command_name`
+and the `command_source` of an MCP prompt is not documented: "mcp__docs__summarize" and "mcp" are
+assumptions, and no test rests on them.
