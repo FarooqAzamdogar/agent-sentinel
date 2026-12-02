@@ -11,7 +11,6 @@ anywhere.
 
 from __future__ import annotations
 
-import difflib
 import json
 import os
 import re
@@ -105,6 +104,8 @@ def did_you_mean(word: Any, choices: Iterable[str]) -> str | None:
     synonym = _SYNONYMS.get(folded)
     if synonym in choices:
         return synonym
+    import difflib  # loaded here: only a policy with a misspelled word needs it
+
     close = difflib.get_close_matches(folded, choices, n=1, cutoff=0.6)
     return close[0] if close else None
 

@@ -323,6 +323,20 @@ class Elicitations(HookTest):
         self.assertEqual(record["rule"], "hook_failed")
         self.assertEqual(record["tool"], "issue-tracker:elicitation/create")
 
+    def test_what_checks_an_elicitation_is_loaded_for_one_and_declines_when_it_cannot_be_loaded(self):
+        """The hook loads elicitation.py and mcp_protocol.py when an elicitation arrives, and for no other
+        event. If either cannot be loaded, that is an error inside the check: the elicitation is declined."""
+        import sys
+
+        for missing in ("agent_sentinel.elicitation", "agent_sentinel.mcp_protocol"):
+            with self.subTest(missing=missing), mock.patch.dict(sys.modules, {missing: None}):
+                code, answer, err = self.elicit()
+                self.assertEqual(code, 2)
+                self.assertEqual(answer["hookSpecificOutput"], {"hookEventName": "Elicitation", "action": "decline"})
+                self.assertEqual(answer["decision"], "block")
+                self.assertRegex(answer["reason"], BLOCKED + ".* " + REF + "$")
+        self.assertEqual(self.elicit()[:2], (0, None))
+
 
 class ElicitationAnswers(HookTest):
     def answer(self, **changes):
