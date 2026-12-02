@@ -251,6 +251,7 @@ class Extras:
     control_plane: list[Line] = field(default_factory=list)
     claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
+    bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
     drift: list[str] = field(default_factory=list)  # what differs from it (names only)
     saved_baseline: str | None = None  # --save-baseline
@@ -303,7 +304,7 @@ def run(args: argparse.Namespace) -> int:
     uses_claude_code = control_plane.claude_code_present()
     managed = control_plane.managed_sources() if uses_claude_code else []
     extras = Extras(control_plane=check_control_plane(reports, policies, settings, managed),
-                    advisory_list=advisories_line())
+                    advisory_list=advisories_line(), bytecode=bytecode_line())
     if uses_claude_code:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
@@ -483,6 +484,85 @@ def advisories_line() -> Line:
     return Line("info", f"package advisories: the built-in list of {count} entries, last updated "
                         f"{advisories.LAST_UPDATED}. doctor looks nothing up on the network, so a package it "
                         "does not flag may still have a newer advisory")
+
+
+# The parts of a compiled file's first 16 bytes (PEP 552): the magic number, the flags, and for a file
+# that is checked by time the source's modification time and size.
+_BYTECODE_HEADER_BYTES = 16
+_BYTECODE_HASH_BASED = 0x1
+
+
+def has_current_bytecode(source: Path) -> bool:
+    """Whether this Python would load compiled bytecode for the module at `source` and not compile it again.
+
+    As the import system decides it: the file it would read (in
+    `__pycache__`, or under the prefix Python was given) starts with this
+    Python's magic number and names the source's modification time and size.
+    A file that is checked by a hash of the source, or not checked at all
+    (PEP 552), counts as current: reading the source to hash it is what
+    this check is there to say nothing needs.
+    """
+    import importlib.util
+
+    try:
+        compiled = importlib.util.cache_from_source(str(source))
+        with open(compiled, "rb") as stream:
+            header = stream.read(_BYTECODE_HEADER_BYTES)
+        found = source.stat()
+    except (OSError, NotImplementedError, ValueError):
+        return False
+    if len(header) < _BYTECODE_HEADER_BYTES or header[:4] != importlib.util.MAGIC_NUMBER:
+        return False
+    if int.from_bytes(header[4:8], "little") & _BYTECODE_HASH_BASED:
+        return True
+    return (int.from_bytes(header[8:12], "little") == int(found.st_mtime) & 0xFFFFFFFF
+            and int.from_bytes(header[12:16], "little") == found.st_size & 0xFFFFFFFF)
+
+
+def bytecode_line(package: Path | None = None, writes_bytecode: bool | None = None,
+                  can_write: Callable[[str], bool] | None = None) -> Line | None:
+    """A note when the package has modules without compiled bytecode and Python will not write it; else None.
+
+    Python compiles a module from source when it finds no current bytecode
+    for it, and keeps the result if it may. Where it may not (the package
+    folder cannot be written by this user, as in an install made by an
+    administrator or by `uv`, which compiles nothing unless told; or Python
+    was told to write none), it compiles the whole package again at every
+    start: every hook call and every command then takes several times as
+    long. Information, not a failure: nothing is less safe for it.
+
+    The arguments are for the tests: the package folder, whether this Python
+    writes bytecode, and whether this user may write into a folder.
+    """
+    import importlib.util
+
+    package = Path(__file__).resolve().parent if package is None else package
+    try:
+        sources = sorted(package.glob("*.py"))
+    except OSError:
+        return None
+    missing = [source for source in sources if not has_current_bytecode(source)]
+    if not missing:
+        return None
+    try:
+        folder = Path(importlib.util.cache_from_source(str(missing[0]))).parent
+    except (NotImplementedError, ValueError):  # this Python keeps no bytecode at all
+        return None
+    while not folder.is_dir() and folder != folder.parent:  # Python makes the folder if it may
+        folder = folder.parent
+    writes_bytecode = not sys.dont_write_bytecode if writes_bytecode is None else writes_bytecode
+    if writes_bytecode and (can_write or control_plane.can_write)(str(folder)):
+        return None  # Python writes it the first time each module is loaded: nothing to do
+    if writes_bytecode:
+        why = f"this user may not write it there ({shown_path(folder)})"
+    else:
+        why = "this Python was told to write none (-B or PYTHONDONTWRITEBYTECODE)"
+    command = shell_line([sys.executable, "-m", "compileall", str(package)])
+    return Line("info", f"compiled bytecode: {len(missing)} of the {len(sources)} modules in {shown_path(package)} have "
+                        f"none that this Python can use, and {why}. Python then compiles them again at every start, "
+                        "so every hook call and every command takes several times as long. Compile them once, as a "
+                        f"user who may write there: {printable(command, limit=1000)} (uv compiles nothing when it "
+                        "installs unless told: --compile-bytecode, or UV_COMPILE_BYTECODE=1)")
 
 
 def _lone_member_lines(wrapped: list[ServerReport], sessions: Path | None) -> list[Line]:
@@ -1375,6 +1455,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         print(f"{_mark('warn')}{printable(exc, limit=300)}")
     if extras is not None and extras.advisory_list is not None:
         print(f"{_mark(extras.advisory_list.level)}{extras.advisory_list.text}")
+    if extras is not None and extras.bytecode is not None:
+        print(f"{_mark(extras.bytecode.level)}{extras.bytecode.text}")
     if not reports:
         print("\nNo MCP client configuration was found. Check a file with: agent-sentinel doctor --config FILE")
     for report in reports:
@@ -1478,6 +1560,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "shared_pins": [{"path": printable(path, limit=500), "servers": names} for path, names in shared],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
                        "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
+        "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "baseline": None if extras.baseline_file is None else {

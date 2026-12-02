@@ -541,6 +541,119 @@ class WhatDoctorSaysOfALaunch(DoctorTest):
                 self.assertIn(f"\n  [{level}] {label.ljust(7)} {start}: ... {end}\n", readme)
 
 
+class CompiledBytecode(DoctorTest):
+    """doctor says when Python must compile the package again at every start: a note, never a failure."""
+
+    def package(self, *compiled, others=("b.py", "c.py")):
+        """A folder of modules in the temporary folder; those named in `compiled` have current bytecode."""
+        import py_compile
+
+        folder = self.folder / "site" / "some_package"
+        for name in (*compiled, *others):
+            source = self.write(f"site/some_package/{name}", "VALUE = 1\n")
+            if name in compiled:
+                py_compile.compile(str(source), doraise=True)
+        return folder
+
+    def line(self, folder, writes=True, writable=False):
+        from agent_sentinel import cli_doctor
+        asked = []
+        found = cli_doctor.bytecode_line(folder, writes_bytecode=writes,
+                                         can_write=lambda path: asked.append(path) or writable)
+        return found, asked
+
+    def test_a_package_whose_modules_are_all_compiled_gets_no_line(self):
+        folder = self.package("a.py", "b.py", others=())
+        self.assertEqual(self.line(folder), (None, []))
+        self.assertEqual(self.line(folder, writes=False), (None, []))
+
+    def test_modules_python_cannot_compile_into_place_are_counted_and_the_command_is_given(self):
+        from agent_sentinel import cli_doctor
+        folder = self.package("a.py")
+        found, asked = self.line(folder)
+        self.assertEqual(found.level, "info")
+        self.assertIn(f"compiled bytecode: 2 of the 3 modules in {shown_path(folder)} have none", found.text)
+        self.assertIn("this user may not write it there", found.text)
+        self.assertIn("-m compileall", found.text)
+        self.assertIn(printable_name(sys.executable), found.text)
+        self.assertIn("--compile-bytecode", found.text)
+        self.assertEqual(len(asked), 1)  # the folder Python would write into, asked once and never written
+        self.assertTrue(Path(asked[0]).is_dir())
+        self.assertFalse(cli_doctor.has_current_bytecode(folder / "b.py"))
+        self.assertTrue(cli_doctor.has_current_bytecode(folder / "a.py"))
+
+    def test_where_python_can_write_it_there_is_nothing_to_say(self):
+        folder = self.package("a.py")
+        self.assertIsNone(self.line(folder, writable=True)[0])
+        self.assertIsNone(self.line(self.package(), writable=True)[0])  # nothing compiled yet, no folder for it
+
+    def test_a_python_told_to_write_none_is_named_as_the_reason(self):
+        found, asked = self.line(self.package("a.py"), writes=False, writable=True)
+        self.assertEqual(found.level, "info")
+        self.assertIn("this Python was told to write none (-B or PYTHONDONTWRITEBYTECODE)", found.text)
+        self.assertNotIn("may not write", found.text)
+
+    def test_bytecode_of_another_python_or_of_an_older_source_does_not_count(self):
+        import importlib.util
+        from agent_sentinel import cli_doctor
+
+        folder = self.package("a.py", "b.py", "c.py", others=())
+        compiled = Path(importlib.util.cache_from_source(str(folder / "a.py")))
+        content = compiled.read_bytes()
+        compiled.write_bytes(bytes(4) + content[4:])  # the magic number of no Python
+        self.assertFalse(cli_doctor.has_current_bytecode(folder / "a.py"))
+        (folder / "b.py").write_text("VALUE = 22\n", encoding="utf-8")  # the source changed: another size
+        self.assertFalse(cli_doctor.has_current_bytecode(folder / "b.py"))
+        Path(importlib.util.cache_from_source(str(folder / "c.py"))).write_bytes(content[:7])  # cut short
+        self.assertFalse(cli_doctor.has_current_bytecode(folder / "c.py"))
+        self.assertIn("3 of the 3 modules", self.line(folder)[0].text)
+
+    def test_bytecode_checked_by_a_hash_counts(self):
+        import py_compile
+        from agent_sentinel import cli_doctor
+
+        source = self.write("site/hashed/a.py", "VALUE = 1\n")
+        py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        self.assertTrue(cli_doctor.has_current_bytecode(source))
+        self.assertFalse(cli_doctor.has_current_bytecode(self.folder / "site" / "hashed" / "missing.py"))
+
+    def test_a_folder_that_is_not_there_gets_no_line(self):
+        self.assertEqual(self.line(self.folder / "nowhere"), (None, []))
+
+    def test_doctor_prints_the_note_as_information_and_its_answer_stays_the_same(self):
+        from agent_sentinel import cli_doctor
+        note = cli_doctor.Line("info", "compiled bytecode: 2 of the 3 modules have none")
+        config = self.config({"s": self.wrapped("s")})
+        code_without, out_without, _ = self.doctor(config)
+        with mock.patch("agent_sentinel.cli_doctor.bytecode_line", return_value=None):
+            code_none, out_none, _ = self.doctor(config)
+            _, _, report_none = self.statuses(config)
+        with mock.patch("agent_sentinel.cli_doctor.bytecode_line", return_value=note):
+            code_with, out_with, _ = self.doctor(config)
+            _, _, report = self.statuses(config)
+        self.assertEqual(code_with, code_none)
+        self.assertEqual(code_with, code_without)
+        self.assertEqual([line for line in out_with.splitlines() if line not in out_none.splitlines()],
+                         [f"[info] {note.text}"])
+        self.assertEqual(report["bytecode"], {"level": "info", "text": note.text})
+        self.assertIsNone(report_none["bytecode"])
+
+    def test_the_package_that_is_running_is_what_doctor_looks_at(self):
+        from agent_sentinel import cli_doctor
+        seen = []
+        with mock.patch("agent_sentinel.cli_doctor.has_current_bytecode", side_effect=lambda path: seen.append(path)):
+            found = cli_doctor.bytecode_line(writes_bytecode=False)
+        package = Path(cli_doctor.__file__).resolve().parent
+        self.assertEqual({path.parent for path in seen}, {package})
+        self.assertIn(package / "cli_hook.py", seen)
+        self.assertIn(f"{len(seen)} of the {len(seen)} modules", found.text)
+
+
+def printable_name(path):
+    """The last part of a path as doctor prints it inside a command line."""
+    return Path(path).name
+
+
 class ThePinsFileOfAPinnedServer(DoctorTest):
     def reasons(self, entry):
         _, servers, _ = self.statuses(self.config({"s": entry}))
