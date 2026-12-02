@@ -20,7 +20,8 @@ What it will not do, by design:
   * propose a wildcard, or invent an argument rule. Tool names come from the
     log, where the agent or the server chose them, so only plain names
     (letters, digits, "_", ".", "-"; at most 128) become rules, written exactly.
-    "delete_*" in a log is a name, and must never turn into a wildcard;
+    "delete_*" in a log is a name, and must never turn into a wildcard
+    (fix_hints.name_problem, which `explain --draft` holds its rules to as well);
   * propose a tool whose description was flagged or changed, or whose results
     were blocked for prompt injection. Those are listed too.
 
@@ -35,7 +36,6 @@ import copy
 import difflib
 import json
 import os
-import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -69,8 +69,6 @@ examples:
   agent-sentinel suggest audit.jsonl --policy policy.json --as ask --out policy.new.json
 """
 
-# A name that may become an exact rule: what the MCP specification recommends for tool names.
-_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 # Names the proxy checks as tools, but which stand for a whole family of requests.
 _BROAD_NAMES = {
     "resources/read": "it stands for reading ANY resource: write a rule with allow_args on 'uri' by hand",
@@ -158,7 +156,7 @@ def run(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     if args.out is not None:
         _check_out(args.out, args.policy)
-    raw, policy = _raw_policy(args.policy)
+    _, raw, policy = read_policy(args.policy)
     log = read_log(args.audit, tuple(args.server))
 
     if log.unreadable:
@@ -218,7 +216,7 @@ def _read_log_once(path: str, servers: tuple[str, ...]) -> _Log:
         # Both read as text: a line may hold any JSON there, and an object or a list is no key of a table.
         event, tool = text_of(record, "event"), text_of(record, "tool")
         if tool is not None and len(tool) > MAX_KEPT_NAME_CHARS:
-            # Kept short; such a name can never be proposed (see _PLAIN_NAME), only listed.
+            # Kept short; such a name can never be proposed (see fix_hints.name_problem), only listed.
             tool = tool[:MAX_KEPT_NAME_CHARS] + "..."
         if event in _FLAGGING_EVENTS and tool is not None and len(log.flagged) < MAX_TOOLS:
             log.flagged.setdefault(tool, _FLAGGING_EVENTS[event])
@@ -274,11 +272,9 @@ def why_left_out(tool: str, policy: Policy, flagged: dict[str, str]) -> str | No
     """Why `tool` must not get a proposed rule, or None if it may."""
     if tool in _BROAD_NAMES:
         return _BROAD_NAMES[tool]
-    if "*" in tool:
-        return "the name has a '*', which in a policy would be a wildcard"
-    if not _PLAIN_NAME.fullmatch(tool):
-        return ("the name has characters other than letters, digits, '_', '.' and '-' (or is longer than 128); "
-                "if it is right, write its rule by hand")
+    problem = fix_hints.name_problem(tool)  # only a plain name becomes a rule, written exactly
+    if problem is not None:
+        return problem
     if tool in flagged:
         return f"{flagged[tool]}: review the tool before allowing it"
     matching = [rule.name for rule in policy.tools if rule.matches(tool)]
@@ -306,16 +302,19 @@ def with_rules(raw: dict[str, Any], tools: list[str], log: _Log, action: str, li
 
 # ---- the policy file --------------------------------------------------------------------------
 
-def _raw_policy(path: str) -> tuple[dict[str, Any], Policy]:
-    """The policy file's JSON, in its own order, and the policy loaded from exactly that JSON.
+def read_policy(path: str) -> tuple[str, dict[str, Any], Policy]:
+    """The policy file's text, its JSON in its own order, and the policy loaded from exactly that JSON.
 
     Called after load_policy reported any mistake in the file. Loading again
     from the same text makes sure the proposed rules are judged against the
     file that the suggestion is a diff of, even if it changed in between.
+    `explain` reads the file this way too, for the line a rule is written on
+    and for the exception it drafts.
     """
-    raw = strict_json(decode_utf8(read_input(path), path), path)
+    text = decode_utf8(read_input(path), path)
+    raw = strict_json(text, path)
     try:
-        return raw, Policy.from_dict(copy.deepcopy(raw))
+        return text, raw, Policy.from_dict(copy.deepcopy(raw))
     except PolicyError as exc:
         raise CommandError(f"{path} changed while it was read; run the command again ({exc})") from exc
 
