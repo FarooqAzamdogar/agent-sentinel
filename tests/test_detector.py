@@ -507,6 +507,72 @@ class FalseAlarms(unittest.TestCase):
                 self.assertEqual(scan(text), [])
 
 
+class RulePatternsAreCompiledWhenFirstRead(unittest.TestCase):
+    """The rules' patterns are compiled by the scan that first reads them (detector._compiled), not when the
+    module is loaded: a program started for one tool call does not pay for patterns it never reads."""
+
+    FAMILIES = ("_RULES", "_FILE_CONTENT_RULES", "_METADATA_RULES", "_RESULT_RULES", "_PARAMETER_FILE_RULES",
+                "_PARAMETER_RULES")
+
+    def in_a_new_python(self, code):
+        import subprocess
+        import sys
+
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": str(support.ROOT)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.split()
+
+    def test_every_pattern_of_every_rule_compiles_to_what_its_text_says(self):
+        """Loading the module no longer proves it, so this does: a rule with a pattern that cannot be compiled
+        must fail here and not in the first scan that reads it."""
+        sources = set()
+        for family in self.FAMILIES:
+            rules_of_family = getattr(detector, family)
+            self.assertTrue(rules_of_family, family)
+            for rule in rules_of_family:
+                for step in rule.steps:
+                    with self.subTest(family=family, rule=rule.name, source=step.source):
+                        self.assertIs(step.pattern, step.pattern)
+                        self.assertEqual((step.pattern.pattern, step.pattern.flags),
+                                         (step.source, re.compile(step.source).flags))
+                        self.assertEqual(step.pattern.flags, re.UNICODE)
+                    sources.add(step.source)
+                if rule.unless_source:
+                    self.assertEqual(rule.unless_after.pattern, rule.unless_source)
+                    self.assertEqual(rule.unless_after.flags, re.UNICODE)
+                    sources.add(rule.unless_source)
+                else:
+                    self.assertIsNone(rule.unless_after)
+        self.assertGreater(len(sources), 40)
+        self.assertLessEqual(sources, set(detector._COMPILED))
+
+    def test_loading_the_module_compiles_none_of_them(self):
+        self.assertEqual(self.in_a_new_python(
+            "from agent_sentinel import detector\nprint(len(detector._COMPILED))\n"), ["0"])
+
+    def test_a_scan_compiles_what_it_reads_and_finds_what_it_found_before(self):
+        compiled, total, found = self.in_a_new_python(
+            "from agent_sentinel import detector\n"
+            "quiet = detector.scan('The build finished in 12 seconds.')\n"
+            "few = len(detector._COMPILED)\n"
+            f"found = detector.scan({INJECTION!r})\n"
+            "steps = {step.source for rule in detector._RULES + detector._RESULT_RULES for step in rule.steps}\n"
+            "assert quiet == [] and 0 < few < len(steps), (quiet, few, len(steps))\n"
+            "print(few, len(steps), ','.join(sorted(finding.rule for finding in found)))\n")
+        self.assertLess(int(compiled), int(total))
+        self.assertEqual(found.split(","), sorted(rules(INJECTION)))
+        self.assertIn("instruction_override", found)
+
+    def test_a_pattern_that_cannot_be_compiled_fails_the_scan_that_reads_it(self):
+        """Never a scan that quietly skips the rule: the error reaches the caller, which fails closed
+        (the firewall withholds the result; see FailingClosed in test_claude_hooks.py)."""
+        with mock.patch.dict(detector._COMPILED, clear=True), \
+                mock.patch.object(detector.re, "compile", side_effect=re.error("no such pattern")):
+            with self.assertRaises(re.error):
+                scan(INJECTION)
+
+
 class HostileInputIsScannedQuickly(unittest.TestCase):
     """The scanner reads attacker-controlled text, so it must not be stallable."""
 

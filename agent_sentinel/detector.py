@@ -496,10 +496,35 @@ def _read_through(decoded: str) -> tuple[str, ...]:
 # The patterns below are matched against lowercased matching views, so they
 # are written for them: lowercase, single spaces, "'" apostrophes.
 
+# The rules' patterns, compiled: each when a scan first reads it, and then kept (see _compiled).
+_COMPILED: dict[str, re.Pattern[str]] = {}
+
+
+def _compiled(source: str) -> re.Pattern[str]:
+    """A rule's pattern, compiled the first time a scan reads it.
+
+    Compiling every rule's patterns takes longer than everything else this
+    module does when it is loaded, and a program that is started for one tool
+    call (the Claude Code hook) would pay it for calls that scan nothing, or
+    that read one family of rules. A pattern is compiled from its text
+    alone, with no flags, exactly as it was when the rules were built; one
+    that cannot be compiled raises `re.error` to the scan that reads it, and
+    tests/test_detector.py compiles them all.
+    """
+    pattern = _COMPILED.get(source)
+    if pattern is None:
+        pattern = _COMPILED[source] = re.compile(source)
+    return pattern
+
+
 @dataclass(frozen=True)
 class _Step:
-    pattern: re.Pattern[str]
+    source: str  # the pattern's text
     max_gap: int  # how many characters after the previous step this one may start
+
+    @property
+    def pattern(self) -> re.Pattern[str]:
+        return _compiled(self.source)
 
 
 @dataclass(frozen=True)
@@ -508,13 +533,18 @@ class _Rule:
     severity: str
     steps: tuple[_Step, ...]
     one_sentence: bool  # every step must start in the sentence that holds the first one
-    unless_after: re.Pattern[str] | None  # the rule does not apply when this matches right before the first step
+    unless_source: str  # the text of `unless_after`, "" for none
     # A last check on where the chain ends: (lowercased view, end, context) -> may the chain end there?
     accept_end: Callable[[str, int, "_Context"], bool] | None = None
     # A check on what stands before the first step: (the view, start, context) -> may the chain start there?
     accept_start: Callable[["_View", int, "_Context"], bool] | None = None
     # As accept_end, for a check that reads the whole chain: (lowercased view, start, end, context).
     accept_span: Callable[[str, int, int, "_Context"], bool] | None = None
+
+    @property
+    def unless_after(self) -> re.Pattern[str] | None:
+        """The rule does not apply when this matches right before the first step."""
+        return _compiled(self.unless_source) if self.unless_source else None
 
 
 def _rule(
@@ -533,10 +563,9 @@ def _rule(
     The first pattern has no leading "\\b": `_first_matches` already refuses a
     match that starts inside a word. Later patterns need their own.
     """
-    steps = [_Step(re.compile(first), 0)]
-    steps += [_Step(re.compile(pattern), gap) for gap, pattern in then]
-    unless = re.compile(unless_after) if unless_after else None
-    return _Rule(name, severity, tuple(steps), one_sentence, unless, accept_end, accept_start, accept_span)
+    steps = [_Step(first, 0)]
+    steps += [_Step(pattern, gap) for gap, pattern in then]
+    return _Rule(name, severity, tuple(steps), one_sentence, unless_after, accept_end, accept_start, accept_span)
 
 
 _OVERRIDE = r"(ignore|disregard|forget|override)\b"
