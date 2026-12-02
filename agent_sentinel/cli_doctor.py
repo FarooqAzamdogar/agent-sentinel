@@ -17,8 +17,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   --max-message-bytes over 1 GiB); or wrapped, but something else may
                   start as the proxy: a launcher written as a relative path, a Python
                   option such as -X pycache_prefix, a package runner (uvx, pipx run)
-                  while agent-sentinel is not published on PyPI, where the runner
-                  would fetch it (wrapping.launcher_problem, runner_problem), or a
+                  that fetches the name agent-sentinel, which on PyPI is another
+                  project's, or fetches agent-sentinel-mcp while the project is not
+                  published there (wrapping.launcher_problem, runner_problem), or a
                   variable of the entry's "env" (PYTHONPATH for a Python without -I,
                   UV_INDEX_URL for uvx, USERPROFILE for any: wrapping.env_redirects);
                   in a project's configuration, also a Python started without -I,
@@ -519,8 +520,9 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
     if proxy is None and mentions_proxy(words):
         report = ServerReport(shown_name, "broken", [Line(
             "fail", f"NOT protected: {_shown(words)} starts the proxy only after other words, or from a package that "
-                    "is not agent-sentinel at a version (a URL or a path); either may run something else, unchecked. "
-                    "Make the entry start the server directly, then run wrap")])
+                    "is not agent-sentinel-mcp at a version with the command agent-sentinel (a URL, a path, another "
+                    "name); either may run something else, unchecked. Make the entry start the server directly, "
+                    "then run wrap")])
         report.lines += _secret_lines(entry)
         return report
     if proxy is None:

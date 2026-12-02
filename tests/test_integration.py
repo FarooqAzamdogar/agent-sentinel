@@ -524,6 +524,31 @@ class TheWorkflows(unittest.TestCase):
         self.assertEqual([build.index(step) for step in steps], sorted(build.index(step) for step in steps))
         self.assertIn('tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1', build)
 
+    def test_the_release_publishes_the_distribution_that_pyproject_names_and_no_other(self):
+        # The name agent-sentinel on PyPI is another project's: this one is agent-sentinel-mcp there, and its
+        # command and its import package keep their names.
+        project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        (name,) = re.findall(r'^name = "([^"]+)"$', project, re.MULTILINE)
+        self.assertEqual(name, "agent-sentinel-mcp")
+        files = name.replace("-", "_")  # as the build names the two files and the metadata folder
+        text = (self.WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        build, publish = self.release_jobs()
+        self.assertIn(f"      url: https://pypi.org/project/{name}/\n", publish)
+        self.assertEqual(re.findall(r"pypi\.org/project/([\w.-]+)", text), [name])
+        self.assertNotIn('"agent-sentinel" is free', text)
+        # What the build adds to the source archive is named for the distribution, and so are the two files.
+        self.assertIn(f"-e '{files}\\.egg-info/.*'", build)
+        self.assertNotIn("agent_sentinel\\.egg-info", build)
+        named = (f'for file in "dist/{files}-$version.tar.gz" "dist/{files}-$version-py3-none-any.whl"; do',
+                 '[ "$(ls dist | wc -l)" -eq 2 ]')
+        for step in named:
+            with self.subTest(step=step):
+                self.assertEqual(build.count(step), 1)
+                self.assertLess(build.index("python -m build --no-isolation"), build.index(step))
+                self.assertLess(build.index(step), build.index("uses: actions/upload-artifact@"))
+        # The installed command and what it says keep the name agent-sentinel.
+        self.assertIn('if [ "$installed" != "agent-sentinel ${TAG#v}" ]; then', build)
+
 
 if __name__ == "__main__":
     unittest.main()

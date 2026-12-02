@@ -8,9 +8,11 @@ Extensions beside it, which cannot be wrapped, and a warning when there are
 two configuration files and it is not clear which one the app reads. And for
 each server, what doctor's launch checks find in its command
 (cli_doctor.launch_lines: known-bad packages, typosquats, risky commands),
-and a line for an entry that starts the proxy with a package runner while
-the project is not published on PyPI (wrapping.runner_problem): such an entry
-looks wrapped and is counted as broken.
+and a line for an entry that starts the proxy with a package runner that
+fetches the name agent-sentinel, which on PyPI is another project's, or
+fetches agent-sentinel-mcp while the project is not published there
+(wrapping.runner_problem): such an entry looks wrapped and is counted as
+broken.
 """
 
 from __future__ import annotations

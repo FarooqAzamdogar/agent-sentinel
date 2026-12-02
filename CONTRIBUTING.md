@@ -90,7 +90,9 @@ Other folders: `examples/` (the library demo, the fake MCP server the tests use,
 
 `MANIFEST.in` says what the source archive (the sdist) holds besides the package: every other file git tracks, so that the tests run from an unpacked archive. A file of a new kind, or in a new folder, needs a rule there, and `tests/test_packaging.py` fails until it has one. The release workflow builds the archive, checks that it holds the tracked files and no other, and runs the tests from it. Its header says what else it checks before anything is published.
 
-`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` call an entry that starts the proxy with `uvx` or `pipx run` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
+The distribution is named `agent-sentinel-mcp` (`name` in `pyproject.toml`, and `wrapping.DISTRIBUTION`; a test holds the two together), because `agent-sentinel` on PyPI is another project's. The command is still `agent-sentinel` and the import package `agent_sentinel`: only the name on PyPI, the two built files (`agent_sentinel_mcp-VERSION.tar.gz` and `-py3-none-any.whl`) and the metadata folder (`agent_sentinel_mcp-VERSION.dist-info`) carry the new name. A package runner that fetches the name `agent-sentinel` is broken in `doctor` and `clients` for good (`wrapping.runner_problem`).
+
+`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` also call an entry that starts the proxy with `uvx --from agent-sentinel-mcp ... agent-sentinel` or `pipx run --spec agent-sentinel-mcp ... agent-sentinel` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
 
 ### Releasing to PyPI
 
@@ -101,10 +103,22 @@ A release that is not uploaded (0.6.1 ships through GitHub) needs none of this. 
 
 Give the repository a tag ruleset (Settings, Rules, Rulesets; target: tags named `v*`) that limits who may create, move or delete such a tag.
 
+**Before the first upload**, on PyPI: check that the name `agent-sentinel-mcp` is still free (https://pypi.org/project/agent-sentinel-mcp/ answers 404; it did on 2026-12-03), then add a pending trusted publisher in your PyPI account (Publishing, "Add a new pending publisher", GitHub) with exactly these fields:
+
+| Field | Value |
+| --- | --- |
+| PyPI project name | `agent-sentinel-mcp` |
+| Owner | `FarooqAzamdogar` |
+| Repository name | `agent-sentinel` |
+| Workflow name | `release.yml` |
+| Environment name | `pypi` |
+
+Never `agent-sentinel` as the project name: that project is someone else's. A pending publisher does not reserve the name: until the first upload, someone else can still register it, and the publisher then stops working. The `pypi` environment must exist in the repository's settings, with required reviewers.
+
 **Before the first upload**, in the commit that is tagged for it:
 
-- Reword the README's Install section so that it is true on the page PyPI shows. `pyproject.toml` makes the README the project's description on PyPI, and the description of an uploaded release cannot be changed afterwards. Today the section says "**not on PyPI yet**" and warns that the name does not belong to the project, and `tests/test_wrapping.py` (`test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so`) holds it to those words: change that test with the section. The page of the first uploaded release must not say that the project is not on PyPI.
-- `PUBLISHED_ON_PYPI` stays `False` in that release: it is set to `True` in the release after the upload, never before, because until the upload the name is not the project's. So say in the Install section and in CHANGELOG.md that the `doctor` and `clients` of the first uploaded release still call an entry that starts the proxy with `uvx`, `uv tool run` or `pipx run` broken, and that `wrap` skips it, until the release after.
+- Reword the README's Install section so that it is true on the page PyPI shows. `pyproject.toml` makes the README the project's description on PyPI, and the description of an uploaded release cannot be changed afterwards. Today the section says "**not on PyPI yet**", says that the package there will be `agent-sentinel-mcp`, and warns that the name `agent-sentinel` belongs to another project (that warning stays true after the upload: keep it), and `tests/test_wrapping.py` (`test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so`) holds it to those words: change that test with the section. The page of the first uploaded release must not say that the project is not on PyPI.
+- `PUBLISHED_ON_PYPI` stays `False` in that release: it is set to `True` in the release after the upload, never before, because until the upload the name `agent-sentinel-mcp` is not the project's. So say in the Install section and in CHANGELOG.md that the `doctor` and `clients` of the first uploaded release still call an entry that starts the proxy with `uvx`, `uv tool run` or `pipx run` broken, and that `wrap` skips it, until the release after. The install command to give then is `python -m pip install agent-sentinel-mcp`, and the runner forms are `uvx --from agent-sentinel-mcp==VERSION agent-sentinel` and `pipx run --spec agent-sentinel-mcp==VERSION agent-sentinel`; never a form that names `agent-sentinel` as the package.
 
 ## The tests
 

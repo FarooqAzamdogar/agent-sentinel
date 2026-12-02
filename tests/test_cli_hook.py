@@ -329,6 +329,9 @@ class RecognisingOurEntries(InstallTest):
             {"type": "command", "command": "uvx agent-sentinel@0.5.0 hook claude-code --policy p"},
             {"type": "command", "command": "uvx", "args": ["agent-sentinel==0.5.0", "hook", "claude-code"]},
             {"type": "command", "command": "pipx run agent-sentinel hook claude-code"},
+            # By the name of this project's distribution too, so that uninstall takes such an entry out.
+            {"type": "command", "command": "uvx --from agent-sentinel-mcp==0.7.0 agent-sentinel hook claude-code"},
+            {"type": "command", "command": "uvx", "args": ["agent-sentinel-mcp@0.7.0", "hook", "claude-code"]},
             {"type": "command", "command": "python -m agent_sentinel.__main__ hook claude-code"},
         )
         others = (

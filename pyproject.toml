@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-sentinel"
+name = "agent-sentinel-mcp"
 dynamic = ["version"]
 description = "Security layer for AI agents and MCP servers: a default-deny policy for tool calls, prompt-injection scanning, poisoned-tool quarantine, a secret guard and an audit log."
 readme = "README.md"
