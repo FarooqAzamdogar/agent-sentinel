@@ -47,7 +47,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -468,22 +467,29 @@ def _without_ours(group: Any) -> Any:
 
 
 def is_our_handler(handler: Any) -> bool:
-    """Whether a hook entry runs `agent-sentinel hook claude-code` (as install writes it, or by hand)."""
+    """Whether a hook entry runs `agent-sentinel hook claude-code` (as install writes it, or by hand).
+
+    Only when its command STARTS agent-sentinel, in one of the shapes a wrapped proxy entry has
+    (wrapping.command_start: the script, a Python with -m agent_sentinel, a package runner), and the words
+    right after that are "hook claude-code". Every version of `hook install` wrote the second shape. An
+    entry that merely holds the words (`echo agent-sentinel hook claude-code is installed`) is someone
+    else's: installing again must leave it where it is, and doctor must not count it as a hook.
+    """
     if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
         return False
-    from .wrapping import PACKAGE, SCRIPT
+    from .control_plane import MAX_HOOK_COMMAND_CHARS
+    from .launch import shell_words
+    from .wrapping import command_start
 
     args = handler.get("args")
-    words = [handler["command"], *args] if isinstance(args, list) else handler["command"].split()
-    # The last part of each word, whichever slash it uses: "C:\py\Scripts\agent-sentinel.exe" -> "agent-sentinel.exe".
-    names = [re.split(r"[\\/]", word)[-1].lower() for word in words if isinstance(word, str)]
-    for index in range(len(names) - 1):
-        if names[index] == "hook" and names[index + 1] == "claude-code":
-            # The same names as a wrapped proxy entry (wrapping.SCRIPT, PACKAGE): the script, the module, or a
-            # package with its version, as uvx and pipx run it ("agent-sentinel@0.5.0", "agent-sentinel==0.5.0").
-            return any(SCRIPT.fullmatch(name) or PACKAGE.fullmatch(name) or name.split(".")[0] == "agent_sentinel"
-                       for name in names[:index])
-    return False
+    if isinstance(args, list):
+        if not all(isinstance(word, str) for word in args):
+            return False  # no command line Claude Code could start
+        words = [handler["command"], *args]
+    else:
+        words = shell_words(handler["command"][:MAX_HOOK_COMMAND_CHARS])
+    start = command_start(words)
+    return start is not None and words[start:start + 2] == ["hook", "claude-code"]
 
 
 def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args: argparse.Namespace) -> None:

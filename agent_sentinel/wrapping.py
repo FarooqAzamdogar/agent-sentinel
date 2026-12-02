@@ -338,6 +338,43 @@ def _launcher_length(words: list[str]) -> int | None:
     return at + 1
 
 
+def command_start(words: list[str]) -> int | None:
+    """How many words of a command start agent-sentinel itself, before its own first word ("hook", "proxy"),
+    when the command begins in one of the shapes this module knows; None for every other command.
+
+    For `hook install` and `doctor`, which must tell agent-sentinel's own hook entries from another
+    program's whose command merely holds the same words (`echo agent-sentinel hook claude-code`). The
+    shapes are those of _launcher_length, read a little more widely, since such an entry is only found
+    and never called protected by this: the module may be written agent_sentinel.__main__, and a
+    runner's one word may be either name of the package.
+    """
+    if not words:
+        return None
+    program = _program(words[0])
+    if SCRIPT.fullmatch(program):
+        return 1
+    if _PYTHON.fullmatch(program):
+        index = 1
+        while index < len(words) and words[index] != "-m":
+            if words[index] in _PYTHON_VALUE_FLAGS:
+                index += 2
+            elif _PYTHON_FLAGS.fullmatch(words[index]):
+                index += 1
+            else:
+                return None
+        module = PLAIN_MODULE[-1]
+        return index + 2 if words[index + 1:index + 2] in ([module], [module + ".__main__"]) else None
+    runner = _runner_of(words)
+    if runner is None:
+        return None
+    index = len(runner)
+    if words[index:index + 1] and words[index] in _RUNNER_PACKAGE_OPTIONS:
+        if _package_of(words[index + 1] if index + 1 < len(words) else "") is None:
+            return None
+        index += 2
+    return index + 1 if index < len(words) and _package_of(words[index]) is not None else None
+
+
 def _runner_of(words: list[str]) -> list[str] | None:
     """The package runner a command starts with (["uvx"], ["uv", "tool", "run"] or ["pipx", "run"]), or None."""
     if not words:
