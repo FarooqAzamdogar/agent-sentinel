@@ -970,8 +970,11 @@ MAX_PLUGINS = 1000  # enabled plugins of one settings file that are counted
 DEV_MODS = Path(".claude") / "dev-mods"
 # The Claude Code versions that brought what the hooks rely on.
 ON_FAILURE_SINCE = (2, 1, 295)  # "onFailure": "block"
-MCP_SERVER_SINCE = (2, 1, 274)  # the event says which MCP server a tool comes from, and where that was configured
-EVENT_SINCE = {"PreSkillShellCommand": (2, 1, 332)}  # hook events an older Claude Code does not know
+MCP_SERVER_SINCE = (2, 1, 274)  # the event says where a tool's MCP server comes from (a rule's "sources")
+# Hook events `hook install` writes that an older Claude Code does not know, and what runs unchecked without
+# each. The versions `hook install` prints are these (cli_hook._print_header).
+EVENT_SINCE = {"PreSkillShellCommand": (2, 1, 332)}
+EVENT_UNCHECKED = {"PreSkillShellCommand": "shell commands that run while a skill or a command loads"}
 # Variables that sign Claude Code in with a key or a token: a Team or Enterprise login does not count then.
 SIGN_IN_VARIABLES = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 # What says that this Linux is the Windows Subsystem for Linux.
@@ -1476,35 +1479,46 @@ def _entry_lines(own: dict[str, Any], held: dict[str, Any], sources: list[Manage
                                   "(agent-sentinel hook install claude-code)"))
         events = {event for event, _ in entries}
         missing = [event for event in expected if event not in events]
-        if missing:
+        if missing and all(event in EVENT_SINCE for event in missing):
+            # Everything an older agent-sentinel installed is there: only the newer events are not.
+            for event in missing:
+                lines.append(("warn", f"agent-sentinel's hooks in {where} were installed by an older agent-sentinel "
+                                      f"and have no {event} entry: {EVENT_UNCHECKED[event]} are not checked "
+                                      f"(Claude Code {version_text(EVENT_SINCE[event])} or later reports them to "
+                                      "that hook only). Run hook install again (agent-sentinel hook install "
+                                      "claude-code)"))
+        elif missing:
             lines.append(("warn", f"agent-sentinel's hooks in {where} are not installed for {', '.join(missing)}: "
                                   "what those events carry is not checked. Install the hooks again (agent-sentinel "
                                   "hook install claude-code)"))
     return lines
 
 
-def _version_text(version: tuple[int, ...]) -> str:
+def version_text(version: tuple[int, ...]) -> str:
+    """A Claude Code version as it is written: 2.1.332."""
     return ".".join(str(part) for part in version)
 
 
 def _version_lines(version: tuple[int, int, int] | None) -> list[Finding]:
     """What a Claude Code of this version does not do for the hooks; or, unknown, which versions they need."""
-    needs = (f"the hooks need {_version_text(ON_FAILURE_SINCE)} or later (\"onFailure\": \"block\": an older one "
-             "lets a call through when a hook fails)")
+    needs = (f"the hooks need {version_text(ON_FAILURE_SINCE)} or later (\"onFailure\": \"block\": an older one "
+             f"lets a call through when a hook fails), rules with \"sources\" {version_text(MCP_SERVER_SINCE)}"
+             + "".join(f", the {event} hook {version_text(since)}" for event, since in EVENT_SINCE.items()))
     if version is None:
         return [("info", f"doctor does not start Claude Code, so it does not know its version: {needs}. To have it "
                          "judged, give what `claude --version` prints with --claude-code-version")]
     lines: list[Finding] = []
-    this = f"Claude Code {_version_text(version)} is older than"
+    this = f"Claude Code {version_text(version)} is older than"
     if version < ON_FAILURE_SINCE:
-        lines.append(("warn", f"{this} {_version_text(ON_FAILURE_SINCE)}, which brought \"onFailure\": \"block\": a "
+        lines.append(("warn", f"{this} {version_text(ON_FAILURE_SINCE)}, which brought \"onFailure\": \"block\": a "
                               "hook that cannot start, crashes or times out lets the call through. Update Claude "
                               "Code"))
     if version < MCP_SERVER_SINCE:
-        lines.append(("info", f"{this} {_version_text(MCP_SERVER_SINCE)}: it does not tell a hook where an MCP "
-                              "server was configured, so a rule that trusts a server by its source cannot apply"))
+        lines.append(("info", f"{this} {version_text(MCP_SERVER_SINCE)}: it does not tell a hook where an MCP "
+                              "server comes from, so a tool rule with \"sources\" refuses every call there"))
     for event, since in EVENT_SINCE.items():
         if version < since:
-            lines.append(("info", f"{this} {_version_text(since)}: it has no {event} event, so no hook sees what "
-                                  "that event carries"))
+            lines.append(("info", f"{this} {version_text(since)}: it has no {event} event, so "
+                                  f"{EVENT_UNCHECKED[event]} run unchecked, and it warns at its start that it "
+                                  "ignored the hook entry"))
     return lines

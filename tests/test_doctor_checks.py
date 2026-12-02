@@ -1935,6 +1935,30 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         for words in ("has no \"onFailure\"", "one command line", "by name", "are not installed for"):
             self.assertNotIn(words, text)
 
+    def test_hooks_an_older_agent_sentinel_installed_are_told_to_be_installed_again(self):
+        """0.6 installed seven events. What 0.7 adds for every policy (PreSkillShellCommand) is missed there."""
+        older = {event: groups for event, groups in self.hooks.items() if event not in control_plane.EVENT_SINCE}
+        self.assertEqual(len(older), 7)
+        self.write("user/.claude/settings.json", {"hooks": older})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn(f"[warn] agent-sentinel's hooks in {self.user_settings} were installed by an older "
+                      "agent-sentinel and have no PreSkillShellCommand entry: shell commands that run while a skill "
+                      "or a command loads are not checked", text)
+        self.assertIn("Run hook install again (agent-sentinel hook install claude-code)", text)
+        self.assertNotIn("are not installed for", text)
+        # A Claude Code that does not know the event has nothing to run the entry for.
+        _, _, text = self.section("--claude-code-version", "2.1.300")
+        self.assertNotIn("have no PreSkillShellCommand entry", text)
+        _, _, text = self.section("--claude-code-version", "2.1.332")
+        self.assertIn("have no PreSkillShellCommand entry", text)
+        # The prompt hook is there only for a policy that judges prompts: with or without it, nothing is said.
+        for hooks in (self.hooks, cli_hook.hook_groups(self.handler, prompt_expansions=True)):
+            self.write("user/.claude/settings.json", {"hooks": hooks})
+            _, _, text = self.section()
+            self.assertNotIn("entry: shell commands", text)
+            self.assertNotIn("are not installed for", text)
+
     def test_hooks_installed_in_two_places_are_said_to_check_twice(self):
         self.install_managed()
         self.install_for_user()
@@ -1952,8 +1976,10 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         _, _, text = self.section("--claude-code-version", "2.1.200")
         self.assertIn("[warn] Claude Code 2.1.200 is older than 2.1.295", text)
         self.assertIn("lets the call through", text)
-        self.assertIn("older than 2.1.274", text)
-        self.assertIn("older than 2.1.332", text)
+        self.assertIn("older than 2.1.274: it does not tell a hook where an MCP server comes from, so a tool rule "
+                      "with \"sources\" refuses every call there", text)
+        self.assertIn("older than 2.1.332: it has no PreSkillShellCommand event, so shell commands that run while a "
+                      "skill or a command loads run unchecked", text)
         _, _, text = self.section("--claude-code-version", "2.1.334 (Claude Code)")
         self.assertNotIn("is older than", text)
         self.assertNotIn("does not know its version", text)

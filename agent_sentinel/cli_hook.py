@@ -350,7 +350,7 @@ def install_claude_code(args: argparse.Namespace) -> int:
     files = {"policy": policy_path, "audit log": audit, "state folder": state}
     if key_file is not None:
         files["audit key file"] = key_file
-    return _change_settings(Path(full_path(args.settings)), handler, args, python, files, policy)
+    return _change_settings(Path(full_path(args.settings)), handler, hooks, args, python, files, policy)
 
 
 def this_python() -> PythonCheck:
@@ -487,6 +487,8 @@ def is_our_handler(handler: Any) -> bool:
 
 
 def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args: argparse.Namespace) -> None:
+    from . import control_plane  # here, as below: control_plane is what doctor judges those versions by
+
     if args.scan_all_results:
         scanned = "every tool returns."
     else:
@@ -542,16 +544,18 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
     print(f"Session state: {shown_path(state)} (flow marks, rate-limit counts, session limits, the end of the last "
           "output for the tail scan, the settings snapshot, and the hash of the policy each session began with; "
           "keep it out of the agent's reach)")
-    print('Needs Claude Code v2.1.295 or later: with "onFailure": "block", a hook that cannot start or times out '
-          "blocks the call. Older versions let the call through.")
-    print("PreSkillShellCommand (shell commands that run while a skill or a command loads) needs v2.1.332 or later: "
-          "an older version runs those commands unchecked and warns at its start that it ignored the entry.")
+    since = control_plane.version_text
+    print(f'Needs Claude Code v{since(control_plane.ON_FAILURE_SINCE)} or later: with "onFailure": "block", a hook '
+          "that cannot start or times out blocks the call. Older versions let the call through.")
+    for event, version in control_plane.EVENT_SINCE.items():
+        print(f"{event} ({control_plane.EVENT_UNCHECKED[event]}) needs v{since(version)} or later: an older "
+              "version runs those commands unchecked and warns at its start that it ignored the entry.")
     if policy.hook.mcp_prompts:
         print("UserPromptExpansion is installed because the policy has hook.mcp_prompts: an MCP prompt you run is "
               "refused or allowed by its name. Its text is not seen by the hook, so it is not scanned there.")
     if any(rule.sources is not None for rule in policy.tools):
-        print('Rules with "sources" need v2.1.274 or later, which says where an MCP server comes from; an older '
-              "version says nothing, and those rules then refuse every call.")
+        print(f'Rules with "sources" need v{since(control_plane.MCP_SERVER_SINCE)} or later, which says where an '
+              "MCP server comes from; an older version says nothing, and those rules then refuse every call.")
     if not args.managed:
         print("In a user's or a project's settings file, \"disableAllHooks\" can switch the hooks off and a mod can "
               "decide a call before them. Only managed settings are safe from both: --managed --out FILE writes the "
@@ -573,8 +577,14 @@ def _print_snippet(hooks: dict[str, Any], policy_path: str) -> None:
           f"--settings {shown_path(user_settings)}")
 
 
-def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespace, python: PythonCheck,
-                     files: dict[str, str], policy: Policy | None = None) -> int:
+def _change_settings(path: Path, handler: dict[str, Any], hooks: dict[str, list[dict[str, Any]]],
+                     args: argparse.Namespace, python: PythonCheck, files: dict[str, str],
+                     policy: Policy | None = None) -> int:
+    """Show, and with --apply make, the change that puts `hooks` into the settings file at `path`.
+
+    `hooks` are the entries install_claude_code built once (hook_groups): the
+    ones it prints without --settings and writes with --managed.
+    """
     import difflib
 
     from . import control_plane
@@ -592,9 +602,7 @@ def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespa
         raise CommandError(f"the folder {path.parent} does not exist; create it first, or give another --settings")
     else:
         old = None
-    new = merged_hooks(old, hook_groups(handler, scan_all_results=args.scan_all_results,
-                                        scan_subagent_reports=args.scan_subagent_reports,
-                                        prompt_expansions=policy is not None and bool(policy.hook.mcp_prompts)))
+    new = merged_hooks(old, hooks)
     print(f"\nSettings file: {shown_path(path)}" + ("" if config is not None else " (does not exist yet; it would be "
                                                                               "created)"))
     _warn_about_project(path, files)

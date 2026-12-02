@@ -142,7 +142,8 @@ class PrintingTheSnippet(InstallTest):
         self.policy = self.write("policy.json", {"default": "block", "tools": {"Read": "allow"},
                                                  "injection": {"warn_severity": "medium"},
                                                  "server_labels": {"web": ["untrusted"]},
-                                                 "flows": [{"after": ["untrusted"], "then": "sink", "action": "block"}]})
+                                                 "flows": [{"after": ["untrusted"], "then": "sink",
+                                                            "action": "block"}]})
         _, out, _ = self.install()
         self.assertIn("at or above medium (injection.warn_severity) reaches Claude with a notice", out)
         self.assertIn("server_labels apply in the proxy only", out)
@@ -496,6 +497,36 @@ class AManagedInstall(InstallTest):
         # Nothing of Claude Code's own is created or changed, and no folder of agent-sentinel's is made.
         self.assertFalse((self.user / ".claude").exists())
         self.assertFalse(self.home.exists())
+
+    def test_it_writes_the_events_a_settings_install_writes_for_the_same_policy(self):
+        """One definition (hook_groups, built once by install_claude_code) for the snippet, a settings file and
+        the managed file: the skill command hook always, the prompt hook for a policy that judges prompts."""
+        for policy, events in ((POLICY, 8), ({**POLICY, "hook": {"mcp_prompts": {"*": "block"}}}, 9)):
+            self.policy = self.write("policy.json", policy)
+            code, out, err, path = self.managed(out=self.folder / f"handover{events}" / "managed-settings.json")
+            self.assertEqual(code, 0, err)
+            managed = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+            self.assertEqual(len(managed), events)
+            self.assertIn("PreSkillShellCommand", managed)
+            self.assertEqual("UserPromptExpansion" in managed, events == 9)
+            self.assertIn("PreSkillShellCommand (shell commands that run while a skill or a command loads) needs "
+                          "v2.1.332 or later", out)
+            code, out, err = self.install()
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out[out.index("{"):out.index("\nWhich file:")])["hooks"], managed)
+            settings = self.folder / f"settings{events}.json"
+            code, _, err = self.install("--settings", settings, "--apply")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["hooks"], managed)
+
+    def test_the_versions_install_prints_are_the_ones_doctor_judges_by(self):
+        from agent_sentinel import claude_hooks, control_plane
+
+        self.assertEqual(control_plane.EVENT_SINCE, {claude_hooks.PRE_SKILL_SHELL_COMMAND: (2, 1, 332)})
+        self.assertEqual(set(control_plane.EVENT_UNCHECKED), set(control_plane.EVENT_SINCE))
+        self.assertEqual(control_plane.MCP_SERVER_SINCE, (2, 1, 274))
+        handler = cli_hook.hook_handler("python", True, "p", "a", "s")
+        self.assertLessEqual(set(control_plane.EVENT_SINCE), set(cli_hook.hook_groups(handler)))
 
     def test_it_takes_the_options_that_shape_the_hook_entries(self):
         code, _, err, path = self.managed("--scan-all-results", "--no-log-args", "--audit-required",

@@ -60,7 +60,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 
 | File | What it does | Depends on |
 |---|---|---|
-| `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
+| `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, shell commands a skill runs while it loads, MCP prompts run as commands, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
 | `hook_state.py` | Rate-limit counts per session, the snapshot of Claude Code's settings, and the policy file a session began with, each in a file (every hook run is a new process). Also the owner-only state folder and the pruning of old sessions' files. | filelock, firewall, jsonutil, session |
 
 ### The command line

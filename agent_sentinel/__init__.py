@@ -22,7 +22,8 @@ Module map:
 
   The MCP proxy
     mcp_proxy.py      puts the firewall in front of an MCP server
-    mcp_protocol.py   what the proxy knows about MCP message shapes and protocol revisions
+    mcp_protocol.py   what the proxy knows about MCP message shapes and protocol revisions; the closed table
+                      of each revision's methods, and the capabilities and extensions the proxy implements
     pins.py           what the proxy remembers of tools, prompts, templates and instructions (pins file v2)
     elicitation.py    what an elicitation may ask the user
     server_env.py     the environment the server is started with
@@ -34,7 +35,8 @@ Module map:
     uri_template.py   whether a URI may come from a quarantined resource template (RFC 6570)
 
   Claude Code and the Claude Agent SDK
-    claude_hooks.py   the answers to Claude Code's hook events; claude_sdk_hooks() for the Agent SDK
+    claude_hooks.py   the answers to Claude Code's hook events (tool calls, skill shell commands, MCP prompts,
+                      elicitations, settings changes); claude_sdk_hooks() for the Agent SDK
     hook_state.py     rate-limit counts per session, in a file (hook mode)
 
   The command line
@@ -43,16 +45,17 @@ Module map:
     cli_common.py     what the commands share: exit codes, reading input, printing
     shortened_options.py  the shortened options of 0.5.0 that later options made ambiguous, kept
     auditlog.py       reading audit logs (report, explain, suggest)
-    fix_hints.py      how to allow a call that a rule blocked (explain, report)
+    fix_hints.py      how to allow a call that a rule blocked, or why no setting does (explain, report)
     home.py           the agent-sentinel home folder (~/.agent-sentinel)
-    templates.py      the policies of `init --template`
+    templates.py      the policies of `init --template`; the Claude Code tools the hook templates are held to
     server_probe.py   start a server and list its tools through the proxy (inspect, init --)
     clients.py        the MCP clients and where their configurations are
     config_file.py    reading and editing a client's configuration file safely
     wrapping.py       putting the proxy in front of one server entry, and taking it out
     launch.py         what a server's launch command runs, and what is risky about it (doctor, wrap, pins)
     advisories.py     known-bad MCP packages and popular names, as dated data (goes stale between releases)
-    control_plane.py  whether the agent can reach agent-sentinel's own files (doctor)
+    control_plane.py  whether the agent can reach agent-sentinel's own files, and what can switch the Claude
+                      Code hooks off or get in before them: settings, managed sources, mods, versions (doctor)
     doctor_baseline.py  doctor --save-baseline / --baseline: what was added or changed since
     demo_server.py    the deliberately poisoned server of `agent-sentinel demo`
 """
