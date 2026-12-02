@@ -283,6 +283,41 @@ CLAUDE_CODE_PLAIN_TOOLS = (
 # what a background command has printed (TaskOutput; BashOutput in older versions of Claude Code), and
 # the definition of a tool that Claude Code has not loaded yet (ToolSearch, which sends nothing out).
 CLAUDE_CODE_LOCAL_TEXT_TOOLS = ("Skill", "TaskOutput", "BashOutput", "ToolSearch")
+# Claude Code's own tools that the hook templates leave WITHOUT a rule, so that their default refuses them:
+# what such a tool does depends on how it is used, or is not known well enough to rest a rule on. A policy
+# gets a rule for the ones its agent should use, and `hook install` names those it has none for
+# (cli_hook.OTHER_BUILT_IN_TOOLS is this list). The second line came with 0.7: tools the tools reference
+# lists whose inputs and effects were not read for this release. Code Mode's REPL is among them: the tool
+# calls its script makes come to the hooks under each tool's own name, but what the script can do by
+# itself is not documented.
+CLAUDE_CODE_TOOLS_WITHOUT_A_RULE = (
+    "EnterWorktree", "ExitWorktree", "LSP", "CronCreate", "CronDelete", "CronList", "SendMessage", "ListAgents",
+    "REPL", "Workflow", "Artifact", "SendUserFile", "RemoteTrigger", "ListSkills", "SearchSkills", "WaitForMcpServers",
+)
+# The tools Claude Code's tools reference lists (https://code.claude.com/docs/en/tools-reference), as far as
+# they were confirmed on the day below, and a test holds the hook templates to it: each name has a rule in
+# both templates or is in CLAUDE_CODE_TOOLS_WITHOUT_A_RULE, never both and never neither. NOT the whole
+# table. It holds the names the templates had before 0.7 and the thirteen that the reading of 2026-12-02
+# named as present; that reading ended its list with "and others", and no page was read for this release.
+# To update: read the tools reference, add every name it lists here, and the test says which need a decision.
+CLAUDE_CODE_TOOL_TABLE_DATE = "2026-12-02"
+CLAUDE_CODE_DOCUMENTED_TOOLS = (
+    "Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "WebFetch", "WebSearch", "Agent",
+    "AskUserQuestion", "ExitPlanMode", "EnterPlanMode", "SubagentHandback", "ReadMcpResourceTool",
+    "ListMcpResourcesTool", "Monitor", "TodoWrite", "ToolSearch", "Skill", "TaskCreate", "TaskUpdate", "TaskList",
+    "TaskGet", "TaskStop", "EnterWorktree", "ExitWorktree", "LSP", "CronCreate", "CronDelete", "CronList",
+    "SendMessage", "ListAgents", "REPL", "Workflow", "Artifact", "SendUserFile", "RemoteTrigger", "ListSkills",
+    "SearchSkills", "WaitForMcpServers",
+)
+# Tools the templates keep a rule for that are not in the table above. TaskOutput was removed in v2.1.277
+# and BashOutput before it: an older Claude Code still calls them. Whether today's reference still lists
+# Task, MultiEdit and KillShell was not checked; their rules are kept as they were.
+CLAUDE_CODE_FORMER_TOOLS = ("TaskOutput", "BashOutput", "KillShell", "MultiEdit", "Task")
+# The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
+# skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
+# and the name cannot tell the two apart), or a name that begins "mcp__", as its permission rules write
+# one (Skill(mcp__docs__*)). Used on the "skill" argument of the Skill tool in the strict hook template.
+NAMESPACED_SKILL_PATTERN = r":|^\s*mcp__"
 # The command classes each template refuses or asks about (commands.py).
 COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation"]
 COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host"]
@@ -506,6 +541,18 @@ def _claude_code(strict: bool) -> dict[str, Any]:
     tools["Monitor"] = {"action": "ask", "labels": ["untrusted", "sink"]}
     tools.update(_rules(CLAUDE_CODE_PLAIN_TOOLS, {"action": "allow", "labels": []}))
     tools.update(_rules(CLAUDE_CODE_LOCAL_TEXT_TOOLS, {"action": "allow", "labels": ["private"]}))
+    if strict:
+        # A skill that an MCP server (or a plugin) brings is instructions from somewhere else: a person is
+        # asked, as for an MCP tool. Told by the skill's name alone, so the call must name its skill and may
+        # carry nothing but the two arguments the Skill tool is known to take ("skill", "args"): what a call
+        # that loads an MCP server's skill looks like is not documented, and a name carried in an argument
+        # nobody reads would pass the pattern unseen.
+        tools["Skill"].update({
+            "deny_args": [{"arg": "skill", "pattern": NAMESPACED_SKILL_PATTERN, "action": "ask"}],
+            "allow_args": [{"arg": "skill", "pattern": r"[\s\S]+"},
+                           {"arg": "args", "pattern": r"[\s\S]*", "optional": True}],
+            "other_args": "block",
+        })
     tools["mcp__*"] = {"action": "ask", "labels": ["untrusted", "sink"]}
     # As in the proxy templates: output that reads like instructions to the agent (a medium finding)
     # reaches Claude with a notice to treat it as data (PostToolUse additionalContext). In the strict
