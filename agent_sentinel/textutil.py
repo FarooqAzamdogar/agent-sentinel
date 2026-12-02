@@ -914,30 +914,59 @@ _FORMAT_THAT_DRAWS_NOTHING = frozenset([
 _BETWEEN_CARRIERS = _FORMAT_THAT_DRAWS_NOTHING | INVISIBLE_OUTSIDE_FORMAT | frozenset(map(ord, " \t\r\n"))
 
 
-def _class_of(codes: Iterable[int]) -> str:
-    """The inside of a regular expression character class that matches exactly the code points `codes`."""
+def _runs_of(codes: Iterable[int]) -> list[tuple[int, int]]:
+    """The code points `codes` as runs of neighbours, in order: the first and the last of each."""
     ordered = sorted(set(codes))
-    parts: list[str] = []
+    runs: list[tuple[int, int]] = []
     index = 0
     while index < len(ordered):
         low = high = ordered[index]
         while index + 1 < len(ordered) and ordered[index + 1] == high + 1:
             index += 1
             high = ordered[index]
-        parts.append(re.escape(chr(low)) if low == high else f"{re.escape(chr(low))}-{re.escape(chr(high))}")
+        runs.append((low, high))
         index += 1
-    return "".join(parts)
+    return runs
 
 
-def _run_of(carriers: Iterable[int], least: int) -> re.Pattern[str]:
+def _class_of_runs(runs: Iterable[tuple[int, int]]) -> str:
+    """The inside of a regular expression character class that matches exactly the code points of these runs."""
+    return "".join(
+        re.escape(chr(low)) if low == high else f"{re.escape(chr(low))}-{re.escape(chr(high))}" for low, high in runs)
+
+
+def _class_of(codes: Iterable[int]) -> str:
+    """The inside of a regular expression character class that matches exactly the code points `codes`."""
+    return _class_of_runs(_runs_of(codes))
+
+
+# _BETWEEN_CARRIERS as runs: its four thousand code points are sorted once, not once for every alphabet.
+_BETWEEN_RUNS = _runs_of(_BETWEEN_CARRIERS)
+
+
+def _between(own: frozenset[int]) -> str:
+    """`_class_of(_BETWEEN_CARRIERS - own)`, made from _BETWEEN_RUNS: each run without the code points of `own`."""
+    runs: list[tuple[int, int]] = []
+    for low, high in _BETWEEN_RUNS:
+        start = low
+        for code in sorted(code for code in own if low <= code <= high):
+            if code > start:
+                runs.append((start, code - 1))
+            start = code + 1
+        if start <= high:
+            runs.append((start, high))
+    return _class_of_runs(runs)
+
+
+def _run_of(carriers: Iterable[int], least: int) -> LazyPattern:
     """A run of at least `least` of the characters `carriers`, with only _BETWEEN_CARRIERS between them.
 
     Linear: the characters between two carriers cannot be carriers, so each
     character of a run is read by one attempt only.
     """
     own = frozenset(carriers)
-    body, between = _class_of(own), _class_of(_BETWEEN_CARRIERS - own)
-    return re.compile(f"[{body}](?:[{between}]*[{body}]){{{least - 1},}}")
+    body, between = _class_of(own), _between(own)
+    return LazyPattern(f"[{body}](?:[{between}]*[{body}]){{{least - 1},}}")
 
 
 # Variation selectors draw nothing. One after an emoji or a CJK ideograph picks
@@ -957,13 +986,13 @@ class _Alphabet(NamedTuple):
     pair: str  # the characters read as 0 and 1; "" for variation selectors, read as bytes
     # Each group of carriers: two selectors or more; for bits, one carrier or
     # more (a run long enough to read alone has eight, one character).
-    run: re.Pattern[str]
-    others: re.Pattern[str]  # the characters of a run that are not carriers
+    run: LazyPattern
+    others: LazyPattern  # the characters of a run that are not carriers
 
 
 def _alphabet(pair: str) -> _Alphabet:
     codes = frozenset(map(ord, pair)) if pair else _SELECTOR_CODES
-    return _Alphabet(pair, _run_of(codes, 1 if pair else 2), re.compile(f"[^{_class_of(codes)}]+"))
+    return _Alphabet(pair, _run_of(codes, 1 if pair else 2), LazyPattern(f"[^{_class_of(codes)}]+"))
 
 
 _ALPHABETS = (_alphabet(""), *(_alphabet(pair) for pair in _BIT_PAIRS))

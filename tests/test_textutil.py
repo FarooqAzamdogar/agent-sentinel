@@ -117,6 +117,29 @@ class LazyPatterns(unittest.TestCase):
             self.assertIs(lazy.search("evil.example").re, lazy.compiled)
             self.assertIs(next(lazy.finditer("evil.example")).re, lazy.compiled)
 
+    def test_the_class_between_carriers_is_what_sorting_every_code_point_gave(self):
+        """textutil._between builds, from runs made once, the class 0.6 built by sorting the four thousand
+        code points for every alphabet: the text of every run pattern is the same."""
+        import re
+
+        between = textutil._BETWEEN_CARRIERS
+        selectors = textutil._SELECTOR_CODES
+        owns = [frozenset(map(ord, pair)) for pair in textutil._BIT_PAIRS]
+        owns += [selectors, frozenset(map(ord, "​‌‍⁠﻿")), frozenset(), frozenset(between),
+                 frozenset({min(between), max(between)}), frozenset(range(0xE0000, 0xE1000)),
+                 frozenset({0xE0000, 0xE0FFF, 0x200B, 0x200F, 0x41}), frozenset(sorted(between)[::2]),
+                 frozenset(sorted(between)[1::3])]
+        for own in owns:
+            with self.subTest(own=sorted(own)[:4], size=len(own)):
+                self.assertEqual(textutil._between(own), textutil._class_of(between - own))
+        for pair, alphabet in zip(("", *textutil._BIT_PAIRS), textutil._ALPHABETS):
+            codes = frozenset(map(ord, pair)) if pair else selectors
+            body, gap = textutil._class_of(codes), textutil._class_of(between - codes)
+            least = 1 if pair else 2
+            self.assertEqual(alphabet.run.pattern, f"[{body}](?:[{gap}]*[{body}]){{{least - 1},}}")
+            self.assertEqual(alphabet.others.pattern, f"[^{body}]+")
+            self.assertIsInstance(alphabet.run.compiled, re.Pattern)
+
     def test_a_pattern_that_cannot_be_compiled_fails_where_it_is_first_used_every_time(self):
         import re
 
