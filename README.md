@@ -387,7 +387,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
   "deny_args": [
     {
       "arg": "*",
-      "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-credentials)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|id_(rsa|dsa|ecdsa|ed25519)(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9](?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(\\.config|config~[0-9]+)[\\\\/](gh|gcloud|github-copilot)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\\\/])proc[\\\\/][^\\\\/]+[\\\\/]environ\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|claude_desktop_config\\.json(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.claude\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(cursor|vscode)[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|[\\\\/]code[\\\\/]user[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))"
+      "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-credentials)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|id_(rsa|dsa|ecdsa|ed25519)(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9](?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(\\.config|config~[0-9]+)(:[^\\\\/\\s]{0,40})?[\\\\/](gh|gcloud|github-copilot)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\\\/])proc[\\\\/][^\\\\/]+[\\\\/]environ\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|claude_desktop_config\\.json(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.claude\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(cursor|vscode)(:[^\\\\/\\s]{0,40})?[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|[\\\\/]code(:[^\\\\/\\s]{0,40})?[\\\\/]user(:[^\\\\/\\s]{0,40})?[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))"
     },
     { "arg": "*", "contains": ".agent-sentinel" },
     { "arg": "*", "pattern": "(^|[\\\\/:])agent-~[0-9]" }
@@ -421,7 +421,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "file_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\\\/:])\\.claude[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -442,7 +442,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages(\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -453,7 +453,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "file_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\\\/:])\\.claude[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -474,7 +474,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages(\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -485,7 +485,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "file_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\\\/:])\\.claude[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -506,7 +506,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages(\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -517,7 +517,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "notebook_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "notebook_path",
-          "pattern": "(^|[\\\\/:])\\.claude[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/]copilot-instructions\\.md\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/]config\\.toml\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -538,7 +538,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "notebook_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages(\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.pth\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },

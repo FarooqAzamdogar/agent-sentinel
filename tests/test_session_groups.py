@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import ROOT
 from agent_sentinel import Firewall, Policy, client_run, mcp_proxy, session
 from agent_sentinel.cli_doctor import Line, ServerReport, session_group_lines
@@ -400,6 +401,33 @@ class FailingClosed(GroupStoreTest):
         shutil.rmtree(self.folder)
         self.assertTrue(store.read().everything)
         self.assertTrue(store.add(["private"], "read_file").everything)
+
+    def test_a_file_that_turns_out_to_be_a_pipe_once_open_counts_as_every_mark_and_is_opened_without_waiting(self):
+        store = self.store()
+        store.join()
+        content = store.path.read_bytes()
+        with support.seen_as_a_named_pipe(store.path) as flags:
+            for marks in (store.read(), store.add(["private"], "read_file")):
+                self.assertTrue(marks.everything)
+                self.assertIn("it is not a regular file", marks.why)
+            self.assertEqual(self.store("web").join().status, UNUSABLE)
+            self.assertIsNone(group_members(self.folder, "claude-desktop"))
+        self.assertTrue(flags)
+        for used in flags:
+            self.assertEqual(used & getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NONBLOCK", 0))
+        self.assertEqual(store.path.read_bytes(), content)  # never repaired
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_is_never_waited_for(self):
+        self.folder.mkdir(parents=True)
+        os.mkfifo(self.store().path, 0o600)
+        store = self.store()
+        kind, joined = support.outcome_within(10, store.join)
+        self.assertEqual((kind, getattr(joined, "status", None)), ("returned", UNUSABLE))
+        kind, marks = support.outcome_within(10, store.read)
+        self.assertEqual((kind, marks.everything), ("returned", True))
+        self.assertEqual(support.outcome_within(10, lambda: group_members(self.folder, "claude-desktop")),
+                         ("returned", None))
 
 
 class TheClientRun(unittest.TestCase):

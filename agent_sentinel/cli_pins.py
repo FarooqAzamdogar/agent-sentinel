@@ -74,6 +74,8 @@ from .pins import (
     launch_changes,
     now,
     pending_path,
+    pins_file_bytes,
+    pins_in,
     pins_lock,
     read_pins_file,
     server_changes,
@@ -205,12 +207,12 @@ def _targets(args: argparse.Namespace) -> list[Target] | None:
 def _read_pins(path: Path) -> tuple[PinsFile, bytes]:
     """The pins file, and its bytes as read (to see later whether it changed meanwhile)."""
     try:
-        data = path.read_bytes()
-        return read_pins_file(path), data
+        data = pins_file_bytes(path)
+        return pins_in(data), data
     except FileNotFoundError:
         raise CommandError(f"there is no pins file at {os.path.abspath(path)}") from None
     except PinsFileError as exc:
-        raise CommandError(f"cannot use the pins file: {exc}") from None
+        raise CommandError(f"cannot use the pins file: {path}: {exc}") from None
     except OSError as exc:
         raise CommandError(f"cannot read the pins file {path}: {exc.strerror or type(exc).__name__}") from None
 
@@ -561,7 +563,11 @@ def _write(path: Path, pins: PinsFile, original: bytes) -> Path:
     Called with the pins file's lock held (_save).
     """
     try:
-        if path.read_bytes() != original:
+        try:
+            unchanged = pins_file_bytes(path) == original
+        except PinsFileError:  # no longer a file that is read: it is not the one that was
+            unchanged = False
+        if not unchanged:
             raise CommandError("the pins file changed while you were deciding (a proxy pinned something new); "
                                "nothing was written. Run the command again")
         backup = _backup(path, original)

@@ -7,10 +7,13 @@ accept and forget ask a person on a terminal, so the tests say there is one
 """
 
 import json
+import os
 import threading
+import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from cli_support import TempFolderTest, run_cli
 from test_proxy import Harness, request
 from agent_sentinel import Firewall, Policy, cli_pins
@@ -228,6 +231,28 @@ class LookingAtPins(PinsTest):
         code, _, err = self.pins_command("diff")
         self.assertEqual(code, 2)
         self.assertIn("cannot use the pins file", err)
+
+    def test_a_pins_file_or_a_file_of_changes_that_is_a_pipe_is_refused_and_never_waited_for(self):
+        self.change_read_file()
+        for path, said in ((self.pins, "cannot use the pins file"),
+                           (pending_path(self.pins), "cannot use the file of changes that wait")):
+            with self.subTest(path=path.name), support.seen_as_a_named_pipe(path):
+                kind, result = support.outcome_within(30, lambda: self.pins_command("diff"))
+                self.assertEqual(kind, "returned", result)
+                code, _, err = result
+                self.assertEqual(code, 2, err)
+                self.assertIn(said, err)
+                self.assertIn("not a regular file", err)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_in_place_of_the_pins_file_is_refused_without_waiting_for_its_writer(self):
+        os.mkfifo(self.pins, 0o600)
+        for command in ("list", "diff"):
+            with self.subTest(command=command):
+                kind, result = support.outcome_within(10, lambda: self.pins_command(command))
+                self.assertEqual(kind, "returned", result)
+                self.assertEqual(result[0], 2, result[2])
+                self.assertIn("not a regular file", result[2])
 
     def test_a_hostile_name_is_printed_safely(self):
         pins = PinsFile()  # written by hand: the proxy removes a tool with such a name

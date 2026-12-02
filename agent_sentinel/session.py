@@ -125,7 +125,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from . import jsonutil
-from .filelock import locked, make_private_folder, replace_file
+from .filelock import NotARegularFile, locked, make_private_folder, read_regular_file, replace_file
 
 UNTRUSTED = "untrusted"
 PRIVATE = "private"
@@ -817,12 +817,13 @@ class FileSessionStore(SessionStore):
     def _load_unlocked(self) -> tuple[SessionMarks, SessionState | None]:
         """The file's marks, and its state (None when the file cannot be trusted: the marks say why)."""
         try:
-            with open(self.path, "rb") as handle:
-                data = handle.read(MAX_STATE_FILE_BYTES + 1)
+            data = read_regular_file(self.path, MAX_STATE_FILE_BYTES)
         except FileNotFoundError:
             if self._seen or self._started:
                 return SessionMarks.untrusted("the session file disappeared"), None
             return SessionMarks.untrusted(_MISSING), None
+        except NotARegularFile:
+            return SessionMarks.untrusted("the session file is not a regular file"), None
         if len(data) > MAX_STATE_FILE_BYTES:
             return SessionMarks.untrusted("the session file is too large"), None
         problem, marks, state = self._parse(data)
@@ -1234,10 +1235,11 @@ class GroupSessionStore(SessionStore):
     def _load(self) -> tuple[_GroupFile | None, str | None]:
         """(the file's contents, None), (None, what is wrong with it), or (None, None) when there is no file."""
         try:
-            with open(self.path, "rb") as handle:
-                data = handle.read(MAX_GROUP_FILE_BYTES + 1)
+            data = read_regular_file(self.path, MAX_GROUP_FILE_BYTES)
         except FileNotFoundError:
             return None, None
+        except NotARegularFile:
+            return None, "it is not a regular file"
         if len(data) > MAX_GROUP_FILE_BYTES:
             return None, "it is too large"
         return _parse_group_file(data)
@@ -1289,9 +1291,8 @@ def group_members(directory: str | Path, group: str) -> tuple[str, ...] | None:
     if folded is None:
         return None
     try:
-        with open(Path(directory) / f"{folded}.json", "rb") as handle:
-            data = handle.read(MAX_GROUP_FILE_BYTES + 1)
-    except OSError:
+        data = read_regular_file(Path(directory) / f"{folded}.json", MAX_GROUP_FILE_BYTES)
+    except OSError:  # nothing there, or not a regular file
         return None
     found, _ = _parse_group_file(data) if len(data) <= MAX_GROUP_FILE_BYTES else (None, None)
     return found.runs[-1].members if found is not None and found.group == folded else None

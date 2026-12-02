@@ -57,6 +57,14 @@ _NAME_END = r"(?=$|[\s'\"`<>|;&,)}\]\u2018-\u201e])"
 # detector leaves the same four endings out of its own names the same way
 # (_CREDENTIAL_FILE in detector.py); a test holds the two together.
 _EXAMPLE_FILE = r"(?!\.(example|sample|template|dist)" + _NAME_END + r")"
+# A folder's name with an NTFS stream written after it. Windows opens "name::$INDEX_ALLOCATION\x",
+# "name:$I30:$INDEX_ALLOCATION\x", "name:$I30\x" and "name::$BITMAP\x" as "name\x", so wherever a pattern
+# tells a file by the folder it is in AND a name after it, the folder's name may have one. Which stream
+# names Windows takes there is no list to rest a rule on, so any text after the ":" counts, up to the
+# next separator or blank, and no more than 40 characters of it, which keeps a long run of colons quick.
+# (A folder whose every entry counts needs none of this: ".ssh" and ".env" are refused wherever they are
+# named. The command reader puts the same text after the folders it tells that way: commands.py.)
+FOLDER_STREAM = r"(:[^\\/\s]{0,40})?"
 
 # The credential preset of policy.example.json (a test keeps the two the same).
 # Every alternative ends with _EXAMPLE_FILE, so no name is refused in its
@@ -67,12 +75,13 @@ CREDENTIAL_PATTERN = (
     + r"|id_(rsa|dsa|ecdsa|ed25519)" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9]"
     + _EXAMPLE_FILE
-    + r"|" + _NAME_START + r"(\.config|config~[0-9]+)[\\/](gh|gcloud|github-copilot)\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + r"(\.config|config~[0-9]+)" + FOLDER_STREAM + r"[\\/](gh|gcloud|github-copilot)\b"
+    + _EXAMPLE_FILE
     + r"|(^|[\\/])proc[\\/][^\\/]+[\\/]environ\b" + _EXAMPLE_FILE
     + r"|claude_desktop_config\.json" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"\.claude\.json\b" + _EXAMPLE_FILE
-    + r"|" + _NAME_START + r"\.(cursor|vscode)[\\/]mcp\.json\b" + _EXAMPLE_FILE
-    + r"|[\\/]code[\\/]user[\\/]mcp\.json\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + r"\.(cursor|vscode)" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
+    + r"|[\\/]code" + FOLDER_STREAM + r"[\\/]user" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -103,17 +112,18 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # which runs nothing. ".cursorrules" is a file beside ".cursor", not an entry in
 # it, so it has an alternative of its own.
 AGENT_CONFIG_PATTERN = (
-    r"(^|[\\/:])\.claude[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins)\b"
+    r"(^|[\\/:])\.claude" + FOLDER_STREAM
+    + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
     r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI)\.md\b"
-    r"|(^|[\\/:])\.github[\\/]copilot-instructions\.md\b"
-    r"|(^|[\\/:])\.vscode[\\/](settings|tasks|launch)\.json\b"
-    r"|(^|[\\/:])\.cursor[\\/](rules|cli\.json|hooks\.json)\b"
+    r"|(^|[\\/:])\.github" + FOLDER_STREAM + r"[\\/]copilot-instructions\.md\b"
+    r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
+    r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json)\b"
     r"|(^|[\\/:])\.cursorrules\b"
-    r"|(^|[\\/:])\.(gemini|windsurf)([\\/]|$)"
+    r"|(^|[\\/:])\.(gemini|windsurf)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
-    r"|(^|[\\/:])\.codex[\\/]config\.toml\b"
-    r"|(^|[\\/:])\.git[\\/](hooks|config)\b"
+    r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/]config\.toml\b"
+    r"|(^|[\\/:])\.git" + FOLDER_STREAM + r"[\\/](hooks|config)\b"
     r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\b"
     r"|(^|[\\/:])([\w.]+_)?profile\.ps1\b"
 )
@@ -140,6 +150,11 @@ ROUNDABOUT_PATH_PATTERN = (
 #     so does a model file a package keeps deeper down;
 #   * the folder itself, where the path ends there: a move or a copy INTO it names no entry, and a
 #     move of the folder itself replaces all of them;
+#   * the folder's name with an NTFS stream after it ("site-packages::$INDEX_ALLOCATION\evil.pth",
+#     "site-packages:$I30:$INDEX_ALLOCATION\x"), which Windows opens as the folder itself: a ":" right
+#     after the name, or after the dots and spaces the name may end in, is refused whatever follows it,
+#     so that the name after a stream is not one more thing to read (FOLDER_STREAM is the same spelling
+#     for the patterns that ask for a name as well);
 #   * the Windows short names of the folder ("SITE-P~1") and of anything directly inside it
 #     ("AGENT_~1", "SITECU~1.PY"), which the text above cannot see;
 #   * and a path through such a folder that is spelled in a roundabout way ("a/./b", "a/x/../b"),
@@ -153,7 +168,8 @@ ROUNDABOUT_PATH_PATTERN = (
 _OWN_CODE = r"(agent_sentinel|sitecustomize|usercustomize)\b"
 _STARTUP_FILE = r"[^\\/]*(\.pth\b|~[0-9])"
 OWN_INSTALL_PATTERN = (
-    _NAME_START + r"(site|dist)-p(~[0-9]|ackages(\.?[\\/]+(" + _OWN_CODE + r"|" + _STARTUP_FILE + r")|[\\/. ]*$))"
+    _NAME_START + r"(site|dist)-p(~[0-9]|ackages([. ]*:|\.?[\\/]+(" + _OWN_CODE + r"|" + _STARTUP_FILE
+    + r")|[\\/. ]*$))"
     r"|^(?=[\s\S]*" + _NAME_START + r"(site|dist)-packages)[\s\S]*?(?:" + ROUNDABOUT_PATH_PATTERN + r")"
 )
 # The folders in the home folder that hold agents' own settings, and agent-sentinel's.

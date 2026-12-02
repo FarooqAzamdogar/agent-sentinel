@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, audit_records
 from test_proxy import Harness, call, initialize, reply, request
 from agent_sentinel import Firewall, Policy
@@ -585,6 +586,57 @@ class APinsPathThatLeadsNowhere(WithATemporaryFolder):
         self.assertEqual(proc.returncode, 2, proc.stderr.decode(errors="replace"))
         self.assertIn("cannot load the pins file", proc.stderr.decode(errors="replace"))
         self.assertTrue(os.path.islink(self.pins_file))
+
+
+class APinsFileThatIsNotARegularFile(WithATemporaryFolder):
+    """A named pipe or a device where the pins file belongs: read plainly, a proxy would never start (a pipe
+    with no writer is waited for) or would read without end (/dev/zero). It is refused like a damaged file."""
+
+    def pinned(self):
+        pins = ToolPins(self.pins_file)
+        pins.check("search_web", TOOL)
+        pins.save()
+
+    def refused_without_waiting(self, path):
+        for action in (lambda: read_pins_file(path), lambda: ToolPins(path)):
+            kind, error = support.outcome_within(30, action)
+            self.assertEqual(kind, "raised", error)
+            self.assertIsInstance(error, PinsFileError)
+            self.assertIn("the pins file is not a regular file", str(error))
+
+    def test_a_file_that_turns_out_to_be_a_pipe_once_open_is_refused_and_opened_without_waiting(self):
+        self.pinned()
+        content = self.pins_file.read_bytes()
+        with support.seen_as_a_named_pipe(self.pins_file) as flags:
+            self.refused_without_waiting(self.pins_file)
+        self.assertTrue(flags)
+        for used in flags:
+            self.assertEqual(used & getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NONBLOCK", 0))
+        self.assertEqual(self.pins_file.read_bytes(), content)
+
+    def test_the_changes_that_wait_are_read_the_same_way(self):
+        self.pinned()
+        waiting = pending_path(self.pins_file)
+        write_pins_file(waiting, read_pins_file(self.pins_file))
+        with support.seen_as_a_named_pipe(waiting):
+            with self.assertRaisesRegex(PinsFileError, "not a regular file"):
+                read_pins_file(waiting)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_is_refused_without_waiting_for_its_writer(self):
+        os.mkfifo(self.pins_file, 0o600)
+        self.refused_without_waiting(self.pins_file)
+
+    @unittest.skipUnless(os.path.exists("/dev/zero") and hasattr(os, "symlink"), "devices are a POSIX matter")
+    def test_a_device_that_never_ends_is_refused(self):
+        os.symlink("/dev/zero", self.pins_file)
+        self.refused_without_waiting(self.pins_file)
+
+    def test_a_file_larger_than_the_limit_is_still_said_to_be_too_large(self):
+        self.pinned()
+        with mock.patch.object(pins_module, "MAX_FILE_BYTES", 10):
+            with self.assertRaisesRegex(PinsFileError, "larger than 10 bytes"):
+                read_pins_file(self.pins_file)
 
 
 class TheLoaderIsStrict(WithATemporaryFolder):

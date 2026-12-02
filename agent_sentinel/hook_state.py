@@ -75,7 +75,6 @@ import json
 import os
 import re
 import secrets
-import stat
 import threading
 import time
 from dataclasses import dataclass, field
@@ -83,7 +82,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import jsonutil
-from .filelock import TEMPORARY_NAME_ENDING, locked, make_private_folder, replace_file
+from .filelock import (
+    TEMPORARY_NAME_ENDING, NotARegularFile, locked, make_private_folder, read_regular_file, replace_file,
+)
 from .firewall import RATE_WINDOW_SECONDS
 from .policy import POLICY_CHANGES
 from .session import LOCK_FILE_NAME, MAX_SESSION_ID_CHARS
@@ -185,10 +186,11 @@ class FileRateLimiter:
     def _read(self) -> dict[str, list[list[int]]] | None:
         """The buckets in the file; None when there is no file. RateLimitStateError when it is not valid."""
         try:
-            with open(self.path, "rb") as handle:
-                data = handle.read(MAX_RATE_FILE_BYTES + 1)
+            data = read_regular_file(self.path, MAX_RATE_FILE_BYTES)
         except FileNotFoundError:
             return None
+        except NotARegularFile:
+            raise RateLimitStateError(f"the rate-limit file {self.path} is not a regular file") from None
         if len(data) > MAX_RATE_FILE_BYTES:
             raise RateLimitStateError(f"the rate-limit file {self.path} is too large")
         problem, buckets = self._parse(data)
@@ -410,9 +412,8 @@ class SettingsSnapshot:
     def _read(self) -> tuple[str | None, dict[str, dict[str, Any]]]:
         """(salt, files) from the snapshot file; (None, {}) when there is none, or it is not what _write writes."""
         try:
-            with open(self.path, "rb") as handle:
-                data = handle.read(MAX_SNAPSHOT_BYTES + 1)
-        except FileNotFoundError:
+            data = read_regular_file(self.path, MAX_SNAPSHOT_BYTES)
+        except (FileNotFoundError, NotARegularFile):
             return None, {}
         if len(data) > MAX_SNAPSHOT_BYTES:
             return None, {}
@@ -511,18 +512,13 @@ def read_settings_keys(path: str | Path, salt: str) -> SettingsKeys:
 def _read_regular_file(path: Path, limit: int) -> bytes | None:
     """The bytes of a regular file of at most `limit` bytes; None for anything else (a folder, a pipe, a larger file).
 
-    Opened without waiting (O_NONBLOCK where there is one), so that a named
-    pipe put in place of a settings file cannot hold the hook.
+    Read as the hook's own state files are (filelock.read_regular_file), so
+    that a named pipe put in place of a settings file cannot hold the hook.
     """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    handle = os.open(path, flags)
     try:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
-            return None
-        with os.fdopen(handle, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
-    finally:
-        os.close(handle)
+        data = read_regular_file(path, limit)
+    except NotARegularFile:
+        return None
     return data if len(data) <= limit else None
 
 
@@ -658,12 +654,15 @@ class PolicyRecord:
 
     def _read(self) -> SeenPolicy | None:
         """The record in the file; None when there is no file. PolicyRecordError when it is not valid."""
+        problem = None
         try:
-            with open(self.path, "rb") as handle:
-                data = handle.read(MAX_POLICY_RECORD_BYTES + 1)
+            data = read_regular_file(self.path, MAX_POLICY_RECORD_BYTES)
         except FileNotFoundError:
             return None
-        problem = "too large" if len(data) > MAX_POLICY_RECORD_BYTES else None
+        except NotARegularFile:
+            data, problem = b"", "not a regular file"
+        if len(data) > MAX_POLICY_RECORD_BYTES:
+            problem = "too large"
         document: Any = None
         if problem is None:
             try:
