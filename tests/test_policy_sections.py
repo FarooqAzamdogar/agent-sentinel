@@ -597,6 +597,69 @@ class McpPromptsOfTheHookSection(unittest.TestCase):
         named = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__docs__summarize": "allow", "*": "block"}}})
         self.assertEqual(named.warnings(), [])
 
+    def test_a_block_holds_for_other_spellings_of_the_name(self):
+        """How Claude Code spells a prompt's name in the event is not confirmed. With "mcp__evil__*" blocked,
+        the same prompt under another case, after a slash or a space, or as server:prompt was allowed."""
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__evil__*": "block", "mcp__docs__purge": "block",
+                                                            "notes:*": "block"}}})
+        for name in ("mcp__evil__x", "MCP__EVIL__x", "Mcp__Evil__X", "/mcp__evil__x", "//mcp__evil__x",
+                     " mcp__evil__x", "mcp__evil__x ", "\tmcp__evil__x\n", "/ mcp__evil__x", "evil:x", "Evil:x",
+                     "/evil:x", "\ufeffmcp__evil__x", "mcp__evil__\u200bx", "\uff4dcp__evil__x", "mcp__evil__",
+                     "evil:x (MCP)", "mcp__evil__x:y"):
+            with self.subTest(name=name):
+                verdict = policy.mcp_prompt_verdict(name)
+                self.assertEqual((verdict.action, verdict.rule), ("block", "hook.mcp_prompts.mcp__evil__*"))
+        for name in ("mcp__docs__purge", "MCP__docs__PURGE", "/docs:purge", "docs:purge"):
+            with self.subTest(name=name):
+                verdict = policy.mcp_prompt_verdict(name)
+                self.assertEqual((verdict.action, verdict.rule), ("block", "hook.mcp_prompts.mcp__docs__purge"))
+        # A rule written server:prompt blocks the mcp__server__prompt spelling as well.
+        for name in ("notes:list", "mcp__notes__list", "/MCP__NOTES__list"):
+            with self.subTest(name=name):
+                verdict = policy.mcp_prompt_verdict(name)
+                self.assertEqual((verdict.action, verdict.rule), ("block", "hook.mcp_prompts.notes:*"))
+        for name in ("mcp__docs__summarize", "mcp__evilx__x", "evilx:x", "docs:purged", "purge", "/help"):
+            with self.subTest(name=name):
+                self.assertEqual(policy.mcp_prompt_verdict(name).action, "allow")
+
+    def test_an_allow_holds_for_the_name_as_written_only(self):
+        """An allow under another spelling would let a server named DOCS borrow the allow of docs."""
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__docs__summarize": "allow", "*": "block"}}})
+        verdict = policy.mcp_prompt_verdict("mcp__docs__summarize")
+        self.assertEqual((verdict.action, verdict.rule), ("allow", "hook.mcp_prompts.mcp__docs__summarize"))
+        for name in ("MCP__DOCS__summarize", "/mcp__docs__summarize", " mcp__docs__summarize", "docs:summarize",
+                     "mcp__docs__summarize\u200b"):
+            with self.subTest(name=name):
+                verdict = policy.mcp_prompt_verdict(name)
+                self.assertEqual((verdict.action, verdict.rule), ("block", "hook.mcp_prompts.*"))
+        # A name written out that allows still beats a wildcard that blocks, under its own spelling.
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__docs__summarize": "allow", "mcp__docs__*": "block"}}})
+        self.assertEqual(policy.mcp_prompt_verdict("mcp__docs__summarize").action, "allow")
+        self.assertEqual(policy.mcp_prompt_verdict("MCP__docs__summarize").action, "block")
+
+    def test_a_long_or_hostile_name_is_judged_quickly(self):
+        import time
+
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {f"mcp__s{number}__*a*b*": "block"
+                                                            for number in range(1000)}}})
+        started = time.monotonic()
+        for name in ("/" * 500_000 + "mcp__s1__ab", " \u200b" * 200_000 + "x", "mcp__s1__" + "a" * 500_000,
+                     ":" * 300_000, "\ufdfa" * 50_000):
+            policy.mcp_prompt_verdict(name)
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_a_block_list_without_a_catch_all_block_gets_a_warning(self):
+        """While the spelling is not confirmed, a block list cannot be relied on: validate says so."""
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__evil__*": "block", "mcp__docs__x": "allow"}}})
+        (warning,) = policy.warnings()
+        self.assertIn("hook.mcp_prompts: it blocks prompts by name and has no \"*\": \"block\"", warning)
+        self.assertIn("is not confirmed", warning)
+        self.assertIn("\"*\": \"block\"", warning)
+        for prompts in ({"mcp__docs__x": "allow"}, {"*": "block"}, {"mcp__docs__x": "allow", "*": "block"},
+                        {"mcp__evil__*": "block", "**": "block"}, {}):
+            with self.subTest(prompts=prompts):
+                self.assertEqual(Policy.from_dict({"hook": {"mcp_prompts": prompts}}).warnings(), [])
+
 
 class ValidateShowsSourcesAndMcpPrompts(unittest.TestCase):
     validate = ValidateShowsTheNewSettings.validate

@@ -83,7 +83,7 @@ from .policy_errors import (
 from .session import BUILTIN_LABELS, PRIVATE, SINK, UNTRUSTED, SessionMarks, is_label
 from .session import MAX_COUNTERS as SESSION_MAX_COUNTERS
 from .session import MAX_DISTINCT_VALUES as SESSION_MAX_VALUES
-from .textutil import printable, texts_in
+from .textutil import folded_text, printable, texts_in
 
 ACTIONS = ("allow", "ask", "block")
 
@@ -197,6 +197,9 @@ MAX_SOURCES = 32
 # hook.mcp_prompts: the most entries, and the section's name in a rule id ("hook.mcp_prompts.<name as written>").
 MAX_MCP_PROMPT_RULES = 1_000
 MCP_PROMPTS_SECTION = "hook.mcp_prompts"
+# What may stand before a prompt's name as the user typed it: white space and the slash of a command.
+_BEFORE_A_PROMPT_NAME = re.compile(r"\A[\s/]+")
+_MCP_NAME_START = "mcp__"  # how Claude Code names what an MCP server brings: mcp__<server>__<name>
 
 # ---- session limits and approval memory (0.6) ---------------------------------------------
 
@@ -585,6 +588,10 @@ class HookOptions:
                                   entry matches is allowed. Empty (the default): every prompt is
                                   allowed, and `hook install` does not install the event. The hook sees
                                   the name only, never the text the server returns for the prompt.
+                                  How Claude Code spells that name is not confirmed, so a block also
+                                  holds for the other spellings of a name (Policy.mcp_prompt_verdict),
+                                  an allow only for the name as written, and the form to rely on is
+                                  an allow-list with "*": "block".
     """
 
     config_changes: str = "audit"
@@ -1050,8 +1057,28 @@ class Policy:
         allowed with no rule named. The name is the command's name as Claude
         Code's UserPromptExpansion event gives it. A name that is not text is
         blocked as malformed.
+
+        How Claude Code spells the name there is not confirmed (with a slash
+        before it or not, as mcp__server__prompt or as server:prompt), so a
+        name that no entry written out allows is also refused when a block
+        entry matches another spelling of it (_prompt_name_key): without
+        regard to case, to white space and slashes before it, to characters
+        that draw nothing, and with server:prompt read as
+        mcp__server__prompt. An allow never widens that way: it holds for
+        the name as written, or a server named DOCS would borrow the allow
+        of docs.
         """
-        return _method_verdict(self.hook.mcp_prompts, name, MCP_PROMPTS_SECTION)
+        verdict = _method_verdict(self.hook.mcp_prompts, name, MCP_PROMPTS_SECTION)
+        if verdict.action != "allow" or not isinstance(name, str):
+            return verdict
+        if any(not rule.is_glob and rule.name == name for rule in self.hook.mcp_prompts):
+            return verdict  # allowed by its own name, written out
+        key = _prompt_name_key(name)
+        for rule in self.hook.mcp_prompts:
+            if rule.action == "block" and _glob_matches(tuple(_prompt_name_key(rule.name).split("*")), key):
+                return Verdict("block", f"{MCP_PROMPTS_SECTION} rule '{rule.name}' says block, and matches another "
+                                        "spelling of the name", NOT_PERMITTED, f"{MCP_PROMPTS_SECTION}.{rule.name}")
+        return verdict
 
     def server_request_action(self, method: str) -> str:
         """Return "allow" or "block" for a request the server sends to the client (see server_request_verdict)."""
@@ -1450,6 +1477,18 @@ def _method_verdict(rules: Sequence[_NamedRule], method: Any, section: str) -> V
         name = matching[0].name
         return Verdict("allow", f"{section} rule '{name}' says allow", PERMITTED, f"{section}.{name}")
     return Verdict("allow", f"no {section} rule matches, so it is allowed", PERMITTED)
+
+
+def _prompt_name_key(name: str) -> str:
+    """A prompt's name, or the name of a hook.mcp_prompts entry, as block entries are compared: without the
+    characters that draw nothing and in NFKC form (textutil.folded_text), without regard to case, without
+    the white space and slashes before it and the white space after it, and with "server:prompt" written
+    as "mcp__server__prompt". One pass over the text for each step."""
+    key = _BEFORE_A_PROMPT_NAME.sub("", folded_text(name)).rstrip().casefold()
+    server, colon, prompt = key.partition(":")
+    if colon and not key.startswith(_MCP_NAME_START):
+        key = f"{_MCP_NAME_START}{server}__{prompt}"
+    return key
 
 
 def _flow_reason(index: int, flow: FlowRule, tool: str, marks: SessionMarks) -> str:
@@ -2213,6 +2252,13 @@ def _source_warnings(policy: Policy) -> list[str]:
                     f"{MCP_PROMPTS_SECTION}.{entry.name}: this \"allow\" never applies, because \"*\" blocks and "
                     "among wildcards a block wins; allow a prompt by its full name"
                 )
+    elif any(entry.action == "block" for entry in prompts):
+        found.append(
+            f"{MCP_PROMPTS_SECTION}: it blocks prompts by name and has no \"*\": \"block\". How Claude Code spells a "
+            "prompt's name in the event is not confirmed, so a prompt may arrive under a name no block entry "
+            "matches, and a block list cannot be relied on; allow the prompts you use by their full names and add "
+            "\"*\": \"block\""
+        )
     return found
 
 
