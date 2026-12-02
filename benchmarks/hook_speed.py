@@ -58,6 +58,9 @@ UNCOMPILED_RUNS = 5
 SLOWEST_SHOWN = 8
 # No single call may take longer; one that does ends the measurement.
 CALL_TIMEOUT_SECONDS = 120
+# The calls of one session. The template allows 120 calls a minute in a session, and a measurement makes
+# them faster than that: past the limit it would time refusals, so every so many calls a new session starts.
+CALLS_PER_SESSION = 100
 
 EVENTS: dict[str, dict[str, Any]] = {
     "PreToolUse Read": {
@@ -130,7 +133,8 @@ def _environment(home: Path, extra: dict[str, str] | None = None) -> dict[str, s
 def _call(command: list[str], stdin: bytes, environment: dict[str, str]) -> tuple[float, subprocess.CompletedProcess]:
     """Run one call; return the seconds it took and what it gave."""
     started = time.perf_counter()
-    done = subprocess.run(command, input=stdin, capture_output=True, timeout=CALL_TIMEOUT_SECONDS, env=environment)
+    done = subprocess.run(command, input=stdin, capture_output=True, timeout=CALL_TIMEOUT_SECONDS, env=environment,
+                          cwd=environment["HOME"])
     return time.perf_counter() - started, done
 
 
@@ -139,15 +143,28 @@ def _percentile(sorted_values: list[float], fraction: float) -> float:
     return sorted_values[min(len(sorted_values) - 1, max(0, round(fraction * (len(sorted_values) - 1))))]
 
 
-def _wall_time(command: list[str], stdin: bytes, environment: dict[str, str], runs: int,
-               expected_status: int) -> dict[str, float]:
-    """The wall time of the call in milliseconds: median, fastest, and the 10th and 90th percentile."""
+def _stdin(event: dict[str, Any] | None, name: str, number: int = 0) -> bytes:
+    """What the call reads: nothing, or the event as one of a session of this case (see CALLS_PER_SESSION)."""
+    if event is None:
+        return b""
+    session = f"bench-{'-'.join(name.split())}-{number // CALLS_PER_SESSION}"
+    return json.dumps({**event, "session_id": session}).encode("utf-8")
+
+
+def _wall_time(command: list[str], event: dict[str, Any] | None, name: str, environment: dict[str, str],
+               runs: int) -> dict[str, float]:
+    """The wall time of the call in milliseconds: median, fastest, and the 10th and 90th percentile.
+
+    Every call must end with exit code 0, and one that answers an event must print nothing: each event
+    here is one the template lets through without a word, and a refusal would be another measurement.
+    """
     times = []
     for number in range(WARM_UP_RUNS + runs):
-        seconds, done = _call(command, stdin, environment)
-        if done.returncode != expected_status:
-            raise SystemExit(f"the call ended with exit code {done.returncode}, not {expected_status}: "
-                             f"{' '.join(command)}\n{done.stderr.decode('utf-8', 'replace')}")
+        seconds, done = _call(command, _stdin(event, name, number), environment)
+        if done.returncode != 0 or (event is not None and done.stdout.strip()):
+            raise SystemExit(f"the call did not end as expected (exit code {done.returncode}): "
+                             f"{' '.join(command)}\n{done.stdout.decode('utf-8', 'replace')}\n"
+                             f"{done.stderr.decode('utf-8', 'replace')}")
         if number >= WARM_UP_RUNS:
             times.append(seconds * 1000)
     times.sort()
@@ -220,7 +237,7 @@ def _free_memory_note() -> str:
 def measure(runs: int) -> dict[str, Any]:
     """Every case's numbers, with the machine they were measured on."""
     with tempfile.TemporaryDirectory(prefix="agent-sentinel-bench-") as folder:
-        home = Path(folder)
+        home = Path(folder).resolve()  # the long name: the policy refuses a path spelled with a short one
         environment = _environment(home)
         policy = home / "policy.json"
         _, written = _call([sys.executable, "-m", "agent_sentinel", "init", "--template", "claude-code",
@@ -228,27 +245,27 @@ def measure(runs: int) -> dict[str, Any]:
         if written.returncode != 0 or not policy.is_file():
             raise SystemExit(f"the policy could not be written:\n{written.stderr.decode('utf-8', 'replace')}")
         hook = ["hook", "claude-code", "--policy", str(policy), "--state-dir", str(home / "state")]
-        # name, the command's words, stdin, the exit code that says it worked
-        cases: list[tuple[str, list[str], bytes, int]] = [("agent-sentinel --version", ["--version"], b"", 0)]
-        cases += [(f"hook, {name}", hook, json.dumps(event).encode("utf-8"), 0) for name, event in EVENTS.items()]
+        # name, the command's words, the event it reads (None: nothing)
+        cases: list[tuple[str, list[str], dict[str, Any] | None]] = [("agent-sentinel --version", ["--version"], None)]
+        cases += [(f"hook, {name}", hook, event) for name, event in EVENTS.items()]
 
         results: dict[str, Any] = {}
         bare = [sys.executable, "-c", "pass"]
-        results["python -c pass"] = {**_wall_time(bare, b"", environment, runs, 0),
+        results["python -c pass"] = {**_wall_time(bare, None, "python", environment, runs),
                                      **_import_times([], ["-c", "pass"], b"", environment),
                                      "peak_mib": _peak_memory([], b"", environment)}
-        for name, words, stdin, status in cases:
+        for name, words, event in cases:
             command = [sys.executable, "-m", "agent_sentinel", *words]
-            results[name] = {**_wall_time(command, stdin, environment, runs, status),
-                             **_import_times(["-m", "agent_sentinel"], words, stdin, environment),
-                             "peak_mib": _peak_memory(words, stdin, environment)}
+            results[name] = {**_wall_time(command, event, name, environment, runs),
+                             **_import_times(["-m", "agent_sentinel"], words, _stdin(event, name), environment),
+                             "peak_mib": _peak_memory(words, _stdin(event, name), environment)}
 
         # No compiled bytecode: nothing is read from __pycache__ (the prefix is an empty folder) and nothing kept.
         uncompiled = _environment(home, {"PYTHONPYCACHEPREFIX": str(home / "no-bytecode"),
                                          "PYTHONDONTWRITEBYTECODE": "1"})
-        name, words, stdin, status = cases[1]
+        name, words, event = cases[1]
         results[f"{name}, no bytecode"] = _wall_time(
-            [sys.executable, "-m", "agent_sentinel", *words], stdin, uncompiled, min(runs, UNCOMPILED_RUNS), status)
+            [sys.executable, "-m", "agent_sentinel", *words], event, name, uncompiled, min(runs, UNCOMPILED_RUNS))
     return {
         "python": platform.python_version(),
         "implementation": platform.python_implementation(),
