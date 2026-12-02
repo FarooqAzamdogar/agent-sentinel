@@ -392,6 +392,23 @@ class DraftsFromLogsThisMachineDidNotWrite(TempFolderTest):
                 self.assertIn("no draft:    The log's hash chain is broken", out)
                 self.assertNotIn("What else it lets through", out)
 
+    def test_a_record_found_in_a_rotated_file_is_explained_and_gets_no_draft(self):
+        # explain --ref looks in FILE.1 when the log has no such reference, and checks no chain there.
+        old = {"event": "call", "tool": "list_issues", "action": "block", "rule": "default", "ref": "0123abcd",
+               "args": {"repo": "acme/site"}}
+        self.write_log("audit.jsonl.1", [old])
+        newer = {"event": "call", "tool": "read_file", "action": "allow", "rule": "tools.read_file"}
+        code, out, _ = self.draft([newer], "--ref", "0123abcd")
+        self.assertEqual(code, 0)
+        self.assertIn("a file this log was rotated to", out)
+        self.assertIn("to allow:", out)
+        self.assertIn("no draft:    The record is in a rotated file whose hash chain was not checked here", out)
+        self.assertNotIn("What else it lets through", out)
+        # Asked of that file itself, its chain is looked at, and the draft is made.
+        code, out, _ = run_cli("explain", self.folder / "audit.jsonl.1", "--ref", "0123abcd", "--policy", self.policy,
+                               "--draft")
+        self.assertIn('"list_issues": {', out)
+
     def test_a_log_whose_chain_is_broken_gets_no_draft(self):
         audit = self.folder / "real.jsonl"
         firewall = Firewall(Policy.from_file(self.policy), audit_path=audit)
