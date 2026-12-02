@@ -1142,7 +1142,7 @@
     ['r3', 'up', 10900, 11600],
     ['ping-agent', 'show', 11600, 12050],
     // 5. fetch_page's result hides an instruction: it is withheld, and the
-    //    agent gets a notice instead.
+    //    agent is told so.
     ['s5', 'show', 12300, 17400],
     ['c4a', 'down', 12500, 13200],
     ['lit1', 'show', 13200, 13700],

@@ -321,7 +321,7 @@ agent-sentinel demo</code></pre>
             <span class="cp__rail cp__rail--down" data-cp="c3a"><span class="cp__chip">delete_file</span></span>
             <span class="cp__rail cp__rail--up" data-cp="r3"><span class="cp__chip cp__chip--bad">refused</span></span>
             <span class="cp__rail cp__rail--down" data-cp="c4a"><span class="cp__chip">fetch_page</span></span>
-            <span class="cp__rail cp__rail--up" data-cp="r4b"><span class="cp__chip cp__chip--bad">notice</span></span>
+            <span class="cp__rail cp__rail--up" data-cp="r4b"><span class="cp__chip cp__chip--bad">withheld</span></span>
           </div>
 
           <div class="cp__node cp__node--sentinel">
@@ -369,7 +369,7 @@ agent-sentinel demo</code></pre>
           <li class="cp__step"><span class="cp__mark" data-cp="s2"></span><span>Its result is scanned on the way back, before the agent reads it.</span></li>
           <li class="cp__step"><span class="cp__mark" data-cp="s3"></span><span><strong>ask</strong>: the call waits until a person approves it, then goes on.</span></li>
           <li class="cp__step"><span class="cp__mark" data-cp="s4"></span><span><strong>block</strong>: the call stops here and never reaches the tool. The agent gets a short refusal with a reference.</span></li>
-          <li class="cp__step"><span class="cp__mark" data-cp="s5"></span><span>A result hides an instruction: it is withheld, and the agent gets a short notice with a reference instead.</span></li>
+          <li class="cp__step"><span class="cp__mark" data-cp="s5"></span><span>A result hides an instruction: it is withheld, and the agent is told so, with a reference.</span></li>
           <li class="cp__step"><span class="cp__mark" data-cp="s6"></span><span>Every decision is written as one line in the audit log.</span></li>
         </ol>
 
