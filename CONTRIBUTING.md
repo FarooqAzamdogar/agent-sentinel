@@ -75,6 +75,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. |
 | `home.py` | The agent-sentinel home folder (`~/.agent-sentinel`, or `AGENT_SENTINEL_HOME`). |
 | `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration, control settings and agent-sentinel's own installed code. |
+| `packs.py` | The policy packs of `init --pack`: tool rules for common MCP servers, each written from the server's own tool list for one version, which is recorded beside it in `tests/pack_tool_lists/`. | templates, textutil |
 | `server_probe.py` | Start a server, list its tools through a real `Proxy`, stop it (inspect, init --). |
 | `clients.py` | The MCP clients and where their configurations are; snippets for the others. |
 | `config_file.py` | Reading a client's configuration strictly, and changing entries in it without disturbing the rest (backup, atomic write). |
