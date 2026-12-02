@@ -238,6 +238,7 @@ from .templates import (
     AGENT_CONFIG_PATTERN,
     AGENT_SENTINEL_HOME_PATTERN,
     CREDENTIAL_PATTERN,
+    FOLDER_STREAM,
     OWN_INSTALL_PATTERN,
     ROUNDABOUT_PATH_PATTERN,
 )
@@ -1133,9 +1134,10 @@ _WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "chroot", "flock"})
 # Wrappers whose options start with "/" (cmd's start, runas).
 _SLASH_OPTION_WRAPPERS = frozenset({"start", "runas"})
 # The options of a wrapper (or of git and make) that name the folder the program runs in. Case counts
-# (git -c is a setting, git -C a folder), except for cmd's and PowerShell's own options.
+# (git -c is a setting, git -C a folder), except for cmd's and PowerShell's own options. git's
+# --work-tree is one of them: it names the folder a checkout or a restore writes its files into.
 _CHDIR_OPTIONS = {
-    "env": ("-C", "--chdir"), "sudo": ("-D", "--chdir"), "wsl": ("--cd",), "git": ("-C",),
+    "env": ("-C", "--chdir"), "sudo": ("-D", "--chdir"), "wsl": ("--cd",), "git": ("-C", "--work-tree"),
     "make": ("-C", "--directory"), "start": ("/d",), "start-process": ("-workingdirectory",),
     "saps": ("-workingdirectory",), "systemd-run": ("--working-directory",),
 }
@@ -1940,15 +1942,30 @@ _PYTHON_PACKAGE_MODULES = re.compile(r"(pip[0-9.]*|pipx|uv)")
 _DENO_INSTALL = frozenset({"install", "i", "add", "x"})
 _DENO_RUN = frozenset({"run", "compile", "cache", "bundle", "test", "eval"})
 _REMOTE_MODULE = re.compile(r"(https?|npm|jsr):", re.IGNORECASE)
-_PROGRAM_WRITERS = frozenset({
+# Programs that give a folder or a file a second name: cmd's mklink, which makes a link where its first
+# path is, as ln does (a hard link, /h, and a junction, /j, need no administrator), and the ones that
+# put a drive letter or another folder onto a folder - subst, PowerShell's New-PSDrive (ndr, and mount
+# there), New-SmbMapping, and mount, which binds one folder onto another ("net use" is _net_maps_a_drive).
+# After "subst X: <folder>" a write to X:\file names nothing a rule could tell it by, so one of these
+# given a protected FOLDER counts as a write to it, also where only some of the folder's entries are
+# protected (.git, .vscode): the second name reaches all of them (_gives_a_second_name).
+_SECOND_NAMERS = frozenset({"mklink", "subst", "new-psdrive", "ndr", "mount", "new-smbmapping"})
+_PROGRAM_WRITERS = _SECOND_NAMERS | frozenset({
     "tee", "cp", "mv", "ln", "install", "touch", "truncate", "rm", "unlink", "dd", "chmod", "chown", "rsync",
     "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni", "copy-item", "copy", "cpi", "move-item",
     "move", "mi", "remove-item", "ri", "del", "erase", "rename-item", "ren", "rename", "rni", "set-itemproperty",
     "tee-object", "export-csv", "export-clixml", "xcopy", "robocopy",
-    # cmd's mklink makes a link where its first path is, as ln does; a hard link (/h) needs no administrator.
-    "mklink",
     # Programs that unpack or patch files into a folder they are given: unzip x.zip -d .claude (tar when it extracts).
     "unzip", "7z", "7za", "expand-archive", "patch",
+    # Windows' own tools that copy, unpack or replace a file where they are told to: esentutl /y a /d b,
+    # replace a folder, expand and extrac32 out of a cabinet.
+    "esentutl", "replace", "expand", "extrac32",
+    # sponge writes what it is piped to the file it names.
+    "sponge",
+    # The editors of a terminal, which an agent runs with the commands to carry out (vim -c wq x, ex -sc x,
+    # ed -s x): one given a protected file is there to change it. Only reading a file with one counts as
+    # well, which is more than would do harm; cat, less and the other readers take no class.
+    "vi", "vim", "nvim", "ex", "ed", "nano", "emacs",
 })
 # Programs that rename a file where it is: cmd's ren and rename, PowerShell's Rename-Item. The new name is
 # given without a folder, so what such a rename writes is that name in the folder of the file it renames:
@@ -1956,13 +1973,15 @@ _PROGRAM_WRITERS = frozenset({
 _RENAMERS = frozenset({"ren", "rename", "rename-item", "rni"})
 _MAX_RENAMED = 8  # words of one rename put together each way (a rename has two)
 # Programs that write the text they are given (from the command line or its pipe) to the files they name.
-_TEXT_WRITERS = frozenset({"tee", "tee-object", "set-content", "sc", "add-content", "ac", "out-file"})
+_TEXT_WRITERS = frozenset({"tee", "tee-object", "set-content", "sc", "add-content", "ac", "out-file", "sponge"})
 # Programs that change the folder later commands of the line run in.
 _CD_PROGRAMS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 # Folders that hold an agent's or a tool's configuration, git's hooks and settings, or keys: a command
-# line that changes into one and then writes may write a file there by a plain relative name.
+# line that changes into one and then writes may write a file there by a plain relative name. The name
+# may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
 _PROTECTED_FOLDER = re.compile(
-    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|agent-sentinel)([\\/]|$)"
+    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|agent-sentinel)" + FOLDER_STREAM
+    + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
     re.IGNORECASE,
 )
@@ -2141,7 +2160,9 @@ _NAME_START = r"(^|[\s\\/:@='\"`<>|;&(,{])"
 def _whole_folder_pattern(sides: tuple[str, ...]) -> str:
     """The text test for a path that goes through a folder whose every entry is protected on this side."""
     names = sorted(folder.name for folder in _PROTECTED_FOLDERS if folder.whole in sides)
-    return _NAME_START + "(" + "|".join(re.escape(name) for name in names) + r")([\\/]|$)"
+    # With an NTFS stream after the name or without one: Windows opens ".claude::$INDEX_ALLOCATION\x" as
+    # ".claude\x", and the templates' patterns read their own folders the same way (FOLDER_STREAM).
+    return _NAME_START + "(" + "|".join(re.escape(name) for name in names) + ")" + FOLDER_STREAM + r"([\\/]|$)"
 
 
 # The read test and the write test. They differ in two places, and the declaration says where: a write to
@@ -2158,8 +2179,9 @@ _INSTALLED_CODE = re.compile(OWN_INSTALL_PATTERN, re.IGNORECASE)
 # A part of a path that is a Windows short (8.3) name: CLAUDE~1, SETTIN~1.JSO, MCP~1.JSO, GIT~1. Windows
 # opens the long name it stands for (.claude, settings.json ...), which the patterns cannot see, so a write
 # to one, or a change into one, counts as protected (the path matcher refuses such names for the same
-# reason). Only the words a command writes to or changes into are looked at: git log HEAD~1 is not.
-_SHORT_NAME = re.compile(r"(^|[\\/:])[^\\/:.~\s]{1,8}~[0-9]{1,6}(\.[^\\/:.~\s]{1,3})?([\\/]|$)")
+# reason). Only the words a command writes to or changes into are looked at: git log HEAD~1 is not. A ":"
+# ends the part as a separator does: it begins a stream of the file or the folder the name stands for.
+_SHORT_NAME = re.compile(r"(^|[\\/:])[^\\/:.~\s]{1,8}~[0-9]{1,6}(\.[^\\/:.~\s]{1,3})?([\\/:]|$)")
 # The two sorts of folder the declaration holds (see there): the hidden ones, and the ones with an
 # ordinary name, which are read by rules of their own (_may_reach_installed_code).
 _HIDDEN = tuple(folder for folder in _PROTECTED_FOLDERS if folder.name.startswith("."))
@@ -2285,6 +2307,15 @@ def _expansion_end(word: str, i: int, shell: str, globs: bool, braces: bool = Tr
     return i
 
 
+# A stream of a folder, written after the folder's name where a path goes on: Windows opens
+# ".claude::$INDEX_ALLOCATION\\x" as ".claude\\x" (templates.FOLDER_STREAM). The parts of a path leave it out,
+# so that the entry after it is read as the folder's entry; only the streams a folder has are taken, since
+# a ":" is in everyday words too (a host and its path, a drive, PATH's entries).
+_FOLDER_STREAM_IN_A_PATH = re.compile(
+    r"(?<=[^\\/:=@,\s]):(\$i30(:\$(index_allocation|bitmap))?|:\$(index_allocation|bitmap))[. ]*(?=[\\/])",
+    re.IGNORECASE)
+
+
 @functools.lru_cache(maxsize=512)
 def _path_parts(word: str, shell: str, globs: bool, braces: bool = True) -> tuple[_Part, ...]:
     """The parts of a path, each as what the shell may expand it to (see _Part).
@@ -2301,6 +2332,8 @@ def _path_parts(word: str, shell: str, globs: bool, braces: bool = True) -> tupl
     path too long to read counts as a protected name rather than as an ordinary one.
     """
     separators = _PATH_SEPARATORS + "," if shell == "powershell" else _PATH_SEPARATORS
+    if ":$" in word:
+        word = _FOLDER_STREAM_IN_A_PATH.sub("", word)
     parts: list[_Part] = []
     text: list[str] = []
     tokens: list[Any] = []
@@ -3558,12 +3591,16 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
             return f"program 'find' changes the files it finds, and '{_shortened(given)}' is installed code"
     writes = program in _PROGRAM_WRITERS or (
         program in _IN_PLACE_EDITORS and any(word.startswith(("-i", "--in-place", "-pi")) for word in words)) or (
-        program == "tar" and _tar_extracts(words)) or (
+        _writes_as_it_is_run(program, list(words))) or (
         shell == "powershell" and any(_DOTNET_WRITE.search(word) for word in (command.written, *words)))
     if writes:
         for word in (*_write_targets(words), *command.groups):
             if _protected(word, shell, values):
                 return f"program '{program or command.written}' with '{word}'{_short_note(word)}"
+    if _gives_a_second_name(program, list(words)):
+        for word in _write_targets(words):
+            if any(_PROTECTED_FOLDER.search(spelling) for spelling in _spellings(word)):
+                return f"program '{program}' gives the protected folder '{_shortened(word)}' a second name"
     if program in _RENAMERS:
         for word in _renamed_to(words):
             if _protected(word, shell, values):
@@ -3705,6 +3742,85 @@ def _tar_extracts(words: Iterable[str]) -> bool:
         return True
     return any(re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", word) for word in words) or bool(
         words and re.fullmatch(r"[A-Za-z]*x[A-Za-z]*", words[0]))
+
+
+def _cpio_unpacks_or_copies(words: list[str]) -> bool:
+    """cpio -p <folder> copies the files it is told of into the folder, and cpio -i unpacks an archive
+    (into the folder after -D); with -t it only lists one, and -o writes an archive to its output."""
+    letters = "".join(word[1:] for word in words if re.fullmatch(r"-[A-Za-z]+", word))
+    if "--pass-through" in words or "p" in letters:
+        return True
+    return ("--extract" in words or "i" in letters) and "t" not in letters and "--list" not in words
+
+
+def _awk_edits_in_place(words: list[str]) -> bool:
+    """gawk's "-i inplace" (also -iinplace, --include inplace, --include=inplace): it writes each file it
+    is given, where awk otherwise only reads them."""
+    for index, word in enumerate(words):
+        if word in ("-i", "--include") and words[index + 1:index + 2] == ["inplace"]:
+            return True
+        if word in ("-iinplace", "--include=inplace"):
+            return True
+    return False
+
+
+def _python_unpacks(words: list[str]) -> bool:
+    """python -m zipfile -e <archive> <folder> and python -m tarfile -e <archive> [<folder>]: the standard
+    library's own unpackers. Listing an archive (-l) and making one (-c) write nothing a path here names."""
+    module = _python_module(words)
+    return module is not None and module[0] in ("zipfile", "tarfile") and any(
+        word in ("-e", "--extract") for word in module[1])
+
+
+def _words_begin(words: list[str], *first: str) -> bool:
+    """Whether a program's words that are not options begin with these, in any case ("net use", "fsutil
+    hardlink create"). Windows' own tools write an option with "/" as well as with "-"."""
+    plain = [word.lower() for word in words if not word.startswith(("-", "/"))]
+    return plain[:len(first)] == list(first)
+
+
+def _certutil_writes(words: list[str]) -> bool:
+    """certutil -decode <in> <out>, -decodehex, -encode and -encodehex write the file named last; its
+    other verbs (-hashfile, -dump) only read what they are given."""
+    return any(word.lstrip("-/").lower() in ("decode", "decodehex", "encode", "encodehex") for word in words)
+
+
+def _fsutil_links(words: list[str]) -> bool:
+    """fsutil hardlink create <new> <existing>: a second name for a file, made where the first path is."""
+    return _words_begin(words, "hardlink", "create")
+
+
+def _net_maps_a_drive(words: list[str]) -> bool:
+    """net use X: <folder> gives the folder a drive letter, as subst does."""
+    return _words_begin(words, "use")
+
+
+# Programs that write only when they are run a certain way, each with the test for it. With the programs
+# that always write (_PROGRAM_WRITERS) and the editors that write with -i (_IN_PLACE_EDITORS), this is
+# the list of what counts as a writer: a word of such a command that names a protected file or folder
+# is a write to it (_config_write), and so is a name xargs feeds it.
+_WRITES_WHEN = {
+    "tar": _tar_extracts, "bsdtar": _tar_extracts, "gtar": _tar_extracts,
+    "cpio": _cpio_unpacks_or_copies,
+    "awk": _awk_edits_in_place, "gawk": _awk_edits_in_place,
+    "certutil": _certutil_writes,
+    "fsutil": _fsutil_links,
+    "net": _net_maps_a_drive,
+}
+
+
+def _gives_a_second_name(program: str, words: list[str]) -> bool:
+    """Whether a command makes a link to, or puts a drive letter or a folder onto, what it is given."""
+    return program in _SECOND_NAMERS or program == "net" and _net_maps_a_drive(words)
+
+
+def _writes_as_it_is_run(program: str, words: list[str]) -> bool:
+    """Whether a program that writes only when run a certain way is run that way here (_WRITES_WHEN); the
+    same for a Python that runs one of the standard library's unpackers, whatever that Python is called."""
+    test = _WRITES_WHEN.get(program)
+    if test is not None:
+        return test(words)
+    return bool(_PYTHONS.fullmatch(program)) and _python_unpacks(words)
 
 
 def _decodes(command: _Command) -> bool:

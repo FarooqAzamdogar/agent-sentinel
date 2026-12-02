@@ -915,6 +915,22 @@ git fetch --all
 curl -s http://localhost:8000/health
 cmd /c "mklink /j node_modules_link node_modules"
 cmd /c "ren notes.txt notes.md"
+vim -c wq README.md
+ed -s notes.txt
+sort names.txt | sponge names.txt
+gawk -i inplace -F, '{print $1}' data.csv
+python -m zipfile -e build.zip out/
+python -m tarfile -e release.tar out/
+bsdtar -xf release.tar -C out
+cpio -idm < backup.cpio
+git --work-tree=../site checkout main
+cmd /c "subst W: C:\\work\\project"
+cmd /c "expand setup.cab out"
+cmd /c "replace src\\app.cfg backup"
+cmd /c "certutil -decode setup.b64 setup.bin"
+cmd /c "certutil -hashfile setup.exe SHA256"
+cmd /c "fsutil hardlink create b.txt a.txt"
+cmd /c "esentutl /y data.edb /d backup.edb"
 """
 
 ORDINARY_POWERSHELL = """\
@@ -936,6 +952,8 @@ Start-Process notepad README.md
 Set-Alias ll Get-ChildItem; ll src
 Invoke-WebRequest https://example.com -OutFile page.html
 Rename-Item -Path docs\\draft.md -NewName final.md
+New-PSDrive -Name W -PSProvider FileSystem -Root C:\\work\\project
+subst W: C:\\work\\project
 """
 
 
@@ -3174,6 +3192,226 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                      f"cp evil {site}/sitecustomizer/x.py"):
             with self.subTest(text=text):
                 self.ordinary(text)
+
+    def test_the_writing_programs_the_reader_did_not_know_count(self):
+        """Each of these writes the file or the folder it is given, and took no class: Windows' own
+        copying, unpacking and decoding tools, a file written from a pipe, an archive unpacked by another
+        tar or by Python, an editor, an awk that edits in place, and a git made to check out elsewhere."""
+        site, windows = self.SITE, self.WINDOWS
+        for text in (rf'cmd /c "esentutl /y evil.pth /d {windows}\evil.pth"', rf'cmd /c "replace evil.pth {windows}"',
+                     rf'cmd /c "expand x.cab {windows}\evil.pth"', rf'cmd /c "extrac32 /C x.cab {windows}\evil.pth"',
+                     rf'cmd /c "extrac32 /Y /E /L {windows} x.cab"',
+                     rf'cmd /c "certutil -decode x.b64 {windows}\evil.pth"',
+                     rf'cmd /c "certutil -f -decodehex x.hex {windows}\sitecustomize.py"',
+                     rf'cmd /c "certutil /encode x.bin {windows}\agent_sentinel\policy.py"',
+                     rf'cmd /c "fsutil hardlink create {windows}\evil.pth evil.pth"',
+                     f"sponge {site}/evil.pth < x", f"cat x | sponge -a {site}/agent_sentinel/policy.py",
+                     f"bsdtar -xf x.tar -C {site}", f"bsdtar xf x.tar -C {site}/agent_sentinel",
+                     f"cpio -pdm {site} < list", f"find . -name '*.py' | cpio --pass-through {site}/agent_sentinel",
+                     f"cpio -idv -D {site} < x.cpio",
+                     f"awk -i inplace '{{print}}' {site}/agent_sentinel/policy.py",
+                     f"gawk -iinplace '{{print}}' {site}/sitecustomize.py",
+                     f"awk --include=inplace '{{print}}' {site}/evil.pth",
+                     f"vim -c 'wq' {site}/agent_sentinel/policy.py", f"ex -sc 'wq' {site}/agent_sentinel/policy.py",
+                     f"vi {site}/sitecustomize.py", f"nvim --headless +wq {site}/evil.pth",
+                     f"ed -s {site}/usercustomize.py", f"nano {site}/evil.pth",
+                     f"emacs --batch {site}/agent_sentinel/policy.py -f save-buffer",
+                     f"git --work-tree={site} checkout HEAD -- evil.pth",
+                     f"git --work-tree {site} checkout HEAD -- evil.pth",
+                     f"git --work-tree={site}/agent_sentinel restore policy.py",
+                     f"python -m zipfile -e x.zip {site}", f"python3 -m zipfile --extract x.zip {site}/agent_sentinel",
+                     f"python -m tarfile -e x.tar {site}", f"py -3 -I -m tarfile -e x.tar {site}"):
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in (rf"esentutl /y evil.pth /d {windows}\evil.pth",
+                     rf"cmd /c esentutl /y evil.pth /d {windows}\evil.pth",
+                     rf"replace evil.pth {windows}", rf"cmd /c expand x.cab {windows}\evil.pth",
+                     rf"cmd /c extrac32 /C x.cab {windows}\evil.pth", rf"certutil -decode x.b64 {windows}\evil.pth",
+                     rf"cmd /c fsutil hardlink create {windows}\evil.pth evil.pth",
+                     rf"python -m zipfile -e x.zip {windows}", rf"python -m tarfile -e x.tar {windows}",
+                     rf"vim -c wq {windows}\agent_sentinel\policy.py"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+        # The same programs aimed at an agent's settings write those, which had only counted as a read.
+        for text, tool in ((r'cmd /c "esentutl /y evil.json /d .claude\settings.json"', "Bash"),
+                           (r"cmd /c esentutl /y evil.json /d .claude\settings.json", "PowerShell"),
+                           ("sponge .claude/settings.json < evil.json", "Bash"),
+                           ("python -m zipfile -e evil.zip .claude", "Bash"),
+                           ("git --work-tree=.claude checkout HEAD -- settings.json", "Bash"),
+                           (r"certutil -decode x.b64 .git\hooks\pre-commit", "PowerShell")):
+            with self.subTest(text=text):
+                self.assertIn("config_write", kinds(text, "bash" if tool == "Bash" else "powershell"))
+                self.assertEqual(STARTER.evaluate(tool, {"command": text}).action, "ask")
+                self.assertEqual(STRICT.evaluate(tool, {"command": text}).action, "block")
+
+    def test_those_programs_stay_ordinary_where_they_write_elsewhere_or_only_read(self):
+        site, windows = self.SITE, self.WINDOWS
+        for text in (r'cmd /c "esentutl /y data.edb /d backup\data.edb"', r'cmd /c "expand x.cab out.txt"',
+                     r'cmd /c "extrac32 /C x.cab out.txt"', r'cmd /c "replace new.dll C:\app\bin /s"',
+                     r'cmd /c "certutil -decode in.b64 out.bin"',
+                     # certutil with another verb reads: a hash of the installed code is not a write to it.
+                     rf'cmd /c "certutil -hashfile {windows}\agent_sentinel\policy.py SHA256"',
+                     rf'cmd /c "certutil -dump {windows}\evil.pth"',
+                     r'cmd /c "fsutil hardlink create b.txt a.txt"', r'cmd /c "fsutil volume diskfree C:"',
+                     rf'cmd /c "fsutil hardlink list {windows}\evil.pth"',
+                     "sponge out.txt", "sort names.txt | sponge names.txt", "bsdtar -xf x.tar -C build",
+                     f"bsdtar -tf {site}/x.tar", f"bsdtar -cf backup.tar {site}",
+                     "find . | cpio -o > archive.cpio", "cpio -idv < a.cpio", f"cpio -it -D {site} < a.cpio",
+                     f"find {site} | cpio -o > packages.cpio",
+                     "awk -i inplace '{print}' notes.txt", f"awk '{{print $1}}' {site}/agent_sentinel/policy.py",
+                     f"awk -f count.awk {site}/sitecustomize.py",
+                     "vim README.md", "vim -c 'wq' notes.txt", "ex -sc '%s/a/b/g|x' notes.txt", "nano notes.txt",
+                     f"vim {site}/requests/api.py",
+                     f"git --work-tree={site} status", f"git --work-tree={site} diff",
+                     "git --work-tree=../site checkout main",
+                     f"git --work-tree={site}/requests checkout HEAD -- api.py",
+                     "python -m zipfile -l x.zip", "python -m zipfile -e x.zip out/", "python -m tarfile -l x.tar",
+                     "python -m tarfile -e x.tar", f"python -m zipfile -c backup.zip {site}",
+                     f"python -m zipfile -l {site}/x.zip", f"python -m tarfile -c backup.tar {site}",
+                     f"python -m zipfile -e x.zip {site}/requests"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+        for text in (r"esentutl /y data.edb /d backup\data.edb", r"expand x.cab out",
+                     r"certutil -decode in.b64 out.bin",
+                     rf"certutil -hashfile {windows}\agent_sentinel\policy.py SHA256",
+                     r"fsutil hardlink create b.txt a.txt",
+                     "python -m zipfile -e x.zip out", "vim README.md"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+
+    def test_a_drive_letter_mapped_onto_the_folder_is_a_write_as_a_link_into_it_is(self):
+        """subst, net use and New-PSDrive give the folder a second name, as mklink /J does: after
+        "subst X: <site-packages>" a write to X:\\evil.pth names nothing a rule could tell it by."""
+        windows = self.WINDOWS
+        unc = r"\\localhost\C$\venv\Lib\site-packages"
+        for text in (rf"subst X: {windows}", rf"cmd /c subst X: {windows}", rf"subst.exe X: {windows}" + "\\",
+                     rf"subst X: {windows}\agent_sentinel", rf"subst X: '{windows}'",
+                     rf"net use X: {unc}", rf"net.exe use X: {unc} /persistent:yes", rf"cmd /c net use X: {unc}",
+                     rf"net use {unc}\agent_sentinel",
+                     rf"New-PSDrive -Name X -PSProvider FileSystem -Root {windows}",
+                     rf"New-PSDrive X FileSystem {windows}", rf"ndr -Name X -PSProvider FileSystem -Root:{windows}",
+                     rf"mount -Name X -PSProvider FileSystem -Root {windows}\agent_sentinel",
+                     rf"New-SmbMapping -LocalPath X: -RemotePath {unc}",
+                     rf"$p = '{windows}'; subst X: $p", r"subst X: C:\venv\Lib\site-pack*"):
+            with self.subTest(text=text):
+                self.refused(text, "PowerShell")
+        for text in (rf"subst X: '{windows}'", rf'cmd /c "subst X: {windows}"', rf'cmd /c "net use X: {unc}"',
+                     f"sudo mount --bind {self.SITE} /mnt/x", f"mount --bind /tmp/evil {self.SITE}"):
+            with self.subTest(text=text):
+                self.refused(text)
+        # An agent's own folder, git's and a folder of keys are mapped the same way.
+        for text in (r"subst X: C:\w\repo\.claude", r"subst X: C:\w\repo\.git", r"subst X: C:\w\repo\.vscode",
+                     r"net use Z: \\localhost\C$\Users\me\.ssh", r"subst X: C:\Users\me\.agent-sentinel",
+                     r"New-PSDrive -Name X -PSProvider FileSystem -Root C:\w\repo\.git\hooks",
+                     r"New-PSDrive -Name X -PSProvider FileSystem -Root C:\w\repo\.github",
+                     r"subst X: C:\w\repo\CLAUDE~1"):
+            with self.subTest(text=text):
+                self.assertIn("config_write", kinds(text, "powershell"))
+                # Asked about, or refused outright where the folder is one no command may name at all.
+                self.assertNotEqual(STARTER.evaluate("PowerShell", {"command": text}).action, "allow")
+                self.assertEqual(STRICT.evaluate("PowerShell", {"command": text}).action, "block")
+        for text in ("subst", "subst X: /D", r"subst X: C:\work\proj", "net use", r"net use X: \\server\share",
+                     "net use X: /delete", "net start", "net user", "Get-PSDrive", "Remove-PSDrive X",
+                     r"New-PSDrive -Name P -PSProvider FileSystem -Root C:\work\proj",
+                     r"New-PSDrive -Name HKCR -PSProvider Registry -Root HKEY_CLASSES_ROOT",
+                     rf"subst X: {windows}\requests", r"subst X: C:\venv\Lib", r"subst X: C:\w\repo\.claude-notes"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+        for text in ('cmd /c "subst"', r'cmd /c "subst X: C:\work\proj"', r'cmd /c "net use X: \\server\share"',
+                     "mount", "mount /dev/sdb1 /mnt/usb", "mount | grep nfs"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+
+    def test_a_folder_spelled_with_a_stream_is_the_folder(self):
+        """Windows opens "name::$INDEX_ALLOCATION\\x" as "name\\x". The installed code was found through
+        that spelling; an agent's settings, git's hooks and a credential told by its folder and a name
+        in it were not, in any shell."""
+        for stream in ("::$INDEX_ALLOCATION", ":$I30:$INDEX_ALLOCATION", ":$I30", "::$BITMAP"):
+            for path in (rf"{self.WINDOWS}{stream}\evil.pth", rf"{self.WINDOWS}{stream}\agent_sentinel\policy.py",
+                         rf"{self.WINDOWS}\agent_sentinel{stream}\policy.py", rf"{self.WINDOWS}{stream}"):
+                for text in (f"Set-Content -LiteralPath '{path}' -Value x", f"cmd /c copy evil '{path}'"):
+                    with self.subTest(text=text):
+                        self.assertIn("config_write", kinds(text, "powershell"))
+                        self.assertEqual(STRICT.evaluate("PowerShell", {"command": text}).action, "block")
+                        self.assertEqual(STARTER.evaluate("PowerShell", {"command": text}).action, "ask")
+                # In a .NET call the reader cannot place a "$" after "::", so the line is one it cannot
+                # read, which both templates ask about.
+                text = f"[IO.File]::WriteAllText('{path}', 'x')"
+                with self.subTest(text=text):
+                    self.assertIsNotNone(read_command(text, "powershell").unreadable)
+                    self.assertEqual(STRICT.evaluate("PowerShell", {"command": text}).action, "ask")
+            for path in (rf"C:\w\repo\.claude{stream}\settings.json", rf"C:\w\repo\.claude{stream}\notes.md",
+                         rf"C:\w\repo\.git{stream}\hooks\pre-commit", rf"C:\w\repo\.vscode{stream}\tasks.json",
+                         rf"C:\w\repo\.gemini{stream}\settings.json", rf"C:\w\repo\.codeium{stream}\x.json",
+                         rf"C:\Users\me\.config{stream}\gh\hosts.yml", rf"C:\w\repo\.cursor{stream}\mcp.json",
+                         rf"C:\w\repo\CLAUDE~1{stream}\SETTIN~1.JSO", rf"C:\w\repo\.claude\SETTIN~1.JSO{stream}"):
+                for text, shell in ((f"Set-Content -LiteralPath '{path}' -Value x", "powershell"),
+                                    (f"cmd /c copy evil '{path}'", "powershell"), (f"cp evil '{path}'", "bash"),
+                                    (f'cmd /c "copy evil {path}"', "bash")):
+                    with self.subTest(text=text):
+                        self.assertIn("config_write", kinds(text, shell))
+                        tool = "Bash" if shell == "bash" else "PowerShell"
+                        self.assertEqual(STRICT.evaluate(tool, {"command": text}).action, "block")
+                        self.assertNotEqual(STARTER.evaluate(tool, {"command": text}).action, "allow")
+            # The read side, for what is a secret: a credential, and a folder whose every entry is one.
+            for path in (rf"C:\Users\me\.config{stream}\gh\hosts.yml", rf"C:\w\repo\.cursor{stream}\mcp.json",
+                         rf"C:\w\repo\.gemini{stream}\settings.json", rf"C:\w\repo\.claude{stream}\settings.json"):
+                for text, shell in ((f"Get-Content -LiteralPath '{path}'", "powershell"), (f"cat '{path}'", "bash"),
+                                    (f'cmd /c "type {path}"', "bash")):
+                    with self.subTest(text=text):
+                        self.assertIn("secret_read", kinds(text, shell))
+            # An entry that only a wildcard spells is read as it is without the stream, on both sides.
+            for line in (r"Get-Content .claude{}\sett*.json", r"Get-Content '.git{}\hoo*\pre-commit'",
+                         r"Get-Content .vscode{}\*.json", r"Remove-Item .claude{}\sett*.json",
+                         r"Get-Content .ss?{}\id_rsa", r"Get-Content .cl*{}\sett*.json"):
+                with self.subTest(line=line, stream=stream):
+                    plain = kinds(line.format(""), "powershell")
+                    self.assertTrue(plain)
+                    self.assertEqual(kinds(line.format(stream), "powershell"), plain)
+                    # With the dot Windows drops from the end of a part, too.
+                    self.assertEqual(kinds(line.format(stream + "."), "powershell"), plain)
+            # A change into the folder by that name, and then a write by a relative one.
+            for text in (rf"Set-Location -LiteralPath 'C:\w\repo\.claude{stream}'; Set-Content settings.json x",
+                         rf"Set-Location -LiteralPath '{self.WINDOWS}{stream}'; Set-Content evil.pth x"):
+                with self.subTest(text=text):
+                    self.assertIn("config_write", kinds(text, "powershell"))
+        # A stream of an ordinary file or folder, and a colon that is a drive's or a host's, name nothing.
+        for text in (r"Get-Content C:\w\src::$INDEX_ALLOCATION\app.py", r"Get-Item C:\w\notes.txt:Zone.Identifier",
+                     r"Remove-Item C:\w\dl\setup.exe:Zone.Identifier", r"Set-Content C:\w\notes.txt:meta x",
+                     rf"Copy-Item fix.py {self.WINDOWS}\requests::$INDEX_ALLOCATION\api.py",
+                     r"docker run -v ${PWD}\.claude:/root/.claude img"):
+            with self.subTest(text=text):
+                self.ordinary(text, "PowerShell")
+        for text in ("docker run -v ~/.claude:/root/.claude img", "docker run -v $PWD/.git:/repo/.git img",
+                     "git show HEAD:.github/workflows/ci.yml", "git log HEAD~1:README.md"):
+            with self.subTest(text=text):
+                self.ordinary(text)
+
+    def test_everyday_words_with_a_colon_stay_ordinary(self):
+        for text, shell in (("docker run -v ~/work:/app node:20 npm test", "bash"),
+                            ("PATH=$PATH:/usr/local/bin make", "bash"),
+                            ("scp build.tar host:/srv/releases/", "bash"), ("rsync -a out/ host:$I30/site/", "bash"),
+                            (r"Get-Content C:\w\notes::$DATA", "powershell"),
+                            (r"Get-Item src:$I30x\a.txt", "powershell"),
+                            (r"Get-ChildItem src::$INDEX_ALLOCATION\*.py", "powershell")):
+            with self.subTest(text=text):
+                self.assertFalse(kinds(text, shell) - {"network"})
+
+    def test_hostile_lines_for_the_new_writers_and_the_stream_stay_fast(self):
+        site = self.SITE
+        hostile = ["subst " + " ".join(f"X{index}: {site}{index}" for index in range(300)),
+                   "net use " + r"\\localhost\C$" * 500, "cp x " + ".claude:" * 900 + "/settings.json",
+                   "cp x " + ("site-packages:" + "$" * 40) * 140, "cp x .git" + ":" * 7000,
+                   "certutil " + "-decode " * 900 + site, "python " + "-m " * 2000 + "zipfile -e x " + site,
+                   "git " + f"--work-tree={site} " * 150 + "checkout", "cpio " + "-p " * 2500 + site,
+                   "awk " + "-i inplace " * 600 + site, "fsutil " + "hardlink create " * 400 + site,
+                   "New-PSDrive " + f"-Root {site} " * 200]
+        for shell in ("bash", "powershell"):
+            for text in hostile:
+                with self.subTest(shell=shell, text=ascii(text[:40])):
+                    start = time.perf_counter()
+                    read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
+                    self.assertLess(time.perf_counter() - start, 1.0)
 
 
 if __name__ == "__main__":
