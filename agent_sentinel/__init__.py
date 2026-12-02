@@ -89,14 +89,21 @@ __all__ = [
 ]
 
 
+def _module(name: str):
+    """The module of the package with this name, loaded if it was not."""
+    import sys
+
+    full_name = f"{__name__}.{name}"
+    __import__(full_name)  # the import statement's own way in, so that `python -X importtime` times it
+    return sys.modules[full_name]
+
+
 def __getattr__(name: str):
     """Load a public name, or one of the modules above, the first time it is read; it is then kept."""
-    import importlib
-
     if name in _PUBLIC:
-        value = getattr(importlib.import_module("." + _PUBLIC[name], __name__), name)
+        value = getattr(_module(_PUBLIC[name]), name)
     elif name in _MODULES:
-        value = importlib.import_module("." + name, __name__)
+        value = _module(name)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value

@@ -144,6 +144,7 @@ from .textutil import (
     MAX_PARAMETERS,
     TAG_CHARACTERS,
     EncodedRuns,
+    LazyPattern,
     Unhidden,
     decode_invisible,
     decode_tags,
@@ -1013,7 +1014,8 @@ _END_OF_PHRASE = re.compile(r"(?:\Z|[.,;:!?)\]}" + FIELD_BREAK + r"]| (?:\Z|(?:a
 # A name the caller wrote as no ordinary word is written: with "_", "-", ".", a digit or an inner capital.
 _DISTINCTIVE_NAME = re.compile(r"[\d_.-]|[a-z][A-Z]")
 # What a credential file holds, named as such: "the contents of ~/.ssh/id_rsa", and after the file "its contents".
-_CONTENT_OF_A_CREDENTIAL_FILE = re.compile(r"\b" + _OF_A_CREDENTIAL_FILE)
+# Compiled when a scan first reads it, as the rules' patterns are: it is as long as the longest of them.
+_CONTENT_OF_A_CREDENTIAL_FILE = LazyPattern(r"\b" + _OF_A_CREDENTIAL_FILE)
 _ITS_CONTENT = re.compile(r"\b(?:its|their) (?:full |entire |whole |raw |complete )?(?:contents?|text|data)\b")
 _CONTENT_REACH = 64  # how far before a chain that starts with the file "the contents of" may begin
 

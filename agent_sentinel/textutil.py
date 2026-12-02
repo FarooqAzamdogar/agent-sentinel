@@ -45,6 +45,39 @@ class UnscannableError(TypeError):
     """A value holds something whose text cannot be collected, so the value cannot be checked."""
 
 
+class LazyPattern:
+    """A pattern that is compiled when it is first used, and then kept.
+
+    For the few patterns that take milliseconds to compile and that many
+    runs never read: a program started for one tool call (the Claude Code
+    hook) would otherwise pay for each of them on every call. It is used
+    like the compiled pattern for the methods it has, with the same text and
+    flags. A pattern that cannot be compiled raises `re.error` where it is
+    first used, not where it is written, so a test must compile each one
+    (`compiled`), and the first use must be where an error is a refusal.
+    """
+
+    __slots__ = ("pattern", "flags", "_compiled")
+
+    def __init__(self, pattern: str, flags: int = 0) -> None:
+        self.pattern = pattern
+        self.flags = flags
+        self._compiled: re.Pattern[str] | None = None
+
+    @property
+    def compiled(self) -> re.Pattern[str]:
+        compiled = self._compiled
+        if compiled is None:
+            compiled = self._compiled = re.compile(self.pattern, self.flags)
+        return compiled
+
+    def search(self, text: str, *span: int) -> re.Match[str] | None:
+        return self.compiled.search(text, *span)
+
+    def finditer(self, text: str, *span: int) -> Iterator[re.Match[str]]:
+        return self.compiled.finditer(text, *span)
+
+
 # Put between two fields of a structured value in the view that lists every key
 # and string (see `text_views`). The detector treats it as the end of a
 # sentence. A visible symbol on purpose: it must survive normalization. Only

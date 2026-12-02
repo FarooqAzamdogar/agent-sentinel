@@ -34,6 +34,37 @@ class Page:
     lines: list
 
 
+class LazyPatterns(unittest.TestCase):
+    """textutil.LazyPattern: a pattern compiled at its first use, with the text and flags it was written with."""
+
+    def test_it_is_compiled_at_the_first_use_once_and_matches_as_the_compiled_pattern(self):
+        import re
+
+        for source, flags in ((r"(^|[\s/])\.ssh([\\/]|$)", re.IGNORECASE), (r"\bcontents? of\b", 0)):
+            lazy, eager = textutil.LazyPattern(source, flags), re.compile(source, flags)
+            self.assertIsNone(lazy._compiled)
+            self.assertEqual((lazy.pattern, lazy.flags), (source, flags))
+            for text in ("cat ~/.SSH/id_rsa", "the contents of the file, the content of it", "", "nothing here"):
+                with self.subTest(source=source, text=text):
+                    self.assertEqual([match.span() for match in lazy.finditer(text)],
+                                     [match.span() for match in eager.finditer(text)])
+                    for span in ((), (4,), (2, 9)):
+                        found, expected = lazy.search(text, *span), eager.search(text, *span)
+                        self.assertEqual(found and found.span(), expected and expected.span())
+            self.assertIs(lazy.compiled, lazy.compiled)
+            self.assertEqual((lazy.compiled.pattern, lazy.compiled.flags), (eager.pattern, eager.flags))
+
+    def test_a_pattern_that_cannot_be_compiled_fails_where_it_is_first_used_every_time(self):
+        import re
+
+        lazy = textutil.LazyPattern("(unclosed")
+        for _ in range(2):
+            with self.assertRaises(re.error):
+                lazy.search("text")
+            with self.assertRaises(re.error):
+                lazy.finditer("text")
+
+
 class TextsIn(unittest.TestCase):
     def test_collects_nested_text_in_document_order(self):
         value = {"a": "one", "b": ["two", {"c": "three"}], "d": 4}

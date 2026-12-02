@@ -243,7 +243,7 @@ from .templates import (
     ROUNDABOUT_PATH_PATTERN,
     STARTUP_FILE_ENDINGS,
 )
-from .textutil import printable
+from .textutil import LazyPattern, printable
 
 NETWORK = "network"
 INSTALL = "install"
@@ -2173,13 +2173,15 @@ def _whole_folder_pattern(sides: tuple[str, ...]) -> str:
 # anything under an agent's own folder is a write of its configuration, while a read of one is a read of
 # a credential only for the folders whose every entry is one; and the folders that are not secret (the
 # code agent-sentinel runs from) are in the write test alone, so that reading them takes no class.
-_SECRET_WORD = re.compile(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                          + _whole_folder_pattern(("both",)), re.IGNORECASE)
-_PROTECTED_TARGET = re.compile(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                               f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
+# These three are the longest patterns of the module and are compiled when a command first needs them
+# (LazyPattern): a policy that judges no command, and a call of another tool, never read them.
+_SECRET_WORD = LazyPattern(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
+                           + _whole_folder_pattern(("both",)), re.IGNORECASE)
+_PROTECTED_TARGET = LazyPattern(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
+                                f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
 # The same text test for the installed code alone: what a path names once the folder's own name is known
 # (_may_be_an_entry_of), and whether a find is handed that folder (_names_installed_code).
-_INSTALLED_CODE = re.compile(OWN_INSTALL_PATTERN, re.IGNORECASE)
+_INSTALLED_CODE = LazyPattern(OWN_INSTALL_PATTERN, re.IGNORECASE)
 # A part of a path that is a Windows short (8.3) name: CLAUDE~1, SETTIN~1.JSO, MCP~1.JSO, GIT~1. Windows
 # opens the long name it stands for (.claude, settings.json ...), which the patterns cannot see, so a write
 # to one, or a change into one, counts as protected (the path matcher refuses such names for the same

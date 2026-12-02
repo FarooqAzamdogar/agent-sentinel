@@ -546,6 +546,14 @@ class RulePatternsAreCompiledWhenFirstRead(unittest.TestCase):
                     self.assertIsNone(rule.unless_after)
         self.assertGreater(len(sources), 40)
         self.assertLessEqual(sources, set(detector._COMPILED))
+        # The one pattern outside the rules that is compiled late as well (textutil.LazyPattern).
+        from agent_sentinel.textutil import LazyPattern
+
+        late = {name: value for name, value in vars(detector).items() if isinstance(value, LazyPattern)}
+        self.assertEqual(list(late), ["_CONTENT_OF_A_CREDENTIAL_FILE"])
+        for pattern in late.values():
+            self.assertEqual((pattern.compiled.pattern, pattern.flags, pattern.compiled.flags),
+                             (pattern.pattern, 0, re.UNICODE))
 
     def test_loading_the_module_compiles_none_of_them(self):
         self.assertEqual(self.in_a_new_python(

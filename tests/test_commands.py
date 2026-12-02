@@ -1061,6 +1061,55 @@ class Attacks(unittest.TestCase):
 
 # ---- the command section of a policy ---------------------------------------------------------------
 
+class PatternsCompiledWhenACommandFirstNeedsThem(unittest.TestCase):
+    """The longest patterns of the command reader are compiled at their first use (textutil.LazyPattern)."""
+
+    NAMES = ("_SECRET_WORD", "_PROTECTED_TARGET", "_INSTALLED_CODE")
+
+    def test_each_of_them_compiles_with_the_flags_it_always_had(self):
+        """Loading the module no longer proves that they compile, so this does."""
+        from agent_sentinel.textutil import LazyPattern
+
+        lazy = sorted(name for name, value in vars(commands).items() if isinstance(value, LazyPattern))
+        self.assertEqual(lazy, sorted(self.NAMES))
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                pattern = getattr(commands, name)
+                self.assertEqual(pattern.flags, re.IGNORECASE)
+                self.assertEqual((pattern.compiled.pattern, pattern.compiled.flags),
+                                 (pattern.pattern, re.compile(pattern.pattern, re.IGNORECASE).flags))
+        self.assertEqual(commands._INSTALLED_CODE.pattern, templates.OWN_INSTALL_PATTERN)
+        for part in (templates.CREDENTIAL_PATTERN, templates.AGENT_CONFIG_PATTERN,
+                     templates.AGENT_SENTINEL_HOME_PATTERN):
+            self.assertIn(part, commands._SECRET_WORD.pattern)
+            self.assertIn(part, commands._PROTECTED_TARGET.pattern)
+        self.assertIn(templates.OWN_INSTALL_PATTERN, commands._PROTECTED_TARGET.pattern)
+        self.assertNotIn(templates.OWN_INSTALL_PATTERN, commands._SECRET_WORD.pattern)
+
+    def test_loading_the_reader_and_a_policy_compiles_none_of_them(self):
+        code = ("from agent_sentinel import Policy, commands, templates\n"
+                "policy = Policy.from_dict(templates.template('claude-code'))\n"
+                "verdict = policy.evaluate('Read', {'file_path': 'notes.txt'})\n"
+                f"print(verdict.action, [getattr(commands, name)._compiled for name in {self.NAMES!r}])\n")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertEqual(done.stdout.strip(), "allow [None, None, None]", done.stderr)
+
+    def test_one_that_cannot_be_compiled_makes_the_command_unreadable_and_never_allowed(self):
+        from unittest import mock
+
+        from agent_sentinel.textutil import LazyPattern
+
+        self.assertEqual(STARTER.evaluate("Bash", {"command": "cat notes.txt > out.txt"}).action, "allow")
+        for name in self.NAMES:
+            # A command of its own for each: the reader remembers what it made of a command it has read.
+            command = {"command": f"cat notes.txt > out{name.lower()}.txt && find site-packages -name x -delete"}
+            with self.subTest(name=name), mock.patch.object(commands, name, LazyPattern("(unclosed")):
+                verdict = STARTER.evaluate("Bash", command)
+                self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.Bash.command.unreadable"))
+                self.assertFalse(Firewall(STARTER).check_call("Bash", command).allowed)
+
+
 class CommandSection(unittest.TestCase):
     def test_deny_ask_and_their_rule_ids(self):
         policy = bash_rule(deny_classes=["obfuscation"], ask_classes=["network"])
