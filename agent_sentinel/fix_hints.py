@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from . import packs
 from . import templates
 from .commands import CLASSES as COMMAND_CLASSES, PROGRAM_CLASSES, UNREADABLE, allow_program_entry
 from .elicitation import RULE_FORM as RULE_ELICITATION_FORM, RULE_URL as RULE_ELICITATION_URL
@@ -817,6 +818,10 @@ def line_of(text: str, place: tuple[str | int, ...]) -> int | None:
 #   * a change is the smallest the policy format can say: one more value in a list, one key, one exact
 #     rule whose allow_args hold every argument to the value this call had. Where the format cannot say
 #     "this one value" (a pattern, a path), nothing is drafted and the operator is told to do it by hand;
+#   * a draft never allows a call other than the one blocked, apart from what its own sentence names. A
+#     rule for a tool is an "allow" only when every argument is held to this call's value and every other
+#     argument is refused; when one cannot be held, the rule says "ask", so that nothing passes unasked,
+#     and the sentence names the argument and why. A tool the policy blocks by its own name gets no draft;
 #   * every draft is tried: the changed policy must load, and must judge the logged call differently.
 #     A draft that does not is not shown;
 #   * the size of a draft, the number of its steps and the work of making it are bounded.
@@ -929,15 +934,44 @@ _SHIPPED_ENTRY = (
     "The deny rule that refused this call is one agent-sentinel ships to keep an agent away from credential "
     "files, agents' configuration and its own files, so no exception is drafted for it."
 )
+_SHIPPED_ADDRESS_ENTRY = (
+    "The deny rule that refused this call is one agent-sentinel ships to keep a tool that fetches an address "
+    "away from this machine, the local network and cloud metadata services, where a request made for the agent "
+    "reaches what no outside page should. No exception is drafted for it: a question a person answers among "
+    "many is no control to rest that on. If the agent must reach one such address, narrow the rule by hand."
+)
+_SHIPPED_PACK_ENTRY = (
+    "The deny rule that refused this call is a check a policy pack ships for this server's tool, and the pack "
+    "allows the tool only with it: text after a ';' in a query can end the server's read-only transaction. No "
+    "exception is drafted for it. If the check is wrong for your server, change the rule by hand."
+)
+# The limits a template adds to its address entry (templates.STRICT_URL_LIMITS) are no part of what it matches.
+_NOT_THE_MATCHER = frozenset({"arg", "action", *templates.STRICT_URL_LIMITS})
 
 
-def _shipped_deny_matchers() -> frozenset[str]:
-    """The matchers of the deny entries the templates ship as protection, each as JSON text."""
-    entries = [*templates.BASELINE_DENY_ARGS, *templates.write_protection(("path",), "block")]
-    return frozenset(
-        json.dumps({key: value for key, value in entry.items() if key not in ("arg", "action")}, sort_keys=True)
-        for entry in entries
-    )
+def _matcher_text(entry: dict[str, Any]) -> str:
+    """What a deny entry matches, whatever argument it is for and whatever it does then, as JSON text."""
+    return json.dumps({key: value for key, value in entry.items() if key not in _NOT_THE_MATCHER}, sort_keys=True)
+
+
+def _shipped_deny_matchers() -> dict[str, str]:
+    """The matchers of the deny entries the templates and the packs ship as protection -> why none is drafted.
+
+    Only the entries that refuse: one that asks (a pack's question about a
+    file a reading tool saves) never reaches a draft.
+    """
+    found: dict[str, str] = {}
+    for pack in packs.PACKS.values():
+        for tool in pack.argument_checks:
+            for entry in packs.rules(pack, pack.templates[0])[tool]["deny_args"]:
+                if entry.get("action", "block") == "block":
+                    found[_matcher_text(entry)] = _SHIPPED_PACK_ENTRY
+    # After the packs: a pack's address and file checks are the templates' own, and are said to be.
+    for entry in templates.fetch_denies():
+        found[_matcher_text(entry)] = _SHIPPED_ADDRESS_ENTRY
+    for entry in (*templates.BASELINE_DENY_ARGS, *templates.write_protection(("path",), "block")):
+        found[_matcher_text(entry)] = _SHIPPED_ENTRY
+    return found
 
 
 _SHIPPED_DENY_MATCHERS = _shipped_deny_matchers()
@@ -972,44 +1006,66 @@ def _pin_texts(value: Any) -> list[str] | None:
     return list(dict.fromkeys(text for text in texts if text is not None))
 
 
-def _pinned_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """(an allow entry for each argument that holds it to this call's value, the arguments no entry can hold)."""
+_NOT_ONE_VALUE = "it holds a nested value, null or an empty list, which no allow entry accepts"
+
+
+def _unpinnable(name: Any, value: Any) -> str | None:
+    """Why no allow entry can hold this argument to the value the call had; None when one can."""
+    if not isinstance(name, str) or not name or name != name.strip():
+        return "its name is empty or has spaces around it, which no entry of a policy may name"
+    if "*" in name:
+        return "its name has a '*', and the policy format has no way to write such a name as one argument"
+    return _NOT_ONE_VALUE if _pin_texts(value) is None else None
+
+
+def _pinned_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+    """(an allow entry for each argument that holds it to this call's value, which arguments none can hold and why).
+
+    The second is None when every argument has its entry; else words for
+    the operator, such as "argument 'spec': it holds a nested value ...".
+    """
     if len(args) > MAX_DRAFT_ARGS:
         raise _NoDraft(f"The call has more than {MAX_DRAFT_ARGS} arguments, too many to pin in a rule a person "
                        "reads. Write the rule by hand.")
-    entries, unpinned = [], []
+    entries: list[dict[str, Any]] = []
+    unpinned: dict[str, list[str]] = {}  # why -> the arguments it is true of
     for name, value in args.items():
-        texts = _pin_texts(value)
-        if texts is None or "*" in name:
-            unpinned.append(name)
+        why = _unpinnable(name, value)
+        if why is None:
+            entries.append({"arg": name, "one_of": _pin_texts(value)})
         else:
-            entries.append({"arg": name, "one_of": texts})
-    return entries, unpinned
+            unpinned.setdefault(why, []).append(_name(name))
+    if not unpinned:
+        return entries, None
+    said = [f"argument {', '.join(names[:5])}{' and others' if len(names) > 5 else ''}: {why}"
+            for why, names in unpinned.items()]
+    return entries, "; ".join(said)
 
 
-def _pinned_rule(args: dict[str, Any], rule: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
-    """(a tool rule that allows only a call with these arguments, what it lets through).
+def _pinned_rule(args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """(an exact tool rule that lets this one call through and no other, what it lets through).
 
-    `rule`: the rule as the policy has it, whose other keys and entries are
-    kept; an allow entry of its own and a pinned one for the same argument
-    must both accept a value.
+    An "allow" whose allow_args hold every argument to the value this call
+    had, with other_args "block". When an argument cannot be held to one
+    value, no "allow" is written: the rule says "ask", so that every call
+    of the tool goes to a person, and the sentence names that argument.
     """
     entries, unpinned = _pinned_entries(args)
-    drafted = dict(rule or {})
-    drafted["action"] = "allow"
-    if entries or "allow_args" in drafted:
-        drafted["allow_args"] = [*drafted.get("allow_args", []), *entries]
-    if unpinned:
-        names = ", ".join(_name(name) for name in unpinned[:5])
+    drafted: dict[str, Any] = {"action": "allow" if unpinned is None else "ask"}
+    if entries:
+        drafted["allow_args"] = entries
+    if unpinned is not None:
+        held = " The arguments the rule names are held to the values this call had." if entries else ""
         return drafted, (
-            f"Any value of argument {names} passes, and so does any argument the rule does not name: an "
-            "allow_args entry cannot hold a nested value, null or an empty list to one value. The arguments it "
-            "does name are held to the values this call had."
+            "More than this call, and nothing unasked: every call of the tool goes to a person for approval, and "
+            "where nobody can be asked (a proxy without --approve-with, Claude Code in bypassPermissions mode) it is "
+            f"still refused. No rule can allow this one call alone, because of {unpinned}.{held}"
         )
     drafted["other_args"] = "block"
     return drafted, (
-        "Nothing else: only a call with exactly these argument values passes (for an argument that is a list, "
-        "only a list of these values), and every other call of the tool is refused."
+        "Nothing else: only a call with exactly these arguments and values passes, and every other call of the "
+        "tool is refused. A number, true or false also passes written as text, and for an argument that is a "
+        "list, any list of these values (or one of them alone)."
     )
 
 
@@ -1037,8 +1093,12 @@ def _draft_tool(raw: Any, policy: Policy, rule_id: RuleId, matched: Any, tool: s
             f"{lets_through} An exact rule decides in place of the wildcard rule {_name(name)} for this one tool; "
             "the wildcard's deny_args, command section, labels and limits still hold for it."
         ))
-    rule, lets_through = _pinned_rule(args, written if isinstance(written, dict) else None)
-    return Change("set", ("tools", name), rule, lets_through)
+    # An exact rule that refuses says "block": whoever wrote the policy named this tool to refuse it.
+    raise _NoDraft(
+        f"The tool rule {_name(name)} blocks this tool by name: whoever wrote the policy refused it on purpose, "
+        "and no draft turns that into an allow. If the agent should use the tool after all, change the rule's "
+        'action by hand; "ask" keeps a person in the loop.'
+    )
 
 
 def _widened_entry(raw: Any, place: tuple[str | int, ...], matched: Any, args: dict[str, Any], whose: str) -> Change:
@@ -1094,11 +1154,11 @@ def _entry_for_other_argument(raw: Any, list_place: tuple[str | int, ...], match
     if not isinstance(matched, str) or matched not in args:
         raise _NoDraft("The record does not say which argument the rule does not name (a long name is cut short "
                        "in the log). Write the entry by hand.")
-    texts = _pin_texts(args[matched])
-    if texts is None or "*" in matched:
-        raise _NoDraft(f"Argument {_name(matched)} holds a nested value, null or an empty list, which no allow entry "
-                       "accepts. Write the rule by hand.")
-    entry = {"arg": matched, "one_of": texts, "optional": True}
+    why = _unpinnable(matched, args[matched])
+    if why is not None:
+        raise _NoDraft(f"No allow entry can hold argument {_name(matched)} to this call's value: {why}. Write the "
+                       "rule by hand.")
+    entry = {"arg": matched, "one_of": _pin_texts(args[matched]), "optional": True}
     lets_through = (f"Nothing else: argument {_name(matched)} is accepted {whose} with exactly this value, or left "
                     "out as before.")
     if isinstance(_at(raw, list_place), list):
@@ -1122,9 +1182,9 @@ def _draft_deny(raw: Any, policy: Policy, rule_id: RuleId, matched: Any, tool: s
     entry = _at(raw, place)
     if not isinstance(entry, dict):
         raise _NoDraft("The policy has no such deny rule now: it was changed, or it is another policy.")
-    matcher = json.dumps({key: value for key, value in entry.items() if key not in ("arg", "action")}, sort_keys=True)
-    if matcher in _SHIPPED_DENY_MATCHERS:
-        raise _NoDraft(_SHIPPED_ENTRY)
+    shipped = _SHIPPED_DENY_MATCHERS.get(_matcher_text(entry))
+    if shipped is not None:
+        raise _NoDraft(shipped)
     return Change("set" if "action" in entry else "add", (*place, "action"), "ask", (
         "More than this call: every call this deny rule matches goes to a person for approval instead of being "
         "refused. Nothing it matches passes unasked, and where nobody can be asked (a proxy without "
@@ -1301,10 +1361,10 @@ def _flow_draft(raw: Any, rule_id: RuleId, tool: str, args: dict[str, Any]) -> D
                            "is no narrow exception. Change the policy by hand.")
         if unmet.kind == "flow":
             entries, unpinned = _pinned_entries(args)
-            if unpinned or not entries:
-                raise _NoDraft("An exception to a flow rule names every argument of the call, and this call has "
-                               "none, or one that holds a nested value, null or an empty list. Change the tool's "
-                               "labels or the flow rule by hand.")
+            if unpinned is not None or not entries:
+                which = "this call has none" if unpinned is None else f"none can be written for {unpinned}"
+                raise _NoDraft(f"An exception to a flow rule names every argument of the call, and {which}. "
+                               "Change the tool's labels or the flow rule by hand.")
             change = Change("add", ("flows", index, "unless_args"), entries, (
                 f"Nothing else: only a call {whose}, with exactly these argument values, is let through whatever "
                 "the session has read. That holds for every tool with that label, so check that the values name "

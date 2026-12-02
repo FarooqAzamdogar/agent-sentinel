@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from support import POLICY
-from agent_sentinel import Policy, commands, fix_hints, templates
+from agent_sentinel import Policy, commands, fix_hints, packs, templates
 from agent_sentinel import policy as policy_module
 from agent_sentinel.fix_hints import PROTECTIVE_KINDS, classify, draft_exception, fix_hint, line_of, policy_place
 from agent_sentinel.textutil import printable
@@ -419,13 +419,50 @@ class DraftedExceptions(unittest.TestCase):
         self.assertEqual(policy.evaluate("list_issues", {**args, "extra": 1}).action, "block")
         self.assertEqual(policy.evaluate("list_pulls", args).action, "block")
 
-    def test_a_value_no_entry_can_pin_is_said_plainly(self):
-        args = {"spec": {"a": 1}, "name": "x"}
-        draft = self.drafted(blocked("make", args, "default"))
-        (change,) = draft.changes
-        self.assertNotIn("other_args", change.value)
-        self.assertIn("Any value of argument 'spec'", change.lets_through)
-        self.assertEqual(self.allowed_after(draft, "make", args)[1].action, "allow")
+    def test_a_call_with_an_argument_no_entry_can_pin_is_never_allowed_only_sent_to_a_person(self):
+        # An allow rule that left such an argument free would allow the whole tool, or all but one argument.
+        for args, named, why in (
+            ({"spec": {"a": 1}, "name": "x"}, "argument 'spec'", "nested value"),
+            ({"payload": {"a": 1}}, "argument 'payload'", "nested value"),
+            ({"items": [{"a": 1}], "note": None, "tags": []}, "argument 'items', 'note', 'tags'", "nested value"),
+            ({"a*": "b", "c": "d"}, "argument 'a*'", "its name has a '*'"),
+            ({" to ": "b"}, "argument ' to '", "spaces around it"),
+        ):
+            for rule, raw in (("default", None), ("tools.*", {"default": "block", "tools": {"*": "block"}})):
+                with self.subTest(args=args, rule=rule):
+                    draft = self.drafted(blocked("make", args, rule), raw)
+                    (change,) = draft.changes
+                    self.assertEqual((change.how, change.place), ("add", ("tools", "make")))
+                    self.assertEqual(change.value["action"], "ask")
+                    self.assertNotIn("other_args", change.value)
+                    self.assertIn("every call of the tool goes to a person", change.lets_through)
+                    self.assertIn(f"{named}: ", change.lets_through)
+                    self.assertIn(why, change.lets_through)
+                    policy, verdict = self.allowed_after(draft, "make", args, raw)
+                    self.assertEqual(verdict.action, "ask")
+                    self.assertIn("person", draft.note)
+                    for other in ({}, {"anything": 1}, {**args, "more": 1}, {name: "x" for name in args}):
+                        self.assertNotEqual(policy.evaluate("make", other).action, "allow", other)
+        # The reason is the argument's own: a name with a '*' is not said to hold a nested value.
+        (change,) = self.drafted(blocked("make", {"a*": "b", "c": "d"}, "default")).changes
+        self.assertNotIn("nested", change.lets_through)
+        self.assertEqual(change.value["allow_args"], [{"arg": "c", "one_of": ["d"]}])
+
+    def test_a_drafted_allow_lets_no_other_call_of_the_tool_through(self):
+        for args in ({}, {"a": "b"}, {"n": 5, "flag": False, "tags": ["x", "y"]}, {"Path": "a"}):
+            with self.subTest(args=args):
+                draft = self.drafted(blocked("make", args, "default"))
+                (change,) = draft.changes
+                self.assertEqual((change.value["action"], change.value["other_args"]), ("allow", "block"))
+                self.assertIn("Nothing else", change.lets_through)
+                policy, verdict = self.allowed_after(draft, "make", args)
+                self.assertEqual(verdict.action, "allow")
+                others = [{**args, "extra": 1}, {**args, "extra": {"nested": 1}}]
+                others += [{**args, name: "other"} for name in args]
+                others += [{**args, name: {"nested": args[name]}} for name in args]
+                others += [{key: value for key, value in args.items() if key != name} for name in args]
+                for other in others:
+                    self.assertEqual(policy.evaluate("make", other).action, "block", other)
 
     def test_a_name_that_would_be_a_wildcard_or_is_not_plain_gets_no_rule(self):
         for tool in ("delete_*x", "*", "evil\x1b[2J", "a b", "x" * 200):
@@ -443,13 +480,18 @@ class DraftedExceptions(unittest.TestCase):
         self.assertEqual(policy.evaluate("delete_draft", {"id": "8"}).action, "block")
         self.assertEqual(policy.evaluate("delete_file", {"id": "7"}).action, "block")
 
-    def test_an_exact_rule_that_blocks_is_replaced_by_one_that_lets_only_this_call_through(self):
-        draft = self.drafted(blocked("drop_table", {"table": "scratch"}, "tools.drop_table"))
-        (change,) = draft.changes
-        self.assertEqual((change.how, change.place), ("set", ("tools", "drop_table")))
-        policy, verdict = self.allowed_after(draft, "drop_table", {"table": "scratch"})
-        self.assertEqual(verdict.action, "allow")
-        self.assertEqual(policy.evaluate("drop_table", {"table": "users"}).action, "block")
+    def test_a_tool_the_policy_blocks_by_name_is_never_drafted_into_an_allow(self):
+        raw = {"default": "allow", "tools": {
+            "drop_table": "block",
+            "send_email": {"action": "block", "labels": ["sink"]},
+        }}
+        for tool, args in (("drop_table", {"table": "scratch"}), ("drop_table", {}),
+                           ("send_email", {"to": "a@b.example", "body": {"html": "x"}})):
+            with self.subTest(tool=tool, args=args):
+                draft = self.drafted(blocked(tool, args, f"tools.{tool}"), raw)
+                self.assertEqual(draft.changes, ())
+                self.assertIn(f"The tool rule '{tool}' blocks this tool by name", draft.refused)
+                self.assertIn("by hand", draft.refused)
 
     def test_a_value_an_allow_entry_refuses_is_added_to_that_entry(self):
         for tool, args, rule, matched, place, value, said in (
@@ -584,6 +626,35 @@ class NoExceptionForWhatProtects(unittest.TestCase):
         self.assertEqual(verdict.action, "block")
         why = self.refused(blocked("Write", args, verdict.rule, matched_arg="file_path"), raw)
         self.assertIn("ships", why)
+
+    def test_the_shipped_address_checks_and_a_packs_own_check_are_never_turned_into_a_question(self):
+        raw = templates.template("starter")
+        packs.add_to(raw, "starter", ["postgres", "playwright"])
+        hook = templates.template("claude-code-strict")  # its address entry carries limits besides the hosts
+        for raw, tool, args, said in (
+            (raw, "fetch", {"url": "http://169.254.169.254/latest/meta-data/"}, "cloud metadata"),
+            (raw, "fetch", {"url": "http://localhost:8080/admin"}, "this machine"),
+            (raw, "browser_navigate", {"url": "http://10.0.0.5/"}, "local network"),
+            (raw, "browser_tabs", {"action": "new", "url": "http://localhost/"}, "this machine"),
+            (hook, "WebFetch", {"url": "http://localhost:8080/", "prompt": "x"}, "this machine"),
+            (raw, "query", {"sql": "SELECT 1; DROP TABLE users"}, "a policy pack ships"),
+        ):
+            with self.subTest(tool=tool, args=args):
+                verdict = Policy.from_dict(copy.deepcopy(raw)).evaluate(tool, args)
+                self.assertEqual(verdict.action, "block")
+                self.assertIn(".deny_args[", verdict.rule)
+                why = self.refused(blocked(tool, args, verdict.rule, matched_arg=verdict.matched_arg), raw)
+                self.assertIn("ships", why)
+                self.assertIn(said, why)
+                self.assertIn("by hand", why)
+
+    def test_a_deny_rule_of_the_operators_own_beside_a_shipped_one_still_gets_its_question(self):
+        raw = templates.template("starter")
+        raw["tools"]["fetch"]["deny_args"].append({"arg": "url", "contains": "internal-wiki"})
+        args = {"url": "https://internal-wiki.example.com/"}
+        draft = draft_exception(blocked("fetch", args, "tools.fetch.deny_args[2]", matched_arg="url"), raw)
+        (change,) = draft.changes
+        self.assertEqual((change.place, change.value), (("tools", "fetch", "deny_args", 2, "action"), "ask"))
 
     def test_a_refusal_a_person_gave_or_nobody_could_be_asked_about_is_not_drafted_around(self):
         for approval in ("refused", "unavailable", "refused (repeat)"):
