@@ -700,6 +700,16 @@ _METHOD_NAME = re.compile(rf"{_NAME_PART}(/{_NAME_PART})*")
 _EXTENSION_NAME = re.compile(rf"{_NAME_PART}/{_NAME_PART}")
 
 
+def _names_tasks(text: str) -> bool:
+    """Whether a part of a method name or extension identifier is the word "tasks", in any letter case.
+
+    "tasks", "tasks/get", "notifications/tasks" and "notifications/tasks/status"
+    are the names tasks have had; a name is refused for the part wherever it
+    stands, so that no spelling of one is left to be allowed.
+    """
+    return TASKS_CAPABILITY in text.casefold().split("/")
+
+
 def extra_method(text: str) -> str:
     """Check a method the operator lets through although the table does not hold it (proxy --allow-method).
 
@@ -710,7 +720,7 @@ def extra_method(text: str) -> str:
     if len(text) > MAX_METHOD_CHARS or not _METHOD_NAME.fullmatch(text):
         raise ValueError("must be a method name such as skills/list (letters, digits, '_', '-', '.' and '/'; at "
                          f"most {MAX_METHOD_CHARS} characters)")
-    if text.startswith(TASKS_METHOD_PREFIX) or text.startswith("notifications/" + TASKS_METHOD_PREFIX):
+    if _names_tasks(text):
         raise ValueError("names a method of tasks, which the proxy never lets through")
     return text
 
@@ -724,7 +734,7 @@ def extra_extension(text: str) -> str:
     if len(text) > MAX_METHOD_CHARS or not _EXTENSION_NAME.fullmatch(text):
         raise ValueError("must be an extension identifier such as io.modelcontextprotocol/skills (a prefix, '/', a "
                          f"name; at most {MAX_METHOD_CHARS} characters)")
-    if text == TASKS_EXTENSION:
+    if _names_tasks(text):
         raise ValueError("names the tasks extension, which the proxy never lets through")
     return text
 
