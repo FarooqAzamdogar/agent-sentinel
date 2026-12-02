@@ -8,6 +8,7 @@ person running the tests is never read or changed.
 import json
 import os
 import sys
+import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
@@ -535,13 +536,31 @@ class AManagedInstall(InstallTest):
         system = control_plane.managed_platform()
         separator = "\\" if system == "win32" else "/"
         folder = control_plane.MANAGED_FOLDERS[system]
-        with mock.patch("builtins.open", side_effect=AssertionError("nothing may be opened")):
+        no_look = AssertionError("nothing may be looked at")
+        no_write = AssertionError("nothing may be written")
+        with mock.patch("agent_sentinel.cli_hook._write_managed", side_effect=no_write), \
+                mock.patch("agent_sentinel.cli_hook.load_policy", side_effect=AssertionError("refused before that")), \
+                mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
             for name in ("managed-settings.json", "agent-sentinel.json",
                          "managed-settings.d" + separator + "agent-sentinel.json"):
                 code, out, err = self.install("--managed", "--out", folder + separator + name)
                 self.assertEqual(code, 2, name)
                 self.assertIn("is where Claude Code reads managed settings", err)
                 self.assertIn("--out", err)
+                self.assertNotIn("Wrote", out)
+
+    @unittest.skipUnless(sys.platform == "win32", "network and device paths are a Windows matter")
+    def test_on_windows_a_network_or_device_path_is_refused_without_a_look(self):
+        """Either can be another spelling of the managed folder, and looking at one signs in to that machine."""
+        no_look = AssertionError("nothing may be looked at")
+        with mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
+            for path in ("\\\\?\\C:\\Program Files\\ClaudeCode\\managed-settings.json",
+                         "\\\\.\\C:\\Program Files\\ClaudeCode\\managed-settings.json",
+                         "\\\\localhost\\C$\\Program Files\\ClaudeCode\\managed-settings.json",
+                         "//server.example/share/managed-settings.json"):
+                code, out, err = self.install("--managed", "--out", path)
+                self.assertEqual(code, 2, path)
+                self.assertIn("is a network or device path", err)
                 self.assertNotIn("Wrote", out)
 
     def test_a_link_that_leads_into_such_a_place_is_refused_too(self):

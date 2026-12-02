@@ -616,12 +616,18 @@ def _managed_target(args: argparse.Namespace) -> Path | None:
     from . import control_plane
 
     path = full_path(args.out)
-    for spelling in (path, _resolved(path)):
-        folder = control_plane.managed_location(spelling)
-        if folder is not None:
-            raise CommandError(f"--out {printable(path, limit=300)} is in {folder}, which is where Claude Code reads "
-                               "managed settings from. agent-sentinel does not write there: give --out a file "
-                               "elsewhere, and have an administrator put it in place")
+    if sys.platform == "win32" and path.startswith(("\\\\", "//")):
+        # \\server\share\..., \\?\C:\..., \\.\C:\...: another spelling of any folder, the managed one included,
+        # that the text cannot be compared by; and looking where one leads would sign in to that machine.
+        raise CommandError(f"--out {printable(path, limit=300)} is a network or device path, which can lead into the "
+                           "folder Claude Code reads managed settings from; --managed writes only to a file on a "
+                           "local drive")
+    # The text first: a path that names such a folder is refused before the system is asked anything about it.
+    folder = control_plane.managed_location(path) or control_plane.managed_location(_resolved(path))
+    if folder is not None:
+        raise CommandError(f"--out {printable(path, limit=300)} is in {folder}, which is where Claude Code reads "
+                           "managed settings from. agent-sentinel does not write there: give --out a file "
+                           "elsewhere, and have an administrator put it in place")
     return Path(path)
 
 
@@ -673,7 +679,9 @@ def _write_managed(path: Path, hooks: dict[str, Any], python_path: str, python: 
     print("  - Windows: C:\\ProgramData\\ClaudeCode is not read. WSL: Claude Code's documentation counts "
           f"{folders['linux']} as a place the user can write.")
     print("  - The hooks name this account's policy, audit log and state folder, and this Python. They stay where "
-          "they are, and the policy must keep the agent's tools out of them (agent-sentinel doctor checks).")
+          "they are, and the policy must keep the agent's tools out of them (agent-sentinel doctor checks). "
+          "Managed settings apply to every user of the machine: another user's Claude Code runs the same entries, "
+          "and every call of theirs is refused unless their account can use those files.")
     installation = control_plane.installation_files(control_plane.running_installation())
     if any(control_plane.account_can_change(part) for part in installation):
         print("\nWarning: this account can change the installation the hooks run "

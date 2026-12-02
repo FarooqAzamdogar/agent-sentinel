@@ -1005,11 +1005,15 @@ def managed_location(path: str) -> str | None:
     """The managed-settings folder of Windows, macOS or Linux that `path` is in, or None.
 
     By the text of the path and each system's own path rules: nothing is looked at, and the answer is the
-    same on every system. For `hook install --managed`, which never writes into such a folder.
+    same on every system. For `hook install --managed`, which never writes into such a folder. The macOS
+    folder is compared without regard to capitals, as the usual file system there compares names.
     """
     for platform, folder in MANAGED_FOLDERS.items():
         rules = clients.path_rules(platform)
-        if path and home.is_absolute(path, platform) and clients.inside_folder(path, folder, rules):
+        if not path or not home.is_absolute(path, platform):
+            continue
+        written = (path.lower(), folder.lower()) if platform == "darwin" else (path, folder)
+        if clients.inside_folder(*written, rules):
             return folder
     return None
 

@@ -700,11 +700,11 @@ agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.j
 | Linux | `/etc/claude-code/managed-settings.json` |
 
 - The file holds `"hooks"` and nothing else. If a `managed-settings.json` is already there, merge the `"hooks"` into it by hand. It must stay valid JSON: Claude Code refuses to start with a managed file that is not.
-- `--out` is refused when it is inside one of those folders, and an existing file is never overwritten.
+- `--out` is refused when it is inside one of those folders (on Windows also when it is a network or device path, which can lead into one), and an existing file is never overwritten.
 - Afterwards, take agent-sentinel's entries out of your own settings file (with both, a call may be checked twice), start a new session, and run `agent-sentinel doctor`.
 - It does not refuse a user's mods. That is `allowManagedModsOnly`, which the administrator adds as Claude Code's documentation on mods describes. The calls a mod makes itself pass no hook, managed or not.
 - Where device management sets Claude Code's policy (the Windows registry under `HKLM\SOFTWARE\Policies\ClaudeCode`, macOS managed preferences, or settings Claude Code's server manages), that source comes first and by default Claude Code reads only it: the hooks then belong there. `C:\ProgramData\ClaudeCode` is not read.
-- The hooks still run your Python with your policy, audit log and state folder. Keep the agent out of them ([A hardened install](#a-hardened-install)); `hook install --managed` warns when your account can change the installation.
+- The hooks still run your Python with your policy, audit log and state folder. Keep the agent out of them ([A hardened install](#a-hardened-install)); `hook install --managed` warns when your account can change the installation. Managed settings apply to every user of the machine: another user's Claude Code runs the same entries, and every call of theirs is refused unless their account can use those files.
 
 More in [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md), under "Claude Code hooks and the library integrations".
 

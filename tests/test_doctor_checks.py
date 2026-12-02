@@ -1683,12 +1683,14 @@ class WhereClaudeCodeReadsManagedSettings(TempFolderTest):
         inside = ("C:\\Program Files\\ClaudeCode\\managed-settings.json", "c:/program files/claudecode/x.json",
                   "C:\\Program Files\\ClaudeCode", "C:\\Program Files\\ClaudeCode\\managed-settings.d\\a.json",
                   "/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d/a.json",
-                  "/etc/./claude-code//x.json", "/Library/Application Support/ClaudeCode/managed-settings.json")
+                  "/etc/./claude-code//x.json", "/Library/Application Support/ClaudeCode/managed-settings.json",
+                  "/library/application support/claudecode/managed-settings.json")
         for path in inside:
             with self.subTest(path=path):
                 self.assertIsNotNone(control_plane.managed_location(path))
         outside = ("C:\\Program Files\\ClaudeCodeX\\a.json", "C:\\Users\\me\\managed-settings.json",
-                   "/etc/claude-code-old/x.json", "/home/me/etc/claude-code/x.json", "managed-settings.json", "")
+                   "/etc/claude-code-old/x.json", "/home/me/etc/claude-code/x.json", "/ETC/claude-code/x.json",
+                   "managed-settings.json", "")
         for path in outside:
             with self.subTest(path=path):
                 self.assertIsNone(control_plane.managed_location(path))
