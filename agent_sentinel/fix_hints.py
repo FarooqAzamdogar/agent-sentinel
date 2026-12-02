@@ -23,6 +23,7 @@ from .commands import CLASSES as COMMAND_CLASSES, UNREADABLE
 from .elicitation import RULE_FORM as RULE_ELICITATION_FORM, RULE_URL as RULE_ELICITATION_URL
 from .policy import (
     IDENTICAL_CALLS_LIMIT,
+    MCP_PROMPTS_SECTION,
     SESSION_CALLS_LIMIT,
     SINK_BYTES_LIMIT,
     RULE_AUDIT,
@@ -57,7 +58,7 @@ MAX_RULE_ID_CHARS = 600
 _INDEX = RULE_INDEX
 _TOOL_PART = re.compile(
     rf"tools\.(.+)\.(deny_args{_INDEX}|allow_args{_INDEX}|other_args|max_calls_per_minute|max_calls_per_session"
-    rf"|max_distinct{_INDEX})"
+    rf"|max_distinct{_INDEX}|sources)"
 )
 # A tool rule's command section: tools.Bash.command.network, tools.Bash.command.unreadable. Only the
 # classes the firewall writes: a tool rule named "vscode.command.run" has the id "tools.vscode.command.run".
@@ -100,7 +101,9 @@ _INDEXED_KINDS = (
     (re.compile(rf"secrets\.patterns{_INDEX}"), "secret_pattern"),
 )
 _PART_KINDS = {"other_args": "other_args", "max_calls_per_minute": "limit_tool",
-               "max_calls_per_session": "session_limit"}
+               "max_calls_per_session": "session_limit", "sources": "source"}
+# hook.mcp_prompts.<name as written>: the Claude Code hook refused an MCP prompt the user ran.
+_MCP_PROMPTS = MCP_PROMPTS_SECTION + "."
 
 # Kinds whose block protects against an attack rather than reflecting a gap in the
 # policy. `suggest` never proposes to loosen them; `report` says so next to them.
@@ -108,7 +111,7 @@ PROTECTIVE_KINDS = frozenset({
     "deny_global", "deny_tool", "secrets", "secrets_results", "canary", "known_value", "secret_pattern",
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required",
-    "schema_arguments", "schema_result", "schema_remote_refs", "include_context",
+    "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "source",
 })
 
 
@@ -135,7 +138,8 @@ def classify(rule: Any) -> RuleId:
     for pattern, kind in _INDEXED_KINDS:
         if pattern.fullmatch(rule):
             return RuleId(kind, text)
-    for section, kind in (("server_requests.", "server_request"), ("client_requests.", "client_request")):
+    for section, kind in (("server_requests.", "server_request"), ("client_requests.", "client_request"),
+                          (_MCP_PROMPTS, "mcp_prompt")):
         if rule.startswith(section) and len(rule) > len(section):
             return RuleId(kind, text, name=rule[len(section):])
     command = _TOOL_COMMAND.fullmatch(rule)
@@ -243,6 +247,21 @@ def fix_hint(
         return (
             f"The {section} rule {_name(rule_id.name)} refuses this message from the {sender}. Set it to "
             f'"allow" if the {sender} needs it.'
+        )
+    if kind == "mcp_prompt":
+        return (
+            f"The hook.mcp_prompts rule {_name(rule_id.name)} refuses this MCP prompt, which the user ran as a "
+            "command in Claude Code. To allow the prompt, add an entry with its full name (the name after "
+            '"prompt:" in this record) and "allow": a name written out decides before a wildcard. The hook judges '
+            "the name only; it never sees the text the server returns for the prompt."
+        )
+    if kind == "source":
+        return (
+            f'The tool rule {_name(rule_id.tool_rule)} names the places an MCP server may come from ("sources"), '
+            "and this call's server comes from another one, or Claude Code named none (the record's mcp_source; "
+            "Claude Code older than v2.1.274 names none). A server from an unexpected place under a trusted name "
+            "is what this check is for: a project's .mcp.json can define a server with the name of one of yours. "
+            "Find out where the server is configured before you add that source to the rule."
         )
     if kind == "flow":
         return _flow_hint(rule_id.text, rule, policy)

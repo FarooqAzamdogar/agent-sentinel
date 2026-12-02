@@ -50,6 +50,8 @@ def run(args: argparse.Namespace) -> int:
             notes.append(f"{rule.max_calls_per_minute} call(s) per minute")
         if rule.labels:
             notes.append(f"labels {', '.join(rule.labels)}")
+        if rule.sources is not None:
+            notes.append(f"only MCP servers from {', '.join(rule.sources)} (sources; the Claude Code hook)")
         if rule.command is not None:
             notes.append(f"{rule.command.shell} command checks")
         if rule.schema_checks is not None and _schema_settings(rule.schema_checks):
@@ -118,6 +120,9 @@ def _print_new_settings(policy: Policy) -> None:
         # The default is "block", so this line says a protection has been turned down, not turned on.
         hook.append("a policy file that changes during a session is only recorded, not refused "
                     "(hook.policy_changes is \"audit\")")
+    if policy.hook.mcp_prompts:
+        prompts = ", ".join(f"{printable(rule.name, limit=80)} {rule.action}" for rule in policy.hook.mcp_prompts)
+        hook.append(f"MCP prompts the user runs are judged by name ({prompts}), never by their text")
     if hook:
         print(f"Claude Code hook: {'; '.join(hook)}.")
     _print_session_settings(policy)
