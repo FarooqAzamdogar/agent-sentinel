@@ -291,7 +291,8 @@ class ControlPlane(DoctorTest):
         hook_policy = self.write("policies/hook by hand.json", {"default": "block", "tools": {"Edit": "allow"}})
         state = self.folder / "state"
         for command in (f'agent-sentinel hook claude-code --policy "{hook_policy}" --state-dir="{state}"',
-                        f"{sys.executable} -m agent_sentinel hook claude-code --policy='{hook_policy}' "
+                        # (The Python in quotes, as a shell needs a path with a space in it.)
+                        f"'{sys.executable}' -m agent_sentinel hook claude-code --policy='{hook_policy}' "
                         f"--state-dir '{state}'"):
             with self.subTest(command=command):
                 handler = {"type": "command", "command": command}
@@ -1812,7 +1813,15 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         self.assertIn(f"[fail] \"disableAllHooks\" is true in {self.user_settings}", text)
 
     def test_a_disable_all_hooks_that_is_not_true_or_false_cannot_be_told(self):
-        self.install_for_user(disableAllHooks="yes")
+        """Where it is the value Claude Code would use, whether the hooks run is not known: a failure."""
+        for value in ("yes", "true", 1, 0, [], {"a": 1}):
+            with self.subTest(value=value):
+                self.install_for_user(disableAllHooks=value)
+                code, _, text = self.section()
+                self.assertEqual(code, 1)
+                self.assertIn("[fail] \"disableAllHooks\" is neither true nor false in", text)
+        # A true or false in a file that comes before it is what Claude Code uses.
+        self.write("project/.claude/settings.json", {"disableAllHooks": False})
         code, _, text = self.section()
         self.assertEqual(code, 0)
         self.assertIn("[warn] \"disableAllHooks\" is neither true nor false in", text)
@@ -2015,6 +2024,260 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(code, 0)
         self.assertIn("more hook entries than doctor reads", text)
+
+    # What doctor's strict reader refuses and Claude Code may well read: the switch is in each of them.
+    UNCERTAIN = (
+        ("a key written twice", b'{"disableAllHooks": false, "disableAllHooks": true}'),
+        ("more bytes than doctor reads", b'{"disableAllHooks": true}' + b" " * (5 * 1024 * 1024)),
+        ("a number of 5000 digits", b'{"disableAllHooks": true, "x": ' + b"9" * 5000 + b"}"),
+        ("a number no float holds", b'{"disableAllHooks": true, "x": 1e400}'),
+        ("a byte that is not UTF-8", b'{"disableAllHooks": true, "x": "\xff"}'),
+        ("a comment", b'// mine\n{"disableAllHooks": true}'),
+        ("no object", b"[true]"),
+    )
+
+    def test_a_settings_file_doctor_cannot_read_with_certainty_fails(self):
+        """With the hooks in the user's file, a project file the strict reader refuses got a warning and
+        exit code 0, whatever it said about "disableAllHooks"."""
+        self.install_for_user()
+        code, _, text = self.section()
+        self.assertEqual(code, 0)  # a healthy installation
+        for name in ("settings.local.json", "settings.json"):
+            for what, content in self.UNCERTAIN:
+                with self.subTest(name=name, what=what):
+                    path = self.write(f"project/.claude/{name}", content)
+                    code, _, text = self.section()
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"[fail] doctor cannot read {path} with certainty (", text)
+                    self.assertIn("doctor cannot tell whether it sets \"disableAllHooks\", and so whether "
+                                  "agent-sentinel's hooks run", text)
+                    self.assertIn("run doctor again", text)
+                    _, out, _ = self.doctor(self.config_path)
+                    self.assertIn("Exit code 1: see the [fail] lines.", out)
+            os.remove(path)
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+
+    def test_the_users_own_file_that_cannot_be_read_fails_too_unless_a_file_before_it_settles_the_value(self):
+        broken = self.write("user/.claude/settings.json", b'{"disableAllHooks": false, "disableAllHooks": true}')
+        local = self.write("project/.claude/settings.local.json", {"hooks": self.hooks})
+        code, _, text = self.section()
+        self.assertEqual(code, 1)  # the hooks are in a file before it, which says nothing of the switch
+        self.assertIn(f"[fail] doctor cannot read {broken} with certainty", text)
+        # A true or false in a file that comes before it is the value Claude Code uses, whatever it says.
+        self.write("project/.claude/settings.local.json", {"hooks": self.hooks, "disableAllHooks": False})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn(f"[warn] doctor cannot read {broken} with certainty", text)
+        self.assertIn("doctor cannot tell what it sets", text)
+        # But not for hooks in a file that does not come before the one in doubt.
+        self.write("project/.claude/settings.json", b'{"hooks": {}, "hooks": {}}')
+        os.remove(broken)
+        self.install_for_user()
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn(f"[fail] doctor cannot read {self.project / '.claude' / 'settings.json'} with certainty", text)
+        self.assertTrue(local.exists())
+
+    def test_hooks_in_managed_settings_run_whatever_a_file_that_cannot_be_read_says(self):
+        self.install_managed()
+        broken = self.write("user/.claude/settings.json", b'{"disableAllHooks": true,}')
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn(f"[warn] doctor cannot read {broken} with certainty", text)
+        self.assertIn("(agent-sentinel's hooks in managed settings keep running)", text)
+
+    def test_a_managed_source_that_cannot_be_read_with_certainty_fails(self):
+        self.install_for_user()
+        for what, content in self.UNCERTAIN:
+            with self.subTest(what=what):
+                managed = self.write("managed/managed-settings.json", content)
+                code, _, text = self.section()
+                self.assertEqual(code, 1)
+                self.assertIn(f"[fail] doctor cannot read the managed settings file {managed} with certainty", text)
+                self.assertIn("\"disableAllHooks\" or \"allowManagedHooksOnly\"", text)
+        os.remove(managed)
+        # The registry's value, a drop-in folder with more files than are read, and macOS preferences, which
+        # doctor finds and never reads: each may hold the switch.
+        self.managed_platform, self.registry = "win32", {"HKLM": '{"allowManagedHooksOnly": false, '
+                                                                 '"allowManagedHooksOnly": true}'}
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn("[fail] doctor cannot read the registry policy HKLM", text)
+        self.managed_platform, self.registry = "darwin", {}
+        self.write("preferences/com.anthropic.claudecode.plist", b"bplist00")
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn("[fail] doctor cannot read the managed preferences", text)
+        # A source Claude Code does not read, because another comes before it, switches nothing off.
+        self.managed_platform, self.registry = "win32", {"HKLM": "{}"}
+        self.write("managed/managed-settings.json", b"{not json")
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertNotIn("[fail]", text)
+
+    def test_with_merge_every_managed_source_is_judged(self):
+        """"managedSourcesBehavior": "merge" makes Claude Code read more than the first source. What it then
+        takes from a lower one is not documented, so its switches count."""
+        self.install_for_user()
+        managed = self.write("managed/managed-settings.json", {"allowManagedHooksOnly": True,
+                                                               "disableAllHooks": True})
+        self.managed_platform, self.registry = "win32", {"HKLM": "{}"}
+        code, _, text = self.section()
+        self.assertEqual(code, 0)  # first-wins, the default: the file is not read
+        self.assertNotIn("allowManagedHooksOnly", text)
+        for behaviour in ("merge", "MERGE", "something-new", 1):
+            with self.subTest(behaviour=behaviour):
+                self.registry = {"HKLM": json.dumps({"managedSourcesBehavior": behaviour})}
+                code, _, text = self.section()
+                self.assertEqual(code, 1)
+                self.assertIn(f"[fail] \"allowManagedHooksOnly\" is true in the managed settings file {managed}", text)
+                self.assertIn(f"[fail] \"disableAllHooks\" is set in the managed settings file {managed}", text)
+        # Set in the lower source itself, it counts as well: which source may set it is not documented.
+        self.registry = {"HKLM": "{}"}
+        self.write("managed/managed-settings.json", {"allowManagedHooksOnly": True, "managedSourcesBehavior": "merge"})
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        # And a lower source that cannot be read may hold the switch.
+        self.registry = {"HKLM": '{"managedSourcesBehavior": "merge"}'}
+        self.write("managed/managed-settings.json", b"{not json")
+        code, _, text = self.section()
+        self.assertEqual(code, 1)
+        self.assertIn("[fail] doctor cannot read the managed settings file", text)
+        # Hooks in a lower source: whether they run under "merge" is not known, and is said so.
+        self.install_managed()
+        os.remove(self.user_settings)
+        code, _, text = self.section()
+        self.assertIn("is set to something other than \"first-wins\"", text)
+        self.assertIn("doctor cannot tell whether those hooks run", text)
+        self.assertNotIn("[ok]", text)
+
+    def test_the_users_settings_are_read_where_claude_config_dir_puts_them(self):
+        """The hook reads the user's settings from the folder CLAUDE_CONFIG_DIR names; doctor read ~/.claude."""
+        moved = self.write("elsewhere/claude-config/settings.json", {"hooks": self.hooks, "disableAllHooks": True})
+        (moved.parent / "dev-mods" / "session-m").mkdir(parents=True)
+        self.write("user/.claude/settings.json", {"enabledPlugins": {"never-read@x": True}})
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(moved.parent)}):
+            code, _, text = self.section()
+            control = [found.path for found in control_plane.claude_settings()]
+        self.assertEqual(code, 1)
+        self.assertEqual(control, [moved])
+        self.assertIn(f"[fail] \"disableAllHooks\" is true in {moved}", text)
+        self.assertIn(f"[info] Your own settings were read from {moved.parent}, the folder CLAUDE_CONFIG_DIR names",
+                      text)
+        self.assertIn(f"{moved.parent / 'dev-mods'} holds 1 folder(s) (session-m)", text)
+        self.assertNotIn("never-read", text)
+        # Without the variable the folder is ~/.claude, and doctor says that too.
+        self.install_for_user()
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn(f"[info] Your own settings were read from {self.user / '.claude'}; CLAUDE_CONFIG_DIR is not "
+                      "set", text)
+        # A value that is no full path is not used, as the hook does not use it: where Claude Code then reads
+        # the settings is not known.
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "relative/folder"}):
+            code, _, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertIn("[warn] CLAUDE_CONFIG_DIR is set to something that is not a full path", text)
+        self.assertIn(f"it read them from {self.user / '.claude'}", text)
+
+    def test_the_folder_of_the_users_settings_is_one_definition_for_doctor_and_the_hook(self):
+        from agent_sentinel import claude_hooks
+
+        for environment in ({}, {"CLAUDE_CONFIG_DIR": str(self.folder / "moved")},
+                            {"CLAUDE_CONFIG_DIR": "relative"}, {"CLAUDE_CONFIG_DIR": "x" * 5000}):
+            with self.subTest(environment=str(environment)[:60]), mock.patch.dict(os.environ, environment):
+                folder = home.claude_config_folder()
+                self.assertEqual(claude_hooks.settings_files(None), [folder / "settings.json"])
+                (folder / "dev-mods").mkdir(parents=True, exist_ok=True)
+                (folder / "settings.json").write_text("{}", encoding="utf-8")
+                self.assertEqual([found.path for found in control_plane.claude_settings()], [folder / "settings.json"])
+                self.assertEqual(control_plane.mod_folders()[0], str(folder / "dev-mods"))
+                self.assertTrue(control_plane.claude_code_present())
+        self.assertEqual(home.claude_config_folder({"HOME": "/home/me"}, "linux"), Path("/home/me/.claude"))
+        self.assertEqual(home.claude_config_folder({"HOME": "/home/me", "CLAUDE_CONFIG_DIR": "/srv/cc"}, "linux"),
+                         Path("/srv/cc"))
+        self.assertEqual(home.claude_config_folder({"USERPROFILE": "C:\\Users\\me", "CLAUDE_CONFIG_DIR": "\\cc"},
+                                                   "win32"), Path("C:\\Users\\me") / ".claude")
+        self.assertIsNone(home.claude_config_folder({}, "linux"))
+
+    def test_claude_code_without_hooks_and_a_file_that_cannot_be_read_is_a_warning(self):
+        broken = self.write("user/.claude/settings.json", b'{"hooks": {}, "hooks": {}}')
+        code, lines, text = self.section()
+        self.assertEqual(code, 0)
+        self.assertEqual([line["level"] for line in lines], ["warn"])
+        self.assertIn(f"doctor could not read {broken} with certainty, so it cannot tell whether hooks are there", text)
+
+    def weakened(self, event="PreToolUse", group=None, **fields):
+        """The installed hooks with one entry changed: fields of the handler, or of its matcher group."""
+        hooks = json.loads(json.dumps(self.hooks))
+        hooks[event][0].update(group or {})
+        hooks[event][0]["hooks"][0].update(fields)
+        self.write("user/.claude/settings.json", {"hooks": hooks})
+        code, _, text = self.section()
+        self.assertEqual(code, 0)
+        return text
+
+    def test_an_entry_changed_so_that_it_does_not_run_is_reported_as_weakened(self):
+        """An entry with another matcher, type, an "if" or a timeout of 0 is still agent-sentinel's by its
+        command, and got no line."""
+        self.install_for_user()
+        _, _, text = self.section()
+        self.assertNotIn("weakened", text)
+        start = f"[warn] a hook entry of agent-sentinel in {self.user_settings} is weakened: "
+        again = "Install the hooks again (agent-sentinel hook install claude-code)"
+        text = self.weakened(group={"matcher": "NoSuchTool"})
+        self.assertIn(start + "under PreToolUse its matcher is \"NoSuchTool\" where hook install writes \"*\", so "
+                      f"Claude Code runs it for other calls, or for none. {again}", text)
+        text = self.weakened(type="prompt")
+        self.assertIn(start + "it has \"type\": \"prompt\" where hook install writes \"command\"", text)
+        text = self.weakened(**{"if": "Bash(never *)"})
+        self.assertIn(start + "it has \"if\", a field hook install does not write, which may decide whether or when "
+                      f"Claude Code runs the entry. {again}", text)
+        for timeout in (0, 1, 60.5, "60", None, True):
+            with self.subTest(timeout=timeout):
+                text = self.weakened(timeout=timeout)
+                self.assertIn(start + f"it has \"timeout\": {json.dumps(timeout)} where hook install writes 60", text)
+        for field, value in (("async", True), ("once", True), ("asyncRewake", True), ("shell", "powershell"),
+                             ("disabled", True), ("evil\x1b[2J", 1)):
+            with self.subTest(field=field):
+                text = self.weakened(**{field: value})
+                self.assertIn(start + "it has \"" + field[:4], text)
+                self.assertNotIn("\x1b", text)
+        text = self.weakened(group={"if": "x"})
+        self.assertIn(start + "it has \"if\", a field hook install does not write", text)
+        for matcher in ([], {"a": 1}, None, 5, "Bash", "x" * 5000):
+            with self.subTest(matcher=str(matcher)[:20]):
+                self.assertIn("is weakened: under PreToolUse its matcher is", self.weakened(group={"matcher": matcher}))
+        text = self.weakened("PostToolUse", group={"matcher": "WebFetch"})
+        self.assertIn("is weakened: under PostToolUse its matcher is \"WebFetch\" where hook install writes", text)
+        text = self.weakened("PreSkillShellCommand", group={"matcher": "Bash"})
+        self.assertIn("under PreSkillShellCommand its matcher is \"Bash\" where hook install writes "
+                      "\"Bash|PowerShell\"", text)
+
+    def test_every_entry_hook_install_writes_is_as_written(self):
+        """Under each of its options, and a matcher that means every call spelled another way."""
+        for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}, {"prompt_expansions": True}):
+            with self.subTest(options=options):
+                self.write("user/.claude/settings.json", {"hooks": cli_hook.hook_groups(self.handler, **options)})
+                _, _, text = self.section()
+                self.assertNotIn("weakened", text)
+        handler = cli_hook.hook_handler(sys.executable, False, str(self.hook_policy), str(self.home / "a.jsonl"),
+                                        str(self.home / "hook-state"), log_args=False,
+                                        audit_options=["--audit-required", "--audit-max-bytes", "1000000"])
+        self.write("user/.claude/settings.json", {"hooks": cli_hook.hook_groups(handler)})
+        _, _, text = self.section()
+        self.assertNotIn("weakened", text)
+        for matcher in ("", "*"):
+            self.assertNotIn("weakened", self.weakened(group={"matcher": matcher}))
+        hooks = json.loads(json.dumps(self.hooks))
+        del hooks["PreToolUse"][0]["matcher"]
+        self.write("user/.claude/settings.json", {"hooks": hooks})
+        _, _, text = self.section()
+        self.assertNotIn("weakened", text)
+        matchers, fields = control_plane.written_entries()
+        self.assertEqual(set(matchers), set(cli_hook.hook_groups(self.handler, prompt_expansions=True)))
+        self.assertEqual(set(fields), set(self.handler))
 
 
 if __name__ == "__main__":

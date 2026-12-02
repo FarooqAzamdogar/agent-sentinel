@@ -1352,12 +1352,9 @@ def settings_files(cwd: Any) -> list[Path]:
     from . import home
 
     files = []
-    user = home.user_folder()
-    moved = os.environ.get("CLAUDE_CONFIG_DIR")
-    if _text(moved, MAX_SETTINGS_PATH_CHARS) and "\0" not in moved and os.path.isabs(moved):
-        files.append(Path(moved) / "settings.json")
-    elif user is not None:
-        files.append(user / ".claude" / "settings.json")
+    folder = home.claude_config_folder()  # the one definition of where the user's settings are, doctor's too
+    if folder is not None:
+        files.append(folder / "settings.json")
     if _text(cwd, MAX_SETTINGS_PATH_CHARS) and "\0" not in cwd and os.path.isabs(cwd):
         project = Path(cwd) / ".claude"
         files += [project / "settings.json", project / "settings.local.json"]

@@ -55,6 +55,10 @@ PINS_FOLDER = "pins"
 HOOK_STATE_FOLDER = "hook-state"
 SESSIONS_FOLDER = "sessions"
 BACKUPS_FOLDER = "backups"
+# Claude Code's own folder for one user's settings, and the variable that moves it (claude_config_folder).
+CLAUDE_FOLDER_NAME = ".claude"
+CLAUDE_CONFIG_ENV_VAR = "CLAUDE_CONFIG_DIR"
+MAX_CLAUDE_CONFIG_DIR_CHARS = 4096
 # Owner-only: the policy `init` writes (see "Permissions" above).
 PRIVATE_FILE_MODE = 0o600
 
@@ -95,6 +99,32 @@ def user_folder(environ: Mapping[str, str] | None = None, platform: str | None =
         if candidate and is_absolute(candidate, platform):
             return Path(candidate)
     return None
+
+
+def claude_config_dir(environ: Mapping[str, str] | None = None, platform: str | None = None) -> str | None:
+    """What CLAUDE_CONFIG_DIR says, when it names a folder by a full path; None when it is not set, or is
+    not a full path, is longer than MAX_CLAUDE_CONFIG_DIR_CHARS or holds a NUL (it is then not used)."""
+    environ = os.environ if environ is None else environ
+    moved = environ.get(CLAUDE_CONFIG_ENV_VAR, "")
+    if (not isinstance(moved, str) or not moved or len(moved) > MAX_CLAUDE_CONFIG_DIR_CHARS or "\x00" in moved
+            or not is_absolute(moved, platform)):
+        return None
+    return moved
+
+
+def claude_config_folder(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path | None:
+    """The folder Claude Code keeps one user's settings in (settings.json, dev-mods): the folder
+    CLAUDE_CONFIG_DIR names when that is set to a full path, as Claude Code reads it, and .claude in the
+    user's own folder otherwise. None if the environment says neither.
+
+    The one definition of where the user's settings are: the hook's settings snapshot and `doctor` both
+    ask here, so that they cannot come to read different files.
+    """
+    moved = claude_config_dir(environ, platform)
+    if moved is not None:
+        return Path(moved)
+    user = user_folder(environ, platform)
+    return None if user is None else user / CLAUDE_FOLDER_NAME
 
 
 def home_folder(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path:
