@@ -248,18 +248,45 @@ _SLICE = 256
 _MAX_EXPANSION = 3
 
 
+# Which characters have been classified (see `_classify`): one byte for each code point, 1 when it has been.
+_CLASSIFIED = bytearray(0x110000)
+# How many characters one table remembers at a time. More than a text of real writing has different
+# characters; see `_Table`.
+_MAX_TABLE_ENTRIES = 131_072
+
+
 class _Table(dict[int, "int | str | None"]):
     """A `str.translate` table that is filled in as characters are met.
 
-    Classifying all of Unicode up front takes about a second, and a text uses
-    only a few hundred different characters. So a character is classified the
+    Classifying all of Unicode up front takes seconds, and a text uses only
+    a few hundred different characters. So a character is classified the
     first time any table meets it (see `_classify`), once per process; every
     later use is a plain dictionary look-up inside `str.translate`.
+
+    What is kept for good is small: one byte for each code point that says
+    it has been classified, and in `changed` the few thousand characters that
+    do not stay themselves in this table. The table itself is what
+    `str.translate` reads, and it holds at most _MAX_TABLE_ENTRIES
+    characters: when it is full it is emptied and fills again from what is
+    kept, which costs a look-up for each character and no classifying. A
+    process that is fed every character there is (a server can send them)
+    would otherwise hold four tables of a million entries each, some 200 MB,
+    for as long as it runs.
     """
 
+    def __init__(self) -> None:
+        super().__init__()
+        # What each classified character becomes here when that is not the character itself.
+        self.changed: dict[int, int | str | None] = {}
+
     def __missing__(self, code: int) -> int | str | None:
-        _classify(code)
-        return self[code]
+        if not _CLASSIFIED[code]:
+            _classify(code)
+        value = self.changed.get(code, code)
+        if len(self) >= _MAX_TABLE_ENTRIES:
+            self.clear()
+        self[code] = value
+        return value
 
 
 _WITHOUT_INVISIBLE = _Table()  # deletes every invisible character
@@ -277,7 +304,7 @@ _BLANK_FILLERS = frozenset([0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x180E])
 
 
 def _classify(code: int) -> None:
-    """Give the character `code` its entry in each of the three tables above."""
+    """Say what the character `code` becomes in each of the four tables above, where it does not stay itself."""
     ch = chr(code)
     category = unicodedata.category(ch)
     # Whitespace is never invisible in this sense: it separates words.
@@ -287,10 +314,16 @@ def _classify(code: int) -> None:
         or (category == "Cc" and not ch.isspace())
     )
     everyday = category == "Cc" or code in _EVERYDAY_INVISIBLE
-    _WITHOUT_INVISIBLE[code] = None if invisible else code
-    _WITHOUT_HIDDEN_TEXT[code] = None if invisible and not everyday else code
-    _FOLD[code] = None if invisible or category in ("Mn", "Me") else _FOLDED.get(code, code)
-    _FOLD_SPACED[code] = " " if invisible or code in _BLANK_FILLERS else _FOLD[code]
+    folded = None if invisible or category in ("Mn", "Me") else _FOLDED.get(code, code)
+    for table, value in (
+        (_WITHOUT_INVISIBLE, None if invisible else code),
+        (_WITHOUT_HIDDEN_TEXT, None if invisible and not everyday else code),
+        (_FOLD, folded),
+        (_FOLD_SPACED, " " if invisible or code in _BLANK_FILLERS else folded),
+    ):
+        if value != code:
+            table.changed[code] = value
+    _CLASSIFIED[code] = 1
 
 
 def _decompose(text: str) -> str:
