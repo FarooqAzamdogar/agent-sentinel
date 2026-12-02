@@ -143,5 +143,14 @@ class HookHints(unittest.TestCase):
         self.assertTrue({"config_change", "elicitation"} <= PROTECTIVE_KINDS)
 
 
+class ProxyHints(unittest.TestCase):
+    def test_a_message_outside_the_method_table_is_explained_and_never_loosened_by_suggest(self):
+        self.assertEqual(classify("protocol.method").kind, "method_table")
+        self.assertIn("method_table", PROTECTIVE_KINDS)
+        hint = fix_hint("protocol.method")
+        self.assertIn("No policy setting changes this", hint)
+        self.assertIn("--allow-method NAME", hint)
+
+
 if __name__ == "__main__":
     unittest.main()

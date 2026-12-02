@@ -131,6 +131,7 @@ class Icons(unittest.TestCase):
         result = h.round_trip(initialize(1), {"protocolVersion": "2025-06-18", "serverInfo": info})["result"]
         self.assertEqual(result["serverInfo"]["icons"], [PNG])
 
+        h = Harness()  # another session: server/discover is no method of the one initialize opened
         h.from_client(request(2, "server/discover"))
         h.sent_to_server()
         meta = {"io.modelcontextprotocol/serverInfo": {"name": "files", "icons": [{"src": "file:///x.png"}]}}

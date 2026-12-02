@@ -262,6 +262,8 @@ class WhyAServerIsBroken(DoctorTest):
             (["--approval-timeout", "abc"], "must be a whole number of seconds"),
             (["--approval-timeout", "0"], "--approval-timeout '0'"),
             (["--tool-names", "loud"], "--tool-names 'loud' (choose from strict, warn, off)"),
+            (["--allow-method", "tasks/get"], "--allow-method 'tasks/get' (names a method of tasks"),
+            (["--allow-extension", "skills"], "--allow-extension 'skills' (must be an extension identifier"),
             (["--pass-env", "*"], "'*' would pass every variable"),
             (["--approve-with", "telepathy"], "unknown approver"),
             (["--approve-with", "command:relative/approve"], "is a relative path"),
@@ -284,7 +286,8 @@ class WhyAServerIsBroken(DoctorTest):
     def test_option_values_the_proxy_takes_are_fine(self):
         extra = ["--max-message-bytes", "1073741824", "--approval-timeout", "60", "--tool-names", "strict",
                  "--pass-env", "GITHUB_*", "--approve-with", "dialog", "--approve-with", "elicitation",
-                 "--approve-with", f"command:{sys.executable}", "--elicitation-host", "*.example.com", "--quiet"]
+                 "--approve-with", f"command:{sys.executable}", "--elicitation-host", "*.example.com", "--quiet",
+                 "--allow-method", "skills/list", "--allow-extension", "io.modelcontextprotocol/skills"]
         status, text = self.reasons(self.wrapped("s", *extra))
         self.assertEqual(status, "protected", text)
 

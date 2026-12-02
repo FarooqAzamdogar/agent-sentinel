@@ -83,7 +83,7 @@ from .textutil import printable
 VALUE_OPTIONS = frozenset({
     "--policy", "--audit", "--pins", "--name", "--pass-env", "--env-file", "--approve-with",
     "--approval-timeout", "--max-message-bytes", "--tool-names", "--elicitation-host", "--session-group",
-    "--on-server-change",
+    "--on-server-change", "--allow-method", "--allow-extension",
     "--audit-key-file", "--audit-max-bytes",
     "--server-memory-mb", "--server-processes", "--server-cpu-seconds", "--sandbox", "--sandbox-allow",
     "--sandbox-read",

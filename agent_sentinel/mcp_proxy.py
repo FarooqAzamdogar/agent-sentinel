@@ -123,10 +123,43 @@ What the 2026-07-28 revision adds is checked like its older equivalent:
   from what each side tells the other, a task result is refused, and
   tasks/* requests are answered "method not found".
 
-The capabilities the client declares are minimised on their way to the
-server: a capability whose server request the policy blocks (sampling,
-elicitation, roots) is removed, so a well-behaved server does not ask. Only
-the copy sent to the server is changed.
+The method table
+----------------
+mcp_protocol.METHODS is the closed table of the methods and notifications
+of the revisions the proxy knows, by sender and by era. A request or
+notification that is not in the table of the session's era is not passed
+on, in either direction (_method_refusal): a client's request is answered
+"method not found" with a reference, a server's "request refused", and a
+notification is dropped, the first of a stretch with a record of its own
+and the rest counted (as _dropped counts). The rule is "protocol.method".
+The era is the session's (`_era`): legacy once the client sent initialize,
+2026-07-28 once a request named that version; until either, a message must
+be in the table of one of them. So the methods of every extension (skills,
+events, MCP Apps), an invented method, and in a 2026-07-28 session the
+methods that revision removed (ping, logging/setLevel, resources/subscribe)
+never reach the other side. Monitor mode records and forwards, as it does
+for a block by the policy.
+
+The capabilities each side declares are cut down to what the proxy handles
+(mcp_protocol.minimised_capabilities): `experimental`, tasks, every
+extension and any capability the core does not define are removed from the
+client's capabilities on their way to the server (initialize, and the _meta
+of every 2026-07-28 request) and from the server's on their way to the
+client (initialize and server/discover replies), so that neither side
+believes an extension was agreed. What was removed is said once on stderr
+and recorded once (event "capabilities"). Of the client's, a capability
+whose server request the policy blocks (sampling, elicitation, roots) is
+removed as well, so a well-behaved server does not ask. Only the copy that
+is passed on is changed.
+
+The operator's way out is explicit and per server: --allow-method NAME lets
+a named method outside the table through in both directions, and
+--allow-extension ID leaves a named extension in both sides' capabilities.
+Both are printed at startup (with --quiet too), written into the
+session_start record, and each allowed method is recorded the first time it
+passes (event "extra_method"). Such a message gets only the checks every
+message gets (client_requests or server_requests, the scan of what the
+server sends); tasks can never be allowed.
 
 What the client sends back to the server (its answers to server requests,
 and the inputResponses of a retried request) passes the same secret guard as
@@ -313,7 +346,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from secrets import token_hex
-from typing import Any, BinaryIO, Callable, Iterable, Mapping, NoReturn, Sequence
+from typing import Any, BinaryIO, Callable, Collection, Iterable, Mapping, NoReturn, Sequence
 
 from . import __version__, audit_chain, client_run, containment, elicitation, home, proxy_report, schema_check
 from . import stderr_lines, uri_template
@@ -531,8 +564,14 @@ _SERVER_QUARANTINE_REFUSAL = "this server is not available"
 _SERVER_REFUSAL = "request refused"
 
 # The protocol era of the session (see mcp_protocol.py), once the client has shown it.
-_LEGACY = "legacy"
-_MODERN = "modern"
+_LEGACY = protocol.LEGACY
+_MODERN = protocol.MODERN
+# The revisions of an era, as a reason names them to the operator (_method_refusal).
+_ERA_WORDS = {_LEGACY: f"MCP {protocol.LEGACY_ONLY}", _MODERN: f"MCP {protocol.MODERN_ONLY}", None: "any MCP revision"}
+# How many of the capabilities and extensions removed from a handshake one line names; the rest are counted.
+MAX_SHOWN_CAPABILITIES = 8
+# What _method_refusal returns for a notification that was dropped and only counted: no record, no line.
+_COUNTED = Decision(False, "outside the method table; counted with the notifications dropped before it")
 
 
 @dataclass(frozen=True)
@@ -1307,6 +1346,8 @@ class Proxy:
         report: str = proxy_report.NORMAL,
         pin_server: bool = False,
         on_server_change: str = SERVER_CHANGE_REFUSE,
+        extra_methods: Collection[str] = (),
+        extra_extensions: Collection[str] = (),
     ) -> None:
         """
         pins:              the pins of this server (pins.ToolPins); default: kept in memory only.
@@ -1323,6 +1364,11 @@ class Proxy:
                            the time of the call is used. Empty: such calls are refused.
         approval_timeout:  seconds a held call waits for an answer before it is refused.
         report:            how much the proxy writes to stderr: proxy_report.QUIET, NORMAL or VERBOSE.
+        extra_methods:     methods outside the method table (mcp_protocol.METHODS) that are let through all
+                           the same, from either side (proxy --allow-method). ValueError for a name that
+                           cannot be allowed (mcp_protocol.extra_method), or for too many.
+        extra_extensions:  extensions left in both sides' capabilities (proxy --allow-extension);
+                           ValueError likewise (mcp_protocol.extra_extension).
         """
         if tool_names not in TOOL_NAME_MODES:
             raise ValueError(f"tool_names must be one of {', '.join(TOOL_NAME_MODES)}")
@@ -1334,6 +1380,10 @@ class Proxy:
             raise ValueError(f"max_message_bytes must be a whole number from 1 to {MAX_MAX_MESSAGE_BYTES}")
         if on_server_change not in SERVER_CHANGE_MODES:
             raise ValueError(f"on_server_change must be one of {', '.join(SERVER_CHANGE_MODES)}")
+        if max(len(extra_methods), len(extra_extensions)) > protocol.MAX_EXTRA_NAMES:
+            raise ValueError(f"at most {protocol.MAX_EXTRA_NAMES} extra methods and as many extensions can be allowed")
+        self._extra_methods = frozenset(protocol.extra_method(name) for name in extra_methods)
+        self._extra_extensions = frozenset(protocol.extra_extension(name) for name in extra_extensions)
         self._pin_server = pin_server
         self._on_server_change = on_server_change
         # Why the whole server is quarantined (its pin changed: quarantine_server), or None. Guarded by `_state`.
@@ -1612,13 +1662,14 @@ class Proxy:
             # unanswered, because any answer under that id would be taken for the first one's.
             return self._dropped("a client request that reuses the id of a request still waiting for its reply")
 
-        # What every request must pass first: the protocol revision's rules, then the
-        # secret guard on what it carries to the server besides a call's arguments
-        # (answers to the server, what the user is typing), then the policy's
-        # client_requests. The secret guard comes before the policy, so that its
+        # What every request must pass first: the protocol revision's rules and its
+        # method table, then the secret guard on what it carries to the server besides
+        # a call's arguments (answers to the server, what the user is typing), then the
+        # policy's client_requests. The secret guard comes before the policy, so that its
         # answer does not tell a probing agent what the policy would have said.
         refused = (
             self._check_protocol(message)
+            or self._check_method(message)
             or self._check_input_responses(message)
             or self._check_completion(message)
             or self._check_client_request(message)
@@ -1643,6 +1694,73 @@ class Proxy:
         if refused is not None:
             return refused
         return self._forward_request(message, label=_label(method))
+
+    def _check_method(self, message: JsonObject) -> _Outcome | None:
+        """Refuse a client request or notification outside the method table; None when it may go on.
+
+        A request is answered "method not found", as a server that does not
+        have the method would answer it, so the client carries on without
+        it; a notification is dropped. The era was noted from this very
+        message (_check_protocol), so an initialize is always judged as the
+        start of a legacy session. tasks/* requests are refused further on,
+        in monitor mode too (_refuse_task_request).
+        """
+        method = message["method"]
+        if method.startswith(protocol.TASKS_METHOD_PREFIX):
+            return None
+        decision = self._method_refusal(method, protocol.CLIENT, "id" in message, public_reason=_UNSUPPORTED_REQUEST)
+        if decision is None:
+            return None
+        if "id" not in message:
+            return _DROP
+        return _Outcome(to_client=_rpc_error(message["id"], decision.public_reason, code=protocol.METHOD_NOT_FOUND))
+
+    def _method_refusal(self, method: str, sender: str, is_request: bool, public_reason: str = "") -> Decision | None:
+        """The refusal of a request or notification outside the method table, or None when it may go on.
+
+        The table is that of the session's era (mcp_protocol.in_method_table).
+        A method the operator named (proxy --allow-method) goes on, and the
+        first time it does is recorded (_note_extra_method). Monitor mode
+        records the refusal and lets the message go on, as it does for a
+        block by the policy: before 0.7.0 these messages were forwarded.
+
+        A peer can send notifications without end, and each record is a
+        line in the audit log's chain. So, as for a message dropped for its
+        shape (_dropped), only the first such notification of a stretch
+        gets a record and a line; the later ones are counted (_COUNTED),
+        and one record says how many there were. In monitor mode nothing
+        is dropped, and every one is recorded, as every block lifted there is.
+        """
+        with self._state:
+            era = self._era
+        if protocol.in_method_table(method, sender, is_request, era):
+            return None
+        if method in self._extra_methods:
+            self._note_extra_method(method, sender)
+            return None
+        kind = protocol.REQUEST if is_request else protocol.NOTIFICATION
+        if not is_request and not self._firewall.monitor:
+            self._record_dropped_counts()
+            if not self._drops.first(f"a {kind} from the {sender} that is outside the method table"):
+                return _COUNTED
+        shown = printable(method, limit=100)
+        reason = f"'{shown}' is no {kind} the {sender} sends in {_ERA_WORDS[era]}: it is outside the method table"
+        label = _label(method if sender == protocol.CLIENT else f"server:{method}")
+        decision = self._firewall.block(
+            label, reason, event=f"{sender}_request", public_reason=public_reason, rule=protocol.RULE_METHOD
+        )
+        if decision.allowed:  # monitor mode
+            return None
+        self._report_block(f"refused a '{shown}' {kind} from the {sender}", decision)
+        return decision
+
+    def _note_extra_method(self, method: str, sender: str) -> None:
+        """Record and report, once for each sender, that a method outside the table was let through (--allow-method)."""
+        text = (f"let a '{method}' message from the {sender} through: it is outside the method table, and "
+                "--allow-method names it")
+        if self._first_report("extra_method", sender, method):
+            self._firewall.note(method if sender == protocol.CLIENT else f"server:{method}", text, event="extra_method")
+        self._report_once(text, "extra_method", sender, method)
 
     def _refused_by_server_quarantine(self, message: JsonObject) -> _Outcome | None:
         """Refuse a request a quarantined server (quarantine_server) may not answer; None when it may go on.
@@ -1962,7 +2080,7 @@ class Proxy:
             params["protocolVersion"] = protocol.NEWEST_LEGACY_VERSION
         shows_forms = declares_form_elicitation(params.get("capabilities"))
         if "capabilities" in params:
-            params["capabilities"] = protocol.minimised_capabilities(params["capabilities"], self._blocked_requests())
+            params["capabilities"] = self._minimised_capabilities(params["capabilities"], protocol.CLIENT)
         with self._state:
             self._client_shows_forms = shows_forms
 
@@ -1972,7 +2090,43 @@ class Proxy:
         meta = params.get("_meta") if isinstance(params, dict) else None
         key = protocol.CLIENT_CAPABILITIES_KEY
         if isinstance(meta, dict) and key in meta:
-            meta[key] = protocol.minimised_capabilities(meta[key], self._blocked_requests())
+            meta[key] = self._minimised_capabilities(meta[key], protocol.CLIENT)
+
+    def _minimised_capabilities(self, capabilities: Any, sender: str) -> JsonObject:
+        """The capabilities `sender` declares, as the other side is told them (mcp_protocol.minimised_capabilities).
+
+        Without what the proxy does not implement (`experimental`, tasks,
+        every extension but those of --allow-extension, a capability the
+        core does not define), so that neither side believes it was agreed;
+        and, of the client's, without a capability whose server request the
+        policy blocks. What was removed for not being implemented is
+        recorded and said on stderr once (the same names are not said
+        again, though every 2026-07-28 request declares them). In monitor
+        mode nothing but tasks is removed, and the line says what would be.
+        ShapeError when the capabilities are not an object.
+        """
+        monitor = self._firewall.monitor
+        blocked = self._blocked_requests() if sender == protocol.CLIENT else frozenset()
+        kept = protocol.minimised_capabilities(
+            capabilities, blocked, sender, self._extra_extensions, keep_unimplemented=monitor
+        )
+        names = protocol.unimplemented_capabilities(capabilities, sender, self._extra_extensions)
+        if not names:
+            return kept
+        shown = ", ".join(printable(name, limit=80) for name in names[:MAX_SHOWN_CAPABILITIES])
+        if len(names) > MAX_SHOWN_CAPABILITIES:
+            shown += f" and {len(names) - MAX_SHOWN_CAPABILITIES} more"
+        other = protocol.SERVER if sender == protocol.CLIENT else protocol.CLIENT
+        if monitor:
+            text = (f"the {sender} declares what this proxy does not implement: {shown}. Monitor mode leaves all but "
+                    f"tasks in what the {other} is told")
+        else:
+            text = (f"removed from the capabilities the {sender} declares, before the {other} is told them: {shown}. "
+                    "This proxy does not implement them (--allow-extension leaves a named extension in)")
+        if self._first_report("capabilities", sender, shown):
+            self._firewall.note(f"{sender}:capabilities", text, event="capabilities")
+        self._report_once(text, "capabilities", sender, shown, limit=1500)
+        return kept
 
     def _blocked_requests(self) -> frozenset[str]:
         """The server requests the policy blocks, of those a client capability offers (sampling, elicitation, roots).
@@ -3018,8 +3172,9 @@ class Proxy:
 
         These can carry text toward the model (a sampling request is a prompt
         the server wants the client's model to answer). A request the protocol
-        does not allow here is refused; the policy may refuse a method
-        outright; everything that is let through is scanned.
+        does not allow here is refused, and so is one outside the method
+        table of the session's era (_method_refusal); the policy may refuse
+        a method outright; everything that is let through is scanned.
         """
         method, msg_id = message["method"], message.get("id")
         is_request = "id" in message
@@ -3037,6 +3192,11 @@ class Proxy:
             # Not a policy decision, so monitor mode does not lift it.
             refusal = self._firewall.refuse(label, problem, event="server_request", rule=RULE_MALFORMED)
             self._report_block(f"refused a '{printable(method, limit=100)}' request from the server", refusal)
+            return _Outcome(to_server=_rpc_error(msg_id, _SERVER_REFUSAL, code=protocol.METHOD_NOT_FOUND))
+        if self._method_refusal(method, protocol.SERVER, is_request) is not None:
+            # Outside the method table: the client hears nothing of it, the server nothing of why.
+            if not is_request:
+                return _DROP
             return _Outcome(to_server=_rpc_error(msg_id, _SERVER_REFUSAL, code=protocol.METHOD_NOT_FOUND))
         allowed = ("ping",) if is_request else _TOLD_BY_A_QUARANTINED_SERVER
         quarantined = self._whole_server_quarantined() if method not in allowed else None
@@ -3359,8 +3519,9 @@ class Proxy:
           `protocolVersion` a legacy version; server/discover's
           `supportedVersions` is cut down to the versions the proxy knows, and
           must keep at least one.
-        * Tasks are removed from the server's capabilities, so that the client
-          does not start one.
+        * What the proxy does not implement is removed from the server's
+          capabilities (tasks, every extension, `experimental`), so that the
+          client does not use it (_minimised_capabilities).
         * Unsafe icons and an unsafe websiteUrl are removed from the serverInfo
           (_clean_server_info; the one in _meta is cleaned with every result).
         * Instructions that look like an injection, or that changed since they
@@ -3385,7 +3546,7 @@ class Proxy:
                     problem = "the server supports no MCP protocol version this proxy knows"
                 result["supportedVersions"] = versions
             if "capabilities" in result:
-                result["capabilities"] = protocol.minimised_capabilities(result["capabilities"])
+                result["capabilities"] = self._minimised_capabilities(result["capabilities"], protocol.SERVER)
         except ShapeError as exc:
             return self._malformed_reply(pending, msg_id, str(exc))
         if problem is not None:
@@ -4678,6 +4839,34 @@ def _approval_timeout(text: str) -> int:
     return value
 
 
+def _extra_method(text: str) -> str:
+    """--allow-method (mcp_protocol.extra_method)."""
+    try:
+        return protocol.extra_method(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _extra_extension(text: str) -> str:
+    """--allow-extension (mcp_protocol.extra_extension)."""
+    try:
+        return protocol.extra_extension(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _report_extras(args: argparse.Namespace) -> None:
+    """Say which methods and extensions the operator lets through. With --quiet too: a check is switched off."""
+    if args.allow_method:
+        _warn(f"letting through {len(args.allow_method)} method(s) outside the MCP method table (--allow-method): "
+              f"{', '.join(args.allow_method)}. They get only the checks every message gets: client_requests or "
+              "server_requests, and the scan of what the server sends", limit=6000)
+    if args.allow_extension:
+        _warn(f"leaving {len(args.allow_extension)} extension(s) this proxy does not implement in both sides' "
+              f"capabilities (--allow-extension): {', '.join(args.allow_extension)}. Their methods still need "
+              "--allow-method", limit=6000)
+
+
 def _say_nothing(message: str, limit: int = 300) -> None:
     """What `_warn` becomes for notices under --quiet."""
 
@@ -4822,6 +5011,15 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--on-server-change", choices=SERVER_CHANGE_MODES, default=None,
                         help="with --pin-server, a server that differs from its pin: refuse (the default) does not "
                              "start it, or refuses its handshake; quarantine starts it with every tool quarantined")
+    parser.add_argument("--allow-method", type=_extra_method, action="append", default=[], metavar="METHOD",
+                        help="let this method through although it is outside the method table of the MCP revisions "
+                             "the proxy knows (an extension's method such as skills/list), from either side; repeat "
+                             f"it for more (at most {protocol.MAX_EXTRA_NAMES}). Such a message gets only the checks "
+                             "every message gets. Never for tasks")
+    parser.add_argument("--allow-extension", type=_extra_extension, action="append", default=[], metavar="ID",
+                        help="leave this extension (such as io.modelcontextprotocol/skills) in the capabilities each "
+                             "side declares, although the proxy does not implement it; repeat it for more (at most "
+                             f"{protocol.MAX_EXTRA_NAMES}). Its methods need --allow-method. Never for tasks")
     loudness = parser.add_mutually_exclusive_group()
     loudness.add_argument("--quiet", action="store_true",
                           help="print only errors (the server's own stderr is still passed on)")
@@ -5072,6 +5270,9 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
             parser.error(f"--approve-with {backend} is given twice")
     if args.session_group is not None and args.name is None:
         parser.error("--session-group needs --name: each mark the group shares names the server it came from")
+    for option, given in (("--allow-method", args.allow_method), ("--allow-extension", args.allow_extension)):
+        if len(given) > protocol.MAX_EXTRA_NAMES:
+            parser.error(f"{option} is given {len(given)} times; at most {protocol.MAX_EXTRA_NAMES} are accepted")
     report = proxy_report.QUIET if args.quiet else proxy_report.VERBOSE if args.verbose else proxy_report.NORMAL
     say = _say_nothing if args.quiet else _warn  # notices; errors always go through _warn
     try:
@@ -5141,6 +5342,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
     for line in proxy_report.startup_lines(start):
         say(line, limit=1500)
     _report_server_environment(args, environment, added, say)
+    _report_extras(args)
     started = firewall.provenance(
         audit_chain.SESSION_START, "the proxy started",
         _session_details(firewall, args, [executable, *command[1:]], contain),
@@ -5229,7 +5431,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         firewall, sys.stdout.buffer, server.stdin, pins=pins, max_message_bytes=args.max_message_bytes,
         tool_names=args.tool_names, elicitation_hosts=args.elicitation_host, approvers=args.approve_with,
         approval_timeout=approval_timeout, report=report, pin_server=args.pin_server,
-        on_server_change=on_server_change,
+        on_server_change=on_server_change, extra_methods=args.allow_method, extra_extensions=args.allow_extension,
     )
     if server_changed is not None:
         _warn("every tool, prompt and resource template of the server is quarantined (--on-server-change quarantine)")
@@ -5295,7 +5497,8 @@ def _session_details(firewall: Firewall, args: argparse.Namespace, server_argv: 
     contain: what the containment options ask for (_containment_settings),
     recorded as "containment": "none", "contained" or "sandboxed (NAME)"
     (containment.label). It is what was asked for: when it cannot be set up,
-    a session_end follows at once.
+    a session_end follows at once. "extra_methods" and "extra_extensions"
+    are what --allow-method and --allow-extension let through, when given.
     """
     return {
         "version": __version__,
@@ -5305,6 +5508,8 @@ def _session_details(firewall: Firewall, args: argparse.Namespace, server_argv: 
         "server_program": printable(os.path.basename(server_argv[0]), limit=audit_chain.MAX_PROVENANCE_TEXT),
         "server_argv_sha256": audit_chain.argv_sha256(server_argv, firewall.redact),
         "containment": (containment.label(contain) or "none") if contain is not None else None,
+        "extra_methods": sorted(args.allow_method) or None,
+        "extra_extensions": sorted(args.allow_extension) or None,
         "signed": firewall.audit_signed,
         "user": audit_chain.os_user(),
         "host": audit_chain.host_name(),
