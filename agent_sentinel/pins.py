@@ -186,7 +186,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from . import jsonutil
-from .filelock import lock_file, replace_file, unlock_file
+from .filelock import NotARegularFile, lock_file, read_regular_file, replace_file, unlock_file
 from .textutil import printable
 
 PINS_VERSION = 2
@@ -424,12 +424,27 @@ def nests_deeper(text: str, most: int) -> bool:
 def read_pins_file(path: str | Path) -> PinsFile:
     """Read a pins file of version 1 or 2. Raises PinsFileError (or OSError if it cannot be read)."""
     path = Path(path)
-    if path.stat().st_size > MAX_FILE_BYTES:
-        raise PinsFileError(f"{path}: the pins file is larger than {MAX_FILE_BYTES} bytes")
     try:
-        return pins_in(path.read_bytes())
+        return pins_in(pins_file_bytes(path))
     except PinsFileError as exc:
         raise PinsFileError(f"{path}: {exc}") from exc
+
+
+def pins_file_bytes(path: str | Path) -> bytes:
+    """The bytes of a pins file, or of the file of changes that wait beside one, for pins_in to read.
+
+    PinsFileError, which names no file, for anything but a regular file (a
+    named pipe there would be waited for, a device read without end) and
+    for a file larger than MAX_FILE_BYTES, of which no more is read than
+    shows that it is. OSError if the file cannot be read.
+    """
+    try:
+        data = read_regular_file(path, MAX_FILE_BYTES)
+    except NotARegularFile:
+        raise PinsFileError("the pins file is not a regular file") from None
+    if len(data) > MAX_FILE_BYTES:
+        raise PinsFileError(f"the pins file is larger than {MAX_FILE_BYTES} bytes")
+    return data
 
 
 def pins_in(data: bytes) -> PinsFile:

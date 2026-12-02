@@ -4,11 +4,13 @@ import contextlib
 import json
 import os
 import threading
+import unittest
 from unittest import mock
 
+import support
 from cli_support import TempFolderTest
 from test_session import with_odd_values
-from agent_sentinel import Firewall, Policy, hook_state
+from agent_sentinel import Firewall, Policy, filelock, hook_state
 from agent_sentinel.hook_state import FileRateLimiter, RateLimitStateError, SettingsSnapshot
 
 START = 1_800_000_000  # a wall-clock second
@@ -660,3 +662,87 @@ class OldStateFiles(TempFolderTest):
         with mock.patch.object(hook_state, "MAX_PRUNE_ENTRIES", 0):
             self.session_files("a" * 32, 60)
             self.assertEqual(hook_state.prune_state_files(self.state, now=START), 0)
+
+
+class AStateFileThatIsNotARegularFile(TempFolderTest):
+    """A named pipe or a device where a state file belongs: a reader that opened it plainly would wait for
+    its writer for ever, or read without end. Each reader refuses it as it refuses a damaged file."""
+
+    FIRST = "a" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.folder / "state"
+        self.settings = self.write("project/.claude/settings.json", {"model": "opus"})
+        self.limiter = lambda: FileRateLimiter(self.state, "s1", clock=Clock())
+        self.snapshot = lambda: SettingsSnapshot(self.state, "s1")
+        self.record = lambda: hook_state.PolicyRecord(self.state, "s1")
+
+    def readers(self):
+        """(what, the file, a call that reads it, the error it must raise or None, what must be in the outcome)"""
+        return (
+            ("rate limits", self.limiter().path, lambda: self.limiter().over_limit([("*", 5)], 0.0),
+             RateLimitStateError, "is not a regular file"),
+            ("settings snapshot", self.snapshot().path, lambda: self.snapshot().compare(self.settings, keep=False),
+             None, None),
+            ("policy record", self.record().path, lambda: self.record().seen(self.FIRST, "block"),
+             hook_state.PolicyRecordError, "not a regular file"),
+        )
+
+    def check(self, what, outcome, error, text):
+        kind, value = outcome
+        self.assertNotEqual(kind, "waited", f"reading the {what} waited for the pipe")
+        if error is None:  # the snapshot: as when there is none
+            self.assertEqual(kind, "returned", value)
+            self.assertIsNone(value.before)
+            self.assertFalse(value.known)
+        else:
+            self.assertEqual(kind, "raised", value)
+            self.assertIsInstance(value, error)
+            self.assertIn(text, str(value))
+
+    def test_a_file_that_turns_out_to_be_a_pipe_once_open_is_refused_and_opened_without_waiting(self):
+        self.limiter().over_limit([("*", 5)], 0.0)
+        self.snapshot().take([self.settings])
+        self.record().seen(self.FIRST, "block")
+        for what, path, read, error, text in self.readers():
+            with self.subTest(what):
+                content = path.read_bytes()
+                with support.seen_as_a_named_pipe(path) as flags:
+                    self.check(what, support.outcome_within(30, read), error, text)
+                self.assertTrue(flags, "the file was not opened in the way that can be checked")
+                for used in flags:
+                    self.assertEqual(used & getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NONBLOCK", 0))
+                self.assertEqual(path.read_bytes(), content)  # never repaired
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_is_refused_without_waiting_for_its_writer(self):
+        self.state.mkdir()
+        for what, path, read, error, text in self.readers():
+            with self.subTest(what):
+                os.mkfifo(path, 0o600)
+                self.check(what, support.outcome_within(10, read), error, text)
+
+    @unittest.skipUnless(os.path.exists("/dev/zero") and hasattr(os, "symlink"), "devices are a POSIX matter")
+    def test_a_device_that_never_ends_is_refused(self):
+        self.state.mkdir()
+        for what, path, read, error, text in self.readers():
+            with self.subTest(what):
+                os.symlink("/dev/zero", path)
+                self.check(what, support.outcome_within(10, read), error, text)
+
+    def test_the_one_reader_gives_a_regular_files_bytes_up_to_one_more_than_the_limit(self):
+        path = self.write("file", b"0123456789")
+        self.assertEqual(filelock.read_regular_file(path, 10), b"0123456789")
+        self.assertEqual(filelock.read_regular_file(path, 4), b"01234")  # one more: the caller sees it is too large
+        with self.assertRaises(FileNotFoundError):
+            filelock.read_regular_file(self.folder / "missing", 10)
+        with support.seen_as_a_named_pipe(path), self.assertRaises(filelock.NotARegularFile) as refused:
+            filelock.read_regular_file(path, 10)
+        self.assertIsInstance(refused.exception, OSError)
+        # The hook's reader of settings files is the same one, and gives nothing where that one refuses.
+        self.assertIs(hook_state.read_regular_file, filelock.read_regular_file)
+        with support.seen_as_a_named_pipe(path):
+            self.assertIsNone(hook_state._read_regular_file(path, 10))
+        self.assertEqual(hook_state._read_regular_file(path, 10), b"0123456789")
+        self.assertIsNone(hook_state._read_regular_file(path, 4))

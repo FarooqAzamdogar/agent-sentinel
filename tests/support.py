@@ -3,12 +3,16 @@
 Run all tests from the project folder:   python -m unittest discover tests -v
 """
 
+import contextlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -110,3 +114,55 @@ def audit_records(path):
     records = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
     return [record for record in records
             if not (isinstance(record.get("event"), str) and record["event"] in META_EVENTS)]
+
+
+@contextlib.contextmanager
+def seen_as_a_named_pipe(path):
+    """While this holds, the file at `path` is a named pipe to whoever opens it with os.open and asks os.fstat.
+
+    A stand-in for a named pipe (or a device) put where a state file belongs,
+    for the systems that have none to make: the file keeps its contents, so a
+    reader that takes them has not looked at what it opened. Gives the list
+    of the flags the file was opened with.
+    """
+    piped = os.path.normcase(os.path.abspath(path))
+    real_open, real_fstat, real_close = os.open, os.fstat, os.close
+    descriptors, flags_used = set(), []
+
+    def fake_open(file, flags, *args, **kwargs):
+        descriptor = real_open(file, flags, *args, **kwargs)
+        if os.path.normcase(os.path.abspath(file)) == piped:
+            descriptors.add(descriptor)
+            flags_used.append(flags)
+        return descriptor
+
+    def fake_fstat(descriptor):
+        result = real_fstat(descriptor)
+        if descriptor in descriptors:
+            return os.stat_result((stat.S_IFIFO | 0o600, *result[1:10]))
+        return result
+
+    def fake_close(descriptor):
+        descriptors.discard(descriptor)
+        return real_close(descriptor)
+
+    with mock.patch("os.open", fake_open), mock.patch("os.fstat", fake_fstat), mock.patch("os.close", fake_close):
+        yield flags_used
+
+
+def outcome_within(seconds, action):
+    """What `action` returns or raises, as ("returned", value) or ("raised", exception); ("waited", None) when it
+    has not ended after `seconds`. For a reader that must not wait for a named pipe's writer: a reader that does
+    fails its test instead of holding the whole run."""
+    outcome = []
+
+    def run():
+        try:
+            outcome.append(("returned", action()))
+        except Exception as exc:  # noqa: BLE001  (the test looks at whatever it was)
+            outcome.append(("raised", exc))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return outcome[0] if outcome else ("waited", None)

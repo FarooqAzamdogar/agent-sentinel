@@ -6,6 +6,7 @@ damaged, swapped or shrunk must count as "every mark set".
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-import support  # noqa: F401  (puts the project on the path)
+import support
 from agent_sentinel import Firewall, Policy, session
 from agent_sentinel.session import (
     FileSessionStore,
@@ -395,6 +396,42 @@ class FileStore(FileStoreSetup):
         store.begin()
         store.add(["untrusted"], "fetch\ud800")
         self.assertEqual(self.store().read().marks["untrusted"].tool, "fetch\ud800")
+
+
+class ASessionFileThatIsNotARegularFile(FileStoreSetup):
+    """A named pipe or a device where the session file belongs: opened plainly, it would hold every check of the
+    session for ever. It counts as every mark set, like a damaged file."""
+
+    def test_a_file_that_turns_out_to_be_a_pipe_once_open_counts_as_every_mark_and_is_opened_without_waiting(self):
+        store = self.store()
+        store.begin()
+        store.add(["untrusted"], "fetch_page")
+        content = store.path.read_bytes()
+        with support.seen_as_a_named_pipe(store.path) as flags:
+            for marks in (self.store().read(), self.store().add(["private"], "read_file")):
+                self.assertTrue(marks.everything)
+                self.assertEqual(marks.why, "the session file is not a regular file")
+        self.assertTrue(flags)
+        for used in flags:
+            self.assertEqual(used & getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NONBLOCK", 0))
+        self.assertEqual(store.path.read_bytes(), content)  # never repaired
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_counts_as_every_mark_without_waiting_for_its_writer(self):
+        self.folder.mkdir()
+        os.mkfifo(self.store().path, 0o600)
+        for action in (lambda: self.store().read(), lambda: self.store().add(["private"], "read_file")):
+            kind, marks = support.outcome_within(10, action)
+            self.assertEqual(kind, "returned", marks)
+            self.assertEqual(marks.why, "the session file is not a regular file")
+
+    @unittest.skipUnless(os.path.exists("/dev/zero") and hasattr(os, "symlink"), "devices are a POSIX matter")
+    def test_a_device_that_never_ends_counts_as_every_mark(self):
+        self.folder.mkdir()
+        os.symlink("/dev/zero", self.store().path)
+        kind, marks = support.outcome_within(10, lambda: self.store().read())
+        self.assertEqual(kind, "returned", marks)
+        self.assertEqual(marks.why, "the session file is not a regular file")
 
 
 class EveryBoundAtOnce(FileStoreSetup):

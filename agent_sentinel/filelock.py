@@ -11,6 +11,10 @@ session state, rate-limit counts, client configurations).
 `make_private_folder` is how every folder agent-sentinel creates is made:
 readable by its owner only (mode 0700 on POSIX), the missing folders above
 it too.
+
+`read_regular_file` is how every file agent-sentinel keeps its state in is
+read (pins, session state, rate-limit counts, the hook's records): a named
+pipe or a device put where one belongs is refused, and never waited for.
 """
 
 from __future__ import annotations
@@ -119,6 +123,30 @@ else:
 
     def unlock_file(handle: BinaryIO) -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+class NotARegularFile(OSError):
+    """What read_regular_file was given is a folder, a named pipe, a device: anything but a regular file."""
+
+
+def read_regular_file(path: str | Path, limit: int) -> bytes:
+    """The first `limit` + 1 bytes of a regular file (more than `limit` of them: the file is larger than that).
+
+    NotARegularFile for anything else, FileNotFoundError when nothing is
+    there, OSError when it cannot be read. Opened without waiting (O_NONBLOCK
+    where there is one) and looked at once open: a named pipe put where the
+    file belongs would hold a plain open() until somebody wrote to it, and a
+    device such as /dev/zero never ends.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    handle = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise NotARegularFile(f"{path} is not a regular file")
+        with os.fdopen(handle, "rb", closefd=False) as stream:
+            return stream.read(limit + 1)
+    finally:
+        os.close(handle)
 
 
 @contextmanager
