@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sys
+import threading
 import unicodedata
 from collections import UserString, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -56,7 +57,8 @@ class LazyPattern:
     `finditer`, `findall`, `sub`, `subn`, `split`, `flags`, `groups` and
     `groupindex` are the compiled pattern's own once it is made, `pattern`
     is its text at any time, and `compiled` is the pattern itself, for a
-    caller that needs a real `re.Pattern`.
+    caller that needs a real `re.Pattern` (a match's `re` is that pattern,
+    never this object). It is compiled once, whatever threads use it first.
 
     The text and the flags are the ones written, so nothing matches
     differently. What moves is the error for a pattern that cannot be
@@ -71,6 +73,8 @@ class LazyPattern:
     # What is taken from the compiled pattern at the first use, so that later uses go straight to it.
     _TAKEN = ("search", "match", "fullmatch", "finditer", "findall", "sub", "subn", "split", "flags", "groups",
               "groupindex")
+    # Held while one is compiled: two threads that use it first must end with the same compiled pattern.
+    _COMPILING = threading.Lock()
 
     def __init__(self, pattern: str, flags: int = 0) -> None:
         self.pattern = pattern
@@ -82,12 +86,13 @@ class LazyPattern:
         if name.startswith("__"):
             raise AttributeError(name)
         values = self.__dict__
-        compiled = values.get("compiled")
-        if compiled is None:
-            compiled = re.compile(values["pattern"], values["_flags"])
-            for taken in self._TAKEN:
-                values[taken] = getattr(compiled, taken)
-            values["compiled"] = compiled
+        with self._COMPILING:
+            compiled = values.get("compiled")
+            if compiled is None:
+                compiled = re.compile(values["pattern"], values["_flags"])
+                for taken in self._TAKEN:
+                    values[taken] = getattr(compiled, taken)
+                values["compiled"] = compiled
         return compiled if name == "compiled" else getattr(compiled, name)
 
     def __repr__(self) -> str:

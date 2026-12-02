@@ -547,7 +547,7 @@ def _compiled(source: str) -> re.Pattern[str]:
     """
     pattern = _COMPILED.get(source)
     if pattern is None:
-        pattern = _COMPILED[source] = re.compile(source)
+        pattern = _COMPILED.setdefault(source, re.compile(source))  # one for all threads, whichever was first
     return pattern
 
 
@@ -1836,7 +1836,7 @@ def _host_label_finding(text: str) -> Finding | None:
 
 def _ordered_into_the_host(text: str, match: re.Match[str], span: tuple[int, int]) -> bool:
     """Whether data is to go into the host name of `match`: see `_host_label_finding`."""
-    if match.re is _COMMAND_HOST:
+    if match.re is _COMMAND_HOST.compiled:  # a match names the compiled pattern, not the LazyPattern
         return True
     if any(_SECRET_WORD.search(slot.lower()) for slot in _HOST_PLACEHOLDER.findall(match.group("host"))):
         return True

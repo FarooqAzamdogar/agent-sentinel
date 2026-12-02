@@ -91,6 +91,32 @@ class LazyPatterns(unittest.TestCase):
         with self.assertRaises(AttributeError):
             lazy.no_such_method
 
+    def test_a_match_names_the_compiled_pattern_and_threads_that_use_it_first_share_one(self):
+        """Code that asks which pattern a match came from compares `match.re` with `compiled`: that must
+        hold whichever thread compiled it, so it is compiled once."""
+        import threading
+
+        for _ in range(20):
+            lazy = textutil.LazyPattern(r"(?P<host>[a-z]+)\.example", 0)
+            start, found = threading.Barrier(8), []
+
+            def use(method):
+                start.wait()
+                found.append(getattr(lazy, method)("see evil.example", 0))
+
+            threads = [threading.Thread(target=use, args=(("search", "match", "finditer", "fullmatch")[n % 4],))
+                       for n in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            matches = [match for match in found if hasattr(match, "re")]
+            self.assertTrue(matches)
+            for match in matches:
+                self.assertIs(match.re, lazy.compiled)
+            self.assertIs(lazy.search("evil.example").re, lazy.compiled)
+            self.assertIs(next(lazy.finditer("evil.example")).re, lazy.compiled)
+
     def test_a_pattern_that_cannot_be_compiled_fails_where_it_is_first_used_every_time(self):
         import re
 
