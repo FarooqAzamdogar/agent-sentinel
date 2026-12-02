@@ -649,6 +649,25 @@ class AManagedInstall(InstallTest):
                 self.assertIn("--out", err)
                 self.assertNotIn("Wrote", out)
 
+    def test_it_refuses_the_folder_under_another_systems_spelling_of_it(self):
+        """WSL names the Windows folder /mnt/c/..., macOS has its own under /System/Volumes/Data as well, and
+        Windows opens a name with a space after it, or a device prefix before the path, as the same folder."""
+        from test_doctor_checks import WhereClaudeCodeReadsManagedSettings
+
+        no_look = AssertionError("nothing may be looked at")
+        no_write = AssertionError("nothing may be written")
+        with mock.patch("agent_sentinel.cli_hook._write_managed", side_effect=no_write), \
+                mock.patch("agent_sentinel.cli_hook.load_policy", side_effect=AssertionError("refused before that")), \
+                mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
+            for path in WhereClaudeCodeReadsManagedSettings.OTHER_SPELLINGS:
+                with self.subTest(path=path):
+                    code, out, err = self.install("--managed", "--out", path)
+                    self.assertEqual(code, 2)
+                    # (On Windows itself a device prefix is refused as such, before the folder is asked about.)
+                    self.assertTrue("is where Claude Code reads managed settings" in err
+                                    or "is a network or device path" in err, err)
+                    self.assertNotIn("Wrote", out)
+
     @unittest.skipUnless(sys.platform == "win32", "network and device paths are a Windows matter")
     def test_on_windows_a_network_or_device_path_is_refused_without_a_look(self):
         """Either can be another spelling of the managed folder, and looking at one signs in to that machine."""

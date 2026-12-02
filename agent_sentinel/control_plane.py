@@ -1024,16 +1024,57 @@ def managed_location(path: str) -> str | None:
 
     By the text of the path and each system's own path rules: nothing is looked at, and the answer is the
     same on every system. For `hook install --managed`, which never writes into such a folder. The macOS
-    folder is compared without regard to capitals, as the usual file system there compares names.
+    folder is compared without regard to capitals, as the usual file system there compares names. The
+    other texts a system opens as the same folder count too (_spellings).
     """
     for platform, folder in MANAGED_FOLDERS.items():
         rules = clients.path_rules(platform)
-        if not path or not home.is_absolute(path, platform):
-            continue
-        written = (path.lower(), folder.lower()) if platform == "darwin" else (path, folder)
-        if clients.inside_folder(*written, rules):
-            return folder
+        for spelling in _spellings(path, platform):
+            if not spelling or not home.is_absolute(spelling, platform):
+                continue
+            written = (spelling.lower(), folder.lower()) if platform == "darwin" else (spelling, folder)
+            if clients.inside_folder(*written, rules):
+                return folder
     return None
+
+
+# A prefix that makes Windows take the rest of a path as it is written: \\?\C:\..., \\.\C:\..., \??\C:\...
+_DEVICE_PREFIX = re.compile(r"(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/]")
+# How another system on the same machine names a Windows drive: /mnt/c/ (WSL), /cygdrive/c/, /c/ (Git Bash).
+_DRIVE_MOUNT = re.compile(r"/(?:mnt/|cygdrive/)?([A-Za-z])/")
+# macOS shows its data volume, which holds /Library, under this folder as well.
+_MACOS_DATA_VOLUME = "/System/Volumes/Data"
+
+
+def is_device_path(path: str) -> bool:
+    """Whether a path begins as a Windows network or device path does: \\\\server\\share, \\\\?\\, \\\\.\\, \\??\\."""
+    return path.startswith(("\\\\", "//")) or _DEVICE_PREFIX.match(path) is not None
+
+
+def _spellings(path: str, platform: str) -> list[str]:
+    """A path, and the other texts that `platform` (or another system that shows its drives) opens as the
+    same file: for Windows the path after a device prefix or as WSL names the drive, each also without
+    the dots, spaces and stream names Windows drops from the end of a part; for macOS the path below the
+    data volume. Text alone, and one pass over it."""
+    if platform == "win32":
+        found = [path]
+        mount, device = _DRIVE_MOUNT.match(path), _DEVICE_PREFIX.match(path)
+        if mount is not None:
+            found.append(f"{mount.group(1)}:\\{path[mount.end():]}")
+        elif device is not None:
+            found.append(path[device.end():])
+        return [*found, *(_as_windows_opens(each) for each in found)]
+    if platform == "darwin" and path.lower().startswith(_MACOS_DATA_VOLUME.lower() + "/"):
+        return [path, path[len(_MACOS_DATA_VOLUME):]]
+    return [path]
+
+
+def _as_windows_opens(path: str) -> str:
+    """A Windows path with each part as Windows opens it: without a stream after its name ("name::$DATA",
+    "folder::$INDEX_ALLOCATION") and without the dots and spaces the name ends in."""
+    drive, rest = clients.path_rules("win32").splitdrive(path)
+    parts = [part if part in (".", "..") else part.split(":", 1)[0].rstrip(" .") for part in re.split(r"[\\/]", rest)]
+    return drive + "\\".join(parts)
 
 
 def claude_code_present(environ: Mapping[str, str] | None = None, cwd: str | Path | None = None) -> bool:

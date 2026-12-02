@@ -1703,6 +1703,40 @@ class WhereClaudeCodeReadsManagedSettings(TempFolderTest):
             with self.subTest(path=path):
                 self.assertIsNone(control_plane.managed_location(path))
 
+    # The managed folder of one system as another system, or the system itself, also spells it.
+    OTHER_SPELLINGS = (
+        "/mnt/c/Program Files/ClaudeCode/managed-settings.json",  # the Windows folder, from WSL
+        "/mnt/C/program files/claudecode/managed-settings.d/a.json", "/cygdrive/c/Program Files/ClaudeCode/x.json",
+        "/c/Program Files/ClaudeCode/x.json", "/mnt/c/Program Files/ClaudeCode",
+        "/System/Volumes/Data/Library/Application Support/ClaudeCode/managed-settings.json",  # macOS's data volume
+        "/system/volumes/data/library/application support/claudecode/x.json",
+        # Windows opens a name with dots or spaces after it, or a stream after a folder's name, as the name.
+        "C:\\Program Files\\ClaudeCode \\x.json", "C:\\Program Files\\ClaudeCode.\\x.json",
+        "C:\\Program Files \\ClaudeCode\\x.json", "C:\\Program Files\\ClaudeCode. .\\managed-settings.d \\x.json",
+        "C:\\Program Files\\ClaudeCode::$INDEX_ALLOCATION\\x.json", "/mnt/c/Program Files/ClaudeCode /x.json",
+        # A device prefix before the same path.
+        "\\??\\C:\\Program Files\\ClaudeCode\\x.json", "\\\\?\\C:\\Program Files\\ClaudeCode\\x.json",
+        "\\\\.\\C:\\Program Files\\ClaudeCode\\x.json", "//?/C:/Program Files/ClaudeCode/x.json",
+        "\\??\\C:\\Program Files\\ClaudeCode \\x.json",
+    )
+
+    def test_the_folder_is_recognised_under_another_systems_spelling_of_it(self):
+        for path in self.OTHER_SPELLINGS:
+            with self.subTest(path=path):
+                self.assertIsNotNone(control_plane.managed_location(path))
+        for path in ("/mnt/d/Program Files/ClaudeCode/x.json", "/mnt/c/Program Files/ClaudeCodeX/x.json",
+                     "/mnt/c/Users/me/managed-settings.json", "/System/Volumes/Data/Users/me/managed-settings.json",
+                     "/System/Volumes/Data/etc/claude-code-old/x.json", "C:\\Users\\me \\managed-settings.json",
+                     "\\??\\C:\\Users\\me\\x.json", "/mnt/cc/Program Files/ClaudeCode/x.json",
+                     "C:\\Program Files\\Claude Code\\x.json", "/home/me/mnt/c/Program Files/ClaudeCode/x.json"):
+            with self.subTest(path=path):
+                self.assertIsNone(control_plane.managed_location(path))
+        import time
+        started = time.monotonic()
+        for path in ("/mnt/c/" + "Program Files/" * 200_000, "\\??\\" * 200_000, "C:\\" + " .:" * 300_000 + "\\x"):
+            control_plane.managed_location(path)
+        self.assertLess(time.monotonic() - started, 10)
+
 
 class WhatCanSwitchTheHooksOff(DoctorTest):
     """doctor's "Claude Code hooks" section: settings, managed sources and mods that decide whether the hooks

@@ -665,14 +665,17 @@ def _managed_target(args: argparse.Namespace) -> Path | None:
     from . import control_plane
 
     path = full_path(args.out)
-    if sys.platform == "win32" and path.startswith(("\\\\", "//")):
-        # \\server\share\..., \\?\C:\..., \\.\C:\...: another spelling of any folder, the managed one included,
-        # that the text cannot be compared by; and looking where one leads would sign in to that machine.
+    if sys.platform == "win32" and (control_plane.is_device_path(path) or control_plane.is_device_path(args.out)):
+        # \\server\share\..., \\?\C:\..., \\.\C:\..., \??\C:\...: another spelling of any folder, the managed
+        # one included, that the text cannot be compared by; and looking where one leads would sign in to
+        # that machine. As it was given too: making a full path of "\??\C:\..." hides the prefix.
         raise CommandError(f"--out {printable(path, limit=300)} is a network or device path, which can lead into the "
                            "folder Claude Code reads managed settings from; --managed writes only to a file on a "
                            "local drive")
-    # The text first: a path that names such a folder is refused before the system is asked anything about it.
-    folder = control_plane.managed_location(path) or control_plane.managed_location(_resolved(path))
+    # The text first, as it was given and as a full path: a path that names such a folder, in any system's
+    # spelling of it, is refused before the system is asked anything about it.
+    folder = (control_plane.managed_location(args.out) or control_plane.managed_location(path)
+              or control_plane.managed_location(_resolved(path)))
     if folder is not None:
         raise CommandError(f"--out {printable(path, limit=300)} is in {folder}, which is where Claude Code reads "
                            "managed settings from. agent-sentinel does not write there: give --out a file "
