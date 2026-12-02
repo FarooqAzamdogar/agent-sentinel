@@ -10,9 +10,11 @@
         shows the change to that file; with --apply as well, makes it, after a
         backup (config_file.py: the rest of the file is kept byte for byte).
         The hooks: SessionStart, PreToolUse, PostToolUse and PostToolUseFailure
-        (the tool calls), Elicitation and ElicitationResult (what an MCP server
-        asks the user, and the answer), and ConfigChange (settings files and
-        skills changed during a session).
+        (the tool calls), PreSkillShellCommand (a shell command that runs while
+        a skill or a command loads), Elicitation and ElicitationResult (what an
+        MCP server asks the user, and the answer), and ConfigChange (settings
+        files and skills changed during a session). For a policy that has
+        hook.mcp_prompts, UserPromptExpansion too (an MCP prompt the user runs).
 
     agent-sentinel hook install claude-code --policy FILE --managed --out FILE [the options above but --settings
                                             and --apply]
@@ -56,6 +58,7 @@ from .cli_common import EXIT_ERROR, EXIT_OK, INSTALL_COMMAND, CommandError, full
 from .firewall import new_ref
 from .leaks import redact_value
 from .policy import Policy
+from .templates import CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 from .textutil import printable
 
 # Claude Code starts `hook claude-code` anew for every event, so this module loads at its top only what
@@ -104,10 +107,10 @@ BUILT_IN_TOOLS = (
     "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop", "BashOutput", "KillShell",
 )
 # More of Claude Code's own tools, which the hook templates leave without a rule (so they are refused there):
-# what they do depends on how they are used. `hook install` names the ones a policy has no rule for.
-OTHER_BUILT_IN_TOOLS = (
-    "EnterWorktree", "ExitWorktree", "LSP", "CronCreate", "CronDelete", "CronList", "SendMessage", "ListAgents",
-)
+# what they do depends on how they are used. `hook install` names the ones a policy has no rule for. The
+# list is the templates' (templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE), where a test holds it and the
+# templates' rules to the table of the tools Claude Code documents.
+OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -335,7 +338,8 @@ def install_claude_code(args: argparse.Namespace) -> int:
                            log_args=not args.no_log_args,
                            audit_options=audit_options(key_file, args.audit_required, args.audit_max_bytes))
     hooks = hook_groups(handler, scan_all_results=args.scan_all_results,
-                        scan_subagent_reports=args.scan_subagent_reports)
+                        scan_subagent_reports=args.scan_subagent_reports,
+                        prompt_expansions=bool(policy.hook.mcp_prompts))
     _print_header(policy_path, policy, audit, state, args)
     if managed_file is not None:
         return _write_managed(managed_file, hooks, handler["command"], python)
@@ -380,14 +384,25 @@ def hook_handler(python: str, isolated: bool, policy: str, audit: str, state: st
             "onFailure": "block"}
 
 
-def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_subagent_reports: bool = False
-                ) -> dict[str, list[dict[str, Any]]]:
+def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_subagent_reports: bool = False,
+                prompt_expansions: bool = False) -> dict[str, list[dict[str, Any]]]:
     """The "hooks" section with only agent-sentinel's entries: event -> matcher groups.
 
     The tool events, SessionStart, both elicitation events (every MCP server)
     and ConfigChange (every source Claude Code reports). The PostToolUse
     hooks run for RESULTS_MATCHER; for every tool with scan_all_results; and
     for subagent reports too with scan_subagent_reports.
+
+    PreSkillShellCommand is always there, for both shells. Claude Code knows
+    the event from v2.1.332 on; an older one ignores the entry and says so
+    in a warning when it starts (and runs such commands unchecked, as it did
+    without the entry), so nothing breaks, and a version that knows the
+    event is never left without the check.
+
+    prompt_expansions: UserPromptExpansion too, for every command. Only for a
+    policy that judges MCP prompts (hook.mcp_prompts): the hooks reference
+    names no version for the event, and an entry for an event a Claude Code
+    does not know brings that warning for nothing.
     """
     if scan_all_results:
         results = ALL
@@ -403,7 +418,10 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
         claude_hooks.ELICITATION: ALL,
         claude_hooks.ELICITATION_RESULT: ALL,
         claude_hooks.CONFIG_CHANGE: CONFIG_MATCHER,
+        claude_hooks.PRE_SKILL_SHELL_COMMAND: claude_hooks.SKILL_COMMANDS_MATCHER,
     }
+    if prompt_expansions:
+        matchers[claude_hooks.USER_PROMPT_EXPANSION] = ALL
     return {event: [{"matcher": matcher, "hooks": [handler]}] for event, matcher in matchers.items()}
 
 
@@ -412,7 +430,10 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
 
     An entry is agent-sentinel's when it runs `agent_sentinel hook claude-code`
     (is_our_handler). So installing twice gives the same file, and installing
-    with another policy replaces the old entries.
+    with another policy replaces the old entries. They are taken out under
+    every event, also one that `ours` does not have: which events are
+    installed depends on the policy (UserPromptExpansion), and an entry left
+    behind would go on running. An event with nothing else under it goes too.
     """
     if existing is None:
         existing = {}
@@ -425,6 +446,11 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
                 raise CommandError(f'"hooks.{printable(event, limit=40)}" in the settings file is not a list; '
                                    "fix it by hand first")
             groups = [group for group in (_without_ours(group) for group in groups) if group is not None]
+        elif isinstance(groups, list):
+            kept = [group for group in (_without_ours(group) for group in groups) if group is not None]
+            if groups and not kept:
+                continue  # only agent-sentinel's entries were under this event
+            groups = kept
         merged[event] = groups
     for event, groups in ours.items():
         merged[event] = [*merged.get(event, []), *groups]
@@ -518,6 +544,14 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
           "keep it out of the agent's reach)")
     print('Needs Claude Code v2.1.295 or later: with "onFailure": "block", a hook that cannot start or times out '
           "blocks the call. Older versions let the call through.")
+    print("PreSkillShellCommand (shell commands that run while a skill or a command loads) needs v2.1.332 or later: "
+          "an older version runs those commands unchecked and warns at its start that it ignored the entry.")
+    if policy.hook.mcp_prompts:
+        print("UserPromptExpansion is installed because the policy has hook.mcp_prompts: an MCP prompt you run is "
+              "refused or allowed by its name. Its text is not seen by the hook, so it is not scanned there.")
+    if any(rule.sources is not None for rule in policy.tools):
+        print('Rules with "sources" need v2.1.274 or later, which says where an MCP server comes from; an older '
+              "version says nothing, and those rules then refuse every call.")
     if not args.managed:
         print("In a user's or a project's settings file, \"disableAllHooks\" can switch the hooks off and a mod can "
               "decide a call before them. Only managed settings are safe from both: --managed --out FILE writes the "
@@ -559,7 +593,8 @@ def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespa
     else:
         old = None
     new = merged_hooks(old, hook_groups(handler, scan_all_results=args.scan_all_results,
-                                        scan_subagent_reports=args.scan_subagent_reports))
+                                        scan_subagent_reports=args.scan_subagent_reports,
+                                        prompt_expansions=policy is not None and bool(policy.hook.mcp_prompts)))
     print(f"\nSettings file: {shown_path(path)}" + ("" if config is not None else " (does not exist yet; it would be "
                                                                               "created)"))
     _warn_about_project(path, files)

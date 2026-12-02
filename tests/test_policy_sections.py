@@ -447,5 +447,169 @@ class HookPolicyChanges(unittest.TestCase):
             HookOptions(policy_changes="ask")
 
 
+
+# ---- sources, and hook.mcp_prompts (0.7) ----------------------------------------------------------
+
+class SourcesOfAToolRule(unittest.TestCase):
+    """A tool rule's "sources": where the MCP server of a call may come from (the Claude Code hook)."""
+
+    POLICY = {"default": "block", "tools": {"mcp__github__*": {"action": "allow", "sources": ["user", "managed"]}}}
+
+    def test_a_policy_without_it_judges_a_call_the_same_whatever_its_source(self):
+        policy = Policy.from_dict({"tools": {"mcp__github__*": "allow", "Bash": "ask"}})
+        self.assertIsNone(policy.tools[0].sources)
+        for source in (None, "user", "project", "something-new"):
+            with self.subTest(source=source):
+                for tool in ("mcp__github__create_issue", "Bash", "Read"):
+                    self.assertEqual(policy.evaluate(tool, {}, source=source), policy.evaluate(tool, {}))
+        self.assertEqual(policy.warnings(), [])
+
+    def test_a_call_is_let_through_only_from_a_source_the_rule_names(self):
+        policy = Policy.from_dict(self.POLICY)
+        self.assertEqual(policy.tools[0].sources, ("user", "managed"))
+        for source in ("user", "managed"):
+            verdict = policy.evaluate("mcp__github__create_issue", {}, source=source)
+            self.assertEqual((verdict.action, verdict.rule), ("allow", "tools.mcp__github__*"))
+        for source in ("project", "local", "plugin", "sdk", "something-new", None):
+            with self.subTest(source=source):
+                verdict = policy.evaluate("mcp__github__create_issue", {}, source=source)
+                self.assertEqual((verdict.action, verdict.rule), ("block", "tools.mcp__github__*.sources"))
+                # The agent is told what it is told for any call the policy refuses.
+                self.assertEqual(verdict.public, NOT_PERMITTED)
+        # Without a source (the proxy, the library, `check`), such a rule trusts nothing.
+        self.assertEqual(policy.evaluate("mcp__github__create_issue", {}).action, "block")
+        self.assertIn("comes with no source", policy.evaluate("mcp__github__create_issue", {}).reason)
+
+    def test_only_a_word_of_the_shape_a_policy_can_name_is_a_source(self):
+        from agent_sentinel.policy import source_of_call
+
+        for value in ("user", "something-new", "a_b-c9"):
+            self.assertEqual(source_of_call(value), value)
+        for value in (None, "", 7, True, ["user"], {"source": "user"}, "User", "user ", " user", "user\n", "us er",
+                      "9user", "u" * 33, "user\u200b", "\u0455dk", "user,sdk"):
+            with self.subTest(value=value):
+                self.assertIsNone(source_of_call(value))
+
+    def test_a_rule_that_asks_or_blocks_keeps_its_action_for_a_source_it_names(self):
+        policy = Policy.from_dict({"tools": {"mcp__a__*": {"action": "ask", "sources": ["user"]}}})
+        self.assertEqual(policy.evaluate("mcp__a__x", {}, source="user").action, "ask")
+        self.assertEqual(policy.evaluate("mcp__a__x", {}, source="project").action, "block")
+        # The tool-level action (hiding, the notes of hook install) is the rule's own.
+        self.assertEqual(policy.tool_level_action("mcp__a__x"), "ask")
+
+    def test_wrong_values_are_errors(self):
+        for sources, expected in (
+            ([], "tools.t.sources must be a list of 1 to 32 sources"),
+            ("user", "tools.t.sources must be a list of 1 to 32 sources"),
+            ({"user": True}, "tools.t.sources must be a list"),
+            (None, "tools.t.sources must be a list"),
+            (["user"] * 33, "tools.t.sources must be a list of 1 to 32 sources"),
+            (["user", "user"], "tools.t.sources names a source twice"),
+            (["User"], "is not a source: write one of Claude Code's (sdk, plugin, user, project, local, dynamic, "
+                       "managed, enterprise, claudeai, agent), in lower case; did you mean 'user'?"),
+            ([7], "7 is not a source"),
+            (["*"], "is not a source"),
+            (["user settings"], "is not a source"),
+            ([""], "is not a source"),
+        ):
+            with self.subTest(sources=sources):
+                self.assertIn(expected, load_error({"tools": {"t": {"action": "allow", "sources": sources}}}))
+        self.assertIn("did you mean 'sources'?", load_error({"tools": {"t": {"action": "allow", "source": ["user"]}}}))
+
+    def test_a_rule_built_in_code_is_checked_the_same(self):
+        from agent_sentinel.policy import ToolRule
+
+        Policy(tools=[ToolRule("mcp__a__*", "allow", sources=("user",))])
+        for sources in ((), ["user"], "user", ("User",), ("user", "user")):
+            with self.subTest(sources=sources):
+                with self.assertRaisesRegex(PolicyError, r"tools\.mcp__a__\*\.sources"):
+                    Policy(tools=[ToolRule("mcp__a__*", "allow", sources=sources)])
+
+    def test_a_word_claude_code_does_not_document_and_a_rule_for_other_tools_get_a_warning(self):
+        policy = Policy.from_dict({"tools": {
+            "mcp__a__*": {"action": "allow", "sources": ["user", "marketplace"]},
+            "*": {"action": "ask", "sources": ["user"]},
+        }})
+        warnings = "\n".join(policy.warnings())
+        self.assertIn("tools.mcp__a__*.sources: 'marketplace' is not a source Claude Code documents", warnings)
+        self.assertIn('tools.*: "sources" is read for every call the rule matches', warnings)
+        self.assertEqual(Policy.from_dict(self.POLICY).warnings(), [])
+
+    def test_the_rule_is_described(self):
+        policy = Policy.from_dict(self.POLICY)
+        self.assertIn("trusts only MCP servers that come from user, managed",
+                      policy.describe_rule("tools.mcp__github__*.sources"))
+        self.assertIsNone(Policy.from_dict({"tools": {"a": "allow"}}).describe_rule("tools.a.sources"))
+
+
+class McpPromptsOfTheHookSection(unittest.TestCase):
+    def test_it_is_empty_by_default_and_allows_every_prompt(self):
+        policy = Policy.from_dict({})
+        self.assertEqual(policy.hook.mcp_prompts, ())
+        verdict = policy.mcp_prompt_verdict("mcp__docs__summarize")
+        self.assertEqual((verdict.action, verdict.rule), ("allow", None))
+
+    def test_a_name_written_out_decides_first_and_among_wildcards_a_block_wins(self):
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {
+            "mcp__docs__summarize": "allow", "mcp__docs__*": "block", "mcp__notes__*": "allow", "*__delete": "block"}}})
+        for name, action, rule in (
+            ("mcp__docs__summarize", "allow", "hook.mcp_prompts.mcp__docs__summarize"),
+            ("mcp__docs__other", "block", "hook.mcp_prompts.mcp__docs__*"),
+            ("mcp__notes__list", "allow", "hook.mcp_prompts.mcp__notes__*"),
+            ("mcp__notes__delete", "block", "hook.mcp_prompts.*__delete"),
+            ("mcp__mail__digest", "allow", None),
+        ):
+            with self.subTest(name=name):
+                verdict = policy.mcp_prompt_verdict(name)
+                self.assertEqual((verdict.action, verdict.rule), (action, rule))
+        self.assertEqual(policy.mcp_prompt_verdict(["mcp__docs__summarize"]).action, "block")
+        self.assertIn("MCP prompt rule 'mcp__docs__*': block", policy.describe_rule("hook.mcp_prompts.mcp__docs__*"))
+        self.assertIsNone(policy.describe_rule("hook.mcp_prompts.nothing"))
+
+    def test_wrong_values_are_errors(self):
+        for prompts, expected in (
+            (["mcp__docs__*"], "hook.mcp_prompts must be a JSON object"),
+            ("block", "hook.mcp_prompts must be a JSON object"),
+            ({"mcp__docs__*": "ask"}, "hook.mcp_prompts.mcp__docs__* must be 'allow' or 'block'"),
+            ({"mcp__docs__*": True}, "hook.mcp_prompts.mcp__docs__* must be"),
+            ({" mcp__docs__x": "block"}, "hook.mcp_prompts: prompt name"),
+            ({"": "block"}, "hook.mcp_prompts: prompt name"),
+            ({f"p{number}": "block" for number in range(1001)}, "at most 1000 are read"),
+        ):
+            with self.subTest(prompts=str(prompts)[:40]):
+                self.assertIn(expected, load_error({"hook": {"mcp_prompts": prompts}}))
+        self.assertIn("did you mean 'mcp_prompts'?", load_error({"hook": {"mcp_prompt": {}}}))
+
+    def test_options_built_in_code_are_checked_the_same(self):
+        from agent_sentinel.policy import HookOptions, McpPromptRule
+
+        HookOptions(mcp_prompts=(McpPromptRule("*", "block"),))
+        for prompts in ([McpPromptRule("*", "block")], (("*", "block"),), (McpPromptRule("*", "ask"),),
+                        (McpPromptRule("", "block"),)):
+            with self.subTest(prompts=prompts):
+                with self.assertRaisesRegex(PolicyError, r"hook\.mcp_prompts"):
+                    HookOptions(mcp_prompts=prompts)
+
+    def test_an_allow_that_a_catch_all_block_overrides_gets_a_warning(self):
+        policy = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__docs__*": "allow", "*": "block"}}})
+        (warning,) = policy.warnings()
+        self.assertIn('hook.mcp_prompts.mcp__docs__*: this "allow" never applies', warning)
+        named = Policy.from_dict({"hook": {"mcp_prompts": {"mcp__docs__summarize": "allow", "*": "block"}}})
+        self.assertEqual(named.warnings(), [])
+
+
+class ValidateShowsSourcesAndMcpPrompts(unittest.TestCase):
+    validate = ValidateShowsTheNewSettings.validate
+
+    def test_both_are_listed(self):
+        output = self.validate("""{
+          "tools": {"mcp__github__*": {"action": "allow", "sources": ["user", "managed"]}},
+          "hook": {"mcp_prompts": {"mcp__docs__summarize": "allow", "*": "block"}}
+        }""")
+        self.assertIn("only MCP servers from user, managed (sources; the Claude Code hook)", output)
+        self.assertIn("Claude Code hook: MCP prompts the user runs are judged by name (mcp__docs__summarize allow, "
+                      "* block), never by their text.", output)
+
+
 if __name__ == "__main__":
     unittest.main()

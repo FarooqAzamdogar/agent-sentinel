@@ -49,7 +49,7 @@ from .cli_common import (
 )
 from .cli_report import integrity_line
 from .firewall import shown_excerpt
-from .policy import Policy
+from .policy import Policy, source_of_call
 from .policy_errors import quoted
 from .textutil import printable
 
@@ -83,7 +83,8 @@ _REF = re.compile(r"\(?\s*(?:ref\s+)?([0-9a-f]{8})\s*\)?")
 # Kinds of rule whose answer depends only on the policy and the call's arguments, so the
 # logged call can be checked again. Not flows (they depend on the session), not rate
 # limits (on the time), not the secret guard (secrets are redacted in the log).
-_POLICY_KINDS = frozenset({"default", "tool", "deny_global", "deny_tool", "allow_tool", "other_args", "command"})
+_POLICY_KINDS = frozenset({"default", "tool", "deny_global", "deny_tool", "allow_tool", "other_args", "command",
+                           "source"})
 
 _HEADINGS = {
     "block": "BLOCKED",
@@ -314,7 +315,8 @@ def _print_policy_now(record: dict[str, Any], policy: Policy) -> None:
     if not isinstance(args, dict):
         print_field("policy now", "cannot check the call again: its arguments were not logged")
         return
-    verdict = policy.evaluate(tool, args)
+    # A rule's "sources" is judged by where the call's MCP server came from, which the record kept.
+    verdict = policy.evaluate(tool, args, source=source_of_call(record.get("mcp_source")))
     rule = f" ({printable(verdict.rule, limit=200)})" if verdict.rule else ""
     print_field("policy now", f"{verdict.action.upper()}{rule}, for the arguments as logged")
     from_command = policy.command_labels(tool, args)

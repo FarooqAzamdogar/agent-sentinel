@@ -152,5 +152,26 @@ class ProxyHints(unittest.TestCase):
         self.assertIn("--allow-method NAME", hint)
 
 
+class HintsForSourcesAndMcpPrompts(unittest.TestCase):
+    def test_a_refusal_for_where_a_server_comes_from_is_explained_and_never_loosened(self):
+        rule = classify("tools.mcp__github__*.sources")
+        self.assertEqual((rule.kind, rule.tool_rule), ("source", "mcp__github__*"))
+        self.assertIn("source", PROTECTIVE_KINDS)
+        hint = fix_hint("tools.mcp__github__*.sources")
+        self.assertIn("mcp_source", hint)
+        self.assertIn(".mcp.json can define a server with the name of one of yours", hint)
+        # A tool rule whose own name ends in ".sources" is still read as that rule, with the policy at hand.
+        policy = Policy.from_dict({"tools": {"docs.sources": "block"}})
+        self.assertIn("'docs.sources'", fix_hint("tools.docs.sources", tool="docs.sources", policy=policy))
+
+    def test_a_refused_mcp_prompt_is_explained(self):
+        rule = classify("hook.mcp_prompts.mcp__docs__*")
+        self.assertEqual((rule.kind, rule.name), ("mcp_prompt", "mcp__docs__*"))
+        hint = fix_hint("hook.mcp_prompts.mcp__docs__*")
+        self.assertIn("refuses this MCP prompt", hint)
+        self.assertIn("it never sees the text", hint)
+        self.assertEqual(classify("hook.mcp_prompts.").kind, "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

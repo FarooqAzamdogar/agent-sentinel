@@ -27,6 +27,25 @@ PreToolUse          firewall.check_call(tool_name, tool_input): the secret guard
                     A call that goes ahead (allow or ask) to a tool whose output a PostToolUse
                     hook may never see (Read, Grep, Bash ...; marks_wait_for_the_output) sets
                     its flow marks here.
+                    For an MCP tool Claude Code v2.1.274 and later say where its server comes
+                    from (mcp_server.source: "user", "project", "plugin" ...). A tool rule's
+                    "sources" is compared with it (policy.source_of_call), and the records of
+                    the call carry it as "mcp_source" (origin_fields). A call that comes
+                    without one has no source, which no rule with "sources" trusts.
+PreSkillShellCommand  a shell command that runs while a skill or a command loads (Claude Code
+                    v2.1.332 and later; PreToolUse does not fire for it). Judged exactly as a
+                    PreToolUse call of the tool the event names, Bash or PowerShell, and
+                    counted and marked like one. The event can only refuse: Claude Code reads
+                    "ask" as a refusal, so a command the policy asks about is refused here,
+                    and so is an event that names another tool. A refusal exits with code 2.
+UserPromptExpansion a command the user typed that expands into a prompt. Only an MCP prompt
+                    (expansion_type "mcp_prompt") is judged, by the command's name, with the
+                    policy's hook.mcp_prompts: a refusal exits with code 2, and a prompt that
+                    runs is recorded (audit event "prompt_expansion"). The event carries what
+                    the user typed and not the text the server returns for the prompt, so
+                    that text is NOT scanned here; it is where it passes the proxy. A slash
+                    command gets no answer and no record. `hook install` adds this event only
+                    for a policy that has hook.mcp_prompts.
 PostToolUse         firewall.check_result(tool_name, tool_response), which knows the names of
                     the call's arguments (tool_input): an output that orders a credential file
                     into one of them is high. A clean result sets the session's flow marks (the
@@ -183,6 +202,7 @@ from .policy import (
     RULE_UNSCANNABLE,
     Policy,
     PolicyError,
+    source_of_call,
 )
 from .policy_errors import file_error_message
 from .session import MAX_SESSION_ID_CHARS, FileSessionStore, SessionStateError
@@ -195,11 +215,15 @@ SESSION_START = "SessionStart"
 ELICITATION = "Elicitation"
 ELICITATION_RESULT = "ElicitationResult"
 CONFIG_CHANGE = "ConfigChange"
+PRE_SKILL_SHELL_COMMAND = "PreSkillShellCommand"
+USER_PROMPT_EXPANSION = "UserPromptExpansion"
 HANDLED_EVENTS = (
     PRE_TOOL_USE, POST_TOOL_USE, POST_TOOL_USE_FAILURE, SESSION_START, ELICITATION, ELICITATION_RESULT,
-    CONFIG_CHANGE,
+    CONFIG_CHANGE, PRE_SKILL_SHELL_COMMAND, USER_PROMPT_EXPANSION,
 )
 TOOL_EVENTS = (PRE_TOOL_USE, POST_TOOL_USE, POST_TOOL_USE_FAILURE)
+# The events that carry a call which has not been made yet: its tool_input is judged.
+CALL_EVENTS = (PRE_TOOL_USE, PRE_SKILL_SHELL_COMMAND)
 ELICITATION_EVENTS = (ELICITATION, ELICITATION_RESULT)
 
 # The exit codes Claude Code reads: 0 applies the JSON answer; 2 blocks. Any
@@ -242,6 +266,26 @@ MCP_RESOURCE_TOOLS = ("ReadMcpResourceTool", "ListMcpResourcesTool")
 _SCANNED_BY_EVERY_INSTALL = re.compile(r"WebFetch|WebSearch|mcp__.*")
 MAX_TOOL_NAME_CHARS = 512
 
+# PreSkillShellCommand: the tools the event may name (its matcher values), and the matcher `hook install`
+# writes. A command under any other name is refused: nothing says which shell would read it.
+SKILL_COMMAND_TOOLS = ("Bash", "PowerShell")
+SKILL_COMMANDS_MATCHER = "|".join(SKILL_COMMAND_TOOLS)
+# What the audit records of such a command carry besides the call (origin_fields): the event's own
+# fields, under Claude Code's names for them.
+_SKILL_COMMAND_FIELDS = ("command_name", "command_source", "invoked_by")
+# Why a command the policy asks about is refused there (Claude Code reads "ask" as a refusal and asks nobody).
+_NO_PROMPT_FOR_A_SKILL_COMMAND = "PreSkillShellCommand shows no prompt for a command that runs while a skill loads"
+_MAX_ORIGIN_FIELD_CHARS = 200
+# UserPromptExpansion: the two kinds the hooks reference names. Anything else is judged as an MCP prompt is.
+SLASH_COMMAND = "slash_command"
+MCP_PROMPT = "mcp_prompt"
+MAX_EXPANSION_TYPE_CHARS = 64
+PROMPT_EXPANSION_EVENT = "prompt_expansion"
+# "mcp_source" in an audit record, for an MCP call that names no source, or one that is no word a policy
+# could name (policy.SOURCE_NAME). In brackets, which no source has, so that neither is taken for one.
+NO_SOURCE = "(none)"
+UNREADABLE_SOURCE = "(unreadable)"
+
 # Written as "server" into the audit records of the hook, so that a log shared
 # with proxies tells them apart (report --server claude-code).
 AUDIT_SERVER_NAME = "claude-code"
@@ -282,6 +326,7 @@ _UNCHECKED_CALL = "the call could not be checked, so it was not made"
 _UNCHECKED_OUTPUT = "what the tool returned could not be checked"
 _UNCHECKED_ELICITATION = "the request for input could not be checked, so it was declined"
 _UNCHECKED_CONFIG = "the settings change could not be checked, so it was not applied"
+_UNCHECKED_EXPANSION = "the command could not be checked, so it was not run"
 # The audit event of a record about the policy file changing during a session, and what such a record names.
 POLICY_CHANGE_EVENT = "policy_change"
 _POLICY_LABEL = "policy"
@@ -294,6 +339,8 @@ _STATE_LABEL = "state"
 _INPUT_REFUSAL = "the server asked for input that is not permitted"
 _ANSWER_REFUSAL = "the answer contains what looks like a secret, so it was not sent"
 _CONFIG_REFUSAL = "the settings change was not applied to this session"
+# The user reads this one: the command was typed by a person. It names no rule all the same.
+_PROMPT_REFUSAL = "this prompt is not permitted by the policy"
 
 # In a withheld built-in tool output, a string like this is kept: a short word
 # such as "text", "create" or "OK". Claude Code checks the replacement against
@@ -453,14 +500,18 @@ def checked_event(event: Any, *, needs_session: bool = True) -> dict[str, Any]:
         return _checked_elicitation_event(event, name)
     if name == CONFIG_CHANGE:
         return _checked_config_change(event)
+    if name == USER_PROMPT_EXPANSION:
+        return _checked_prompt_expansion(event)
     if not _text(event.get("tool_name"), MAX_TOOL_NAME_CHARS):
         raise MalformedEvent(f"tool_name must be text of 1 to {MAX_TOOL_NAME_CHARS} characters", name)
     if event.get("tool_use_id") is not None and not _text(event["tool_use_id"], MAX_CALL_ID_CHARS):
         raise MalformedEvent(f"tool_use_id must be text of 1 to {MAX_CALL_ID_CHARS} characters", name)
     if event.get("permission_mode") is not None and not isinstance(event["permission_mode"], str):
         raise MalformedEvent("permission_mode must be text", name)
-    if name == PRE_TOOL_USE and not isinstance(event.get("tool_input"), dict):
+    if name in CALL_EVENTS and not isinstance(event.get("tool_input"), dict):
         raise MalformedEvent("tool_input must be a JSON object", name)
+    if name == PRE_SKILL_SHELL_COMMAND and event["tool_name"] not in SKILL_COMMAND_TOOLS:
+        raise MalformedEvent(f"tool_name must be one of {', '.join(SKILL_COMMAND_TOOLS)}", name)
     if name == POST_TOOL_USE and "tool_response" not in event:
         raise MalformedEvent("the event has no tool_response", name)
     if name == POST_TOOL_USE_FAILURE and not isinstance(event.get("error"), str):
@@ -499,6 +550,17 @@ def _checked_config_change(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
+def _checked_prompt_expansion(event: dict[str, Any]) -> dict[str, Any]:
+    """UserPromptExpansion: the kind of expansion and the command's name. The rest is not read."""
+    if not _text(event.get("expansion_type"), MAX_EXPANSION_TYPE_CHARS):
+        raise MalformedEvent(f"expansion_type must be text of 1 to {MAX_EXPANSION_TYPE_CHARS} characters",
+                             USER_PROMPT_EXPANSION)
+    if not _text(event.get("command_name"), MAX_TOOL_NAME_CHARS):
+        raise MalformedEvent(f"command_name must be text of 1 to {MAX_TOOL_NAME_CHARS} characters",
+                             USER_PROMPT_EXPANSION)
+    return event
+
+
 def _text(value: Any, longest: int) -> bool:
     return isinstance(value, str) and 0 < len(value) <= longest
 
@@ -508,9 +570,14 @@ def event_label(event: dict[str, Any]) -> str:
 
     An elicitation is "<MCP server>:elicitation/create", as the proxy names
     the request ("server:elicitation/create"); a settings change is
-    "config:<source>". A field that is missing or of the wrong kind is "?".
+    "config:<source>"; a command that expands into a prompt is
+    "prompt:<its name>". A field that is missing or of the wrong kind is "?".
     """
     name = event.get("hook_event_name")
+    if name == USER_PROMPT_EXPANSION:
+        command = event.get("command_name")
+        shown = printable(command, limit=_MAX_ORIGIN_FIELD_CHARS) if _text(command, MAX_TOOL_NAME_CHARS) else "?"
+        return f"prompt:{shown}"
     if name in ELICITATION_EVENTS:
         server = event.get("mcp_server_name")
         return f"{server if _text(server, MAX_SERVER_NAME_CHARS) else '?'}:{elicitation.ELICITATION_CREATE}"
@@ -519,6 +586,46 @@ def event_label(event: dict[str, Any]) -> str:
         return f"config:{source if _text(source, MAX_SOURCE_CHARS) else '?'}"
     tool = event.get("tool_name")
     return tool if _text(tool, MAX_TOOL_NAME_CHARS) else "?"
+
+
+def call_source(event: dict[str, Any]) -> str | None:
+    """Where the MCP server of an event's call comes from, for a tool rule's "sources"; None when nothing says.
+
+    Claude Code v2.1.274 and later send `mcp_server` (an object with `name`
+    and `source`) with the tool events of an MCP tool. `source` is what
+    counts: the name, and the server's part of the tool's name, are chosen
+    by whoever configured the server, and a project's server may take the
+    name of the user's. An event without the field (an older Claude Code, a
+    tool that is no MCP tool), or with one that cannot be read, has no
+    source, and a rule that names sources trusts none of those calls.
+    """
+    server = event.get("mcp_server")
+    return source_of_call(server.get("source")) if isinstance(server, dict) else None
+
+
+def origin_fields(event: dict[str, Any]) -> dict[str, str]:
+    """What the audit records of an event's call carry about where it comes from (Firewall.call_origin).
+
+    A tool event of an MCP tool: "mcp_source", the source Claude Code names
+    (call_source), NO_SOURCE when it names none and UNREADABLE_SOURCE when
+    what it names is no word a policy could name. The server's own name is
+    not recorded a second time: it is untrusted text, and the tool's name
+    already holds it. A PreSkillShellCommand: "hook_event", so that the
+    record is told from a call Claude made, and which skill or command ran
+    it, from where, and who invoked that (printable, and short).
+    """
+    name, fields = event.get("hook_event_name"), {}
+    if name in TOOL_EVENTS:
+        server, tool = event.get("mcp_server"), event.get("tool_name")
+        if server is not None or (isinstance(tool, str) and is_mcp_tool(tool)):
+            source = call_source(event)
+            fields["mcp_source"] = source or (NO_SOURCE if server is None else UNREADABLE_SOURCE)
+    if name == PRE_SKILL_SHELL_COMMAND:
+        fields["hook_event"] = PRE_SKILL_SHELL_COMMAND
+        for key in _SKILL_COMMAND_FIELDS:
+            if isinstance(event.get(key), str):
+                fields[key] = printable(event[key], limit=_MAX_ORIGIN_FIELD_CHARS)
+    return fields
 
 
 # ---- answering the command's events -------------------------------------------------------------
@@ -715,23 +822,25 @@ def _audit_options(settings: HookSettings | None) -> dict[str, Any]:
 def answer_with(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     """The answer to an event that `checked_event` passed, from this firewall. Never raises."""
     name = event["hook_event_name"]
-    try:
-        return _HANDLERS[name](firewall, event)
-    except Exception as exc:  # fail closed: an error is a refusal, never a pass
-        if name == SESSION_START:
-            return HookAnswer(exit_code=EXIT_BLOCK, message=(
-                f"agent-sentinel: the session could not be started ({printable(exc, limit=500)}). Flow rules will "
-                "treat this session as if it had read everything."
-            ))
-        reason = f"the hook could not finish: {type(exc).__name__}: {exc}"
+    # Every record of the event says where its call comes from, and the tool rules' "sources" are judged by it.
+    with firewall.call_origin(call_source(event), origin_fields(event)):
         try:
-            ref = firewall.refuse(
-                event_label(event), reason, event=_AUDIT_EVENTS[name], rule=RULE_HOOK_FAILED,
-                call_id=event.get("tool_use_id"),
-            ).ref or new_ref()
-        except Exception:  # even the record could not be written: still refuse
-            ref = new_ref()
-        return failed_answer(name, ref)
+            return _HANDLERS[name](firewall, event)
+        except Exception as exc:  # fail closed: an error is a refusal, never a pass
+            if name == SESSION_START:
+                return HookAnswer(exit_code=EXIT_BLOCK, message=(
+                    f"agent-sentinel: the session could not be started ({printable(exc, limit=500)}). Flow rules "
+                    "will treat this session as if it had read everything."
+                ))
+            reason = f"the hook could not finish: {type(exc).__name__}: {exc}"
+            try:
+                ref = firewall.refuse(
+                    event_label(event), reason, event=_AUDIT_EVENTS[name], rule=RULE_HOOK_FAILED,
+                    call_id=event.get("tool_use_id"),
+                ).ref or new_ref()
+            except Exception:  # even the record could not be written: still refuse
+                ref = new_ref()
+            return failed_answer(name, ref)
 
 
 def failed_answer(event_name: str | None, ref: str) -> HookAnswer:
@@ -740,6 +849,8 @@ def failed_answer(event_name: str | None, ref: str) -> HookAnswer:
     PreToolUse: the call is denied, and the exit code 2 denies it even if the
     JSON were not read. Elicitation and ElicitationResult: the request, or the
     answer, is declined. ConfigChange: the change is not applied.
+    PreSkillShellCommand: the command is not run. UserPromptExpansion: the
+    command the user typed is not run.
     PostToolUse and PostToolUseFailure: the agent is stopped, because the tool
     has already run; with exit code 0, since Claude Code reads the JSON answer
     (continue: false) only then, and on exit code 2 would only show Claude the
@@ -753,6 +864,10 @@ def failed_answer(event_name: str | None, ref: str) -> HookAnswer:
         return _declined(event_name, blocked_text(with_ref(_UNCHECKED_ELICITATION, ref)))
     if event_name == CONFIG_CHANGE:
         return _config_refused(blocked_text(with_ref(_UNCHECKED_CONFIG, ref)))
+    if event_name == PRE_SKILL_SHELL_COMMAND:
+        return _skill_command_refused(blocked_text(with_ref(_UNCHECKED_CALL, ref)))
+    if event_name == USER_PROMPT_EXPANSION:
+        return _expansion_refused(blocked_text(with_ref(_UNCHECKED_EXPANSION, ref)))
     stop = _stop_text(with_ref(_UNCHECKED_OUTPUT, ref))
     if event_name == POST_TOOL_USE:
         notice = blocked_text(with_ref(_UNCHECKED_OUTPUT, ref))
@@ -811,10 +926,11 @@ def _log_failure(
             )
         except ValueError:  # the key file (AuditKeyError) or the size cannot be used
             firewall = Firewall(Policy(), audit, log_args=False, server_name=AUDIT_SERVER_NAME, session_id=session_id)
-        decision = firewall.refuse(
-            event_label(event), reason, event=_AUDIT_EVENTS.get(event.get("hook_event_name"), "call"), rule=rule,
-            call_id=call_id if _text(call_id, MAX_CALL_ID_CHARS) else None,
-        )
+        with firewall.call_origin(fields=origin_fields(event)):
+            decision = firewall.refuse(
+                event_label(event), reason, event=_AUDIT_EVENTS.get(event.get("hook_event_name"), "call"), rule=rule,
+                call_id=call_id if _text(call_id, MAX_CALL_ID_CHARS) else None,
+            )
         return decision.ref or new_ref()
     except Exception:
         return new_ref()
@@ -846,15 +962,21 @@ def _log_note(
 
 # ---- the tool events -------------------------------------------------------------------------------
 
-def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
+def _call_decision(firewall: Firewall, event: dict[str, Any]) -> Decision:
+    """The firewall's decision on the call an event carries; an "ask" comes back pending (defer_ask)."""
     tool, call_id = event["tool_name"], event.get("tool_use_id")
     try:
-        decision = firewall.check_call(tool, event["tool_input"], defer_ask=True, call_id=call_id)
+        return firewall.check_call(tool, event["tool_input"], defer_ask=True, call_id=call_id)
     except RateLimitStateError as exc:
-        decision = firewall.refuse(
+        return firewall.refuse(
             tool, f"the rate limits could not be counted: {exc}", public_reason=_UNCHECKED_CALL,
             rule=RULE_HOOK_FAILED, call_id=call_id,
         )
+
+
+def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
+    tool = event["tool_name"]
+    decision = _call_decision(firewall, event)
     if decision.pending:
         unseen = _why_nobody_would_be_asked(firewall.policy, event.get("permission_mode"), tool)
         if unseen is not None:
@@ -866,6 +988,39 @@ def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     if decision.pending:
         return HookAnswer(_pre_tool_use_output("ask", _ask_text(decision)))
     return HookAnswer(_pre_tool_use_output("deny", blocked_text(decision.public_reason)))
+
+
+def _pre_skill_shell_command(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
+    """A shell command that runs while a skill or a command loads: judged as a PreToolUse call of its tool is.
+
+    The same check_call, so the secret guard, the tool's rule and its command
+    section, the flow rules, the rate limits and the session limits all
+    apply, and the call's flow marks are set as before a Bash call. The
+    event can only refuse a command: Claude Code treats "ask" as a refusal
+    and shows no prompt, so a command the policy asks about is refused here
+    and recorded as one nobody could be asked about.
+    """
+    tool = event["tool_name"]
+    decision = _call_decision(firewall, event)
+    if decision.pending:
+        # At most 100 characters reach the record (finish_approval shortens who answered).
+        decision = firewall.finish_approval(decision, False, f"the hook: {_NO_PROMPT_FOR_A_SKILL_COMMAND}", asked=False)
+    if decision.allowed:
+        decision = _marked_before_the_call(firewall, tool, decision, event["tool_input"])
+    if decision.allowed:
+        return HookAnswer()  # nothing: the command runs
+    return _skill_command_refused(blocked_text(decision.public_reason))
+
+
+def _skill_command_refused(text: str) -> HookAnswer:
+    """Refuse a command that a skill or a command would run while it loads.
+
+    Every way the hooks reference gives of refusing it, at once: exit code 2,
+    the top-level decision "block", and permissionDecision "deny" under the
+    event name PreToolUse, which Claude Code accepts for this event so that
+    one script can serve both.
+    """
+    return HookAnswer({"decision": "block", "reason": text, **_pre_tool_use_output("deny", text)}, EXIT_BLOCK, text)
 
 
 def _why_nobody_would_be_asked(policy: Policy, mode: Any, tool: str) -> str | None:
@@ -1400,6 +1555,41 @@ def _config_refused(text: str) -> HookAnswer:
     return HookAnswer({"decision": "block", "reason": text}, EXIT_BLOCK, text)
 
 
+# ---- UserPromptExpansion --------------------------------------------------------------------------
+
+def _user_prompt_expansion(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
+    """A command the user typed expands into a prompt: refuse an MCP prompt the policy's hook.mcp_prompts blocks.
+
+    By name only. The event holds what the user typed, not the text the MCP
+    server returns for the prompt, so nothing here scans that text and no
+    flow mark is set for it; the record of a prompt that runs says so. A
+    slash command is none of this hook's business and gets no record. An
+    expansion of a kind this version does not know is judged as an MCP prompt.
+    """
+    kind = event["expansion_type"]
+    if kind == SLASH_COMMAND:
+        return HookAnswer()
+    label = event_label(event)
+    what = "an MCP prompt" if kind == MCP_PROMPT else (
+        f"a command whose expansion is of a kind this version does not know ({printable(kind, limit=40)}), judged as "
+        "an MCP prompt is")
+    verdict = firewall.policy.mcp_prompt_verdict(event["command_name"])
+    if verdict.action != "allow":
+        decision = firewall.block(
+            label, f"the user ran {what}: {verdict.reason}", event=PROMPT_EXPANSION_EVENT,
+            public_reason=_PROMPT_REFUSAL, rule=verdict.rule or RULE_MALFORMED,
+        )
+        return HookAnswer() if decision.allowed else _expansion_refused(blocked_text(decision.public_reason))
+    firewall.note(label, f"the user ran {what} ({verdict.reason}); the hook is given its name and not the text the "
+                         "server returns for it, so that text was not scanned here", event=PROMPT_EXPANSION_EVENT)
+    return HookAnswer()
+
+
+def _expansion_refused(text: str) -> HookAnswer:
+    """Refuse a command the user typed: decision "block", and exit code 2, which refuses it by itself."""
+    return HookAnswer({"decision": "block", "reason": text}, EXIT_BLOCK, text)
+
+
 _HANDLERS: dict[str, Callable[[Firewall, dict[str, Any]], HookAnswer]] = {
     PRE_TOOL_USE: _pre_tool_use,
     POST_TOOL_USE: _post_tool_use,
@@ -1408,11 +1598,14 @@ _HANDLERS: dict[str, Callable[[Firewall, dict[str, Any]], HookAnswer]] = {
     ELICITATION: _elicitation,
     ELICITATION_RESULT: _elicitation_result,
     CONFIG_CHANGE: _config_change,
+    PRE_SKILL_SHELL_COMMAND: _pre_skill_shell_command,
+    USER_PROMPT_EXPANSION: _user_prompt_expansion,
 }
 # The audit event of the record written when the hook fails on each event.
 _AUDIT_EVENTS = {
     PRE_TOOL_USE: "call", POST_TOOL_USE: "result", POST_TOOL_USE_FAILURE: "tool_error",
     ELICITATION: "server_request", ELICITATION_RESULT: "client_reply", CONFIG_CHANGE: "config_change",
+    PRE_SKILL_SHELL_COMMAND: "call", USER_PROMPT_EXPANSION: PROMPT_EXPANSION_EVENT,
 }
 
 
