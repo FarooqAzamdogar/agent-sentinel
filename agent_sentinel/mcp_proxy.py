@@ -138,7 +138,8 @@ be in the table of one of them. So the methods of every extension (skills,
 events, MCP Apps), an invented method, and in a 2026-07-28 session the
 methods that revision removed (ping, logging/setLevel, resources/subscribe)
 never reach the other side. Monitor mode records and forwards, as it does
-for a block by the policy.
+for a block by the policy; the notifications it forwards are counted as the
+dropped ones are, the first of a stretch with a record and the rest in one.
 
 The capabilities each side declares are cut down to what the proxy handles
 (mcp_protocol.minimised_capabilities): `experimental`, tasks, every
@@ -1163,10 +1164,14 @@ class _DroppedCounts:
     of yet another kind is counted with "other kinds". Nothing waits on a
     timer: the counts are handed out (counted) to whoever asks once the
     stretch is over, or when the proxy stops.
+
+    did: what happened to the counted messages, for the texts: "dropped",
+    or what monitor mode did with the notifications it let through.
     """
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, did: str = "dropped") -> None:
         self._clock = clock
+        self._did = did
         self._lock = threading.Lock()  # guards everything below
         self._since: float | None = None  # when the stretch began; None: nothing was dropped since the last
         self._kinds: dict[str, int] = {}  # each kind met in it -> how many of it have no record of their own
@@ -1198,10 +1203,10 @@ class _DroppedCounts:
         with self._lock:
             if self._since is None or not (stopping or self._clock() - self._since >= DROPPED_WINDOW_SECONDS):
                 return []
-            texts = [f"dropped {count} more message(s) of this kind without a record of each: {what}"
+            texts = [f"{self._did} {count} more message(s) of this kind without a record of each: {what}"
                      for what, count in self._kinds.items() if count]
             if self._others:
-                texts.append(f"dropped {self._others} more message(s) of other kinds without a record of each")
+                texts.append(f"{self._did} {self._others} more message(s) of other kinds without a record of each")
             self._since, self._kinds, self._others = None, {}, 0
             return texts
 
@@ -1453,6 +1458,10 @@ class Proxy:
         self._reported: dict[tuple[str, ...], bool] = {}
         # The messages dropped for their shape that got no audit record of their own (_dropped).
         self._drops = _DroppedCounts()
+        # The notifications outside the method table that monitor mode let through without a record of their
+        # own (_method_refusal), for each sender: counted as the dropped ones are, and nothing is dropped.
+        self._lifted = {sender: _DroppedCounts(did="monitor mode let through")
+                        for sender in (protocol.CLIENT, protocol.SERVER)}
 
         # Approvals (see "Approvals" above). The approvers themselves never change.
         self._approvers = tuple(approvers)
@@ -1581,11 +1590,17 @@ class Proxy:
         Due once the stretch they were counted in is over. Asked before each
         message the proxy handles, so the count follows the first message
         after that time; and when the proxy stops (`stopping`), whatever was
-        counted is recorded.
+        counted is recorded. The same for the notifications outside the
+        method table that monitor mode let through (_method_refusal): their
+        count is a block that monitor mode lifted, like the first of them.
         """
         for reason in self._drops.counted(stopping):
             decision = self._firewall.refuse("?", reason, event="dropped", rule=RULE_MALFORMED)
             self._report(f"{reason} {proxy_report.rule_and_ref(decision)}")
+        for sender, lifted in self._lifted.items():
+            for reason in lifted.counted(stopping):
+                decision = self._firewall.block("?", reason, event=f"{sender}_request", rule=protocol.RULE_METHOD)
+                self._report(f"{reason} {proxy_report.rule_and_ref(decision)}")
 
     def _refusal(
         self, label: str, reason: str, rule: str = RULE_MALFORMED, public_reason: str = "", call_id: str | None = None,
@@ -1728,8 +1743,11 @@ class Proxy:
         line in the audit log's chain. So, as for a message dropped for its
         shape (_dropped), only the first such notification of a stretch
         gets a record and a line; the later ones are counted (_COUNTED),
-        and one record says how many there were. In monitor mode nothing
-        is dropped, and every one is recorded, as every block lifted there is.
+        and one record says how many there were. Monitor mode drops
+        nothing and counts in the same way: the first of a stretch is
+        recorded as a block it lifted, the later ones go on with no record
+        of their own, and one record for each sender says how many it let
+        through (_record_dropped_counts).
         """
         with self._state:
             era = self._era
@@ -1739,10 +1757,12 @@ class Proxy:
             self._note_extra_method(method, sender)
             return None
         kind = protocol.REQUEST if is_request else protocol.NOTIFICATION
-        if not is_request and not self._firewall.monitor:
+        if not is_request:
             self._record_dropped_counts()
-            if not self._drops.first(f"a {kind} from the {sender} that is outside the method table"):
-                return _COUNTED
+            monitor = self._firewall.monitor
+            counts = self._lifted[sender] if monitor else self._drops
+            if not counts.first(f"a {kind} from the {sender} that is outside the method table"):
+                return None if monitor else _COUNTED
         shown = printable(method, limit=100)
         reason = f"'{shown}' is no {kind} the {sender} sends in {_ERA_WORDS[era]}: it is outside the method table"
         label = _label(method if sender == protocol.CLIENT else f"server:{method}")

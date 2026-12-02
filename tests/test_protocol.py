@@ -1027,6 +1027,31 @@ class MethodsOutsideTheTable(WithAnAuditLog):
         self.assertEqual(len(records), 3)
         self.assertTrue(all(record["action"] != "block" for record in records))
 
+    def test_monitor_mode_forwards_a_flood_of_such_notifications_and_counts_them_as_a_real_run_does(self):
+        # One record for each would be a line in the audit log's chain for each: 6,000 for 6,000.
+        h = self.legacy(monitor=True)
+        started = time.monotonic()
+        for number in range(2000):
+            h.from_client(notification(f"notifications/made_up/{number}"))
+            h.from_server(notification(f"notifications/invented/{number}"))
+        self.assertLess(time.monotonic() - started, 20)
+        # Monitor mode's promise holds: every one was forwarded.
+        self.assertEqual((len(h.sent_to_server()), len(h.sent_to_client())), (2000, 2000))
+        first = self.table_records()
+        self.assertEqual([(record["tool"], record["event"], record["action"]) for record in first],
+                         [("notifications/made_up/0", "client_request", "would_block"),
+                          ("server:notifications/invented/0", "server_request", "would_block")])
+        with contextlib.redirect_stderr(h.warnings):
+            h.proxy.close_report()
+        counted = self.table_records()[2:]
+        self.assertEqual([(record["event"], record["action"]) for record in counted],
+                         [("client_request", "would_block"), ("server_request", "would_block")])
+        for record, sender in zip(counted, ("client", "server")):
+            self.assertEqual(record["reason"], "monitor mode let through 1999 more message(s) of this kind without a "
+                             f"record of each: a notification from the {sender} that is outside the method table")
+        self.assertLessEqual(len(self.records()), 8)
+        self.assertFalse([record for record in self.records() if record["action"] == "block"])
+
     def test_client_requests_cannot_allow_a_method_the_table_does_not_hold(self):
         # A 0.6 policy that allowed every other method keeps working, and opens nothing new.
         policy = Policy.from_dict({"default": "allow", "client_requests": {"*": "allow", "skills/list": "allow"}})
@@ -1113,6 +1138,29 @@ class MethodsTheOperatorAllows(WithAnAuditLog):
         self.assertEqual(protocol.extra_method("resources/directory/read"), "resources/directory/read")
         with self.assertRaises(ValueError):
             Harness(extra_methods=[f"x/m{number}" for number in range(protocol.MAX_EXTRA_NAMES + 1)])
+
+    def test_no_spelling_of_a_tasks_method_or_extension_can_be_allowed(self):
+        # README and SECURITY.md say tasks can never be allowed: so no name with a part "tasks", in any case.
+        for name in ("tasks", "notifications/tasks", "Tasks/get", "TASKS/GET", "notifications/Tasks/status",
+                     "notifications/tasks/status", "a/tasks/get", "x/tasks", "tasks/x/y"):
+            with self.subTest(method=name):
+                with self.assertRaises(ValueError) as caught:
+                    protocol.extra_method(name)
+                self.assertIn("tasks", str(caught.exception))
+                with self.assertRaises(ValueError):
+                    Harness(extra_methods=[name])
+        for name in ("io.modelcontextprotocol/tasks", "io.modelcontextprotocol/Tasks", "x/tasks", "tasks/x",
+                     "TASKS/x", "vendor.example/TASKS"):
+            with self.subTest(extension=name):
+                with self.assertRaises(ValueError) as caught:
+                    protocol.extra_extension(name)
+                self.assertIn("tasks", str(caught.exception))
+                with self.assertRaises(ValueError):
+                    Harness(extra_extensions=[name])
+        # A name that only holds the letters is another method: "tasks" is refused as a whole part of a name.
+        for name in ("subtasks/list", "skills/tasks_done", "my.tasks/list"):
+            self.assertEqual(protocol.extra_method(name), name)
+        self.assertEqual(protocol.extra_extension("vendor.example/subtasks"), "vendor.example/subtasks")
 
     def test_the_tasks_refusal_holds_whatever_is_allowed(self):
         h = self.harness_allowing("skills/list")
