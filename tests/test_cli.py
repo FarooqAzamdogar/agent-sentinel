@@ -147,6 +147,27 @@ class Version(unittest.TestCase):
 
         self.assertIn(__version__.encode(), cli("--version").stdout)
 
+    def test_version_alone_is_answered_without_loading_the_commands(self):
+        from agent_sentinel import __version__
+
+        code = ("import sys\n"
+                "from agent_sentinel.__main__ import main\n"
+                "try:\n"
+                "    main(sys.argv[1:])\n"
+                "finally:\n"
+                "    print(' '.join(sorted(name for name in sys.modules if name.startswith('agent_sentinel.'))),\n"
+                "          file=sys.stderr)\n")
+        done = subprocess.run([sys.executable, "-c", code, "--version"], capture_output=True, cwd=ROOT, timeout=120)
+        self.assertEqual((done.returncode, done.stdout.decode().splitlines()), (0, [f"agent-sentinel {__version__}"]))
+        loaded = done.stderr.decode().split()
+        self.assertEqual([name for name in loaded if ".cli_" in name and name != "agent_sentinel.cli_common"], [])
+        for module in ("mcp_proxy", "detector", "policy", "firewall"):
+            self.assertNotIn(f"agent_sentinel.{module}", loaded)
+        # With anything else on the line, or shortened, it is the whole parser's as before: the same answer.
+        for words in (("--version", "extra"), ("--versio",)):
+            other = cli(*words)
+            self.assertEqual((other.returncode, other.stdout), (0, done.stdout), words)
+
 
 
 class PrintingAServerCommand(unittest.TestCase):
