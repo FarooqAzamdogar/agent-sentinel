@@ -149,7 +149,7 @@ class LaunchChecks(DoctorTest):
             "early": self.wrapped("early", server=["npx", "-y", f"{files}@2.3.0"]),
             "fixed": self.wrapped("fixed", server=["npx", "-y", f"{files}@2.4.0"]),
             "git": self.wrapped("git", server=["uvx", "mcp-server-git==2026.11.11"]),
-            "git-fixed": self.wrapped("git-fixed", server=["uvx", "mcp-server-git==2026.11.18"]),
+            "git-fixed": self.wrapped("git-fixed", server=["uvx", "mcp-server-git==2026.11.27"]),
             "fetch": self.wrapped("fetch", server=["uvx", "mcp-server-fetch==2025.4.7"]),
             "inspector": self.wrapped("inspector", server=["npx", "-y", "@modelcontextprotocol/inspector@2.15.0"]),
         }))
@@ -160,10 +160,10 @@ class LaunchChecks(DoctorTest):
                       "without the fix, which is in 2.4.0: "),
             ("dated", "Change it to 2.4.0, or to a later version numbered like that one"),
             ("early", f"npx {files}@2.3.0 has a known vulnerability, fixed in 2.4.0: "),
-            ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.11.18: "),
-            ("git", "Update it to 2026.11.18 or later"),
-            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.11.11: "),
-            ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.16.0: "),
+            ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.11.27: "),
+            ("git", "Update it to 2026.11.27 or later"),
+            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.11.27: "),
+            ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.17.0: "),
         ):
             with self.subTest(name=name, said=said[:40]):
                 levels = {finding["level"] for finding in servers[name]["findings"] if said in finding["text"]}
