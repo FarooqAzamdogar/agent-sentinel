@@ -59,7 +59,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-11-26"
+LAST_UPDATED = "2026-12-02"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -94,16 +94,21 @@ VULNERABLE: tuple[Advisory, ...] = (
              "OS command injection through the authorization endpoint a malicious remote server names",
              "https://github.com/advisories/GHSA-6xpm-ggf7-wc3p", introduced="0.0.5"),
     # The Inspector has two release lines, each with fixes of its own: 0.x and 1.0 (npm's tag v1-latest), and 2.x.
-    Advisory(NPM, "@modelcontextprotocol/inspector", None, "1.0.6", "GHSA-3xgv-mvj6-g78r",
-             "a malicious MCP server can crash the Inspector with an endless event stream, and up to 1.0.2 the "
-             "Inspector can be made to run commands on your machine (CVE-2025-49596 before 0.14.1, CVE-2025-58444 "
-             "before 0.16.6, GHSA-4fc4-wcmh-4g86 from 0.13.0 on); 1.0.6 has the fixes of the 0.x and 1.0 releases, "
-             "and of the 2.x releases only 2.16.0 and later have them", _INSPECTOR),
-    Advisory(NPM, "@modelcontextprotocol/inspector", None, "2.16.0",
-             "GHSA-9w48-x22j-rrm7 up to 2.14.0, GHSA-3xgv-mvj6-g78r from 2.7.0 on",
-             "a malicious MCP server can crash the Inspector with an endless response or event stream, and up to "
-             "2.11.0 (GHSA-q978-78c7-phqw) a remote server can run code on your machine through the address of its "
-             "OAuth authorization page, on Windows and WSL", _INSPECTOR, introduced="2.0.0"),
+    Advisory(NPM, "@modelcontextprotocol/inspector", None, "1.0.7", "GHSA-v2gx-m79c-pvxj",
+             "the guard of its OAuth requests against internal addresses takes a NAT64 address (64:ff9b::/96) for a "
+             "public one, so on a network with NAT64 a malicious MCP server can have the Inspector fetch a cloud's "
+             "metadata address; before 1.0.6 such a server can also crash it with an endless event stream "
+             "(GHSA-3xgv-mvj6-g78r), and up to 1.0.2 the Inspector can be made to run commands on your machine "
+             "(CVE-2025-49596 before 0.14.1, CVE-2025-58444 before 0.16.6, GHSA-4fc4-wcmh-4g86 from 0.13.0 on); "
+             "1.0.7 has the fixes of the 0.x and 1.0 releases, and of the 2.x releases only 2.17.0 and later have "
+             "them", _INSPECTOR),
+    Advisory(NPM, "@modelcontextprotocol/inspector", None, "2.17.0", "GHSA-v2gx-m79c-pvxj",
+             "the guard of its OAuth requests against internal addresses takes a NAT64 address (64:ff9b::/96) for a "
+             "public one, so on a network with NAT64 a malicious MCP server can have the Inspector fetch a cloud's "
+             "metadata address; before 2.16.0 such a server can also crash it with an endless response or event "
+             "stream (GHSA-9w48-x22j-rrm7 up to 2.14.0, GHSA-3xgv-mvj6-g78r from 2.7.0 to 2.15.0), and up to 2.11.0 "
+             "(GHSA-q978-78c7-phqw) a remote server can run code on your machine through the address of its OAuth "
+             "authorization page, on Windows and WSL", _INSPECTOR, introduced="2.0.0"),
     # The npm reference servers were numbered by date (2025.1.14 to 2026.8.31) and went back to semantic versions
     # at 1.0.0. The dated releases never got the fixes of 2.4.0 and 2.3.1, so each package has a second entry for them.
     Advisory(NPM, "@modelcontextprotocol/server-filesystem", None, "2.4.0", "GHSA-rq2p-q7c4-6g27",
@@ -127,17 +132,27 @@ VULNERABLE: tuple[Advisory, ...] = (
              "address for a public one; the package went back to semantic versions at 1.0.0, so 2.3.1 is the newer "
              "release, though a package manager ranks it lower", _SERVERS,
              introduced="2025.9.24", last_affected="2026.8.31"),
-    Advisory(PYPI, "mcp-server-git", None, "2026.11.18",
-             "GHSA-87qg-cmw8-jc5m, GHSA-pm7p-vphh-2cg7, GHSA-8wv7-r664-7594, GHSA-r2q8-f657-4r56",
-             "the git configuration of a repository, or of a submodule in it, can run programs on your machine "
-             "through the git tools, and a crafted index makes the read-only tools return files from outside the "
-             "repository that --repository allows; versions before 2026.11.11 have GHSA-6hqx-gqrx-c5r2 too, and "
-             "older ones CVE-2026-134465, CVE-2026-27735, CVE-2025-68143, CVE-2025-68144 and CVE-2025-68145",
-             _SERVERS),
-    Advisory(PYPI, "mcp-server-fetch", None, "2026.11.11", "GHSA-f9hh-cmx9-2f23",
+    # The npm reference server for memory was numbered by date as well. Its advisory counts the releases from 1.0.0
+    # to the fix and none of the dated ones, so it has one entry.
+    Advisory(NPM, "@modelcontextprotocol/server-memory", None, "2.2.2", "GHSA-48j5-hj63-c82c",
+             "another user of the machine who can write to the folder of the memory file can have the server make a "
+             "file of yours readable, by a symbolic link put in the place of its temporary file while it saves",
+             _SERVERS, introduced="1.0.0"),
+    Advisory(PYPI, "mcp-server-git", None, "2026.11.27",
+             "GHSA-6663-fm5v-gqm5, GHSA-3whj-m8jj-x97q, GHSA-5pwg-5xfw-x322, GHSA-f33v-89w7-f9vc",
+             "where Git LFS is installed, the git configuration of a repository can run a program on your machine "
+             "when the read-only git_status tool is used, git_show can return files from outside the repository "
+             "that --repository allows, and an error message gives away the server's environment variables; "
+             "versions from 2026.11.4 on have GHSA-wvv2-676g-r57j and GHSA-qf89-h82f-h5r5 too, those before "
+             "2026.11.18 GHSA-87qg-cmw8-jc5m, GHSA-pm7p-vphh-2cg7, GHSA-8wv7-r664-7594 and GHSA-r2q8-f657-4r56, "
+             "those before 2026.11.11 GHSA-6hqx-gqrx-c5r2, and older ones CVE-2026-134465, CVE-2026-27735, "
+             "CVE-2025-68143, CVE-2025-68144 and CVE-2025-68145", _SERVERS),
+    Advisory(PYPI, "mcp-server-fetch", None, "2026.11.27",
+             "GHSA-f9hh-cmx9-2f23 before 2026.11.11, GHSA-g7v6-hfx3-8rv6 from 2026.10.10 on",
              "it fetches a page that the site's robots.txt disallows when the address spells the path another way "
-             "(//private), and from 2026.10.10 on (CVE-2026-134492, and GHSA-v38p-wf49-hx2j up to 2026.10.19) its "
-             "guard against private addresses can be passed", _SERVERS, introduced="0.6.1"),
+             "(//private before 2026.11.11; with a backslash or a path parameter from 2026.10.10 on), and in "
+             "2026.10.10 and the versions after it that come before 2026.11.11 (CVE-2026-134492, and "
+             "GHSA-v38p-wf49-hx2j up to 2026.10.19) its guard against private addresses can be passed", _SERVERS, introduced="0.6.1"),
 )
 
 # Well-known MCP server packages (and the tools people run beside them), by registry.
