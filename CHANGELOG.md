@@ -49,6 +49,15 @@ This release closes three gaps and adds two helps for the operator. The proxy fo
 - The templates and the command reader protect the `agent_sentinel_mcp-*.dist-info` folder as they protect the package folder.
 - The release workflow builds and checks the `agent_sentinel_mcp-VERSION` files and stops on any other.
 
+### Speed and memory
+
+- **A Claude Code hook call loads less and answers sooner.** On the one Windows laptop it was measured on, under load, a hook call for `Read` took about 320 ms before and about 220 ms after on Python 3.13 (384 ms and 246 ms on Python 3.10), and `agent-sentinel --version` about 400 ms before and about 75 ms after. These are measurements on one machine, not promises. No verdict, message, rule id or audit record changed.
+- The package loads a module when one of its names is first read, and a pattern is compiled when it is first used. Every documented import still works. A pattern that cannot be compiled fails closed where it is used.
+- The detector's character tables are bounded: about 20 MiB at most, where hostile text could make them take about 200 MiB.
+- `doctor` says, as information, when Python has to compile the package at every start (an install without bytecode, as `uv` makes by default), and gives the command that compiles it. `doctor --format json` has a `bytecode` key.
+- `benchmarks/hook_speed.py` measures one hook call: wall time, imports and peak memory. The README has a new section, "Performance".
+- Two unused private names and two unused imports are removed.
+
 ### Changes that may need action
 
 - **Never `pip install agent-sentinel`:** that installs another project. Unwrap and wrap again any entry that starts the proxy with `uvx agent-sentinel…` or `pipx run agent-sentinel…`.
