@@ -315,9 +315,11 @@ CLAUDE_CODE_DOCUMENTED_TOOLS = (
 CLAUDE_CODE_FORMER_TOOLS = ("TaskOutput", "BashOutput", "KillShell", "MultiEdit", "Task")
 # The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
 # skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
-# and the name cannot tell the two apart), or a name that begins "mcp__", as its permission rules write
-# one (Skill(mcp__docs__*)). Used on the "skill" argument of the Skill tool in the strict hook template.
-NAMESPACED_SKILL_PATTERN = r":|^\s*mcp__"
+# and the name cannot tell the two apart), or a name that holds "mcp__", as its permission rules write
+# one (Skill(mcp__docs__*)). Anywhere in the name, not only at its start: what may stand before it there
+# (white space, the slash a command is typed with, a byte-order mark, a character that draws nothing) is
+# not for a list to keep up with. Used on the "skill" argument of the Skill tool in the strict hook template.
+NAMESPACED_SKILL_PATTERN = r":|mcp__"
 # The command classes each template refuses or asks about (commands.py).
 COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation"]
 COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host"]

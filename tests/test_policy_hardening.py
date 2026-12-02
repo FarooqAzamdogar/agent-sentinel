@@ -1296,6 +1296,21 @@ class SkillsInTheHookTemplates(unittest.TestCase):
                 verdict = strict.evaluate("Skill", {"skill": skill})
                 self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.Skill.deny_args[0]"))
 
+    def test_the_strict_template_asks_whatever_stands_before_the_name(self):
+        """The pattern took white space before "mcp__" and nothing else: a slash, as a command is typed, or
+        a byte-order mark before the name loaded the skill without a question."""
+        strict = Policy.from_dict(templates.template("claude-code-strict"))
+        for skill in ("/mcp__docs__pdf", "\ufeffmcp__docs__pdf", "//mcp__docs__pdf", "/ mcp__docs__pdf",
+                      " /mcp__docs__pdf", "\ufeff/\ufeff mcp__docs__pdf", "\u200bmcp__docs__pdf",
+                      "\u2060mcp__docs__pdf", "\\mcp__docs__pdf", "./mcp__docs__pdf", "\x00mcp__docs__pdf",
+                      "\tmcp__docs__pdf", "MCP__docs__pdf", "x mcp__docs__pdf"):
+            with self.subTest(skill=ascii(skill)):
+                verdict = strict.evaluate("Skill", {"skill": skill})
+                self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.Skill.deny_args[0]"))
+        for skill in ("commit", "/commit", "mcp-notes", "my_mcp_helper", "pdf"):
+            self.assertEqual(strict.evaluate("Skill", {"skill": skill}).action, "allow", skill)
+        self.assertEqual(templates.NAMESPACED_SKILL_PATTERN, ":|mcp__")
+
     def test_the_strict_template_refuses_a_skill_call_it_cannot_read_the_name_of(self):
         # How a call that loads an MCP server's skill is shaped is not documented: a call that does not name
         # its skill where the rule looks, or carries an argument the rule does not know, is refused.
