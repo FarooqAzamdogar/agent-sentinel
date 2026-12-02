@@ -1062,22 +1062,20 @@ class Attacks(unittest.TestCase):
 # ---- the command section of a policy ---------------------------------------------------------------
 
 class PatternsCompiledWhenACommandFirstNeedsThem(unittest.TestCase):
-    """The longest patterns of the command reader are compiled at their first use (textutil.LazyPattern)."""
+    """The command reader's patterns are compiled at their first use (textutil.LazyPattern). These three are
+    the longest of them, and the ones that say what is protected."""
 
     NAMES = ("_SECRET_WORD", "_PROTECTED_TARGET", "_INSTALLED_CODE")
 
     def test_each_of_them_compiles_with_the_flags_it_always_had(self):
-        """Loading the module no longer proves that they compile, so this does."""
-        from agent_sentinel.textutil import LazyPattern
-
-        lazy = sorted(name for name, value in vars(commands).items() if isinstance(value, LazyPattern))
-        self.assertEqual(lazy, sorted(self.NAMES))
+        """Loading the module no longer proves that they compile, so this does (and, for every pattern of
+        the package, a test in test_textutil.py)."""
         for name in self.NAMES:
             with self.subTest(name=name):
                 pattern = getattr(commands, name)
-                self.assertEqual(pattern.flags, re.IGNORECASE)
-                self.assertEqual((pattern.compiled.pattern, pattern.compiled.flags),
+                self.assertEqual((pattern.compiled.pattern, pattern.flags),
                                  (pattern.pattern, re.compile(pattern.pattern, re.IGNORECASE).flags))
+                self.assertEqual(pattern.flags, re.IGNORECASE | re.UNICODE)
         self.assertEqual(commands._INSTALLED_CODE.pattern, templates.OWN_INSTALL_PATTERN)
         for part in (templates.CREDENTIAL_PATTERN, templates.AGENT_CONFIG_PATTERN,
                      templates.AGENT_SENTINEL_HOME_PATTERN):
@@ -1090,10 +1088,10 @@ class PatternsCompiledWhenACommandFirstNeedsThem(unittest.TestCase):
         code = ("from agent_sentinel import Policy, commands, templates\n"
                 "policy = Policy.from_dict(templates.template('claude-code'))\n"
                 "verdict = policy.evaluate('Read', {'file_path': 'notes.txt'})\n"
-                f"print(verdict.action, [getattr(commands, name)._compiled for name in {self.NAMES!r}])\n")
+                f"print(verdict.action, ['compiled' in vars(getattr(commands, name)) for name in {self.NAMES!r}])\n")
         done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
                               env={**os.environ, "PYTHONPATH": str(ROOT)})
-        self.assertEqual(done.stdout.strip(), "allow [None, None, None]", done.stderr)
+        self.assertEqual(done.stdout.strip(), "allow [False, False, False]", done.stderr)
 
     def test_one_that_cannot_be_compiled_makes_the_command_unreadable_and_never_allowed(self):
         from unittest import mock

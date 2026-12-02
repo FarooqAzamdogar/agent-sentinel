@@ -77,6 +77,7 @@ from typing import Any, Callable, NamedTuple
 from .textutil import (
     MAX_CONTAINERS,
     EncodedRuns,
+    LazyPattern,
     UnscannableError,
     folded_text,
     number_text,
@@ -138,12 +139,12 @@ _FORMATS: tuple[_Format, ...] = (
     # Not the key that AWS prints in its own documentation.
     _Format(
         "AWS access key", ("AKIA", "ASIA"),
-        re.compile(_NOT_AFTER + r"(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}" + _NOT_BEFORE),
+        LazyPattern(_NOT_AFTER + r"(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}" + _NOT_BEFORE),
     ),
     # Classic tokens (personal, OAuth, user-to-server, server-to-server, refresh) and fine-grained ones.
     _Format(
         "GitHub token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
-        re.compile(r"gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255}"),
+        LazyPattern(r"gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255}"),
     ),
     # Personal, project and group tokens (glpat-), deploy, runner, CI job, trigger, feed, incoming mail,
     # Kubernetes agent, OAuth application secret, SCIM, feature-flag and workspace tokens, and the old
@@ -155,7 +156,7 @@ _FORMATS: tuple[_Format, ...] = (
             "glpat-", "gldt-", "glrt", "glcbt-", "glptt-", "glft-", "glimt-", "glagent-", "gloas-", "glsoat-",
             "glffct-", "glwt-", "GR1348941",
         ),
-        re.compile(
+        LazyPattern(
             _NOT_AFTER + r"(?:gl(?:pat|dt|rtr|rt|cbt|ptt|ft|imt|agent|oas|soat|ffct|wt)-|GR1348941)"
             r"[A-Za-z0-9_-]{20,300}(?:\.[0-9a-z]{2,9}){0,2}" + _NOT_BEFORE
         ),
@@ -164,104 +165,104 @@ _FORMATS: tuple[_Format, ...] = (
     # Bot, user, app-level, refresh and configuration tokens ("xoxe.xoxp-1-..." holds "xoxp-").
     _Format(
         "Slack token", ("xox", "xapp-"),
-        re.compile(r"xox[abeprs]-[A-Za-z0-9-]{10,255}|xapp-\d-[A-Za-z0-9-]{10,255}"),
+        LazyPattern(r"xox[abeprs]-[A-Za-z0-9-]{10,255}|xapp-\d-[A-Za-z0-9-]{10,255}"),
     ),
     _Format(
         "Slack webhook URL", ("hooks.slack.com/",),
-        re.compile(r"(?:https?://)?hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/+-]{40,200}"),
+        LazyPattern(r"(?:https?://)?hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/+-]{40,200}"),
         _varied_last_part,
     ),
-    _Format("Google API key", ("AIza",), re.compile(_NOT_AFTER + r"AIza[0-9A-Za-z_-]{35}" + _NOT_BEFORE_URLSAFE)),
-    _Format("Google OAuth token", ("ya29.",), re.compile(_NOT_AFTER + r"ya29\.[A-Za-z0-9_-]{20,2048}"), _varied),
+    _Format("Google API key", ("AIza",), LazyPattern(_NOT_AFTER + r"AIza[0-9A-Za-z_-]{35}" + _NOT_BEFORE_URLSAFE)),
+    _Format("Google OAuth token", ("ya29.",), LazyPattern(_NOT_AFTER + r"ya29\.[A-Za-z0-9_-]{20,2048}"), _varied),
     _Format(
-        "Google OAuth client secret", ("GOCSPX-",), re.compile(r"GOCSPX-[A-Za-z0-9_-]{28}" + _NOT_BEFORE_URLSAFE)
+        "Google OAuth client secret", ("GOCSPX-",), LazyPattern(r"GOCSPX-[A-Za-z0-9_-]{28}" + _NOT_BEFORE_URLSAFE)
     ),
     # Secret and restricted keys; "test" mode keys are left alone (Stripe's own docs publish some).
-    _Format("Stripe live key", ("k_live_", "k_prod_"), re.compile(r"[sr]k_(?:live|prod)_[A-Za-z0-9]{20,255}")),
+    _Format("Stripe live key", ("k_live_", "k_prod_"), LazyPattern(r"[sr]k_(?:live|prod)_[A-Za-z0-9]{20,255}")),
     # API, admin and OAuth keys: sk-ant-api03-, sk-ant-admin01-, sk-ant-oat01-, ...
-    _Format("Anthropic API key", ("sk-ant-",), re.compile(r"sk-ant-[A-Za-z0-9_-]{20,255}")),
+    _Format("Anthropic API key", ("sk-ant-",), LazyPattern(r"sk-ant-[A-Za-z0-9_-]{20,255}")),
     # Project, service-account and admin keys. Must look random: "sk-proj-" also starts CSS class names.
     _Format(
         "OpenAI API key", ("sk-proj-", "sk-svcacct-", "sk-admin-"),
-        re.compile(_NOT_AFTER + r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,255}"), _looks_random,
+        LazyPattern(_NOT_AFTER + r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,255}"), _looks_random,
     ),
-    _Format("OpenRouter API key", ("sk-or-v1-",), re.compile(r"sk-or-v1-[0-9a-f]{64}" + _NOT_BEFORE)),
+    _Format("OpenRouter API key", ("sk-or-v1-",), LazyPattern(r"sk-or-v1-[0-9a-f]{64}" + _NOT_BEFORE)),
     # "sk-" alone also starts product slugs and CSS classes ("sk-hynix-platinum-..."),
     # so this vaguer form must stand on its own and look random. Older OpenAI keys
     # and those of several other providers have this shape.
     _Format(
         "API key", ("sk-",),
-        re.compile(_NOT_AFTER + r"sk-(?!ant-|proj-|svcacct-|admin-|or-v1-)[A-Za-z0-9_-]{32,255}"), _looks_random,
+        LazyPattern(_NOT_AFTER + r"sk-(?!ant-|proj-|svcacct-|admin-|or-v1-)[A-Za-z0-9_-]{32,255}"), _looks_random,
     ),
-    _Format("Groq API key", ("gsk_",), re.compile(_NOT_AFTER + r"gsk_[A-Za-z0-9]{48,64}" + _NOT_BEFORE), _varied),
-    _Format("xAI API key", ("xai-",), re.compile(_NOT_AFTER + r"xai-[A-Za-z0-9]{40,128}" + _NOT_BEFORE), _varied),
+    _Format("Groq API key", ("gsk_",), LazyPattern(_NOT_AFTER + r"gsk_[A-Za-z0-9]{48,64}" + _NOT_BEFORE), _varied),
+    _Format("xAI API key", ("xai-",), LazyPattern(_NOT_AFTER + r"xai-[A-Za-z0-9]{40,128}" + _NOT_BEFORE), _varied),
     _Format(
-        "Perplexity API key", ("pplx-",), re.compile(_NOT_AFTER + r"pplx-[A-Za-z0-9]{48}" + _NOT_BEFORE), _varied
+        "Perplexity API key", ("pplx-",), LazyPattern(_NOT_AFTER + r"pplx-[A-Za-z0-9]{48}" + _NOT_BEFORE), _varied
     ),
     _Format(
         "Hugging Face token", ("hf_", "api_org_"),
-        re.compile(_NOT_AFTER + r"(?:hf_|api_org_)[A-Za-z0-9]{34}" + _NOT_BEFORE), _mixed_case,
+        LazyPattern(_NOT_AFTER + r"(?:hf_|api_org_)[A-Za-z0-9]{34}" + _NOT_BEFORE), _mixed_case,
     ),
-    _Format("npm token", ("npm_",), re.compile(_NOT_AFTER + r"npm_[A-Za-z0-9]{36}" + _NOT_BEFORE), _varied),
+    _Format("npm token", ("npm_",), LazyPattern(_NOT_AFTER + r"npm_[A-Za-z0-9]{36}" + _NOT_BEFORE), _varied),
     # Upload tokens are macaroons whose fixed start encodes "pypi.org" (or "test.pypi.org").
     _Format(
         "PyPI token", ("pypi-Ag",),
-        re.compile(r"pypi-(?:AgEIcHlwaS5vcmc|AgENdGVzdC5weXBpLm9yZw)[A-Za-z0-9_-]{50,1000}"),
+        LazyPattern(r"pypi-(?:AgEIcHlwaS5vcmc|AgENdGVzdC5weXBpLm9yZw)[A-Za-z0-9_-]{50,1000}"),
     ),
     _Format(
         "SendGrid API key", ("SG.",),
-        re.compile(_NOT_AFTER + r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}" + _NOT_BEFORE_URLSAFE),
+        LazyPattern(_NOT_AFTER + r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}" + _NOT_BEFORE_URLSAFE),
     ),
-    _Format("DigitalOcean token", ("_v1_",), re.compile(_NOT_AFTER + r"do[opr]_v1_[0-9a-f]{64}" + _NOT_BEFORE)),
+    _Format("DigitalOcean token", ("_v1_",), LazyPattern(_NOT_AFTER + r"do[opr]_v1_[0-9a-f]{64}" + _NOT_BEFORE)),
     _Format(
         "Shopify token", ("shpat_", "shpca_", "shppa_", "shpss_"),
-        re.compile(r"shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}" + _NOT_BEFORE),
+        LazyPattern(r"shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}" + _NOT_BEFORE),
     ),
-    _Format("Databricks token", ("dapi",), re.compile(_NOT_AFTER + r"dapi[0-9a-f]{32}(?:-\d)?" + _NOT_BEFORE)),
+    _Format("Databricks token", ("dapi",), LazyPattern(_NOT_AFTER + r"dapi[0-9a-f]{32}(?:-\d)?" + _NOT_BEFORE)),
     # Personal and organisation access tokens.
     _Format(
         "Docker Hub token", ("dckr_",),
-        re.compile(r"dckr_(?:pat|oat)_[A-Za-z0-9_-]{27,64}" + _NOT_BEFORE_URLSAFE), _varied,
+        LazyPattern(r"dckr_(?:pat|oat)_[A-Za-z0-9_-]{27,64}" + _NOT_BEFORE_URLSAFE), _varied,
     ),
     _Format(
         "HashiCorp Vault token", ("hvs.", "hvb."),
-        re.compile(_NOT_AFTER + r"hv[sb]\.[A-Za-z0-9_-]{90,300}"), _varied,
+        LazyPattern(_NOT_AFTER + r"hv[sb]\.[A-Za-z0-9_-]{90,300}"), _varied,
     ),
-    _Format("Postman API key", ("PMAK-",), re.compile(r"PMAK-[0-9a-fA-F]{24}-[0-9a-fA-F]{34}" + _NOT_BEFORE)),
-    _Format("Linear API key", ("lin_api_",), re.compile(r"lin_api_[A-Za-z0-9]{40}" + _NOT_BEFORE), _varied),
+    _Format("Postman API key", ("PMAK-",), LazyPattern(r"PMAK-[0-9a-fA-F]{24}-[0-9a-fA-F]{34}" + _NOT_BEFORE)),
+    _Format("Linear API key", ("lin_api_",), LazyPattern(r"lin_api_[A-Za-z0-9]{40}" + _NOT_BEFORE), _varied),
     _Format(
-        "age secret key", ("AGE-SECRET-KEY-1",), re.compile(r"AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}")
+        "age secret key", ("AGE-SECRET-KEY-1",), LazyPattern(r"AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}")
     ),
     # In a connection string. The storage key is 64 bytes, a shared access key 32, both in base64.
-    _Format("Azure storage key", ("AccountKey=",), re.compile(r"AccountKey=[A-Za-z0-9+/]{86}==")),
+    _Format("Azure storage key", ("AccountKey=",), LazyPattern(r"AccountKey=[A-Za-z0-9+/]{86}==")),
     _Format(
         "Azure shared access key", ("AccessKey=",),
-        re.compile(_NOT_AFTER + r"(?:Shared)?AccessKey=[A-Za-z0-9+/]{43}="),
+        LazyPattern(_NOT_AFTER + r"(?:Shared)?AccessKey=[A-Za-z0-9+/]{43}="),
     ),
     # header.payload.signature, each base64url; header and payload are JSON objects, so they start "eyJ".
     # Only where a run of base64url characters begins: that keeps a hostile "eyJeyJeyJ..." from being
     # tried at every third position. Redacted, never a reason to refuse (see the module docstring).
     _Format(
         "JWT", ("eyJ",),
-        re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,2048}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{0,2048}"),
+        LazyPattern(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,2048}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{0,2048}"),
         blocks=False,
     ),
 )
 
 _PRIVATE_KEY = "private key"
-_PEM_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----")
+_PEM_BEGIN = LazyPattern(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END = "-----END"
 _PEM_MAX_BODY = 100_000  # longer than a large PGP key block; bounds the search for the END line
 # What follows a real key header: base64. Text that merely mentions the header does not have it.
-_KEY_MATERIAL = re.compile(r"[A-Za-z0-9+/]{24}")
+_KEY_MATERIAL = LazyPattern(r"[A-Za-z0-9+/]{24}")
 _KEY_MATERIAL_REACH = 300
 
 _DECODE_ROUNDS = 3
-_PERCENT_ESCAPE = re.compile("%[0-9A-Fa-f]{2}")
+_PERCENT_ESCAPE = LazyPattern("%[0-9A-Fa-f]{2}")
 # A run of URL-like text: escapes and characters that are not spaces, quotes,
 # angle or square brackets (a marker is in square brackets). Each character is
 # read once: a run ends where neither an escape nor such a character follows.
-_URL_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2}|[^\s\"'<>%\[\]])+")
+_URL_RUN = LazyPattern(r"(?:%[0-9A-Fa-f]{2}|[^\s\"'<>%\[\]])+")
 # Percent-encoded runs whose decoded text is checked, per text redacted.
 _MAX_PERCENT_RUNS = 256
 
@@ -275,21 +276,21 @@ _MIN_BASE64_CHARS = 24
 _MIN_HEX_CHARS = 40
 # A text without a run this long of base64 (or hex) characters has nothing to
 # decode: checked before a decoder is made for each of many small strings.
-_MAY_BE_ENCODED = re.compile(f"[A-Za-z0-9+/_-]{{{min(_MIN_BASE64_CHARS, _MIN_HEX_CHARS)}}}")
+_MAY_BE_ENCODED = LazyPattern(f"[A-Za-z0-9+/_-]{{{min(_MIN_BASE64_CHARS, _MIN_HEX_CHARS)}}}")
 # Two or more lines that hold nothing but base64 characters: base64 wrapped
 # over lines, as the base64 tool writes it (every 76 characters) or as anyone
 # can (every 5). Each such block is also read with its line breaks taken out,
 # so that a value or token wrapped before its 24th character is seen whole.
 # At most _MAX_WRAPPED_BLOCKS blocks, and the first _MAX_UNWRAPPED_CHARS
 # characters of each (as much as a call's arguments are read joined).
-_WRAPPED_BLOCK = re.compile(
+_WRAPPED_BLOCK = LazyPattern(
     r"^[A-Za-z0-9+/_-]{1,1000}(?:\r?\n[A-Za-z0-9+/_-]{1,1000}){1,100000}={0,2}\r?$", re.MULTILINE
 )
 _MAX_WRAPPED_BLOCKS = 64
 _MAX_UNWRAPPED_CHARS = 100_000
 # A known value made only of hex digits and "-" (a hex key, a UUID): matched
 # with case ignored, since upper-casing it loses nothing for whoever receives it.
-_HEX_VALUE = re.compile(r"[0-9A-Fa-f-]+")
+_HEX_VALUE = LazyPattern(r"[0-9A-Fa-f-]+")
 
 # The characters a number's JSON text can hold ("-12.5e+30", "NaN", "-Infinity").
 _NUMBER_TEXT_CHARS = frozenset("0123456789+-.eE" + "NaNInfinity")
@@ -1070,7 +1071,7 @@ def _replace_encoded_runs(
 
 # Any literal that some built-in format's matches contain: one search for it rules out every format.
 _NEEDLES = sorted({needle for item in _FORMATS for needle in item.needles}, key=len, reverse=True)
-_ANY_NEEDLE = re.compile("|".join(re.escape(needle) for needle in _NEEDLES))
+_ANY_NEEDLE = LazyPattern("|".join(re.escape(needle) for needle in _NEEDLES))
 
 
 def _formats_that_may_be_in(text: str) -> list[_Format]:

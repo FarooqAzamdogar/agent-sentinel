@@ -42,8 +42,9 @@ class LazyPatterns(unittest.TestCase):
 
         for source, flags in ((r"(^|[\s/])\.ssh([\\/]|$)", re.IGNORECASE), (r"\bcontents? of\b", 0)):
             lazy, eager = textutil.LazyPattern(source, flags), re.compile(source, flags)
-            self.assertIsNone(lazy._compiled)
-            self.assertEqual((lazy.pattern, lazy.flags), (source, flags))
+            self.assertNotIn("compiled", vars(lazy))
+            self.assertEqual(lazy.pattern, source)
+            self.assertIn(lazy, textutil.LazyPattern.ALL)
             for text in ("cat ~/.SSH/id_rsa", "the contents of the file, the content of it", "", "nothing here"):
                 with self.subTest(source=source, text=text):
                     self.assertEqual([match.span() for match in lazy.finditer(text)],
@@ -52,7 +53,43 @@ class LazyPatterns(unittest.TestCase):
                         found, expected = lazy.search(text, *span), eager.search(text, *span)
                         self.assertEqual(found and found.span(), expected and expected.span())
             self.assertIs(lazy.compiled, lazy.compiled)
+            self.assertIsInstance(lazy.compiled, re.Pattern)
             self.assertEqual((lazy.compiled.pattern, lazy.compiled.flags), (eager.pattern, eager.flags))
+            # Once made, every method is the compiled pattern's own, and so are its flags and groups.
+            for name in ("search", "match", "fullmatch", "finditer", "findall", "sub", "subn", "split"):
+                self.assertEqual(vars(lazy)[name], getattr(lazy.compiled, name))
+            self.assertEqual((lazy.flags, lazy.groups, lazy.groupindex),
+                             (eager.flags, eager.groups, eager.groupindex))
+            text = "the contents of ~/.ssh/x and the content of b"
+            self.assertEqual(lazy.sub("-", text), eager.sub("-", text))
+            self.assertEqual(lazy.subn("-", text), eager.subn("-", text))
+            self.assertEqual(lazy.split(text), eager.split(text))
+            self.assertEqual(lazy.findall(text), eager.findall(text))
+            self.assertEqual(bool(lazy.match(text)), bool(eager.match(text)))
+            self.assertEqual(bool(lazy.fullmatch("content of")), bool(eager.fullmatch("content of")))
+
+    def test_each_way_of_using_one_first_compiles_it(self):
+        import re
+
+        eager = re.compile(r"(?P<word>[a-z]+)(\d)?", re.IGNORECASE)
+        uses = {
+            "search": lambda p: p.search("ab1").span(), "match": lambda p: p.match("ab1").span(),
+            "fullmatch": lambda p: p.fullmatch("ab1").span(), "finditer": lambda p: len(list(p.finditer("a b"))),
+            "findall": lambda p: p.findall("a b"), "sub": lambda p: p.sub("-", "a b"),
+            "subn": lambda p: p.subn("-", "a b"), "split": lambda p: p.split("1a2"), "flags": lambda p: p.flags,
+            "groups": lambda p: p.groups, "groupindex": lambda p: dict(p.groupindex),
+            "compiled": lambda p: p.compiled.pattern if isinstance(p, textutil.LazyPattern) else p.pattern,
+        }
+        for name, use in uses.items():
+            with self.subTest(use=name):
+                lazy = textutil.LazyPattern(eager.pattern, re.IGNORECASE)
+                self.assertEqual(use(lazy), use(eager))
+                self.assertIn("compiled", vars(lazy))
+        lazy = textutil.LazyPattern("a")
+        self.assertEqual((lazy.pattern, repr(lazy)), ("a", "LazyPattern('a', 0)"))
+        self.assertNotIn("compiled", vars(lazy))  # its text and its name for a person need no compiling
+        with self.assertRaises(AttributeError):
+            lazy.no_such_method
 
     def test_a_pattern_that_cannot_be_compiled_fails_where_it_is_first_used_every_time(self):
         import re
@@ -63,6 +100,33 @@ class LazyPatterns(unittest.TestCase):
                 lazy.search("text")
             with self.assertRaises(re.error):
                 lazy.finditer("text")
+            with self.assertRaises(re.error):
+                lazy.compiled
+
+    def test_every_one_in_the_package_compiles_with_the_text_and_flags_it_was_written_with(self):
+        """Loading a module no longer proves that its patterns compile, so this does, on every Python the
+        tests run on: every module of the package is loaded in a new Python and every pattern made is compiled."""
+        import os
+        import subprocess
+        import sys
+
+        code = ("import importlib, pathlib, re, sys\n"
+                "import agent_sentinel\n"
+                "from agent_sentinel.textutil import LazyPattern\n"
+                "for path in sorted(pathlib.Path(agent_sentinel.__file__).parent.glob('*.py')):\n"
+                "    if path.stem != '__main__':\n"
+                "        importlib.import_module('agent_sentinel.' + path.stem.replace('__init__', 'textutil'))\n"
+                "assert not any('compiled' in vars(pattern) for pattern in LazyPattern.ALL), 'compiled on loading'\n"
+                "for pattern in LazyPattern.ALL:\n"
+                "    eager = re.compile(pattern.pattern, pattern._flags)\n"
+                "    assert isinstance(pattern.compiled, re.Pattern), pattern\n"
+                "    assert (pattern.compiled.pattern, pattern.flags) == (eager.pattern, eager.flags), pattern\n"
+                "    assert pattern.groups == eager.groups, pattern\n"
+                "print(len(LazyPattern.ALL))\n")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300,
+                              env={**os.environ, "PYTHONPATH": str(support.ROOT)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertGreater(int(done.stdout), 150)
 
 
 class TextsIn(unittest.TestCase):

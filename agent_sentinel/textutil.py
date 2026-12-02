@@ -46,36 +46,52 @@ class UnscannableError(TypeError):
 
 
 class LazyPattern:
-    """A pattern that is compiled when it is first used, and then kept.
+    """A pattern that is compiled when it is first used, and then kept: `LazyPattern(text, flags)`.
 
-    For the few patterns that take milliseconds to compile and that many
-    runs never read: a program started for one tool call (the Claude Code
-    hook) would otherwise pay for each of them on every call. It is used
-    like the compiled pattern for the methods it has, with the same text and
-    flags. A pattern that cannot be compiled raises `re.error` where it is
-    first used, not where it is written, so a test must compile each one
-    (`compiled`), and the first use must be where an error is a refusal.
+    Compiling the patterns of a module takes longer than everything else
+    loading it does, and a program that is started for one tool call (the
+    Claude Code hook) reads few of them: it would pay for all of them on
+    every call. One of these stands where `re.compile(text, flags)` stood
+    and is used as the compiled pattern is: `search`, `match`, `fullmatch`,
+    `finditer`, `findall`, `sub`, `subn`, `split`, `flags`, `groups` and
+    `groupindex` are the compiled pattern's own once it is made, `pattern`
+    is its text at any time, and `compiled` is the pattern itself, for a
+    caller that needs a real `re.Pattern`.
+
+    The text and the flags are the ones written, so nothing matches
+    differently. What moves is the error for a pattern that cannot be
+    compiled: `re.error` is raised where the pattern is first used, not
+    where it is written. Every one made is therefore kept in `ALL`, and
+    tests/test_textutil.py compiles each of them, as loading the module
+    used to.
     """
 
-    __slots__ = ("pattern", "flags", "_compiled")
+    # Every one made, in the order they were written. They are made when a module is loaded, never per call.
+    ALL: "list[LazyPattern]" = []
+    # What is taken from the compiled pattern at the first use, so that later uses go straight to it.
+    _TAKEN = ("search", "match", "fullmatch", "finditer", "findall", "sub", "subn", "split", "flags", "groups",
+              "groupindex")
 
     def __init__(self, pattern: str, flags: int = 0) -> None:
         self.pattern = pattern
-        self.flags = flags
-        self._compiled: re.Pattern[str] | None = None
+        self._flags = flags
+        LazyPattern.ALL.append(self)
 
-    @property
-    def compiled(self) -> re.Pattern[str]:
-        compiled = self._compiled
+    def __getattr__(self, name: str) -> Any:
+        """Called only for what is not there yet: before the first use, everything but the text."""
+        if name.startswith("__"):
+            raise AttributeError(name)
+        values = self.__dict__
+        compiled = values.get("compiled")
         if compiled is None:
-            compiled = self._compiled = re.compile(self.pattern, self.flags)
-        return compiled
+            compiled = re.compile(values["pattern"], values["_flags"])
+            for taken in self._TAKEN:
+                values[taken] = getattr(compiled, taken)
+            values["compiled"] = compiled
+        return compiled if name == "compiled" else getattr(compiled, name)
 
-    def search(self, text: str, *span: int) -> re.Match[str] | None:
-        return self.compiled.search(text, *span)
-
-    def finditer(self, text: str, *span: int) -> Iterator[re.Match[str]]:
-        return self.compiled.finditer(text, *span)
+    def __repr__(self) -> str:
+        return f"LazyPattern({self.pattern!r}, {self._flags!r})"
 
 
 # Put between two fields of a structured value in the view that lists every key
@@ -789,7 +805,7 @@ def printable_ends(text: Any, limit: int = 300, end: int | None = None) -> str:
 # --------------------------------------------------------------------------
 
 # A run of percent escapes, decoded as one piece of UTF-8.
-_PERCENT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_PERCENT_RUN = LazyPattern(r"(?:%[0-9A-Fa-f]{2})+")
 
 
 def percent_decoded(text: str) -> str:
@@ -818,23 +834,23 @@ def percent_decoded(text: str) -> str:
 # sequence, so no character is read by more than a few attempts. An OSC is
 # bounded, so that one attempt cannot read far ahead; a longer one is not
 # matched, and removing the ESC character then leaves it as visible text.
-TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]{0,8}[@-~]|\x1b\][^\x07\x1b\x9c]{0,512}(?:\x07|\x1b\\|\x9c)")
+TERMINAL_ESCAPE = LazyPattern(r"\x1b\[[0-?]*[ -/]{0,8}[@-~]|\x1b\][^\x07\x1b\x9c]{0,512}(?:\x07|\x1b\\|\x9c)")
 # The same sequences started by the one-character CSI and OSC. A pattern of its
 # own, used only on text that has one: a pattern that starts with ESC alone is
 # searched for far more quickly than one that starts with any of three.
-C1_TERMINAL_ESCAPE = re.compile(r"\x9b[0-?]*[ -/]{0,8}[@-~]|\x9d[^\x07\x1b\x9c]{0,512}(?:\x07|\x1b\\|\x9c)")
+C1_TERMINAL_ESCAPE = LazyPattern(r"\x9b[0-?]*[ -/]{0,8}[@-~]|\x9d[^\x07\x1b\x9c]{0,512}(?:\x07|\x1b\\|\x9c)")
 
 # Unicode tag characters (U+E0000 to U+E007F) draw nothing, and U+E0020 to
 # U+E007E copy printable ASCII one to one. A sentence written in them is
 # invisible to a person but read by a model ("ASCII smuggling"). Their one
 # everyday use is a subdivision flag such as England's: a black flag, a few tag
 # letters or digits, and the cancel tag U+E007F. Valid flags have at most six.
-TAG_CHARACTERS = re.compile("[\U000e0000-\U000e007f]")
+TAG_CHARACTERS = LazyPattern("[\U000e0000-\U000e007f]")
 _FLAG_SEQUENCE = "\U0001f3f4[\U000e0030-\U000e0039\U000e0061-\U000e007a]{1,6}\U000e007f"
-_FLAG_SEQUENCE_RE = re.compile(_FLAG_SEQUENCE)
+_FLAG_SEQUENCE_RE = LazyPattern(_FLAG_SEQUENCE)
 # A flag, or a run of tag characters that is not one. Tried at each position
 # in that order, so the tags of a flag are never read as a hidden run.
-_FLAG_OR_TAGS = re.compile(f"(?P<flag>{_FLAG_SEQUENCE})|[\U000e0000-\U000e007f]+")
+_FLAG_OR_TAGS = LazyPattern(f"(?P<flag>{_FLAG_SEQUENCE})|[\U000e0000-\U000e007f]+")
 # What each tag character stands for: U+E0020..U+E007E become ASCII, the
 # others (the language tag, the cancel tag, unassigned ones) become nothing.
 _TAG_TO_ASCII = {
@@ -946,7 +962,7 @@ def _alphabet(pair: str) -> _Alphabet:
 
 
 _ALPHABETS = (_alphabet(""), *(_alphabet(pair) for pair in _BIT_PAIRS))
-_ANY_CARRIER = re.compile(f"[{_SELECTORS}{_class_of(map(ord, ''.join(_BIT_PAIRS)))}]")
+_ANY_CARRIER = LazyPattern(f"[{_SELECTORS}{_class_of(map(ord, ''.join(_BIT_PAIRS)))}]")
 # How much of one text these decoders read: characters of carrier runs (and
 # what stands between their carriers), runs of each alphabet, and groups of
 # bits too short to read alone (one to seven between two visible characters).
@@ -1216,13 +1232,13 @@ _ZERO_WIDTH_RUN = _run_of(map(ord, "\u200b\u200c\u200d\u2060\ufeff"), 8)
 # Bits scattered one to seven at a time between visible characters: a pair
 # whose characters, read in order across the whole text, spell text is
 # removed whole (`_without_scattered_bits`). U+2062/U+2064 go anyway.
-_ZERO_WIDTH_CHARS = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+_ZERO_WIDTH_CHARS = LazyPattern("[\u200b\u200c\u200d\u2060\ufeff]")
 _ZERO_WIDTH_PAIRS = tuple(
-    (pair, re.compile(f"[^{pair}]+"), {ord(ch): None for ch in pair}) for pair in _BIT_PAIRS if "\u2062" not in pair
+    (pair, LazyPattern(f"[^{pair}]+"), {ord(ch): None for ch in pair}) for pair in _BIT_PAIRS if "\u2062" not in pair
 )
 # Variation selectors that clean_for_forwarding reduces: every run of them,
 # one or more long (a single one is kept only where it belongs).
-_SELECTORS_TO_REDUCE = re.compile(f"[{_SELECTORS}]+")
+_SELECTORS_TO_REDUCE = LazyPattern(f"[{_SELECTORS}]+")
 # CJK ideographs: the characters an ideographic variation selector belongs after.
 _CJK_IDEOGRAPHS = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x323AF))
 # U+FE0E (text style) and U+FE0F (emoji style) belong after a character that
@@ -1242,7 +1258,7 @@ _CJK_VARIANTS = "\ufe00\ufe01\ufe02"
 # start of it, so text written after it is drawn over text written before. It
 # becomes a line break, which shows both parts and, like the detector (which
 # reads it as a space), keeps the words on either side apart.
-_LONE_CARRIAGE_RETURN = re.compile(r"\r(?!\n)")
+_LONE_CARRIAGE_RETURN = LazyPattern(r"\r(?!\n)")
 
 
 def clean_for_forwarding(text: str) -> str:
@@ -1407,7 +1423,7 @@ def folded_text(text: str) -> str:
 
 # Where the characters are that NFKC writes as more than _MAX_FOLD_EXPANSION characters: squared Katakana
 # words and units (U+3307 ... U+33AF) and two Arabic ligatures (U+FDFA, U+FDFB, which become 18 and 8).
-_MAY_EXPAND = re.compile("[㌀-㏿ﷺﷻ]")
+_MAY_EXPAND = LazyPattern("[㌀-㏿ﷺﷻ]")
 
 
 def _folded_length(piece: str) -> int:
@@ -1601,10 +1617,10 @@ def _content_holder(value: Any) -> dict[str, Any] | None:
 
 MIN_BASE64_CHARS = 32  # 24 bytes: shorter runs are ids and hashes far more often than text
 MIN_HEX_CHARS = 48  # 24 bytes: a SHA-1 (40) or a short id is not decoded
-_HEX_DIGITS = re.compile(r"[0-9A-Fa-f]+")
-_UPPER = re.compile(r"[A-Z]")
-_LOWER = re.compile(r"[a-z]")
-_SLASHES = re.compile(r"/+")
+_HEX_DIGITS = LazyPattern(r"[0-9A-Fa-f]+")
+_UPPER = LazyPattern(r"[A-Z]")
+_LOWER = LazyPattern(r"[a-z]")
+_SLASHES = LazyPattern(r"/+")
 # Share of the decoded characters that must be printable (or tab, newline,
 # return) for a run to be read as text. Random bytes almost never pass.
 _PRINTABLE_SHARE = 0.85
@@ -1636,15 +1652,15 @@ _MIN_PIECE_CHARS = 16
 _MAX_PIECE_CHARS = 256
 # What stands between two pieces. A written-out "\n" puts an "n" in front of the next piece ("\r" the
 # character between the two backslashes), which the run that follows starts with.
-_PIECE_BREAK = re.compile(r"\r?\n[ \t]{0,8}|[ \t]{1,2}")
+_PIECE_BREAK = LazyPattern(r"\r?\n[ \t]{0,8}|[ \t]{1,2}")
 _WRITTEN_OUT_BREAK = ("\\", "\\r\\")
-_LAST_PIECE = re.compile(rf"\r?\n[ \t]{{0,8}}[{_BASE64_CHARS}]{{1,15}}(?![{_BASE64_CHARS}])={{0,2}}")
+_LAST_PIECE = LazyPattern(rf"\r?\n[ \t]{{0,8}}[{_BASE64_CHARS}]{{1,15}}(?![{_BASE64_CHARS}])={{0,2}}")
 _LINES = (
     rf"(?P<block>[{_BASE64_CHARS}]{{8,15}}(?:\r?\n[{_BASE64_CHARS}]{{8,15}}){{2,}}"
     rf"(?:\r?\n[{_BASE64_CHARS}]{{1,7}}(?![{_BASE64_CHARS}]))?={{0,2}})"
 )
-_SHORT_LINES = re.compile(r"\n" + _LINES)
-_SHORT_LINES_FIRST = re.compile(_LINES)
+_SHORT_LINES = LazyPattern(r"\n" + _LINES)
+_SHORT_LINES_FIRST = LazyPattern(_LINES)
 
 
 _MAX_BLOCKS = 256  # blocks of pieces gathered from one text: more than the attempts of any decoder
@@ -2001,7 +2017,7 @@ def _without_padding(bare: str, kind: str) -> str:
     return rest if len(rest) >= shortest else bare
 
 
-_A_WORD = re.compile(r"[^\W\d_]{3}")  # three letters in a row
+_A_WORD = LazyPattern(r"[^\W\d_]{3}")  # three letters in a row
 _BOUNDARY_CHARS = 8  # how much of the text before a tail is looked at for bytes that are no text
 
 
@@ -2109,9 +2125,9 @@ def _start_of_text(sample: bytes, truncated: bool) -> tuple[int, bool] | None:
 
 
 # Characters that may not be printable: all but printable ASCII, tab, line feed and carriage return.
-_NOT_PLAIN_ASCII = re.compile(r"[^\t\n\r -~]")
-_LETTERS_AND_SPACES = re.compile(r"[^\W\d_]| ")
-_PLAIN_TEXT_BYTES = re.compile(rb"[\t\n\r -~]+")
+_NOT_PLAIN_ASCII = LazyPattern(r"[^\t\n\r -~]")
+_LETTERS_AND_SPACES = LazyPattern(r"[^\W\d_]| ")
+_PLAIN_TEXT_BYTES = LazyPattern(rb"[\t\n\r -~]+")
 # What bytes that are not UTF-8 become ("\xff" is one).
 _REPLACEMENT = "\ufffd"
 # Text and binary data in one run: a piece of text counts if it has this many
