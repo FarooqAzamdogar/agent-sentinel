@@ -2,13 +2,21 @@
 
     agent-sentinel explain audit.jsonl --ref 7f3a9c21
     agent-sentinel explain audit.jsonl --last 5 --policy policy.json
+    agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json --draft
 
 The agent is told only a short sentence and a reference, "(ref 7f3a9c21)",
 which the user can paste here. The audit record with that reference names
-the rule that decided; this command shows it with the call, the reason, and
-a "to allow" hint for that kind of rule. With --policy it also describes the
-rule as the policy has it now and checks the logged call against that policy
-again, to show whether a change already allows it.
+the rule that decided; this command shows it with the call, what in the call
+the rule matched, the reason, and a "to allow" hint for that kind of rule.
+With --policy it also describes the rule as the policy has it now, says on
+which line of the file it is written, and checks the logged call against
+that policy again, to show whether a change already allows it.
+
+With --draft (and --policy) it prints the narrowest change to the policy
+that would have let that one call through, as JSON to paste, with what else
+the change lets through (fix_hints.draft_exception). It only prints: no
+policy file is ever written. For a protective rule, and for a call that
+names a file agent-sentinel protects, it says why no exception is drafted.
 
 A reference is 32 random bits, so in a very long log two records can share
 one: every record with it is shown. A call that waited for approval and was
@@ -29,12 +37,14 @@ import argparse
 import os
 import re
 import stat
+import json
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from . import auditlog, fix_hints
-from .audit_chain import MAX_MAX_BYTES, ChainChecker, ChainReport, rotated_files
+from .audit_chain import BROKEN, MAX_MAX_BYTES, ChainChecker, ChainReport, rotated_files
 from .auditlog import field_text, text_of
 from .cli_common import (
     EXIT_ERROR,
@@ -46,8 +56,10 @@ from .cli_common import (
     print_field,
     shown_args,
     shown_path,
+    shown_value,
 )
 from .cli_report import integrity_line
+from .cli_suggest import read_policy
 from .firewall import shown_excerpt
 from .policy import Policy, source_of_call
 from .policy_errors import quoted
@@ -55,14 +67,16 @@ from .textutil import printable
 
 HELP = "explain blocks from an audit log (by --ref, or the last few), with how to allow them"
 DESCRIPTION = (
-    "Explain why calls were blocked, from the audit log: the rule that decided, the reason, and what the "
-    "operator could change to allow the call. Give the reference the agent was shown, or let it explain the "
-    "last blocks."
+    "Explain why calls were blocked, from the audit log: the rule that decided, what in the call it matched, the "
+    "reason, and what the operator could change to allow the call. Give the reference the agent was shown, or let "
+    "it explain the last blocks. With --policy and --draft it prints the narrowest change to the policy that would "
+    "have let the call through; it never writes a policy file."
 )
 EPILOG = """\
 examples:
   agent-sentinel explain audit.jsonl --ref 7f3a9c21
   agent-sentinel explain audit.jsonl --last 5 --policy policy.json
+  agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json --draft
 
 exit codes:
   0  something was explained    1  no record matched    2  an error
@@ -99,12 +113,36 @@ _REFUSED_HEADINGS = {
     "refused (repeat)": "REFUSED without asking: a person refused it, or its tool, a short while ago",
 }
 _BLOCKED_AFTER_APPROVAL = "BLOCKED after it was approved"
+# The lines of a drafted change's JSON start a little inside the text of their field.
+_JSON_INDENT = " " * 19
+# Why --draft drafts nothing from a log it cannot vouch for. The explanation itself is still printed.
+_BROKEN_NO_DRAFT = (
+    "The log's hash chain is broken (the Integrity line above), so its records may not be what the firewall "
+    "wrote, and no exception is drafted from them. agent-sentinel audit verify says where it breaks."
+)
+_ROTATED_NO_DRAFT = (
+    "The record is in a rotated file whose hash chain was not checked here, so no exception is drafted from it. "
+    "Run explain --draft on that file itself."
+)
+
+
+@dataclass(frozen=True)
+class PolicyFile:
+    """The policy file --policy names, as it was read: for the line a rule is on, and for a draft."""
+
+    shown: str  # its name, printable
+    text: str
+    raw: Any
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("audit", help="the audit log (JSON lines)")
     parser.add_argument("--policy", metavar="POLICY",
-                        help="the policy as it is now: describe each rule and check each logged call against it again")
+                        help="the policy as it is now: describe each rule, say where it is in the file, and check "
+                             "each logged call against it again")
+    parser.add_argument("--draft", action="store_true",
+                        help="with --policy: print the narrowest change to the policy that would have let the call "
+                             "through, as JSON to paste (nothing is written; none for a protective rule)")
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--ref", help="the reference from the refusal, such as 7f3a9c21 (or '(ref 7f3a9c21)')")
     which.add_argument("--last", type=positive_int, metavar="N",
@@ -112,17 +150,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    policy = None
+    policy = source = None
+    if args.draft and args.policy is None:
+        raise CommandError("--draft needs --policy POLICY: an exception is drafted as a change to that file "
+                           "(which is only read)")
     if args.policy is not None:
-        policy = load_policy(args.policy)
-        if policy is None:
+        if load_policy(args.policy) is None:
             return EXIT_ERROR
+        text, raw, policy = read_policy(args.policy)
+        source = PolicyFile(shown_path(args.policy), text, raw)
     ref = parse_ref(args.ref) if args.ref is not None else None
     (records, unreadable, more), integrity = _read_checked(args.audit, ref, args.last or DEFAULT_LAST)
     if unreadable:
         print(f"WARNING: {unreadable} line(s) of the log could not be read; a record there cannot be explained.")
     if integrity.lines:
         print(integrity_line(args.audit, integrity))
+    # A record of a log that was tampered with may be one someone wrote to have an exception drafted.
+    distrusted = _BROKEN_NO_DRAFT if integrity.state == BROKEN else None
     if not records and ref is not None:
         # Just after a rotation (--audit-max-bytes) the record is in the file the log was copied to.
         records, more, where = _find_in_rotated(args.audit, ref)
@@ -131,6 +175,7 @@ def run(args: argparse.Namespace) -> int:
             return EXIT_FAIL
         print(f"Found in {where}, a file this log was rotated to. Its chain is not checked here: agent-sentinel "
               "audit verify takes every file of the log, oldest first.")
+        distrusted = _ROTATED_NO_DRAFT
     if not records:
         rotated = rotated_files(args.audit)
         older = (f" Older records are in the {len(rotated)} file(s) it was rotated to (the newest is "
@@ -143,7 +188,7 @@ def run(args: argparse.Namespace) -> int:
     for number, record in enumerate(records):
         if number:
             print()
-        explain_record(record, policy)
+        explain_record(record, policy, source, draft=args.draft, distrusted=distrusted)
     return EXIT_OK
 
 
@@ -248,8 +293,14 @@ def find_records(
 
 # ---- one record -------------------------------------------------------------------------------
 
-def explain_record(record: dict[str, Any], policy: Policy | None) -> None:
-    """Print what one audit record says, the rule behind it, and how to allow the call."""
+def explain_record(record: dict[str, Any], policy: Policy | None, source: PolicyFile | None = None,
+                   draft: bool = False, distrusted: str | None = None) -> None:
+    """Print what one audit record says, the rule behind it, and how to allow the call.
+
+    source:     the file `policy` was read from; then the line the rule is written on is shown.
+    draft:      with `source`, print the narrowest change that would have let the call through.
+    distrusted: why nothing is drafted from this log (its chain is broken); printed in place of a draft.
+    """
     action = text_of(record, "action") or "?"
     approval = text_of(record, "approval")
     heading = _HEADINGS.get(action, printable(action, limit=20).upper())
@@ -273,12 +324,17 @@ def explain_record(record: dict[str, Any], policy: Policy | None) -> None:
     if isinstance(record.get("matched_arg"), str):
         decided += f", argument '{field_text(record, 'matched_arg', 80)}'"
     print_field("decided by", decided)
+    matched = _what_matched(record, policy)
+    if matched is not None:
+        print_field("matched", matched)
     if policy is not None and isinstance(rule, str):
         # An id far longer than any the firewall writes comes from an edited log: not worth looking up.
         described = policy.describe_rule(rule) if len(rule) <= fix_hints.MAX_RULE_ID_CHARS else None
         if described is None:
             described = "this policy has no such rule now (it was changed, or it is another policy)"
         print_field("rule now", printable(described, limit=1000))
+        if source is not None:
+            print_field("in the file", _where_written(rule, policy, source))
     print_field("reason", field_text(record, "reason", 1000))
     _print_findings(record)
     if policy is not None:
@@ -290,6 +346,95 @@ def explain_record(record: dict[str, Any], policy: Policy | None) -> None:
             args=record.get("args"), policy=policy, approval=approval,
         )
         print_field("to allow", hint)
+        if draft and source is not None and distrusted is not None:
+            print_field("no draft", distrusted)
+        elif draft and source is not None:
+            _print_draft(record, source)
+
+
+def _what_matched(record: dict[str, Any], policy: Policy | None) -> str | None:
+    """What in the call the rule matched, in plain words: an argument and its value, or the tool's name."""
+    tool, args, matched = text_of(record, "tool"), record.get("args"), text_of(record, "matched_arg")
+    if matched is not None:
+        name = printable(matched, limit=80)
+        if not isinstance(args, dict):
+            return f"argument '{name}' (its value is not in the log)"
+        if matched not in args:
+            return f"argument '{name}', which the call did not have"
+        return f"the value of argument '{name}': {shown_value(args[matched], 300)}"
+    rule = record.get("rule")
+    if tool is None or record.get("event") != "call" or not isinstance(rule, str):
+        return None
+    if len(rule) > fix_hints.MAX_RULE_ID_CHARS:
+        return None
+    place = fix_hints.policy_place(rule, policy)
+    if place == ("default",):
+        return f"nothing: no tool rule is for '{printable(tool, limit=80)}', so the default decided"
+    if place is not None and len(place) == 2 and place[0] == "tools":
+        return (f"the tool's name: the rule '{printable(place[1], limit=80)}' is the one for "
+                f"'{printable(tool, limit=80)}'")
+    return None
+
+
+def _where_written(rule: str, policy: Policy, source: PolicyFile) -> str:
+    """Where the rule is in the policy file: its line and its place, or why it has none."""
+    place = fix_hints.policy_place(rule, policy) if len(rule) <= fix_hints.MAX_RULE_ID_CHARS else None
+    if place is None:
+        return "nowhere: this check is built in, and no policy file writes it"
+    line = fix_hints.line_of(source.text, place)
+    if line is None:
+        return (f"{fix_hints.shown_place(place)} is not written in {source.shown}: the policy was changed, or it "
+                "leaves this setting to its built-in value")
+    return f"{fix_hints.shown_place(place)}, line {line} of {source.shown}"
+
+
+def _print_draft(record: dict[str, Any], source: PolicyFile) -> None:
+    """Print the drafted exception for one blocked call, or why none is drafted. Never writes a file."""
+    draft = fix_hints.draft_exception(record, source.raw)
+    if draft.refused is not None:
+        print_field("no draft", draft.refused)
+        return
+    if not draft.changes:
+        print_field("draft", draft.note or "There is nothing to draft.")
+        return
+    # No file name in these sentences: where they wrap must not depend on how long a path is.
+    print_field("draft", "The narrowest change to the policy that lets this one call through. Nothing was written: "
+                         "explain never changes a policy file.")
+    for number, change in enumerate(draft.changes, 1):
+        _print_change(number, change, source)
+    if draft.note is not None:
+        print_field("", draft.note)
+    print_field("", "It was drafted from the arguments as the log has them, and tried against the rules that judge "
+                    "a call by itself: a flow rule, a limit or the secret guard may still refuse the call. Paste "
+                    "what you accept, then run agent-sentinel validate on the file.")
+
+
+def _print_change(number: int, change: fix_hints.Change, source: PolicyFile) -> None:
+    """One change of a draft: where it goes, the JSON to paste there, and what else it lets through."""
+    key = None
+    place = change.place
+    if change.how == "add":
+        place, key = change.place[:-1], change.place[-1]
+        where = f"In {fix_hints.shown_place(place)}" if place else "At the top level of the file"
+        does = ", add the key:"
+    elif change.how == "append":
+        where, does = f"In the list {fix_hints.shown_place(place)}", ", add one more entry at the end:"
+    else:
+        where, does = f"Replace {fix_hints.shown_place(place)}", " with:"
+    line = fix_hints.line_of(source.text, place) if place else None
+    if line is not None:
+        where += f" (line {line})"
+    elif place:
+        where += " (which change 1 writes)" if number > 1 else " (not in the file yet)"
+    print_field("", f"{number}. {where}{does}")
+    # ensure_ascii: a name or a value from the log is written with JSON's own escapes, which is both
+    # printable and what a policy file may hold.
+    lines = json.dumps(change.value, indent=2, ensure_ascii=True).splitlines()
+    if key is not None:
+        lines[0] = f"{json.dumps(key, ensure_ascii=True)}: {lines[0]}"
+    for text in lines:
+        print(f"{_JSON_INDENT}{text}")
+    print_field("", f"What else it lets through: {change.lets_through}")
 
 
 def _print_findings(record: dict[str, Any]) -> None:

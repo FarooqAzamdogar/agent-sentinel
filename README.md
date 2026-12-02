@@ -301,7 +301,7 @@ When the agent is refused, it is told something like `Blocked by agent-sentinel:
 agent-sentinel explain ~/.agent-sentinel/audit.jsonl --ref 7f3a9c21
 ```
 
-`explain` names the rule that decided and says how you could allow the call, if you want to.
+`explain` names the rule that decided and says how you could allow the call, if you want to. With `--policy policy.json --draft` it also prints the narrowest change to the policy that would have let that one call through; see [Look up a refusal](#look-up-a-refusal).
 
 ## Set up a client by hand
 
@@ -1424,6 +1424,7 @@ A few more details:
 - **`report --last N`** lists that many of the most recent blocks (default 10); `--last 0` prints the counts only, without blocks or reasons. `--tool GLOB` (`read_*`), `--server NAME`, `--action`, `--event`, `--since` and `--until` choose which records count; `--server`, `--action` and `--event` can be repeated. `--by server` groups the calls table by server instead of by tool, and `--show-args` adds the arguments of the blocked calls.
 - **`report --follow`** watches the log and prints a line for each new block. `--format json` gives JSON. `--since` and `--until` take `30m`, `2h`, `7d`, `1w`, `2026-11-18` or `2026-11-18T14:30`.
 - **`explain --last N`** explains the last N blocks (the default, with N=3). `--ref` explains one instead.
+- **`explain --policy POLICY --draft`** prints, for each block it explains, the narrowest change to the policy that would have let that call through, as JSON to paste, or the reason why none is drafted. It writes nothing. [Look up a refusal](#look-up-a-refusal) has an example and the list of what gets no draft.
 - **`report` and `explain`** start with a line about the log's hash chain, such as `Integrity: hash chain intact, seq 0 to 13; MACs not checked here (audit verify --key-file checks them).` They read the current log file only. The one exception: when `explain --ref` finds the reference nowhere in the log, it looks in the newest files the log was rotated to and says where it found it, since just after a rotation the record is there. In `report --format json` the integrity line is under `integrity`.
 - **`suggest`** never loosens a block that has a reason (a deny rule, a secret, an injection, a refused approval, a command class, a schema check, a flow exception). It only proposes exact rules for tools that the default blocked. `--as ask` proposes `"action": "ask"` for each one instead of `allow`, `--no-limits` leaves `max_calls_per_minute` out of the proposal, and `--server NAME` reads only that server's calls from a log several servers share.
 - **`doctor --format json`** has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `control_plane`, `claude_code` (the lines of the Claude Code hooks section), `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
@@ -2211,7 +2212,68 @@ Every refusal the agent sees ends with `(ref xxxxxxxx)`:
 agent-sentinel explain ~/.agent-sentinel/audit.jsonl --ref 7f3a9c21 --policy ~/.agent-sentinel/policy.json
 ```
 
-It shows the call, the rule that decided, the reason, the rule as the policy has it now, and how to allow the call if you want to.
+It shows the call, the rule that decided, what in the call that rule matched, the reason, the rule as the policy has it now with the line of the file it is written on, and how to allow the call if you want to.
+
+Add `--draft` to have it print the narrowest change to the policy that would have let that one call through, as JSON to paste. It only prints. It never writes a policy file.
+
+```bash
+agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json --draft
+```
+
+With the example policy and a mail the agent tried to send to another company, it prints:
+
+```text
+ref 7f3a9c21  2026-12-02T22:06:06+00:00  BLOCKED  call send_email
+  from:        server mail, session 40e64febd059f2c7, call_id 0389db2b2634009b
+  arguments:   to="ana@partner.example", subject="Minutes"
+  decided by:  tools.send_email.allow_args[0], argument 'to'
+  matched:     the value of argument 'to': "ana@partner.example"
+  rule now:    tool rule 'send_email', allow rule for argument 'to': an e-mail address at example.com
+  in the file: "tools" > "send_email" > "allow_args" > [0], line 15 of policy.json
+  reason:      argument 'to' has a value the policy does not permit
+  policy now:  BLOCK (tools.send_email.allow_args[0]), for the arguments as logged
+  to allow:    The value of argument 'to' is not one that the tool rule 'send_email' accepts. ...
+  draft:       The narrowest change to the policy that lets this one call through. Nothing was written:
+               explain never changes a policy file.
+               1. Replace "tools" > "send_email" > "allow_args" > [0] > "domains" (line 15) with:
+                   [
+                     "example.com",
+                     "partner.example"
+                   ]
+               What else it lets through: More than this call: every address at partner.example in argument
+               'to' of the tool rule 'send_email'.
+               With the change, the policy sends this call to a person for approval (tools.send_email); it
+               passes only if that person says yes.
+```
+
+What a draft is, by the rule that refused the call:
+
+| The call was refused by | The draft |
+|---|---|
+| the default, or a wildcard rule that blocks (`default`, `tools.delete_*`) | An exact rule for that one tool whose `allow_args` hold every argument to the value this call had, with `"other_args": "block"`. Nothing else passes it. |
+| an exact rule that blocks (`tools.NAME`) | The same rule with `"action": "allow"` and those entries added. |
+| an `allow_args` entry (`tools.NAME.allow_args[0]`) | The value added to the entry's `one_of`; for an e-mail entry its domain, and for a URL entry its host, which let through more than the one call; `"optional": true` for an argument the call left out. A `pattern`, `starts_with`, `ends_with` or path entry gets no draft: widen it by hand. |
+| an argument the rule does not name (`tools.NAME.other_args`) | One more `allow_args` entry for that argument, with this value only. |
+| a command class (`tools.NAME.command.network` or `.install`) | An `allow_programs` entry for the program and its first words. |
+| a deny rule you wrote (`deny_args[0]`, `tools.NAME.deny_args[0]`) | `"action": "ask"` on that entry, so that what it matches goes to a person. A deny rule has no exception for one value. |
+| a flow rule (`flows[0]`) | `unless_args` that hold every argument to this call's value. |
+| `server_requests`, `client_requests`, `hook.mcp_prompts` | An exact entry with `"allow"` for that method or prompt. |
+
+Each change comes with a sentence on what else it lets through. A draft is tried before it is shown: the changed policy must load and must no longer refuse the logged call. It is tried against the rules that judge a call by itself, so a flow rule, a limit or the secret guard may still refuse the call.
+
+No exception is drafted, and `explain` says why, for:
+
+- a call that names a file agent-sentinel protects: a credential file, an agent's configuration or instruction file, agent-sentinel's own folder or the code it runs from. This holds whatever rule refused the call, and for the deny rules the templates ship;
+- the secret guard, canaries and known values (`secrets`, `secrets.*`);
+- content withheld for prompt injection (`injection`), and tools removed from the list (`quarantine`, `schema.remote_refs`);
+- the command classes that are about what a command does: `secret_read`, `config_write`, `obfuscation`, `encoded_host`, and a command that cannot be read (`unreadable`);
+- the method table (`protocol.method`), whose way out is `--allow-method` on the proxy's command line;
+- changes to the settings or the policy during a session (`hook.config_changes`, `hook.policy_changes`), a server from an unlisted source (`tools.NAME.sources`), elicitations, schema checks, and everything no policy setting decides (`malformed`, `unscannable`, `session`, `hook_failed`, `audit_required`, `include_context`);
+- a call a person refused, or that nobody could be asked about;
+- limits, which are numbers you choose;
+- a log whose hash chain is broken, or a record found in a rotated file, whose chain `explain` does not check.
+
+A known bad package is refused by `doctor` and the launch check before the server starts. That is no block in the audit log, so there is nothing to look up and nothing to draft.
 
 ### doctor says the Python "cannot import agent_sentinel"
 
