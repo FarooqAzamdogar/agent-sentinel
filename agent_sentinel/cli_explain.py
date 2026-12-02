@@ -18,6 +18,17 @@ the change lets through (fix_hints.draft_exception). It only prints: no
 policy file is ever written. For a protective rule, and for a call that
 names a file agent-sentinel protects, it says why no exception is drafted.
 
+A draft is made only from a record the log's hash chain vouches for: none
+from a log whose chain is broken, from a rotated file (whose chain is not
+checked here), or from a line without chain fields. Every version since
+0.6 chains every record it writes, so such a line is one 0.5 wrote, or one
+that someone else wrote or took the chain fields from; those cannot be told
+apart, and what cannot be verified is not trusted. The block is explained
+all the same. Nor is one made, or the call checked against the policy
+again, from a record with more arguments than the firewall writes into a
+log (firewall.MAX_LOGGED_ARGS_CHARS): that bounds the work one line can ask
+for.
+
 A reference is 32 random bits, so in a very long log two records can share
 one: every record with it is shown. A call that waited for approval and was
 refused has two records with the same reference (the "ask" and the answer).
@@ -60,6 +71,7 @@ from .cli_common import (
 )
 from .cli_report import integrity_line
 from .cli_suggest import read_policy
+from .firewall import MAX_LOGGED_ARGS_CHARS
 from .firewall import shown_excerpt
 from .policy import Policy, source_of_call
 from .policy_errors import quoted
@@ -124,6 +136,38 @@ _ROTATED_NO_DRAFT = (
     "The record is in a rotated file whose hash chain was not checked here, so no exception is drafted from it. "
     "Run explain --draft on that file itself."
 )
+_UNCHAINED_NO_DRAFT = (
+    "The line this record is on has no chain fields, so nothing vouches that the firewall wrote it: agent-sentinel "
+    "0.5 or earlier did, or another program, or the fields were taken away. No exception is drafted from it. The "
+    "hint above says what kind of change would allow the call, and agent-sentinel check tries a call against a "
+    "policy."
+)
+_OVERSIZED = (f"its arguments are longer than the firewall writes into a log ({MAX_LOGGED_ARGS_CHARS} characters "
+              "of JSON), so this is no record of the firewall's")
+_OVERSIZED_NO_DRAFT = (
+    f"The record's arguments are longer than the firewall writes into a log ({MAX_LOGGED_ARGS_CHARS} characters of "
+    "JSON), so it is no record of the firewall's, and no exception is drafted from it."
+)
+# The fewest characters one argument takes in that JSON ('"a": 1, '): more arguments than this cannot fit.
+_MAX_LOGGED_ARGS = MAX_LOGGED_ARGS_CHARS // 8
+
+
+class _Unchained(dict[str, Any]):
+    """A record read from a line without chain fields: the log's chain says nothing about it."""
+
+
+def _more_than_is_logged(args: dict[str, Any]) -> bool:
+    """Whether these arguments are more than the firewall writes into a log, measured as it measures them.
+
+    The count is looked at first, so that a line of very many arguments
+    costs no more than its reading did.
+    """
+    if len(args) > _MAX_LOGGED_ARGS:
+        return True
+    try:
+        return len(json.dumps(args, ensure_ascii=False, default=str)) > MAX_LOGGED_ARGS_CHARS
+    except (ValueError, TypeError, RecursionError):
+        return True  # what cannot be measured is not what the firewall wrote
 
 
 @dataclass(frozen=True)
@@ -188,7 +232,9 @@ def run(args: argparse.Namespace) -> int:
     for number, record in enumerate(records):
         if number:
             print()
-        explain_record(record, policy, source, draft=args.draft, distrusted=distrusted)
+        # The chain vouches for the lines that are part of it only (_read_checked marks the others).
+        unverified = _UNCHAINED_NO_DRAFT if isinstance(record, _Unchained) else None
+        explain_record(record, policy, source, draft=args.draft, distrusted=distrusted or unverified)
     return EXIT_OK
 
 
@@ -197,11 +243,21 @@ def _read_checked(path: str, ref: str | None, last: int) -> tuple[tuple[list[dic
 
     A log that a writer rotates during the read is read again from its start
     (auditlog.read_again_if_changed), each time with a check of its own.
+    A record from a line without chain fields comes back as an _Unchained:
+    the state of the chain is about the other lines.
     """
     def read() -> tuple[tuple[list[dict[str, Any]], int, int], ChainReport]:
         checker = ChainChecker()
         checker.start_file()
-        found = find_records(path, ref, last, on_line=checker.add)
+
+        def add(raw: bytes | None) -> dict[str, Any] | None:
+            chained = checker.report.chained
+            record = checker.add(raw)
+            if record is not None and checker.report.chained == chained:
+                return _Unchained(record)
+            return record
+
+        found = find_records(path, ref, last, on_line=add)
         return found, checker.finish()
 
     return auditlog.read_again_if_changed(read)
@@ -299,8 +355,12 @@ def explain_record(record: dict[str, Any], policy: Policy | None, source: Policy
 
     source:     the file `policy` was read from; then the line the rule is written on is shown.
     draft:      with `source`, print the narrowest change that would have let the call through.
-    distrusted: why nothing is drafted from this log (its chain is broken); printed in place of a draft.
+    distrusted: why nothing is drafted from this record (its log's chain is broken, or does not cover it);
+                printed in place of a draft.
     """
+    # A line can hold far more arguments than a call the firewall logged: those are shown, and not worked on.
+    logged_args = record.get("args")
+    oversized = isinstance(logged_args, dict) and _more_than_is_logged(logged_args)
     action = text_of(record, "action") or "?"
     approval = text_of(record, "approval")
     heading = _HEADINGS.get(action, printable(action, limit=20).upper())
@@ -338,7 +398,7 @@ def explain_record(record: dict[str, Any], policy: Policy | None, source: Policy
     print_field("reason", field_text(record, "reason", 1000))
     _print_findings(record)
     if policy is not None:
-        _print_policy_now(record, policy)
+        _print_policy_now(record, policy, oversized)
     # Not for an "ask" record: the call was still waiting; the answer has a record of its own.
     if action in ("block", "would_block"):
         hint = fix_hints.fix_hint(
@@ -346,8 +406,8 @@ def explain_record(record: dict[str, Any], policy: Policy | None, source: Policy
             args=record.get("args"), policy=policy, approval=approval,
         )
         print_field("to allow", hint)
-        if draft and source is not None and distrusted is not None:
-            print_field("no draft", distrusted)
+        if draft and source is not None and (distrusted is not None or oversized):
+            print_field("no draft", distrusted or _OVERSIZED_NO_DRAFT)
         elif draft and source is not None:
             _print_draft(record, source)
 
@@ -398,8 +458,9 @@ def _print_draft(record: dict[str, Any], source: PolicyFile) -> None:
         print_field("draft", draft.note or "There is nothing to draft.")
         return
     # No file name in these sentences: where they wrap must not depend on how long a path is.
-    print_field("draft", "The narrowest change to the policy that lets this one call through. Nothing was written: "
-                         "explain never changes a policy file.")
+    print_field("draft", "The narrowest change to the policy after which it no longer refuses this call. Each "
+                         "change says what else it lets through. Nothing was written: explain never changes a "
+                         "policy file.")
     for number, change in enumerate(draft.changes, 1):
         _print_change(number, change, source)
     if draft.note is not None:
@@ -451,14 +512,20 @@ def _print_findings(record: dict[str, Any]) -> None:
         print_field("", f"... and {len(findings) - MAX_FINDINGS_SHOWN} more")
 
 
-def _print_policy_now(record: dict[str, Any], policy: Policy) -> None:
-    """Check the logged call against the policy as it is now, when the answer depends only on the policy."""
+def _print_policy_now(record: dict[str, Any], policy: Policy, oversized: bool = False) -> None:
+    """Check the logged call against the policy as it is now, when the answer depends only on the policy.
+
+    oversized: the record has more arguments than the firewall logs (_more_than_is_logged); it is not checked.
+    """
     tool, args = text_of(record, "tool"), record.get("args")
     kind = fix_hints.classify(record.get("rule")).kind
     if record.get("event") != "call" or tool is None or kind not in _POLICY_KINDS:
         return
     if not isinstance(args, dict):
         print_field("policy now", "cannot check the call again: its arguments were not logged")
+        return
+    if oversized:
+        print_field("policy now", f"cannot check the call again: {_OVERSIZED}")
         return
     # A rule's "sources" is judged by where the call's MCP server came from, which the record kept.
     verdict = policy.evaluate(tool, args, source=source_of_call(record.get("mcp_source")))

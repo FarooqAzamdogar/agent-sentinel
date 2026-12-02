@@ -2,12 +2,16 @@
 
 import copy
 import json
+import time
 import unittest
+from unittest import mock
 
 from cli_support import TempFolderTest, run_cli
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY
 from agent_sentinel import BlockedError, Firewall, Policy, templates
+from agent_sentinel.audit_chain import chained_line
 from agent_sentinel.cli_explain import MAX_REF_MATCHES, parse_ref
+from agent_sentinel.firewall import MAX_LOGGED_ARGS_CHARS
 from agent_sentinel.cli_common import CommandError
 
 EXAMPLE = str(EXAMPLE_POLICY_PATH)
@@ -280,7 +284,9 @@ class FromAReferenceToTheRuleAndADraftedException(TempFolderTest):
         out = self.explain(decision.ref, "--draft")
         self.assertEqual(self.policy.read_bytes(), before)
         self.assertEqual(sorted(path.name for path in self.folder.iterdir()), files)
-        self.assertIn("draft:       The narrowest change to the policy that lets this one call through.", out)
+        self.assertIn("draft:       The narrowest change to the policy after which it no longer refuses this call. ",
+                      out)
+        self.assertIn("what else it lets through. Nothing was written: explain never changes a policy file.", out)
         self.assertIn("Nothing was written:", out)
         self.assertIn('1. Replace "tools" > "send_email" > "allow_args" > [0] > "domains" (line ', out)
         self.assertEqual(json.loads(self.drafted_json(out)), ["example.com", "other.org"])
@@ -343,20 +349,113 @@ class DraftsFromLogsThisMachineDidNotWrite(TempFolderTest):
         super().setUp()
         self.policy = self.write("policy.json", json.dumps(RAW, indent=2) + "\n")
 
-    def draft(self, records, *options):
-        log = self.write_log("audit.jsonl", records)
+    def chained_log(self, name, records):
+        """Write a log whose hash chain is intact and holds these records after the firewall's own first two.
+
+        The chain has no key, so any program that can write the file can
+        make one: that is what a copied log, or a careful forgery, looks like.
+        """
+        path = self.folder / name
+        Firewall(Policy.from_dict({"default": "allow"}), audit_path=path).check_call("noop", {})
+        last = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+        seq, prev = last["seq"], last["hash"]
+        with open(path, "ab") as handle:
+            for record in records:
+                seq += 1
+                line, prev = chained_line(json.dumps(record), seq, prev, None)
+                handle.write(line)
+        return path
+
+    def draft(self, records, *options, chained=True):
+        log = self.chained_log("audit.jsonl", records) if chained else self.write_log("audit.jsonl", records)
         return run_cli("explain", log, "--policy", self.policy, "--draft", *options)
 
-    def test_a_log_of_an_older_version_or_another_machine_is_drafted_from(self):
-        # No chain fields, no matched_arg, no call_id, no server: what 0.5 wrote, or a log copied and trimmed.
+    def test_a_chained_log_of_another_machine_is_drafted_from(self):
+        # No matched_arg, no call_id, no server: a log copied from elsewhere, with its chain.
         old = {"time": "2026-01-05T10:00:00Z", "event": "call", "tool": "list_issues", "action": "block",
                "rule": "default", "ref": "0123abcd", "args": {"repo": "acme/site"}}
         code, out, _ = self.draft([old], "--ref", "0123abcd")
         self.assertEqual(code, 0)
+        self.assertIn("Integrity: hash chain intact", out)
         self.assertIn('"list_issues": {', out)
         before_rules = {"time": "t", "event": "call", "tool": "list_issues", "action": "block", "reason": "denied"}
         _, out, _ = self.draft([before_rules])
         self.assertIn("no draft:    The record names no rule", out)
+
+    def test_a_log_without_a_chain_is_explained_and_gets_no_draft(self):
+        # What 0.5 wrote, or a log someone copied, trimmed or wrote: nothing vouches for a record of it.
+        old = {"time": "2026-01-05T10:00:00Z", "event": "call", "tool": "list_issues", "action": "block",
+               "rule": "default", "ref": "0123abcd", "args": {"repo": "acme/site"}}
+        code, out, _ = self.draft([old], "--ref", "0123abcd", chained=False)
+        self.assertEqual(code, 0)
+        self.assertIn("Integrity: no hash chain", out)
+        self.assertIn("to allow:    No tool rule matches 'list_issues'", out)
+        self.assertIn("policy now:  BLOCK (default)", out)
+        self.assertIn("no draft:    The line this record is on has no chain fields", out)
+        self.assertNotIn("What else it lets through", out)
+
+    def test_stripping_the_chain_fields_from_a_changed_log_gets_no_draft_either(self):
+        # The broken chain gets no draft; taking the chain away altogether must not be the way to one.
+        audit = self.folder / "real.jsonl"
+        firewall = Firewall(Policy.from_file(self.policy), audit_path=audit)
+        firewall.check_call("read_file", {"path": "a.txt"})
+        decision = firewall.check_call("list_issues", {"repo": "acme/site"})
+        stripped = []
+        for line in audit.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line.replace("acme/site", "acme/prod"))
+            stripped.append({key: value for key, value in record.items() if key not in ("seq", "prev", "hash")})
+        log = self.write_log("stripped.jsonl", stripped)
+        code, out, _ = run_cli("explain", log, "--ref", decision.ref, "--policy", self.policy, "--draft")
+        self.assertEqual(code, 0)
+        self.assertIn("Integrity: no hash chain", out)
+        self.assertIn("to allow:", out)
+        self.assertIn("no draft:    The line this record is on has no chain fields", out)
+        self.assertNotIn("What else it lets through", out)
+
+    def test_a_record_before_the_chain_begins_gets_no_draft_and_one_inside_it_does(self):
+        # A log 0.5 began and a later version went on with: its first lines have no chain fields.
+        old = {"time": "2026-01-05T10:00:00Z", "event": "call", "tool": "list_pulls", "action": "block",
+               "rule": "default", "ref": "0123abcd", "args": {"repo": "acme/site"}}
+        audit = self.write_log("mixed.jsonl", [old])
+        decision = Firewall(Policy.from_file(self.policy), audit_path=audit).check_call("list_issues", {"repo": "a/b"})
+        code, out, _ = run_cli("explain", audit, "--ref", "0123abcd", "--policy", self.policy, "--draft")
+        self.assertEqual(code, 0)
+        self.assertIn("PARTLY CHECKED", out)
+        self.assertIn("no draft:    The line this record is on has no chain fields", out)
+        _, out, _ = run_cli("explain", audit, "--ref", decision.ref, "--policy", self.policy, "--draft")
+        self.assertIn('"list_issues": {', out)
+        self.assertIn("What else it lets through: Nothing else", out)
+
+    def test_a_record_with_more_arguments_than_the_firewall_logs_is_explained_fast_and_gets_no_draft(self):
+        # 200,000 arguments on one line of 3 MB: checking them against the policy again took seconds.
+        many = {f"k{number}": "v" for number in range(200_000)}
+        long = {"text": "x" * (MAX_LOGGED_ARGS_CHARS + 1)}
+        for args in (many, long):
+            record = {"event": "call", "tool": "list_issues", "action": "block", "rule": "default",
+                      "ref": "0123abcd", "args": args}
+            log = self.chained_log("audit.jsonl", [record])
+            with self.subTest(arguments=len(args)), mock.patch.object(Policy, "evaluate") as evaluate:
+                started = time.monotonic()
+                code, out, _ = run_cli("explain", log, "--ref", "0123abcd", "--policy", self.policy, "--draft")
+                self.assertLess(time.monotonic() - started, 10)
+                evaluate.assert_not_called()
+                self.assertEqual(code, 0)
+                self.assertIn("to allow:    No tool rule matches 'list_issues'", out)
+                self.assertIn("policy now:  cannot check the call again: its arguments are longer than the firewall "
+                              "writes", out)
+                self.assertIn("no draft:    The record's arguments are longer than the firewall writes into a log",
+                              out)
+                self.assertNotIn("What else it lets through", out)
+            log.unlink()
+
+    def test_arguments_as_long_as_the_firewall_logs_are_still_checked_again(self):
+        firewall = Firewall(Policy.from_file(self.policy), audit_path=self.folder / "real.jsonl")
+        decision = firewall.check_call("list_issues", {"text": "x" * (MAX_LOGGED_ARGS_CHARS - 20)})
+        _, out, _ = run_cli("explain", self.folder / "real.jsonl", "--ref", decision.ref, "--policy", self.policy,
+                            "--draft")
+        self.assertIn('arguments:   text="xxx', out)
+        self.assertIn("policy now:  BLOCK (default), for the arguments as logged", out)
+        self.assertIn("no draft:    The call's arguments are too long", out)
 
     def test_hostile_records_give_no_draft_and_no_escape_sequences(self):
         records = [
@@ -385,7 +484,7 @@ class DraftsFromLogsThisMachineDidNotWrite(TempFolderTest):
                 "args": {"repo": "acme/site"}}
         for damage in ("not json", "{" * 100_000, json.dumps(good)[:-9]):
             with self.subTest(damage=damage[:20]):
-                code, out, _ = self.draft([good, damage], "--ref", "0123abcd")
+                code, out, _ = self.draft([good, damage], "--ref", "0123abcd", chained=False)
                 self.assertEqual(code, 0)
                 self.assertIn("1 line(s) of the log could not be read", out)
                 self.assertIn("to allow:", out)
@@ -396,7 +495,7 @@ class DraftsFromLogsThisMachineDidNotWrite(TempFolderTest):
         # explain --ref looks in FILE.1 when the log has no such reference, and checks no chain there.
         old = {"event": "call", "tool": "list_issues", "action": "block", "rule": "default", "ref": "0123abcd",
                "args": {"repo": "acme/site"}}
-        self.write_log("audit.jsonl.1", [old])
+        self.chained_log("audit.jsonl.1", [old])
         newer = {"event": "call", "tool": "read_file", "action": "allow", "rule": "tools.read_file"}
         code, out, _ = self.draft([newer], "--ref", "0123abcd")
         self.assertEqual(code, 0)
