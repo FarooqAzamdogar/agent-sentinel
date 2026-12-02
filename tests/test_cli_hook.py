@@ -464,6 +464,32 @@ class TheCommandClaudeCodeRuns(InstallTest):
                        "clients", "config_file", "wrapping", "pins", "server_probe"):
             self.assertNotIn(module, loaded)
 
+    # What answering one plain PreToolUse event loads, of the package: the budget. A module added here is
+    # loaded, and where there is no bytecode compiled, at every call Claude Code makes: add one only when the
+    # answer to every event needs it, and import it inside the function that needs it otherwise.
+    LOADED_FOR_A_PLAIN_CALL = frozenset({
+        "__main__", "audit_chain", "auditlog", "claude_hooks", "cli_common", "cli_hook", "commands", "detector",
+        "filelock", "firewall", "home", "hook_state", "jsonutil", "leaks", "matchers", "policy", "policy_errors",
+        "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates", "textutil"})
+    # Standard-library modules that are slow to load and that no plain call needs.
+    NEVER_FOR_A_PLAIN_CALL = ("asyncio", "concurrent", "difflib", "email", "getpass", "http", "logging",
+                              "multiprocessing", "selectors", "socket", "ssl", "subprocess", "unittest")
+
+    def test_a_plain_call_loads_the_modules_of_the_budget_and_no_others(self):
+        code = ("import sys\n"
+                "from agent_sentinel.__main__ import main\n"
+                "status = main(sys.argv[1:])\n"
+                "print(' '.join(sorted(sys.modules)), file=sys.stderr)\n"
+                "sys.exit(status)\n")
+        for event in (self.EVENT, {**self.EVENT, "tool_use_id": "t2", "tool_input": {"file_path": "other.txt"}}):
+            status, out, err = self.run_event(code=code, event=event)  # the first call of a session, and the next
+            self.assertEqual((status, out), (0, ""), err)
+            loaded = set(err.split())
+            ours = {name.split(".", 1)[1] for name in loaded if name.startswith("agent_sentinel.")}
+            self.assertEqual(sorted(ours - self.LOADED_FOR_A_PLAIN_CALL), [], "loaded, and not in the budget")
+            self.assertEqual(sorted(self.LOADED_FOR_A_PLAIN_CALL - ours), [], "in the budget, and no longer loaded")
+            self.assertEqual(sorted(name for name in self.NEVER_FOR_A_PLAIN_CALL if name in loaded), [])
+
     def test_it_answers_as_through_the_whole_command_line(self):
         denied = {**self.EVENT, "tool_name": "Write"}
         status, out, err = self.run_event(event=denied)
