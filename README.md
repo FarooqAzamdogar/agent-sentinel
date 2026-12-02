@@ -1433,10 +1433,10 @@ The JSON a command approver reads. `"marks"` and `"destinations"` are there only
 On Windows, a Python approver needs a small `.cmd` wrapper, for example `approver.cmd` containing:
 
 ```
-@"C:\Python313\python.exe" "C:\tools\approver.py"
+@"C:\Program Files\Python313\python.exe" "C:\Program Files\agent-sentinel-approver\approver.py"
 ```
 
-and then `--approve-with command:C:\tools\approver.cmd`. Keep the approver outside every folder the agent can write to, and have it start other programs by their full paths, as the wrapper above does.
+and then `--approve-with "command:C:\Program Files\agent-sentinel-approver\approver.cmd"`. Keep the approver outside every folder the agent can write to, and have it start other programs by their full paths, as the wrapper above does. On Windows that means a folder only an administrator can change, such as one under `C:\Program Files`, with a Python installed for all users: a folder made directly under `C:\` (`C:\tools`, `C:\Python313`) can be changed by every signed-in user, so the agent's tools could rewrite the approver there to print `approve`. `doctor` does not read Windows permissions: it fails an approver inside a project folder and reports a policy that lets a write tool name it, but it does not see who may change the folder it is in.
 
 **Where the dialog and the approver program come from.** Whatever shows the question decides the call, so the proxy takes none of it from a place the agent's own tools could write to:
 
