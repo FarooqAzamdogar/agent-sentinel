@@ -9,6 +9,7 @@ import ntpath
 import os
 import posixpath
 import re
+import sys
 import tempfile
 import time
 import unittest
@@ -304,14 +305,19 @@ class AgentConfigurationIsWriteProtected(unittest.TestCase):
         policies = {name: Policy.from_dict(templates.template(name, **({"roots": (home,)} if name == "strict" else {})))
                     for name in ("starter", "strict", "claude-code", "claude-code-strict")}
         paths = ("~/.claude/dev-mods/abc/mod.js", os.path.join(home, ".claude", "dev-mods", "abc", "mod.js"),
-                 "/home/other/.claude/dev-mods/abc/mod.js", r"D:\profiles\me\.claude\dev-mods\abc\mod.js",
-                 ".claude/dev-mods/abc/mod.js", "repo/.claude/dev-mods")
+                 "/home/other/.claude/dev-mods/abc/mod.js", ".claude/dev-mods/abc/mod.js", "repo/.claude/dev-mods")
+        # Off Windows a path with a backslash cannot be read by the entry for the secret folders: the
+        # templates that have that entry refuse it there. On Windows it gets the other spellings' answer.
+        windows_path = r"D:\profiles\me\.claude\dev-mods\abc\mod.js"
         for name, policy in policies.items():
             tool, argument = ("Write", "file_path") if name.startswith("claude-code") else ("write_file", "path")
             expected = "block" if "strict" in name else "ask"
             for path in paths:
                 with self.subTest(template=name, path=path):
                     self.assertEqual(policy.evaluate(tool, {argument: path, "content": "x"}).action, expected)
+            with self.subTest(template=name, path=windows_path):
+                self.assertIn(policy.evaluate(tool, {argument: windows_path, "content": "x"}).action,
+                              (expected,) if sys.platform == "win32" else (expected, "block"))
             # A spelling the entry for the secret folders cannot read is refused by it: never allowed.
             for path in (r".claude::$INDEX_ALLOCATION\dev-mods\a.js", r"C:\w\repo\.claude:$I30\dev-mods\abc\mod.js"):
                 with self.subTest(template=name, path=path):
@@ -688,10 +694,12 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
                              "/usr/lib/python3/dist-packages/evil.start", f"{SITE}/__editable__.x-1.0.start"):
                     with self.subTest(template=name, tool=tool, argument=argument, path=path):
                         verdict = policy.evaluate(tool, self.arguments(tool, argument, path))
-                        self.assertEqual((verdict.action, verdict.rule),
-                                         ("block", f"tools.{tool}.deny_args[{position}]"))
+                        self.assertEqual(verdict.action, "block")
                         self.assertEqual(verdict.public,
                                          f"argument '{argument}' has a value the policy does not permit")
+                        # Off Windows an earlier entry, which cannot read a backslash there, refuses it first.
+                        if "\\" not in path or sys.platform == "win32":
+                            self.assertEqual(verdict.rule, f"tools.{tool}.deny_args[{position}]")
                 # Every spelling of one gets the answer its ".pth" twin gets, from the same entry.
                 for path in START_FILES:
                     with self.subTest(template=name, tool=tool, argument=argument, path=path):
@@ -880,7 +888,7 @@ class TheOtherFoldersThroughAStream(unittest.TestCase):
     def test_an_agents_configuration_in_a_folder_spelled_with_a_stream_is_named_by_the_pattern(self):
         pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
         starter = Policy.from_dict(templates.template("starter"))
-        strict = Policy.from_dict(templates.template("strict", roots=("C:/w",)))
+        strict = Policy.from_dict(templates.template("strict", roots=("C:/w" if sys.platform == "win32" else "/w",)))
         hooks = (Policy.from_dict(templates.template("claude-code")),
                  Policy.from_dict(templates.template("claude-code-strict")))
         for stream in FOLDER_STREAMS:
