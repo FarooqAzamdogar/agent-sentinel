@@ -975,6 +975,9 @@ MANAGED_PREFERENCES_DOMAIN = "com.anthropic.claudecode"
 # Which managed source Claude Code reads first: device management (the registry's machine hive, managed
 # preferences), then the files, then the registry hive of the account itself, which the account can change.
 TIER_DEVICE, TIER_FILE, TIER_USER = 1, 2, 3
+# What a ManagedSource for macOS managed preferences is called. doctor finds their file and never reads it,
+# on every run, so what it cannot tell of them is a warning with what to check by hand (_switch_lines).
+MANAGED_PREFERENCES = "managed preferences"
 MAX_DROP_IN_FILES = 64  # files of managed-settings.d that are read
 MAX_FOLDER_ENTRIES = 10_000  # entries of a folder that are listed (managed-settings.d, dev-mods)
 MAX_POLICY_VALUE_CHARS = config_file.MAX_CONFIG_BYTES  # of a registry policy's JSON text
@@ -1226,7 +1229,7 @@ def _preference_sources(folder: str, user: str | None) -> list[ManagedSource]:
     paths = [os.path.join(folder, name)]
     if user and user not in (".", "..") and not re.search(r"[\\/\x00]", user):
         paths.append(os.path.join(folder, user, name))
-    return [ManagedSource("managed preferences", path, TIER_DEVICE,
+    return [ManagedSource(MANAGED_PREFERENCES, path, TIER_DEVICE,
                           error="doctor does not read managed preferences") for path in paths if os.path.isfile(path)]
 
 
@@ -1320,6 +1323,8 @@ def entry_problems(handler: dict[str, Any], platform: str | None = None) -> list
 _EVERY_CALL = ("", "*")
 # The fields of a hook entry that entry_problems judges itself, and so weakened_problems leaves alone.
 _JUDGED_APART = ("command", "args", "onFailure")
+# The field that makes Claude Code run a hook entry only for the calls a condition names (weakened_problems).
+_CONDITION = "if"
 MAX_SHOWN_VALUE_CHARS = 80  # of a value of a hook entry that a line quotes
 
 
@@ -1346,37 +1351,47 @@ def _shown_value(value: Any) -> str:
 
 
 def weakened_problems(event: str, group: dict[str, Any], handler: dict[str, Any],
-                      written: tuple[dict[str, set[str]], dict[str, Any]] | None = None) -> list[str]:
+                      written: tuple[dict[str, set[str]], dict[str, Any]] | None = None) -> list[Finding]:
     """Where a hook entry that runs agent-sentinel differs from what `hook install` writes in a field that
     decides whether or when Claude Code runs it: the group's matcher, the entry's "type" and "timeout",
     and any field the installer does not write at all ("if", "async", "once" ...). What each such field
     does is Claude Code's to say and may change, so one doctor does not know counts as one that weakens.
+
+    Each with its level. "fail": the entry does not run, or not for the calls it was installed for, which
+    is what a setting that switches the hooks off does: another matcher, another "type", an "if", a
+    timeout that leaves no time (0 or less; Claude Code names no shortest time a hook needs, so no other
+    number is judged that way). "warn": it runs, another way (another timeout, a field doctor does not know).
     """
     from .cli_hook import ALL  # here, as in _our_hook_groups
 
     matchers, fields = written or written_entries()
-    problems = []
+    problems: list[Finding] = []
     allowed = matchers.get(event)
     if allowed is not None:
         matcher = group.get("matcher", "")
         same = isinstance(matcher, str) and (matcher in allowed or (ALL in allowed and matcher in _EVERY_CALL))
         if not same:
             expected = " or ".join(json.dumps(each) for each in sorted(allowed))
-            problems.append(f"is weakened: under {printable(event, limit=40)} its matcher is {_shown_value(matcher)} "
-                            f"where hook install writes {expected}, so Claude Code runs it for other calls, or for "
-                            "none")
+            problems.append(("fail", f"is weakened: under {printable(event, limit=40)} its matcher is "
+                                     f"{_shown_value(matcher)} where hook install writes {expected}, so Claude "
+                                     "Code runs it for other calls, or for none"))
     extra = [key for key in group if key not in ("matcher", "hooks")]
     extra += [key for key in handler if key not in fields]
     for key in extra[:MAX_SHOWN]:
-        problems.append(f"is weakened: it has {_shown_value(key)}, a field hook install does not write, which may "
-                        "decide whether or when Claude Code runs the entry")
+        problems.append(("fail" if key == _CONDITION else "warn",
+                         f"is weakened: it has {_shown_value(key)}, a field hook install does not write, which may "
+                         "decide whether or when Claude Code runs the entry"))
     for key, value in fields.items():
         if key in _JUDGED_APART or (key == "timeout" and key not in handler):
             continue  # an entry written by hand without a timeout gets Claude Code's own
         if key not in handler or type(handler[key]) is not type(value) or handler[key] != value:
             has = f"\"{key}\": {_shown_value(handler[key])}" if key in handler else f"no \"{key}\""
-            problems.append(f"is weakened: it has {has} where hook install writes {json.dumps(value)}, so Claude "
-                            "Code may not run agent-sentinel for it, or not for as long as a check takes")
+            no_time = key == "timeout" and type(handler[key]) in (int, float) and handler[key] <= 0
+            problems.append(("fail" if key == "type" or no_time else "warn",
+                             f"is weakened: it has {has} where hook install writes {json.dumps(value)}, "
+                             + ("which leaves the hook no time to answer" if no_time else
+                                "so Claude Code may not run agent-sentinel for it, or not for as long as a check "
+                                "takes")))
     return problems
 
 
@@ -1534,6 +1549,15 @@ def _switch_lines(settings: list[SettingsFile], sources: list[ManagedSource], fi
     for source in sources:
         if source.tier != first and not merged:
             continue
+        if source.document is None and source.what == MANAGED_PREFERENCES:
+            # Not a failure: it would be one on every run of every managed Mac, whatever the preferences say.
+            lines.append(("warn", f"doctor cannot read macOS managed preferences "
+                                  f"({printable(source.where, limit=300)}), so it cannot tell whether they switch "
+                                  "agent-sentinel's hooks off (\"disableAllHooks\", \"allowManagedHooksOnly\"), "
+                                  "nor whether the hooks are in them. Check by hand: /status in Claude Code names "
+                                  "the settings sources it reads, /hooks lists the hooks it runs, and the "
+                                  "administrator can say what the preferences set"))
+            continue
         if source.document is None:
             lines.append(("fail", f"doctor cannot read {source.shown()} with certainty "
                                   f"({printable(source.error or 'it cannot be read', limit=300)}), and Claude Code "
@@ -1678,11 +1702,13 @@ def _entry_lines(own: dict[str, Any], held: dict[str, Any], sources: list[Manage
     lines: list[Finding] = []
     for where, entries in [*own.items(), *((shown[key], value) for key, value in held.items())]:
         problems = list(dict.fromkeys(
-            problem for event, group, handler in entries
-            for problem in (*entry_problems(handler, platform), *weakened_problems(event, group, handler, written))))
-        for problem in problems[:MAX_SHOWN]:
-            lines.append(("warn", f"a hook entry of agent-sentinel in {where} {problem}. Install the hooks again "
-                                  "(agent-sentinel hook install claude-code)"))
+            found for event, group, handler in entries
+            for found in (*(("warn", problem) for problem in entry_problems(handler, platform)),
+                          *weakened_problems(event, group, handler, written))))
+        problems.sort(key=lambda found: found[0] != "fail")  # the failures first, should the list be cut short
+        for level, problem in problems[:MAX_SHOWN]:
+            lines.append((level, f"a hook entry of agent-sentinel in {where} {problem}. Install the hooks again "
+                                 "(agent-sentinel hook install claude-code)"))
         events = {event for event, _, _ in entries}
         missing = [event for event in expected if event not in events]
         if missing and all(event in EVENT_SINCE for event in missing):

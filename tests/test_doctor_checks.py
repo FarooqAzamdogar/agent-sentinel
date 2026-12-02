@@ -2147,11 +2147,19 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         code, _, text = self.section()
         self.assertEqual(code, 1)
         self.assertIn("[fail] doctor cannot read the registry policy HKLM", text)
+        # macOS managed preferences are never read: on a managed Mac that is so on every run, so it is a
+        # warning that says what to check by hand, and the hooks are not counted as being in managed settings.
         self.managed_platform, self.registry = "darwin", {}
-        self.write("preferences/com.anthropic.claudecode.plist", b"bplist00")
+        plist = self.write("preferences/com.anthropic.claudecode.plist", b"bplist00")
         code, _, text = self.section()
-        self.assertEqual(code, 1)
-        self.assertIn("[fail] doctor cannot read the managed preferences", text)
+        self.assertEqual(code, 0)
+        self.assertNotIn("[fail]", text)
+        self.assertIn(f"[warn] doctor cannot read macOS managed preferences ({plist}), so it cannot tell whether "
+                      "they switch agent-sentinel's hooks off (\"disableAllHooks\", \"allowManagedHooksOnly\")", text)
+        self.assertIn("Check by hand", text)
+        self.assertIn("/hooks", text)
+        self.assertNotIn("hooks are in managed settings (", text)
+        self.assertNotIn("[ok]", text)
         # A source Claude Code does not read, because another comes before it, switches nothing off.
         self.managed_platform, self.registry = "win32", {"HKLM": "{}"}
         self.write("managed/managed-settings.json", b"{not json")
@@ -2258,16 +2266,18 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         hooks[event][0]["hooks"][0].update(fields)
         self.write("user/.claude/settings.json", {"hooks": hooks})
         code, _, text = self.section()
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1 if "[fail]" in text else 0)
         return text
 
     def test_an_entry_changed_so_that_it_does_not_run_is_reported_as_weakened(self):
         """An entry with another matcher, type, an "if" or a timeout of 0 is still agent-sentinel's by its
-        command, and got no line."""
+        command, and got no line. One that does not run, or not for the calls it was installed for, is a
+        failure as a switched-off hook is; one that only runs differently is a warning."""
         self.install_for_user()
         _, _, text = self.section()
         self.assertNotIn("weakened", text)
-        start = f"[warn] a hook entry of agent-sentinel in {self.user_settings} is weakened: "
+        warned = f"[warn] a hook entry of agent-sentinel in {self.user_settings} is weakened: "
+        start = f"[fail] a hook entry of agent-sentinel in {self.user_settings} is weakened: "
         again = "Install the hooks again (agent-sentinel hook install claude-code)"
         text = self.weakened(group={"matcher": "NoSuchTool"})
         self.assertIn(start + "under PreToolUse its matcher is \"NoSuchTool\" where hook install writes \"*\", so "
@@ -2277,21 +2287,29 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         text = self.weakened(**{"if": "Bash(never *)"})
         self.assertIn(start + "it has \"if\", a field hook install does not write, which may decide whether or when "
                       f"Claude Code runs the entry. {again}", text)
-        for timeout in (0, 1, 60.5, "60", None, True):
+        for timeout in (0, 0.0, -1):
             with self.subTest(timeout=timeout):
                 text = self.weakened(timeout=timeout)
-                self.assertIn(start + f"it has \"timeout\": {json.dumps(timeout)} where hook install writes 60", text)
+                self.assertIn(start + f"it has \"timeout\": {json.dumps(timeout)} where hook install writes 60, "
+                              "which leaves the hook no time to answer", text)
+        for timeout in (1, 60.5, "60", None, True):  # it runs, another way: a warning
+            with self.subTest(timeout=timeout):
+                text = self.weakened(timeout=timeout)
+                self.assertIn(warned + f"it has \"timeout\": {json.dumps(timeout)} where hook install writes 60", text)
+                self.assertNotIn("[fail]", text)
         for field, value in (("async", True), ("once", True), ("asyncRewake", True), ("shell", "powershell"),
                              ("disabled", True), ("evil\x1b[2J", 1)):
             with self.subTest(field=field):
                 text = self.weakened(**{field: value})
-                self.assertIn(start + "it has \"" + field[:4], text)
+                self.assertIn(warned + "it has \"" + field[:4], text)
                 self.assertNotIn("\x1b", text)
+                self.assertNotIn("[fail]", text)
         text = self.weakened(group={"if": "x"})
         self.assertIn(start + "it has \"if\", a field hook install does not write", text)
         for matcher in ([], {"a": 1}, None, 5, "Bash", "x" * 5000):
             with self.subTest(matcher=str(matcher)[:20]):
-                self.assertIn("is weakened: under PreToolUse its matcher is", self.weakened(group={"matcher": matcher}))
+                text = self.weakened(group={"matcher": matcher})
+                self.assertIn(start + "under PreToolUse its matcher is", text)
         text = self.weakened("PostToolUse", group={"matcher": "WebFetch"})
         self.assertIn("is weakened: under PostToolUse its matcher is \"WebFetch\" where hook install writes", text)
         text = self.weakened("PreSkillShellCommand", group={"matcher": "Bash"})
