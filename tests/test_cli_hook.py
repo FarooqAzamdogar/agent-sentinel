@@ -346,6 +346,72 @@ class RecognisingOurEntries(InstallTest):
         for handler in others:
             self.assertFalse(cli_hook.is_our_handler(handler), handler)
 
+    # Entries of someone else whose command merely holds the words. Each was taken for agent-sentinel's.
+    LOOK_ALIKES = (
+        {"type": "command", "command": "echo agent-sentinel hook claude-code is installed"},
+        {"type": "command", "command": "echo", "args": ["agent-sentinel", "hook", "claude-code"]},
+        {"type": "command", "command": "my-logger.sh && agent-sentinel-lookalike hook claude-code"},
+        {"type": "command", "command": "/opt/agent_sentinel.tools/notify.sh hook claude-code"},
+        {"type": "command", "command": "notify --title agent-sentinel hook claude-code"},
+        {"type": "command", "command": "/usr/bin/logger", "args": ["agent_sentinel", "hook", "claude-code"]},
+        {"type": "command", "command": "python", "args": ["report.py", "agent-sentinel", "hook", "claude-code"]},
+        {"type": "command", "command": "python -c pass agent_sentinel hook claude-code"},
+        {"type": "command", "command": "python -m other agent_sentinel hook claude-code"},
+        {"type": "command", "command": "node agent-sentinel hook claude-code"},
+        {"type": "command", "command": "uvx other-tool agent-sentinel hook claude-code"},
+        {"type": "command", "command": "uvx --from git+https://example.com/x agent-sentinel hook claude-code"},
+        {"type": "command", "command": "agent-sentinel report hook claude-code"},
+        {"type": "command", "command": "agent-sentinel", "args": ["hook", "install", "claude-code"]},
+        {"type": "command", "command": "agent-sentinel hook"},
+        {"type": "command", "command": ""},
+        {"type": "command", "command": "agent-sentinel", "args": [5, None, "hook", "claude-code"]},
+    )
+
+    def test_an_entry_that_only_holds_the_words_is_not_ours(self):
+        for handler in self.LOOK_ALIKES:
+            with self.subTest(handler=handler):
+                self.assertFalse(cli_hook.is_our_handler(handler))
+
+    def test_every_form_an_install_has_written_is_ours(self):
+        """Every version wrote the same form: this Python, -I or not, -m agent_sentinel, then the options of
+        that version. The options changed; the words that start the hook did not."""
+        from agent_sentinel.wrapping import ISOLATED_MODULE, PLAIN_MODULE
+
+        self.assertEqual((ISOLATED_MODULE, PLAIN_MODULE), (["-I", "-m", "agent_sentinel"], ["-m", "agent_sentinel"]))
+        pythons = (sys.executable, "C:\\Program Files\\Python 3.13\\python.exe", "/usr/bin/python3",
+                   "/home/me/.venv/bin/python3.12", "C:\\Users\\me\\miniconda3\\pythonw.exe")
+        options = ([], ["--no-log-args"], ["--audit-key-file", "k.key", "--audit-required"],
+                   ["--audit-max-bytes", "1000000"])
+        for python in pythons:
+            for isolated in (True, False):
+                for more in options:
+                    written = cli_hook.hook_handler(python, isolated, "p.json", "a.jsonl", "state")
+                    written["args"] += more
+                    by_0_5 = {"type": "command", "command": python, "timeout": 60, "onFailure": "block",
+                              "args": [*(ISOLATED_MODULE if isolated else PLAIN_MODULE), "hook", "claude-code",
+                                       "--policy", "p.json", "--audit", "a.jsonl", "--state-dir", "state", *more]}
+                    with self.subTest(python=python, isolated=isolated, more=more):
+                        self.assertEqual(written, by_0_5)
+                        self.assertTrue(cli_hook.is_our_handler(written))
+        # Written by hand as one command line, with a Python whose path has a space in it.
+        for command in ('"C:\\Program Files\\Python313\\python.exe" -I -m agent_sentinel hook claude-code --policy p',
+                        "'/opt/my python/bin/python3' -I -m agent_sentinel hook claude-code",
+                        "py -3.12 -m agent_sentinel hook claude-code", "python3 -B -X utf8 -m agent_sentinel hook "
+                        "claude-code"):
+            with self.subTest(command=command):
+                self.assertTrue(cli_hook.is_our_handler({"type": "command", "command": command}))
+
+    def test_installing_again_keeps_an_entry_that_only_holds_the_words(self):
+        mine = [{"matcher": "*", "hooks": [handler]} for handler in self.LOOK_ALIKES]
+        self.place({"hooks": {"PreToolUse": list(mine), "Stop": list(mine)}})
+        for _ in range(2):
+            code, _, err = self.install("--settings", self.settings, "--apply")
+            self.assertEqual(code, 0, err)
+            hooks = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]
+            self.assertEqual(hooks["Stop"], mine)
+            self.assertEqual(hooks["PreToolUse"][:-1], mine)
+            self.assertEqual(len(self.our_handlers({"hooks": {"PreToolUse": hooks["PreToolUse"]}})), 1)
+
     def test_a_group_shared_with_another_hook_keeps_the_other_hook(self):
         ours = {"type": "command", "command": "python -m agent_sentinel hook claude-code"}
         mine = {"type": "command", "command": "my-check"}
@@ -582,6 +648,25 @@ class AManagedInstall(InstallTest):
                 self.assertIn("is where Claude Code reads managed settings", err)
                 self.assertIn("--out", err)
                 self.assertNotIn("Wrote", out)
+
+    def test_it_refuses_the_folder_under_another_systems_spelling_of_it(self):
+        """WSL names the Windows folder /mnt/c/..., macOS has its own under /System/Volumes/Data as well, and
+        Windows opens a name with a space after it, or a device prefix before the path, as the same folder."""
+        from test_doctor_checks import WhereClaudeCodeReadsManagedSettings
+
+        no_look = AssertionError("nothing may be looked at")
+        no_write = AssertionError("nothing may be written")
+        with mock.patch("agent_sentinel.cli_hook._write_managed", side_effect=no_write), \
+                mock.patch("agent_sentinel.cli_hook.load_policy", side_effect=AssertionError("refused before that")), \
+                mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
+            for path in WhereClaudeCodeReadsManagedSettings.OTHER_SPELLINGS:
+                with self.subTest(path=path):
+                    code, out, err = self.install("--managed", "--out", path)
+                    self.assertEqual(code, 2)
+                    # (On Windows itself a device prefix is refused as such, before the folder is asked about.)
+                    self.assertTrue("is where Claude Code reads managed settings" in err
+                                    or "is a network or device path" in err, err)
+                    self.assertNotIn("Wrote", out)
 
     @unittest.skipUnless(sys.platform == "win32", "network and device paths are a Windows matter")
     def test_on_windows_a_network_or_device_path_is_refused_without_a_look(self):

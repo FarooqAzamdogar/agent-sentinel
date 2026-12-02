@@ -701,6 +701,15 @@ class TheProjectIsNotOnPyPI(unittest.TestCase):
                 ["pipx", "run", "--spec", "agent-sentinel==0.6.0", "agent-sentinel"],
                 [os.path.join(ROOT, "bin", "uvx.exe"), "agent-sentinel@0.6.0"],
                 [os.path.join(ROOT, "bin", "pipx"), "run", "agent-sentinel==0.6.0"])
+    # This project's distribution after --from, and a version on the word that names the command.
+    VERSIONED_COMMANDS = (["uvx", "--from", "agent-sentinel-mcp", "agent-sentinel@0.6.0"],
+                          ["uvx", "--from", "agent-sentinel-mcp==0.7.0", "agent-sentinel==0.6.0"],
+                          ["uvx", "--from", "agent_sentinel_mcp@latest", "agent-sentinel@latest"],
+                          ["uv", "tool", "run", "--from", "agent-sentinel-mcp", "agent_sentinel@0.6.0"],
+                          ["pipx", "run", "--spec", "agent-sentinel-mcp==0.7.0", "agent-sentinel@0.6.0"])
+    VERSIONED_COMMAND = ("is a package runner that is given a package and then a command with a version of its own: "
+                         "which package the runner then fetches and starts is not known to be this project's. So "
+                         "this server is NOT protected. Unwrap the entry, then wrap it again")
     OTHERS = ([os.path.join(ROOT, "python.exe"), "-I", "-m", "agent_sentinel"],
               ["python", "-I", "-m", "agent_sentinel"], ["py", "-3.12", "-I", "-m", "agent_sentinel"],
               ["agent-sentinel"], [os.path.join(ROOT, "Scripts", "agent-sentinel.exe")])
@@ -783,8 +792,23 @@ class TheProjectIsNotOnPyPI(unittest.TestCase):
                     self.assertIsNone(wrapping.runner_problem(wrapping.proxy_command_of(entry)))
                     self.assertEqual(wrapping.status_of(entry), "protected")
 
+    def test_a_version_on_the_command_after_from_is_broken_published_or_not(self):
+        # "--from agent-sentinel-mcp agent-sentinel@0.6.0": the package is this project's, and the word that
+        # should only name the command asks for a version too. What a runner fetches for that is not confirmed,
+        # so it is not called protected. It is still read, so unwrap can undo it.
+        for published in (False, True):
+            for launcher in self.VERSIONED_COMMANDS:
+                with self.subTest(published=published, launcher=launcher), \
+                        mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", published):
+                    entry = self.entry(launcher)
+                    proxy = wrapping.proxy_command_of(entry)
+                    self.assertIsNotNone(proxy)
+                    self.assertEqual(wrapping.status_of(entry), "broken")
+                    self.assertIn(self.VERSIONED_COMMAND, wrapping.runner_problem(proxy))
+                    self.assertEqual(wrapping.launcher_problem(proxy), wrapping.runner_problem(proxy))
+
     def test_neither_reason_says_that_a_package_can_be_installed_from_pypi_today(self):
-        for launcher in (*self.RUNNERS, *self.ANOTHERS):
+        for launcher in (*self.RUNNERS, *self.ANOTHERS, *self.VERSIONED_COMMANDS):
             problem = wrapping.runner_problem(wrapping.proxy_command_of(self.entry(launcher)))
             with self.subTest(launcher=launcher):
                 self.assertNotRegex(problem, r"pip install|pipx install|uv tool install|uvx |pipx run ")

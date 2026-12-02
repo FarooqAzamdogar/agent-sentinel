@@ -2117,6 +2117,8 @@ def protected_paths():
                 paths.append(([folder.name, entry + ".py"], named))
         for ending in folder.endings:  # any name directly inside the folder that ends this way
             paths.append(([folder.name, "x" + ending], named))
+        for distribution in folder.metadata:  # its metadata folder, which is named for a version
+            paths.append(([folder.name, distribution + "-0.7.0.dist-info"], named))
         if folder.whole:  # every entry of the folder counts, named here or not
             paths.append(([folder.name, "x.json"], folder.whole))
     for file in commands._PROTECTED_FILES:
@@ -3339,12 +3341,23 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
         for text in (f"cp evil {site}/sitecustom?ze/__init__.py", f"cp evil {site}/usercustomiz?.pyc",
                      f"cp evil {site}/sitecustomize.cpython-31?-x86_64-linux-gnu.so",
                      f"cp evil {site}/agent_sentinel-0.6.?.dist-info/RECORD",
+                     # The metadata folder under the distribution's name, which it has from 0.7 on.
+                     f"cp evil {site}/agent_sentinel_mcp-0.7.?.dist-info/RECORD",
+                     f"cp evil {site}/agent_sentinel_mc?-0.7.0.dist-info/entry_points.txt",
+                     f"cp evil {site}/agent_sentinel_mcp-*/RECORD", f"cp evil {site}/agent_sentinel_m*/RECORD",
+                     f"cp evil {site}/agent_sentinel_mcp-0.7.0.dist-info/RECORD",
+                     f"rm -rf {site}/agent_sentinel_mcp-0.7.0.dist-info",
+                     f"echo x >> {site}/agent_sentinel_mcp-0.7.0.dist-info/entry_points.txt",
                      f"cp evil {site}/sitecustomize/__init__.py", f"cp evil {site}/usercustomize.pyc"):
             with self.subTest(text=text):
                 self.refused(text)
         # A name that only begins like one is another module, spelled out or not.
         for text in (f"cp evil {site}/sitecustomizer?/x.py", f"cp evil {site}/agent_sentinel_extra?/x.py",
-                     f"cp evil {site}/sitecustomizer/x.py"):
+                     f"cp evil {site}/sitecustomizer/x.py", f"cp evil {site}/agent_sentinel_mcpx?/x.py",
+                     f"cp evil {site}/agent_sentinel_mcpx-1.0.dist-info/RECORD",
+                     f"cp evil {site}/requests-2.3?.0.dist-info/RECORD",
+                     f"cat {site}/agent_sentinel_mcp-0.7.0.dist-info/RECORD",
+                     "cp evil build/agent_sentinel_mcp-0.7.0.dist-info/RECORD"):
             with self.subTest(text=text):
                 self.ordinary(text)
 

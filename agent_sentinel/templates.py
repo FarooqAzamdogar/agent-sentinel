@@ -171,7 +171,11 @@ ROUNDABOUT_PATH_PATTERN = (
 # day, and a text pattern cannot tell that checkout from the one a development install runs from;
 # `doctor` says so when it finds one, with the rule to add. One start serves every alternative but
 # the last, so that a megabyte of text is passed over once and not five times.
-_OWN_CODE = r"(agent_sentinel|sitecustomize|usercustomize)\b"
+# "agent_sentinel" is the package, and the metadata folder of 0.6 and earlier ("agent_sentinel-0.6.1.dist-info");
+# "agent_sentinel_mcp" is the metadata folder from 0.7 on, when the distribution took that name
+# ("agent_sentinel_mcp-0.7.0.dist-info"). It holds RECORD and entry_points.txt, which say what the installed
+# package is and what the agent-sentinel command starts, so it is kept from a write as the package is.
+_OWN_CODE = r"(agent_sentinel(_mcp)?|sitecustomize|usercustomize)\b"
 STARTUP_FILE_ENDINGS = (".pth", ".start")  # each a "." and letters, which the pattern below takes as they are
 _STARTUP_FILE = r"[^\\/]*(\.(" + "|".join(ending[1:] for ending in STARTUP_FILE_ENDINGS) + r")\b|~[0-9])"
 OWN_INSTALL_PATTERN = (
@@ -315,9 +319,11 @@ CLAUDE_CODE_DOCUMENTED_TOOLS = (
 CLAUDE_CODE_FORMER_TOOLS = ("TaskOutput", "BashOutput", "KillShell", "MultiEdit", "Task")
 # The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
 # skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
-# and the name cannot tell the two apart), or a name that begins "mcp__", as its permission rules write
-# one (Skill(mcp__docs__*)). Used on the "skill" argument of the Skill tool in the strict hook template.
-NAMESPACED_SKILL_PATTERN = r":|^\s*mcp__"
+# and the name cannot tell the two apart), or a name that holds "mcp__", as its permission rules write
+# one (Skill(mcp__docs__*)). Anywhere in the name, not only at its start: what may stand before it there
+# (white space, the slash a command is typed with, a byte-order mark, a character that draws nothing) is
+# not for a list to keep up with. Used on the "skill" argument of the Skill tool in the strict hook template.
+NAMESPACED_SKILL_PATTERN = r":|mcp__"
 # The command classes each template refuses or asks about (commands.py).
 COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation"]
 COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host"]

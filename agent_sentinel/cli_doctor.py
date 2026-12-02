@@ -147,6 +147,7 @@ from .wrapping import (
     FLAG_OPTIONS,
     VALUE_OPTIONS,
     ProxyCommand,
+    DISTRIBUTION,
     command_line,
     env_redirects,
     installed_version,
@@ -671,6 +672,12 @@ def _check_launcher(lines: list[Line], proxy: ProxyCommand, project: Path | None
         return
     module = proxy.python_module()  # whatever harmless options come before -m
     if module is None:
+        if len(proxy.launcher) == 2:  # the agent-sentinel command and "proxy": no Python is named, and no runner
+            lines.append(Line("info", "doctor cannot tell which installed package provides the command "
+                                      f"{printable(starter, limit=200)}: the name agent-sentinel on PyPI is another "
+                                      f"project's (this project's package is {DISTRIBUTION}), and a command of that "
+                                      "name is whatever was installed under it. An entry that wrap writes names the "
+                                      "Python instead"))
         return
     python, isolated = module
     if proxy.imports_from_its_folder():  # a user's own configuration: a project's has failed above

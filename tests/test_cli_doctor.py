@@ -242,6 +242,14 @@ class WhyAServerIsBroken(DoctorTest):
         with mock.patch.dict(os.environ, {"PATH": str(self.folder / "bin")}):  # a bare name: looked up on PATH
             status, text = self.reasons({"command": "agent-sentinel.exe", "args": tail})
         self.assertEqual(status, "protected", text)
+        # The command's name says nothing about which package put it there, and doctor says that it cannot tell.
+        self.assertIn("doctor cannot tell which installed package provides the command agent-sentinel.exe", text)
+        self.assertIn("the name agent-sentinel on PyPI is another project's", text)
+
+    def test_only_a_command_launcher_gets_the_line_about_the_package_behind_it(self):
+        status, text = self.reasons(self.wrapped("s"))
+        self.assertEqual(status, "protected", text)
+        self.assertNotIn("which installed package", text)
 
     def test_a_python_option_that_can_change_what_it_imports_is_broken(self):
         # -X pycache_prefix makes even "python -I" run bytecode from that folder; "-W ignore::this.X" imports `this`.
