@@ -7,7 +7,7 @@ Thanks for helping. This page explains how the code is organized, how a message 
 There is nothing to install. You need Python 3.10 or newer. The package uses only the standard library.
 
 ```bash
-python -m unittest discover tests -v     # run all tests (about eight minutes)
+python -m unittest discover tests -v     # run all tests (about ten minutes)
 python -m agent_sentinel demo            # see the library and the proxy at work
 ```
 
@@ -132,7 +132,7 @@ Shared helpers: `tests/support.py` (the example policy, a typical injection, and
 - **Read an audit log with `support.audit_records`.** Every new log starts with a `chain_start` record, and the proxy adds `session_start`, `protocol` and `session_end`. A test that takes the first line for the first call, or counts lines, breaks on them.
 - **List the tools before you call one** in a proxy test with flow rules. A tool that no checked `tools/list` has shown counts as untrusted and a sink, and the flow rule refuses the call instead of what you meant to test.
 - **Timing tests and a busy machine.** About thirty test modules check that hostile input stays fast, with `assertLess(seconds, limit)`. On an idle machine no check uses more than about 40% of its limit. A second test run on the same machine at the same time makes the scans three to four times slower, and then the 5-second checks with an idle time above about 1.2 seconds can fail: the hostile-input classes of `test_hidden_text.py`, `test_result_rules.py`, `test_detector.py` and `test_proxy_gaps.py`. Run the suite alone before you read such a failure as a regression, and do not raise a limit to make a loaded run pass.
-- **Tests for another system skip themselves.** The tests of POSIX file modes, the Linux sandbox and the Windows job object run only where they can. On Windows 28 tests are skipped; they run in CI. Nothing runs on macOS, so the code for it (the `sandbox-exec` profile, the `ps` reader of `client_run.py`) is tested as text or with a stand-in: say so in SECURITY.md when you add to it.
+- **Tests for another system skip themselves.** The tests of POSIX file modes, the Linux sandbox and the Windows job object run only where they can. On Windows 36 tests are skipped; they run in CI. Nothing runs on macOS, so the code for it (the `sandbox-exec` profile, the `ps` reader of `client_run.py`) is tested as text or with a stand-in: say so in SECURITY.md when you add to it.
 - **Tests that use pydantic** must skip when it is not installed. The package itself never imports it.
 - **The attack corpus.** `tests/attack_corpus/benign_tool_metadata.json` holds 650 real tool descriptions: none may be high, read as metadata and as tool output with the parameter names of real tools. `tests/attack_corpus/published/` holds one file per published attack (87 of them), written by `make_published.py` (run it after editing; a test checks the files are what it writes).
 
