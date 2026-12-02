@@ -1,0 +1,9 @@
+{
+  "server": "modelcontextprotocol/servers-archived (src/postgres)",
+  "source": "https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/postgres/index.ts",
+  "version": "0.6.2 (commit 9be4674)",
+  "read_on": "2026-12-03",
+  "tools": {
+    "query": ["sql"]
+  }
+}

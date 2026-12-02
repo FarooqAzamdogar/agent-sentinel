@@ -1,0 +1,14 @@
+{
+  "server": "modelcontextprotocol/servers-archived (src/sqlite)",
+  "source": "https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/sqlite/src/mcp_server_sqlite/server.py",
+  "version": "0.6.2 (commit 9be4674)",
+  "read_on": "2026-12-03",
+  "tools": {
+    "append_insight": ["insight"],
+    "create_table": ["query"],
+    "describe_table": ["table_name"],
+    "list_tables": [],
+    "read_query": ["query"],
+    "write_query": ["query"]
+  }
+}

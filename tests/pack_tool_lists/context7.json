@@ -1,0 +1,10 @@
+{
+  "server": "upstash/context7",
+  "source": "https://github.com/upstash/context7/blob/%40upstash/context7-mcp%404.9.2/README.md",
+  "version": "@upstash/context7-mcp@4.9.2",
+  "read_on": "2026-12-03",
+  "tools": {
+    "query-docs": ["libraryId", "query", "language"],
+    "resolve-library-id": ["query", "libraryName"]
+  }
+}
