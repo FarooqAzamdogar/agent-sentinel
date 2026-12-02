@@ -167,7 +167,6 @@ MAX_COMMANDS = 16  # commands one launch is taken to run, at most
 MAX_COMMAND_STRING_CHARS = 8192  # of a command string (sh -c "..."); the rest of it is not looked at
 # Windows starts no program with a longer command line (CreateProcess), so cmd never reads further than this.
 MAX_CMD_LINE_CHARS = 32_768
-_OPERATOR_WORDS = frozenset({"&&", "||", ";", "|", "&"})
 _OPERATORS_IN_TEXT = re.compile(r"&&|\|\||[;&|\r\n]")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _SPACE = re.compile(r"\s")

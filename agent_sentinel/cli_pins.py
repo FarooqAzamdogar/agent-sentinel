@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import stderr_lines
-from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, load_policy, shell_line, shown_path
+from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, load_policy, shell_line, shown_path
 from .firewall import Firewall
 from .launch import masked, unhashed_code
 from .pins import (

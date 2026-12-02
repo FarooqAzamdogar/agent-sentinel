@@ -2014,7 +2014,6 @@ _DEV_SOCKET = LazyPattern(r"(?:^|[<>&])/dev/(?:tcp|udp)/([^/\s]*)")
 _ROUNDABOUT_PATH = LazyPattern(ROUNDABOUT_PATH_PATTERN)
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _ENV_LISTERS = frozenset({"get-childitem", "gci", "dir", "ls", "get-item", "gi", "get-content", "gc", "cat", "type"})
-_DECODERS = frozenset({"base64", "openssl", "xxd", "certutil"})
 # .NET calls in PowerShell words.
 _DOTNET_NETWORK = LazyPattern(
     r"net\.webclient|httpclient|downloadstring|downloadfile|downloaddata|uploadstring|uploadfile|uploaddata|"
