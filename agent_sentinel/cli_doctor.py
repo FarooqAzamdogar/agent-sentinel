@@ -559,10 +559,10 @@ def bytecode_line(package: Path | None = None, writes_bytecode: bool | None = No
         why = "this Python was told to write none (-B or PYTHONDONTWRITEBYTECODE)"
     command = shell_line([sys.executable, "-m", "compileall", str(package)])
     return Line("info", f"compiled bytecode: {len(missing)} of the {len(sources)} modules in {shown_path(package)} "
-                        f"have none that this Python can use, and {why}. Python then compiles them again at every start, "
-                        "so every hook call and every command takes several times as long. Compile them once, as a "
-                        f"user who may write there: {printable(command, limit=1000)} (uv compiles nothing when it "
-                        "installs unless told: --compile-bytecode, or UV_COMPILE_BYTECODE=1)")
+                        f"have none that this Python can use, and {why}. Python then compiles them again at every "
+                        "start, so every hook call and every command takes several times as long. Compile them "
+                        f"once, as a user who may write there: {printable(command, limit=1000)} (uv compiles nothing "
+                        "when it installs unless told: --compile-bytecode, or UV_COMPILE_BYTECODE=1)")
 
 
 def _lone_member_lines(wrapped: list[ServerReport], sessions: Path | None) -> list[Line]:
