@@ -16,7 +16,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   the proxy refuses (checked by the proxy's own functions, such as
                   --max-message-bytes over 1 GiB); or wrapped, but something else may
                   start as the proxy: a launcher written as a relative path, a Python
-                  option such as -X pycache_prefix (wrapping.launcher_problem), or a
+                  option such as -X pycache_prefix, a package runner (uvx, pipx run)
+                  while agent-sentinel is not published on PyPI, where the runner
+                  would fetch it (wrapping.launcher_problem, runner_problem), or a
                   variable of the entry's "env" (PYTHONPATH for a Python without -I,
                   UV_INDEX_URL for uvx, USERPROFILE for any: wrapping.env_redirects);
                   in a project's configuration, also a Python started without -I,
@@ -60,7 +62,15 @@ agent-sentinel's own files (policies, pins, audit logs and their key files,
 the hook's state, the session groups, env files, approver programs); and on
 POSIX whether other users can read or change them. In a project's
 configuration, an approver program or an env file inside the project folder
-is broken (the agent's own tools could rewrite them).
+is broken (the agent's own tools could rewrite them). The installation this
+doctor runs from is checked the same four ways, by its real paths (the
+package folder, the site-packages folder and its start-up files, a virtual
+environment's pyvenv.cfg, the folders of the Python installation, its
+standard library and its program): a policy that lets a write tool change
+them where this account can write, a write tool's root that holds them, a
+server given a folder that holds them, other users who can change them; and
+a development install, which the templates' rule cannot see, is said so. All
+of these are warnings, as the same findings about the policy file are.
 
 --save-baseline FILE records what the configurations, Claude Code's
 settings and the servers of its ~/.claude.json hold; --baseline FILE fails
@@ -95,11 +105,11 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from . import __version__, advisories, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
-from .approvers import COMMAND_PREFIX
+from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shell_line, shown_command, shown_path
 from .clients import CLIENTS
 from .config_file import ConfigError, read_config
@@ -133,7 +143,7 @@ DESCRIPTION = (
     "Check every MCP client configuration (or the files given with --config): is each server protected, would "
     "the proxy start, do the policies load, can the logs and pins be written, are packages pinned, is a server "
     "launched in a risky way or from a package with a known problem, and could the agent reach agent-sentinel's "
-    "own files. Read-only (--save-baseline writes its one file)."
+    "own files or the installation it runs from. Read-only (--save-baseline writes its one file)."
 )
 EPILOG = """\
 exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, or differs
@@ -179,6 +189,9 @@ class ServerReport:
     containment: str | None = None  # "contained" or "sandboxed (bwrap)", when the proxy contains the server
     proxied: bool = False  # the entry starts the proxy
     session_group: str | None = None  # its --session-group, if any
+    # How its proxy asks a person: its --approve-with backends as the proxy describes them, in order. Empty
+    # when it has none, or one the proxy refuses (which makes the entry broken).
+    asks_through: list[str] = field(default_factory=list)
     # For the control-plane checks (not printed): the server command, the env file, the approver programs and
     # the audit key file (--audit-key-file; never read here).
     command: list[str] = field(default_factory=list)
@@ -505,7 +518,7 @@ def _check_wrapped(report: ServerReport, proxy: ProxyCommand, entry: dict[str, A
     if len(proxy.values("--policy")) > 1:
         lines.append(Line("fail", "--policy is given more than once: the proxy uses the last one, which is easy to "
                                   "miss when reading the entry. Keep one"))
-    _check_values(lines, proxy)
+    report.asks_through = _check_values(lines, proxy)
     report.policy = _policy_path(lines, proxy.value("--policy"))
     report.pins = _pins_path(lines, proxy)
     report.audit = _audit_path(lines, proxy.value("--audit"))
@@ -721,9 +734,11 @@ def _pins_path(lines: list[Line], proxy: ProxyCommand) -> str | None:
                                   "the client starts the proxy in. Write the full path"))
         return None
     server_pinned = False
-    if os.path.exists(pins) and (not os.path.isfile(pins) or _too_big(pins, MAX_CHECKED_PINS_BYTES)):
+    # lexists: a link that leads to no file is something at the path too, and the proxy does not start with it.
+    if os.path.lexists(pins) and (not os.path.isfile(pins) or _too_big(pins, MAX_CHECKED_PINS_BYTES)):
         lines.append(Line("fail", f"the pins path {printable(pins, limit=200)} is not an ordinary pins file "
-                                  f"(a folder, a device, or over {MAX_CHECKED_PINS_BYTES} bytes)"))
+                                  f"(a folder, a device, a link that leads to no file, or over "
+                                  f"{MAX_CHECKED_PINS_BYTES} bytes)"))
     elif os.path.exists(pins):
         try:
             pin = mcp_proxy.ToolPins(pins).server_pin
@@ -805,9 +820,13 @@ def _check_name(lines: list[Line], names: list[str]) -> None:
                                       "'-', '_' and '.' only, at most 64)"))
 
 
-def _check_values(lines: list[Line], proxy: ProxyCommand) -> None:
-    """The option values the proxy refuses to start with, found by the proxy's own checks (--name: _check_name)."""
-    approvers = []
+def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
+    """The option values the proxy refuses to start with, found by the proxy's own checks (--name: _check_name).
+
+    Returns how the proxy would ask a person: its --approve-with backends as
+    it describes them, in order; empty when it has none or would refuse one.
+    """
+    backends = []
     for option, value in proxy.options:
         if value is None or option not in _VALUE_CHECKS:
             continue
@@ -825,10 +844,15 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> None:
                                       f"({printable(exc, limit=200)}), so it will not start"))
             continue
         if option == "--approve-with":
-            approvers.append(checked.describe())
+            backends.append(checked)
+    approvers = [backend.describe() for backend in backends]
     for repeated in sorted({described for described in approvers if approvers.count(described) > 1}):
         lines.append(Line("fail", f"--approve-with {printable(repeated, limit=120)} is given twice, so the proxy "
                                   "will not start"))
+    given = sum(1 for option, _ in proxy.options if option == "--approve-with")
+    asks_through = approvers if len(set(approvers)) == given else []
+    if asks_through:
+        lines += asking_lines(backends)
     try:
         elicitation.allowed_hosts(proxy.values("--elicitation-host"))
     except PolicyError as exc:
@@ -845,6 +869,29 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> None:
                                   "--pins FILE, or with --no-pins"))
     if proxy.values("--on-server-change") and not proxy.has("--pin-server"):
         lines.append(Line("fail", "--on-server-change needs --pin-server, so the proxy will not start"))
+    return asks_through
+
+
+def asking_lines(backends: Sequence[ApprovalBackend]) -> list[Line]:
+    """doctor's lines on how a proxy asks a person (--approve-with, in order), and a warning for each way that
+    cannot ask on this machine; wrap prints those warnings as its own (cli_wrap.approver_warnings).
+
+    Whether a backend can ask is seen from this terminal (a display, the
+    dialog program), which need not be what the client gives the proxy: so a
+    warning, never a failure. Nothing is run and no window is opened.
+    """
+    if not backends:
+        return []
+    described = [printable(backend.describe(), limit=300) for backend in backends]
+    lines = [Line("info", f"asks a person through {', else '.join(described)} about the calls the policy says "
+                          "\"ask\" for (--approve-with)")]
+    for backend, shown in zip(backends, described):
+        why = backend.unavailable()
+        if why:
+            lines.append(Line("warn", f"--approve-with {shown} cannot ask on this machine, as this terminal sees it: "
+                                      f"{printable(why, limit=1000)}. A proxy that finds the same when the client "
+                                      "starts it refuses the calls it would have asked about"))
+    return lines
 
 
 def _approver_not_looked_up(program: str) -> str | None:
@@ -1126,6 +1173,13 @@ def _add_policy_result(server: ServerReport, policies: dict[str, PolicyReport]) 
         server.lines.append(Line("fail", "the policy does not load, so the proxy will not start (see Policies below)"))
         server.status = "broken"
         server.lines = [line for line in server.lines if line.level != "ok"]
+    elif (loaded is not None and loaded.policy is not None and loaded.policy.may_ask()
+          and server.status == "protected" and not server.asks_through):
+        # Not for an entry in monitor mode (nothing is asked there) or a broken one (it has its own lines).
+        server.lines.append(Line("warn", "the policy says \"ask\" for some calls, and the entry has no --approve-with, "
+                                         "so the proxy refuses them instead of asking a person. To have it ask: "
+                                         "unwrap, then wrap again with --approve-with dialog (or elicitation, or "
+                                         "command:PROGRAM)"))
 
 
 def shared_pins(reports: list[ConfigReport]) -> list[tuple[str, list[str]]]:
@@ -1178,7 +1232,11 @@ def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyR
     """
     hooks = control_plane.hook_paths(settings)
     files, too_many = control_plane.unique(control_files(reports, hooks))
-    index = control_plane.FolderIndex(files)
+    # The installation this doctor itself runs from: a handful of real folders, kept apart from the files
+    # above so that a configuration naming a thousand of those cannot crowd it out.
+    installation = control_plane.running_installation()
+    code, _ = control_plane.unique(control_plane.installation_files(installation))
+    index = control_plane.FolderIndex([*files, *code])
     for report in reports:
         for server in report.servers:
             server.lines += [Line("warn", text) for text in control_plane.server_reaches(server.command[1:], index)]
@@ -1189,10 +1247,12 @@ def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyR
         if what == "hook policy" and os.path.normcase(os.path.normpath(path)) not in policies:
             loaded += _hook_policy(path, lines)
     for label, policy in dict(loaded).items():
-        lines += [Line("warn", text) for text in control_plane.policy_lines(label, policy, files, budget)]
+        lines += [Line("warn", text) for text in control_plane.policy_lines(label, policy, files, budget, code)]
     # The audit log's own permissions are the audit log's business (auditlog/firewall), not reported here.
     lines += [Line("warn", text) for text in control_plane.permission_lines(
         [found for found in files if found.what not in ("audit log", "hook audit log")])]
+    lines += [Line("warn", text) for text in control_plane.installation_permission_lines(code)]
+    lines += [Line("warn", text) for text in control_plane.development_install_lines(installation)]
     lines += [Line("warn", text) for text in control_plane.windows_home_lines()]
     lines += [Line("warn", text) for text in control_plane.home_name_lines()]
     if too_many or budget.exceeded:
@@ -1292,7 +1352,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
 def _print_extras(extras: Extras) -> None:
     """The control plane, and what differs from the --baseline (or where --save-baseline wrote it)."""
     if extras.control_plane:
-        print("\nControl plane (agent-sentinel's own files: policies, pins, audit logs, hook state, approvers):")
+        print("\nControl plane (agent-sentinel's own files: policies, pins, audit logs, hook state, approvers; and "
+              "the installation it runs from):")
         for line in extras.control_plane:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:

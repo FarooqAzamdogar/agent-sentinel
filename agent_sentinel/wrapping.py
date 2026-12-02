@@ -17,6 +17,8 @@ Wrapped, the same entry starts the proxy, which starts the program:
 
 The --session-group (the client's id unless wrap is told otherwise) is the
 same for every server of one client, so that their proxies share flow marks.
+With `wrap --approve-with`, each entry also gets the proxy's --approve-with,
+once for each way to ask a person, as wrap checked them (cli_wrap.py).
 
 Every other key of the entry, known or not, stays where it was. Unwrapping
 rebuilds "command" and "args" from what follows the "--", so no record of the
@@ -48,6 +50,13 @@ relative path, or a Python option that can change what it imports, makes
 the entry broken too (launcher_problem), and so, in a project's
 configuration on Windows, does a launcher written without a folder when the
 project folder holds a program of that name: Windows looks there first.
+
+An entry may also start the proxy with a package runner: uvx, uv tool run or
+pipx run, with agent-sentinel at a version. The runner fetches that name
+from PyPI, and the project has published nothing there (PUBLISHED_ON_PYPI).
+Until it has, such an entry is read as wrapped, so that unwrap can take the
+runner out and wrap does not put a second proxy in front of it, and it is
+broken for doctor and clients, whatever version it names (runner_problem).
 
 Remote entries ("url", "serverUrl", or a type such as "http") cannot be
 wrapped: the proxy speaks stdio only.
@@ -90,6 +99,7 @@ CONTAIN_OPTIONS = frozenset({"--contain", "--server-memory-mb", "--server-proces
 #   agent-sentinel                        the script (agent-sentinel.exe, .cmd, .bat)
 #   PYTHON [-I] -m agent_sentinel         a Python, with only harmless options of its own before -m
 #   uvx / uv tool run / pipx run PACKAGE  a package runner, PACKAGE being agent-sentinel[@VERSION|==VERSION|@latest]
+#                                         (read as wrapped, and broken while PUBLISHED_ON_PYPI is False)
 SCRIPT = re.compile(r"agent[-_]sentinel(\.exe|\.cmd|\.bat)?", re.IGNORECASE)
 # A PEP 440 version, in a strict form: 1!0.5.0rc1.post2.dev3+local.4, every part but the release optional.
 # uv reads "NAME@X" as a version only when X is one; anything else ("0.5.0-evil", "1.zip") becomes a
@@ -122,6 +132,13 @@ _PYTHON_VALUE_FLAGS = frozenset({"-X", "-W"})
 # the client's; "-X frozen_modules=off" and "-X presite=module" change what is imported. A -W value is harmless
 # unless its category has a dot: "-W ignore::module.Warning" imports that module when Python starts.
 _HARMLESS_X_VALUES = frozenset({"utf8", "utf8=0", "utf8=1"})
+# Whether the project has published agent-sentinel on PyPI. It has not. The name "agent-sentinel" there is
+# therefore not the project's: whoever registers it decides what a package runner (uvx, uv tool run, pipx run)
+# fetches and runs under it, at any version. While this is False, an entry that starts the proxy with a runner
+# is broken for doctor and clients (runner_problem). Set it to True in the release AFTER the first upload to
+# PyPI, never before, and change the README's Install section and cli_common.INSTALL_COMMAND with it: a test
+# holds the three together.
+PUBLISHED_ON_PYPI = False
 _RUNNERS = (["uvx"], ["uv", "tool", "run"], ["pipx", "run"])
 _RUNNER_PACKAGE_OPTIONS = frozenset({"--from", "--spec"})  # uvx --from agent-sentinel==0.5.0 agent-sentinel
 _LAUNCHER_REACH = 8  # how far into the command a mention of the proxy is looked for (mentions_proxy)
@@ -297,15 +314,24 @@ def _launcher_length(words: list[str]) -> int | None:
     elif _PYTHON.fullmatch(program):
         at = _after_python_options(words)
     else:
-        name = program.lower()
-        name = name[:-len(".exe")] if name.endswith(".exe") else name
-        for runner in _RUNNERS:
-            if [name, *words[1:len(runner)]] == runner:
-                at = _after_runner_options(words, len(runner))
-                break
+        runner = _runner_of(words)
+        if runner is not None:
+            at = _after_runner_options(words, len(runner))
     if at is None or words[at:at + 1] != ["proxy"]:
         return None
     return at + 1
+
+
+def _runner_of(words: list[str]) -> list[str] | None:
+    """The package runner a command starts with (["uvx"], ["uv", "tool", "run"] or ["pipx", "run"]), or None."""
+    if not words:
+        return None
+    name = _program(words[0]).lower()
+    name = name[:-len(".exe")] if name.endswith(".exe") else name
+    for runner in _RUNNERS:
+        if [name, *words[1:len(runner)]] == runner:
+            return runner
+    return None
 
 
 def _after_python_options(words: list[str]) -> int | None:
@@ -333,6 +359,24 @@ def _after_runner_options(words: list[str], index: int) -> int | None:
 def _is_package(word: str) -> bool:
     """Whether a runner's word is agent-sentinel at a version (PACKAGE); a word over MAX_PACKAGE_CHARS never is."""
     return len(word) <= MAX_PACKAGE_CHARS and PACKAGE.fullmatch(word) is not None
+
+
+def runner_problem(proxy: ProxyCommand) -> str | None:
+    """Why an entry that starts the proxy with a package runner is not protected, or None. As doctor says it.
+
+    uvx, uv tool run and pipx run fetch the package named agent-sentinel
+    from PyPI and run it. While the project has published nothing there
+    (PUBLISHED_ON_PYPI), that name is not the project's, and the version in
+    the entry does not help: whoever registers the name can upload any
+    version under it. None for every other launcher, and for a runner once
+    the project is published.
+    """
+    if PUBLISHED_ON_PYPI or _runner_of(proxy.launcher) is None:
+        return None
+    return ("is a package runner, and agent-sentinel is not published on PyPI: the runner would fetch whatever "
+            "package holds that name there, which this project did not publish, and start it in place of the "
+            "proxy. So this server is NOT protected. Unwrap the entry, then wrap it again (wrap starts the proxy "
+            "with the Python that runs it)")
 
 
 def mentions_proxy(words: list[str]) -> bool:
@@ -476,7 +520,13 @@ def launcher_problem(proxy: ProxyCommand, project: str | os.PathLike[str] | None
     and on Windows a bare name is looked for in it before PATH
     (_found_first_in). Only that folder is looked at, and only when it is on
     a drive of this machine.
+
+    A package runner is a problem whatever its path, while the project is
+    not published on PyPI (runner_problem), so that comes first.
     """
+    unpublished = runner_problem(proxy)
+    if unpublished:
+        return unpublished
     starter = proxy.launcher[0]
     if _program(starter) != starter and not home.is_absolute(starter):
         return ("is a relative path: the client starts it without a shell, so it runs whatever is at that path "
@@ -557,8 +607,9 @@ def status_of(entry: Any, project: str | os.PathLike[str] | None = None) -> str:
     protected. A proxy option written shortened, or --policy given twice,
     is broken: the proxy refuses the first, and a reader of the entry would
     take the wrong --policy for the one that counts. So is an entry whose
-    launcher may run something else (launcher_problem), or whose "env" can
-    change what starts as the proxy (env_redirects). `project` is the
+    launcher may run something else (launcher_problem: a package runner
+    among them, while the project is not published on PyPI), or whose "env"
+    can change what starts as the proxy (env_redirects). `project` is the
     project folder of a project's configuration (see launcher_problem); no
     file is looked at but, on Windows, a bare launcher's name in that folder.
     """
@@ -592,6 +643,10 @@ class ProxySettings:
     # proxy --session-group for every entry (the client's id, by default of `wrap`), so that the proxies of
     # one client share their flow marks; None writes no group.
     session_group: str | None = None
+    # proxy --approve-with for every entry, one for each value, in this order: "dialog", "elicitation" or
+    # "command:" and a program's full path, each as the proxy's own check took it (cli_wrap). None by default:
+    # a proxy without one refuses the calls the policy says "ask" for.
+    approve_with: tuple[str, ...] = ()
 
 
 def server_label(name: str, taken: set[str]) -> str:
@@ -654,6 +709,8 @@ def wrap_entry(entry: dict[str, Any], settings: ProxySettings, label: str, pins:
         proxy_args += ["--session-group", settings.session_group]
     for name in passed_variables(entry):
         proxy_args += ["--pass-env", name]
+    for backend in settings.approve_with:
+        proxy_args += ["--approve-with", backend]
     if settings.monitor:
         proxy_args.append("--monitor")
     if settings.contain:

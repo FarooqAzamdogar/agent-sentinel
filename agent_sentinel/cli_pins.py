@@ -33,7 +33,11 @@ a plain file, which anything that can write there could have edited) and
 refuses one in which the scanner finds what the policy blocks
 (injection.block_severity; "high" without --policy) unless --force is given.
 Both copy the pins file to a backup first, write it atomically, and refuse
-if the file changed while the person was deciding. A running proxy keeps
+if the file changed while the person was deciding. They write under the
+lock every writer of the pins file takes (pins.pins_lock), so a proxy that
+saves at the same moment waits, and they take what was accepted or forgotten
+out of the changes that wait as those are then: a change the proxy noted
+while the person was deciding still waits afterwards. A running proxy keeps
 the pins it started with: restart it afterwards.
 
 Everything the server wrote (names, definitions) is printed through
@@ -50,8 +54,9 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from . import stderr_lines
 from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, load_policy, shell_line, shown_path
 from .firewall import Firewall
 from .launch import masked, unhashed_code
@@ -69,6 +74,9 @@ from .pins import (
     launch_changes,
     now,
     pending_path,
+    pins_file_bytes,
+    pins_in,
+    pins_lock,
     read_pins_file,
     server_changes,
     write_pins_file,
@@ -199,12 +207,12 @@ def _targets(args: argparse.Namespace) -> list[Target] | None:
 def _read_pins(path: Path) -> tuple[PinsFile, bytes]:
     """The pins file, and its bytes as read (to see later whether it changed meanwhile)."""
     try:
-        data = path.read_bytes()
-        return read_pins_file(path), data
+        data = pins_file_bytes(path)
+        return pins_in(data), data
     except FileNotFoundError:
         raise CommandError(f"there is no pins file at {os.path.abspath(path)}") from None
     except PinsFileError as exc:
-        raise CommandError(f"cannot use the pins file: {exc}") from None
+        raise CommandError(f"cannot use the pins file: {path}: {exc}") from None
     except OSError as exc:
         raise CommandError(f"cannot read the pins file {path}: {exc.strerror or type(exc).__name__}") from None
 
@@ -463,9 +471,15 @@ def _accept(path: Path, targets: list[Target] | None, judge: _Judge, force: bool
         return EXIT_FAIL
     for target, pin in accepted:
         _set_pin(pins, target, pin)
-        _set_pin(pending, target, None)
-    backup = _write(path, pins, original)
-    _write_pending(path, pending)
+
+    def settle(waiting: PinsFile) -> None:
+        # What was accepted waits no longer. A newer change of the same entry, noted meanwhile, still does.
+        for target, pin in accepted:
+            newest = _pin_of(waiting, target)
+            if newest is not None and newest.sha256 == pin.sha256:
+                _set_pin(waiting, target, None)
+
+    backup = _save(path, pins, original, settle)
     for target, _ in accepted:
         print(f"Accepted {target}.")
     _print_after(path, backup)
@@ -475,7 +489,7 @@ def _accept(path: Path, targets: list[Target] | None, judge: _Judge, force: bool
 def _forget(path: Path, targets: list[Target] | None) -> int:
     assert targets is not None
     pins, original = _read_pins(path)
-    pending = _read_pending(path)
+    _read_pending(path)  # said now, before anything is asked, if what waits cannot be read
     for target in targets:
         if _pin_of(pins, target) is None:
             raise CommandError(f"{target} is not pinned in {path}")
@@ -491,9 +505,12 @@ def _forget(path: Path, targets: list[Target] | None) -> int:
         return EXIT_FAIL
     for target in forgotten:
         _set_pin(pins, target, None)
-        _set_pin(pending, target, None)
-    backup = _write(path, pins, original)
-    _write_pending(path, pending)
+
+    def settle(waiting: PinsFile) -> None:
+        for target in forgotten:
+            _set_pin(waiting, target, None)
+
+    backup = _save(path, pins, original, settle)
     for target in forgotten:
         print(f"Forgot {target}.")
     _print_after(path, backup)
@@ -517,17 +534,52 @@ def _set_pin(pins: PinsFile, target: Target, pin: Pin | None) -> None:
         pins.lists[target.section][target.name or ""] = pin
 
 
-def _write(path: Path, pins: PinsFile, original: bytes) -> Path:
-    """Back up the pins file, then write it atomically; refuse if it changed since it was read. Returns the backup."""
+def _save(path: Path, pins: PinsFile, original: bytes, settle: Callable[[PinsFile], None]) -> Path:
+    """Write the pins file as the person left it, and what still waits beside it; return the backup of the old file.
+
+    All of it under the pins file's lock (pins.pins_lock), so that a proxy
+    saving at that moment waits for this and this for it: neither writes
+    over what the other wrote. With the lock held, the pins file must still
+    be the one that was read (`original`); it is backed up and written
+    (_write). The changes that wait are read again, as they are now, and
+    `settle` takes out of them what the person dealt with, so that a change
+    a proxy noted while the person was deciding still waits afterwards.
+    CommandError, with nothing written, when the lock cannot be had.
+    """
     try:
-        if path.read_bytes() != original:
+        with pins_lock(path):
+            waiting = _read_pending(path)
+            backup = _write(path, pins, original)
+            settle(waiting)
+            _write_pending(path, waiting)
+    except OSError as exc:
+        raise CommandError(f"cannot write the pins file {path}: {_said(exc)}") from None
+    return backup
+
+
+def _write(path: Path, pins: PinsFile, original: bytes) -> Path:
+    """Back up the pins file, then write it atomically; refuse if it changed since it was read. Returns the backup.
+
+    Called with the pins file's lock held (_save).
+    """
+    try:
+        try:
+            unchanged = pins_file_bytes(path) == original
+        except PinsFileError:  # no longer a file that is read: it is not the one that was
+            unchanged = False
+        if not unchanged:
             raise CommandError("the pins file changed while you were deciding (a proxy pinned something new); "
                                "nothing was written. Run the command again")
         backup = _backup(path, original)
         write_pins_file(path, pins)
     except OSError as exc:
-        raise CommandError(f"cannot write the pins file {path}: {exc.strerror or type(exc).__name__}") from None
+        raise CommandError(f"cannot write the pins file {path}: {_said(exc)}") from None
     return backup
+
+
+def _said(error: OSError) -> str:
+    """What an error of the system, or of the pins writer, says went wrong (the writer's own have no strerror)."""
+    return error.strerror or str(error) or type(error).__name__
 
 
 def _backup(path: Path, data: bytes) -> Path:
@@ -553,8 +605,8 @@ def _write_pending(path: Path, pending: PinsFile) -> None:
         elif waiting.exists():
             waiting.unlink()
     except OSError as exc:
-        print(f"agent-sentinel: could not update {printable(str(waiting), limit=300)}: "
-              f"{exc.strerror or type(exc).__name__}", file=sys.stderr)
+        stderr_lines.say(f"agent-sentinel: could not update {printable(str(waiting), limit=300)}: "
+                         f"{printable(_said(exc), limit=500)}")
 
 
 # ---- the server itself (--server) ----------------------------------------------------------------
@@ -651,9 +703,13 @@ def _accept_server(path: Path) -> int:
         return EXIT_FAIL
     pins.server = ServerPin(launch=dict(new.launch), info=dict(new.info) if new.info is not None else None,
                             first_seen=now())
-    pending.server = None
-    backup = _write(path, pins, original)
-    _write_pending(path, pending)
+
+    def settle(waiting: PinsFile) -> None:
+        # The identity that was accepted waits no longer. Another one, noted meanwhile, still does.
+        if _server_waiting(pins, waiting) is None:
+            waiting.server = None
+
+    backup = _save(path, pins, original, settle)
     print("Accepted the server as it is now.")
     _print_after(path, backup)
     return EXIT_OK
@@ -661,16 +717,18 @@ def _accept_server(path: Path) -> int:
 
 def _forget_server(path: Path) -> int:
     pins, original = _read_pins(path)
-    pending = _read_pending(path)
+    _read_pending(path)  # said now, before anything is asked, if what waits cannot be read
     if pins.server is None:
         raise CommandError(f"the server is not pinned in {path}")
     if not _yes("Forget the server's pin? The proxy pins the server as it finds it at its next start."):
         print("  Kept.")
         return EXIT_FAIL
     pins.server = None
-    pending.server = None
-    backup = _write(path, pins, original)
-    _write_pending(path, pending)
+
+    def settle(waiting: PinsFile) -> None:
+        waiting.server = None
+
+    backup = _save(path, pins, original, settle)
     print("Forgot the server's pin.")
     _print_after(path, backup)
     return EXIT_OK

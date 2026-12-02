@@ -21,7 +21,8 @@ were dropped (mcp_protocol.clean_icons).
 
 The pins file, version 2
 ------------------------
-With a file, pins survive restarts. It is JSON, written whole and atomically:
+With a file, pins survive restarts. It is JSON, written whole and atomically
+(shown here on several lines; see "What is written" for how it is written):
 
     {
       "version": 2,
@@ -41,9 +42,11 @@ With a file, pins survive restarts. It is JSON, written whole and atomically:
 * Each section maps a name (1 to 256 characters) to one pin; "instructions"
   is a single pin, absent until the server has sent instructions.
 * "definition" holds exactly the pinned members of the entry, as the server
-  sent them. It is left out when it is larger than MAX_DEFINITION_CHARS, or
-  when the stored definitions already add up to MAX_STORED_DEFINITION_CHARS;
-  the fingerprint is always kept. For instructions it is {"instructions": text}.
+  sent them. It is left out when it is larger than MAX_DEFINITION_CHARS, when
+  it is nested deeper than MAX_DEFINITION_DEPTH, when the file's own strict
+  reader would refuse it (a number JSON cannot hold), or when the stored
+  definitions already add up to MAX_STORED_DEFINITION_CHARS; the fingerprint
+  is always kept. For instructions it is {"instructions": text}.
 * The fingerprint is the SHA-256 of the definition written as canonical JSON
   (keys sorted, no spaces, ASCII only; see `fingerprint`). The loader checks
   that a stored definition has the fingerprint stored with it, so a person
@@ -65,6 +68,42 @@ The loader is strict: an unknown version, section or member, a repeated key,
 a malformed fingerprint or a definition that does not match its fingerprint
 is an error. Keep a pins file where the agent's tools cannot write: anything
 that can edit it can make a changed definition look pinned.
+
+What is written
+---------------
+A proxy that cannot read its pins file does not start, and the only way on
+is to delete the file, which trusts every definition afresh. So the writer
+never writes a file its own reader would refuse (file_bytes):
+
+* The file is one line of JSON without spaces. 0.6.0 indented it, and an
+  indented definition grows with its nesting: 7 MB of definitions nested 60
+  deep were 90 MB on disk. Both forms read the same. What a definition takes
+  in the file is now its canonical JSON, at any nesting, so the limits on
+  definitions are limits on the file too.
+* The pins of the three lists may take MAX_PINNED_BYTES of the file. A pin
+  that would not fit is kept as a fingerprint alone; a new entry for which
+  not even that fits is not pinned: `check_item` answers FULL, as for a
+  list that holds MAX_PINS_PER_LIST pins, and the proxy removes the entry.
+  The rest of MAX_FILE_BYTES is room for the instructions' pin and the
+  server's, each of which has a bound of its own.
+* Before a file is replaced, the bytes that are about to be written are
+  read with the reader itself, and their nesting is held to MAX_FILE_DEPTH.
+  If the reader refuses them, PinsFileNotWritten (an OSError) is raised and
+  the file that is there stays as it was.
+
+A stored definition that 0.6.0 wrote at a greater depth is read as a pin
+without one, which is how this version writes it back.
+
+Several writers
+---------------
+Two proxies of one server (two windows of one client) and the pins command
+write the same file. Each reads it, changes what it read and writes it
+whole, so all of that happens under one lock (pins_lock; the empty file
+"<pins file>.lock" beside it): otherwise the writer that came second would
+write the file as it was before the first wrote, and the first one's pins
+would count as new at the next start. The same lock covers the pending file.
+A writer that cannot have the lock within LOCK_SECONDS writes nothing and
+raises OSError.
 
 Changes waiting
 ---------------
@@ -140,13 +179,14 @@ import json
 import os
 import re
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import jsonutil
-from .filelock import replace_file
+from .filelock import NotARegularFile, lock_file, read_regular_file, replace_file, unlock_file
 from .textutil import printable
 
 PINS_VERSION = 2
@@ -176,8 +216,21 @@ MAX_PINS_PER_LIST = 10_000
 MAX_NAME_CHARS = 256
 MAX_DEFINITION_CHARS = 64 * 1024  # one stored definition, as canonical JSON
 MAX_STORED_DEFINITION_CHARS = 8 * 1024 * 1024  # all stored definitions together
+# How deep a stored definition may nest: objects and arrays inside one another, the definition itself
+# counted. Far deeper than any real schema, and far less than any Python's JSON reader follows: 3.10 and
+# 3.11 give up at about 1,000 and later ones at a few thousand, so that without a bound of its own a file
+# written under one Python could be refused under another.
+MAX_DEFINITION_DEPTH = 200
 MAX_FILE_BYTES = 64 * 1024 * 1024
+# The deepest a file written here nests: the file, a section and a pin around a definition.
+MAX_FILE_DEPTH = MAX_DEFINITION_DEPTH + 3
+# What the pins of the three lists may take of a file, in bytes as written (pinned_bytes). The megabyte left
+# of MAX_FILE_BYTES is room for what has a bound of its own: the instructions' pin (one definition) and
+# the server's pin (LAUNCH_FIELDS and INFO_FIELDS, each value of a bounded length).
+MAX_PINNED_BYTES = MAX_FILE_BYTES - 1024 * 1024
 MAX_FIRST_SEEN_CHARS = 64
+# How long a writer waits for another one to be done with the pins file before it gives up (pins_lock).
+LOCK_SECONDS = 5.0
 
 # What `check` answers.
 SAME = "same"
@@ -191,6 +244,16 @@ _PIN_KEYS = ("sha256", "sha256_v1", "first_seen", "definition")
 
 class PinsFileError(ValueError):
     """A pins file that cannot be used. The message names the file and the problem, never pinned text."""
+
+
+class PinsFileNotWritten(OSError):
+    """A pins file that was not written, because its own reader would refuse it. The file there is as it was.
+
+    An OSError, like every other reason a pins file cannot be written: whoever
+    saves pins already handles those (the proxy reports it and keeps the pins
+    in memory; with --pin-server it does not start). The message says what
+    the reader would refuse, never pinned text.
+    """
 
 
 @dataclass(frozen=True)
@@ -312,7 +375,12 @@ def canonical_json(definition: dict[str, Any]) -> str:
 
 def fingerprint(definition: dict[str, Any]) -> str:
     """The SHA-256, in lowercase hex, of a definition's canonical JSON."""
-    return hashlib.sha256(canonical_json(definition).encode("ascii")).hexdigest()
+    return _sha256(canonical_json(definition))
+
+
+def _sha256(canonical: str) -> str:
+    """The fingerprint of a definition, from its canonical JSON."""
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
 def v1_fingerprint(tool: dict[str, Any]) -> str:
@@ -320,31 +388,137 @@ def v1_fingerprint(tool: dict[str, Any]) -> str:
     return fingerprint({name: tool[name] for name in TOOL_FIELDS_V1 if name in tool})
 
 
+# A run of characters that are not brackets: what is left of JSON text without its strings and these is its shape.
+_NOT_A_BRACKET = re.compile(r"[^\[\]{}]+")
+
+
+def nests_deeper(text: str, most: int) -> bool:
+    """Whether JSON text nests more than `most` deep: has more objects and arrays open at once than that.
+
+    Read from the text itself, never walked through the Python objects, so
+    it adds no recursion of its own and answers the same under every Python.
+    A bracket inside a string is text, not nesting. Once the escaped
+    backslashes and then the escaped quotes are gone, every quote left
+    begins or ends a string, so the text between them alternates outside
+    and inside strings: found with plain string operations, which keeps a
+    file of tens of megabytes to a second or two where a pattern for JSON
+    strings took ten. A text with no more than `most` opening brackets in
+    all cannot be that deep, which is the usual case and costs two counts.
+    """
+    if text.count("[") + text.count("{") <= most:
+        return False
+    outside_strings = text.replace("\\\\", "").replace('\\"', "").split('"')[0::2]
+    depth = 0
+    for bracket in _NOT_A_BRACKET.sub("", "".join(outside_strings)):
+        if bracket in "[{":
+            depth += 1
+            if depth > most:
+                return True
+        else:
+            depth -= 1
+    return False
+
+
 # ---- reading and writing the file --------------------------------------------------------
 
 def read_pins_file(path: str | Path) -> PinsFile:
     """Read a pins file of version 1 or 2. Raises PinsFileError (or OSError if it cannot be read)."""
     path = Path(path)
-    if path.stat().st_size > MAX_FILE_BYTES:
-        raise PinsFileError(f"{path}: the pins file is larger than {MAX_FILE_BYTES} bytes")
     try:
-        text = path.read_bytes().decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise PinsFileError(f"{path}: the pins file is not UTF-8 text") from exc
-    try:
-        data = jsonutil.loads(text)
-    except (ValueError, RecursionError) as exc:
-        raise PinsFileError(f"{path}: the pins file is not valid JSON ({exc})") from exc
-    try:
-        return _pins_from(data)
+        return pins_in(pins_file_bytes(path))
     except PinsFileError as exc:
         raise PinsFileError(f"{path}: {exc}") from exc
 
 
+def pins_file_bytes(path: str | Path) -> bytes:
+    """The bytes of a pins file, or of the file of changes that wait beside one, for pins_in to read.
+
+    PinsFileError, which names no file, for anything but a regular file (a
+    named pipe there would be waited for, a device read without end) and
+    for a file larger than MAX_FILE_BYTES, of which no more is read than
+    shows that it is. OSError if the file cannot be read.
+    """
+    try:
+        data = read_regular_file(path, MAX_FILE_BYTES)
+    except NotARegularFile:
+        raise PinsFileError("the pins file is not a regular file") from None
+    if len(data) > MAX_FILE_BYTES:
+        raise PinsFileError(f"the pins file is larger than {MAX_FILE_BYTES} bytes")
+    return data
+
+
+def pins_in(data: bytes) -> PinsFile:
+    """What the bytes of a pins file hold. PinsFileError, which says what is wrong with them and names no file.
+
+    The one reader: read_pins_file reads a file with it, and file_bytes
+    reads with it what is about to be written.
+    """
+    if len(data) > MAX_FILE_BYTES:
+        raise PinsFileError(f"the pins file is larger than {MAX_FILE_BYTES} bytes")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise PinsFileError("the pins file is not UTF-8 text") from exc
+    try:
+        document = jsonutil.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise PinsFileError(f"the pins file is not valid JSON ({exc})") from exc
+    return _pins_from(document)
+
+
 def write_pins_file(path: str | Path, pins: PinsFile) -> None:
-    """Write a pins file as version 2, atomically: a crash cannot leave half a file. Raises OSError."""
-    text = json.dumps(pins_document(pins), indent=1, ensure_ascii=True)  # ASCII: safe to look at in a terminal
-    replace_file(path, (text + "\n").encode("ascii"))
+    """Write a pins file as version 2, atomically: a crash cannot leave half a file. Raises OSError.
+
+    Never a file read_pins_file would refuse: then PinsFileNotWritten (an
+    OSError) is raised, and the file that is there stays as it was (see
+    file_bytes). Whoever writes back what it read from the file holds
+    pins_lock from the read to the write.
+    """
+    replace_file(path, file_bytes(pins))
+
+
+def file_bytes(pins: PinsFile) -> bytes:
+    """A pins file as it is written: version 2, one line of JSON without spaces, ASCII only.
+
+    ASCII, so that it is safe to look at in a terminal; without spaces, so
+    that a definition takes the bytes of its canonical JSON however deeply
+    it nests (see "What is written" in the module docstring).
+
+    PinsFileNotWritten when read_pins_file would refuse these bytes. That is
+    found out by reading them with the reader itself, so every check the
+    reader makes is made here first: the size, strict JSON, the names, each
+    stored definition against its fingerprint. The nesting is held to
+    MAX_FILE_DEPTH as well, a bound of this module's own, because how deep a
+    reader follows differs from one Python to the next.
+    """
+    try:
+        text = _compact(pins_document(pins))
+    except (TypeError, ValueError, RecursionError):
+        raise PinsFileNotWritten("the pins file was not written: a definition in it cannot be written as JSON (it "
+                                 "holds itself, or is nested too deeply)") from None
+    data = (text + "\n").encode("ascii")
+    try:
+        if len(data) <= MAX_FILE_BYTES and nests_deeper(text, MAX_FILE_DEPTH):
+            raise PinsFileError(f"it is nested more than {MAX_FILE_DEPTH} deep")
+        pins_in(data)
+    except PinsFileError as exc:
+        raise PinsFileNotWritten(f"the pins file was not written, because it could not be read back: {exc}") from None
+    return data
+
+
+def _compact(value: Any) -> str:
+    """A value as the JSON a pins file is written in: no spaces, ASCII only."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
+
+
+def pinned_bytes(pins: PinsFile) -> int:
+    """The bytes the pins of the three lists take in the file as it is written (for MAX_PINNED_BYTES)."""
+    return sum(_pin_bytes(name, pin) for section in pins.lists.values() for name, pin in section.items())
+
+
+def _pin_bytes(name: str, pin: Pin) -> int:
+    """The bytes one pin of a list takes in the file as it is written: its name, the pin, and a comma."""
+    return len(_compact({name: _pin_document(pin)})) - 1  # without the two braces, with the comma
 
 
 def pins_document(pins: PinsFile) -> dict[str, Any]:
@@ -483,9 +657,18 @@ def _pin_from(entry: Any, kind: str, name: str | None) -> Pin:
     definition = entry.get("definition")
     if definition is not None:
         _check_definition(definition, kind, name, where)
-        if fingerprint(definition) != sha:
+        try:
+            canonical = canonical_json(definition)
+        except (ValueError, RecursionError):  # read, but nested more deeply than this Python writes
+            raise PinsFileError(f"{where}: the stored definition cannot be checked against its sha256 (it is "
+                                "nested too deeply)") from None
+        if _sha256(canonical) != sha:
             raise PinsFileError(f"{where}: the stored definition does not match its sha256; "
                                 "the file was edited by hand or damaged")
+        if nests_deeper(canonical, MAX_DEFINITION_DEPTH):
+            # 0.6.0 stored a definition at any depth. It is read as a pin without one, which is how this
+            # version writes it: the fingerprint is what a listing is compared with.
+            definition = None
     return Pin(sha256=sha, first_seen=first_seen, definition=definition)
 
 
@@ -523,6 +706,35 @@ def pending_path(path: str | Path) -> Path:
     return path.with_name(path.name + ".pending")
 
 
+def lock_path(path: str | Path) -> Path:
+    """The lock file of a pins file: "<pins file>.lock", beside it. It is empty, and stays where it is."""
+    path = Path(path)
+    return path.with_name(path.name + ".lock")
+
+
+@contextmanager
+def pins_lock(path: str | Path) -> Iterator[None]:
+    """Hold the lock of the pins file at `path` for a `with` block (see "Several writers" in the module docstring).
+
+    For whoever reads the file, changes what it read and writes it: the
+    proxy when it saves (ToolPins.save), and `agent-sentinel pins accept`
+    and `forget`. One lock covers the pins file and the pending file beside
+    it. OSError when the lock file cannot be made, or the lock is not free
+    within LOCK_SECONDS: the caller then writes nothing.
+    """
+    lock = lock_path(path)
+    with open(lock, "ab") as handle:
+        try:
+            lock_file(handle, LOCK_SECONDS)
+        except OSError as exc:
+            raise TimeoutError(f"the pins file is in use: its lock {lock} was not free within {LOCK_SECONDS:g} "
+                               "seconds, so nothing was written") from exc
+        try:
+            yield
+        finally:
+            unlock_file(handle)
+
+
 def now() -> str:
     """The time now, as a pin's first_seen: "2026-11-19T12:00:00Z" (UTC)."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -532,19 +744,74 @@ def new_pin(definition: dict[str, Any], stored_chars: int = 0) -> Pin:
     """A pin of a definition seen now; the definition is kept only within the limits.
 
     stored_chars: how much the file already stores in definitions
-    (MAX_STORED_DEFINITION_CHARS bounds the total). The stored definition is
-    a copy read back from the canonical text, so it is exactly what was fingerprinted.
+    (MAX_STORED_DEFINITION_CHARS bounds the total). Not kept either: a
+    definition nested deeper than MAX_DEFINITION_DEPTH, or one the file's
+    reader would refuse. The stored definition is a copy read back from the
+    canonical text as that reader reads it, so it is exactly what was
+    fingerprinted, and what the next start will read.
     """
     text = canonical_json(definition)
-    keep = len(text) <= MAX_DEFINITION_CHARS and stored_chars + len(text) <= MAX_STORED_DEFINITION_CHARS
-    return Pin(sha256=fingerprint(definition), first_seen=now(), definition=json.loads(text) if keep else None)
+    keep = (len(text) <= MAX_DEFINITION_CHARS and stored_chars + len(text) <= MAX_STORED_DEFINITION_CHARS
+            and not nests_deeper(text, MAX_DEFINITION_DEPTH))
+    return Pin(sha256=_sha256(text), first_seen=now(), definition=_read_back(text) if keep else None)
+
+
+# More digits in a row than the file's reader takes in one whole number (jsonutil.bounded_int). Tried only
+# where a run of digits begins, so that a text of nothing but long runs is still read once, not once per digit.
+_TOO_MANY_DIGITS = re.compile(r"(?<![0-9])[0-9]{%d}" % (jsonutil.MAX_INT_DIGITS + 1))
+
+
+def _read_back(canonical: str) -> dict[str, Any] | None:
+    """A definition read back from its canonical JSON; None when the file's strict reader would refuse it.
+
+    That reader (jsonutil.loads) refuses NaN and Infinity, which only a
+    program can put in a definition, and a whole number of more digits than
+    jsonutil.MAX_INT_DIGITS, which a Python without a limit on such numbers
+    reads from a server. Both are looked for here without that reader's
+    hook for every number, which costs seconds on megabytes of numbers. As
+    many digits in a row inside a string count too: that only leaves out a
+    definition that could have been kept. Canonical JSON repeats no key.
+    """
+    if _TOO_MANY_DIGITS.search(canonical):
+        return None
+    try:
+        return json.loads(canonical, parse_constant=jsonutil.no_constant)
+    except (ValueError, RecursionError):
+        return None
 
 
 def stored_chars(pins: PinsFile) -> int:
     """How many characters of definitions a PinsFile stores (for MAX_STORED_DEFINITION_CHARS)."""
     every = [pin for section in pins.lists.values() for pin in section.values()]
     every += [pins.instructions] if pins.instructions is not None else []
-    return sum(len(canonical_json(pin.definition)) for pin in every if pin.definition is not None)
+    return sum(_definition_chars(pin) for pin in every)
+
+
+def _definition_chars(pin: Pin | None) -> int:
+    """How many characters the definition a pin stores takes as canonical JSON; none for a pin without one."""
+    return len(canonical_json(pin.definition)) if pin is not None and pin.definition is not None else 0
+
+
+def _fitting(name: str, pin: Pin, room: int) -> Pin | None:
+    """A pin as `room` bytes of the file hold it: as it is, or as a fingerprint alone; None when not even that fits."""
+    if _pin_bytes(name, pin) <= room:
+        return pin
+    bare = Pin(sha256=pin.sha256, first_seen=pin.first_seen)
+    return bare if pin.definition is not None and _pin_bytes(name, bare) <= room else None
+
+
+def _pins_at(path: Path) -> PinsFile:
+    """The pins in the file at `path`; none when nothing is there, which is a first run. PinsFileError or OSError.
+
+    A link that leads to no file is not nothing. Started without pins, every
+    definition would be pinned afresh, and the first save would put a new
+    file where the link was: it is refused, like a file that cannot be read.
+    """
+    if path.exists():
+        return read_pins_file(path)
+    if os.path.lexists(path):
+        raise PinsFileError(f"{path}: the pins file is a link that leads to no file")
+    return PinsFile()
 
 
 # ---- the pins of one running proxy ----------------------------------------------------------
@@ -566,17 +833,19 @@ class ToolPins:
         self._enabled = enabled
         self._path = Path(path) if path else None
         self._lock = threading.Lock()
-        self._pins = PinsFile()
-        if self._path is not None and self._path.exists():
-            self._pins = read_pins_file(self._path)
+        self._pins = _pins_at(self._path) if self._path is not None else PinsFile()
         self._stored_chars = stored_chars(self._pins)
+        # What the pins of the lists take in the file as it is written (MAX_PINNED_BYTES bounds it).
+        self._pinned_bytes = pinned_bytes(self._pins)
         self._unsaved = False
         # What this process pinned itself since it last wrote the file (section, name; INSTRUCTIONS, None for
         # the instructions): only these are written over what is on disk (see save).
         self._added: set[tuple[str, str | None]] = set()
-        # The changed definitions seen by this process, for the pending file (see "Changes waiting").
+        # The changed definitions seen by this process, for the pending file (see "Changes waiting"), with
+        # what their definitions add up to and what those of the lists take in that file.
         self._pending = PinsFile()
         self._pending_chars = 0
+        self._pending_bytes = 0
         self._pending_unsaved = False
         # The server's own pin (see "The server itself"): whether this process made or completed it, and whether
         # the launch it saw differs from the pin (its serverInfo is then never written into the pin).
@@ -601,8 +870,11 @@ class ToolPins:
     def check_item(self, kind: str, name: str, item: dict[str, Any]) -> str:
         """Compare an entry of a list (PINNED_LISTS) with its pin: SAME, CHANGED, NEW (now pinned) or FULL.
 
-        An entry pinned by a version 1 file is compared over the members that
-        version pinned; if they match, it is pinned anew with every member.
+        FULL is an entry seen for the first time that cannot be pinned: the
+        list holds MAX_PINS_PER_LIST pins already, or the pins file has no
+        room for another (MAX_PINNED_BYTES). An entry pinned by a version 1
+        file is compared over the members that version pinned; if they match,
+        it is pinned anew with every member.
         """
         if not self._enabled:
             return SAME
@@ -612,16 +884,16 @@ class ToolPins:
             pins = self._pins.lists[kind]
             pin = pins.get(name)
             if pin is None:
-                if len(pins) >= MAX_PINS_PER_LIST:
+                if len(pins) >= MAX_PINS_PER_LIST or not self._pin(kind, name, definition):
                     return FULL
-                pins[name] = self._new_pin(definition, kind, name)
                 return NEW
             if pin.sha256_v1 is not None:
                 if pin.sha256_v1 != v1_fingerprint(item):
                     self._note_pending(kind, name, definition, sha)
                     return CHANGED
-                # The members version 1 did not pin are trusted now.
-                pins[name] = self._new_pin(definition, kind, name)
+                # The members version 1 did not pin are trusted now. Without room for the new pin the old
+                # one stays, and the entry is compared over the members of version 1 until there is.
+                self._pin(kind, name, definition)
                 return SAME
             if pin.sha256 == sha:
                 return SAME
@@ -755,6 +1027,13 @@ class ToolPins:
     def save(self) -> None:
         """Write the pins file and the pending file, if there is a file and anything changed. Raises OSError.
 
+        Under the pins file's lock (pins_lock), so that of two writers of one
+        file neither undoes what the other has just written; when the lock
+        cannot be had in LOCK_SECONDS, nothing is written. Never a file the
+        reader would refuse either (PinsFileNotWritten): the file there
+        stays as it was. Both are OSErrors, and what was not written is
+        written by the next save that can.
+
         The pins file is written as it is on disk now, plus the pins this
         process made since it last wrote the file: a pin the operator
         accepted or forgot meanwhile (agent-sentinel pins accept / forget) is
@@ -764,28 +1043,61 @@ class ToolPins:
         if self._path is None:
             return
         with self._lock:
-            if self._unsaved:
-                write_pins_file(self._path, self._merged_with_disk())
-                self._unsaved = False
-                # Written: from now on the file on disk is the operator's to change. A pin missing from it
-                # later was forgotten on purpose, and must not be put back by the next save.
-                self._added.clear()
-                self._server_added = False
-            if self._pending_unsaved:
-                write_pins_file(pending_path(self._path), self._pending_merged_with_disk())
-                self._pending_unsaved = False
+            if not (self._unsaved or self._pending_unsaved):
+                return
+            with pins_lock(self._path):
+                if self._unsaved:
+                    write_pins_file(self._path, self._merged_with_disk())
+                    self._unsaved = False
+                    # Written: from now on the file on disk is the operator's to change. A pin missing from it
+                    # later was forgotten on purpose, and must not be put back by the next save.
+                    self._added.clear()
+                    self._server_added = False
+                if self._pending_unsaved:
+                    self._write_pending()
+                    self._pending_unsaved = False
 
     def _new_pin(self, definition: dict[str, Any], kind: str, name: str | None) -> Pin:
         """A pin for a definition seen now, which this process made. Called with the lock held."""
         pin = new_pin(definition, self._stored_chars)
-        if pin.definition is not None:
-            self._stored_chars += len(canonical_json(pin.definition))
+        self._stored_chars += _definition_chars(pin)
         self._unsaved = True
         self._added.add((kind, name))
         return pin
 
+    def _pin(self, kind: str, name: str, definition: dict[str, Any]) -> bool:
+        """Pin an entry of a list as it is seen now, if the pins file can hold the pin. Called with the lock held.
+
+        In place of the pin the entry has, when that is one carried over
+        from version 1. False, and nothing changes, when the reader would
+        refuse the file with this pin in it: when the name is not one it
+        takes, or when the pins of the lists would take more of the file
+        than MAX_PINNED_BYTES even with this one kept as a fingerprint alone.
+        """
+        if not isinstance(name, str) or not 0 < len(name) <= MAX_NAME_CHARS:
+            return False
+        pins = self._pins.lists[kind]
+        others = self._pinned_bytes - (_pin_bytes(name, pins[name]) if name in pins else 0)
+        pin = _fitting(name, new_pin(definition, self._stored_chars), MAX_PINNED_BYTES - others)
+        if pin is None:
+            return False
+        pins[name] = pin
+        self._pinned_bytes = others + _pin_bytes(name, pin)
+        self._stored_chars += _definition_chars(pin)
+        self._unsaved = True
+        self._added.add((kind, name))
+        return True
+
     def _note_pending(self, kind: str, name: str | None, definition: dict[str, Any], sha: str) -> None:
-        """Keep a changed definition for the pending file (only with a pins file). Called with the lock held."""
+        """Keep a changed definition for the pending file (only with a pins file). Called with the lock held.
+
+        It takes the place of an earlier change of the same entry, and the
+        room that one took. A change is not kept when its list already holds
+        MAX_PINS_PER_LIST of them, or when the changes of the lists would
+        take more of the pending file than MAX_PINNED_BYTES even with this
+        one kept as a fingerprint alone: the entry is removed all the same,
+        and `pins diff` has nothing to show for it.
+        """
         if self._path is None:
             return
         waiting = self._pending.instructions if kind == INSTRUCTIONS else self._pending.lists[kind].get(name or "")
@@ -793,14 +1105,34 @@ class ToolPins:
             return  # the same change, seen again
         if kind != INSTRUCTIONS and waiting is None and len(self._pending.lists[kind]) >= MAX_PINS_PER_LIST:
             return
-        pin = new_pin(definition, self._pending_chars)
-        if pin.definition is not None:
-            self._pending_chars += len(canonical_json(pin.definition))
+        chars = self._pending_chars - _definition_chars(waiting)
+        pin: Pin | None = new_pin(definition, chars)
         if kind == INSTRUCTIONS:
             self._pending.instructions = pin
         else:
-            self._pending.lists[kind][name or ""] = pin
+            name = name or ""
+            others = self._pending_bytes - (_pin_bytes(name, waiting) if waiting is not None else 0)
+            pin = _fitting(name, pin, MAX_PINNED_BYTES - others)
+            if pin is None:
+                return
+            self._pending.lists[kind][name] = pin
+            self._pending_bytes = others + _pin_bytes(name, pin)
+        self._pending_chars = chars + _definition_chars(pin)
         self._pending_unsaved = True
+
+    def _write_pending(self) -> None:
+        """Write the pending file: what waits on disk with this process's changes put in. Lock held.
+
+        When that would be more than a reader takes (changes of other
+        entries, kept from earlier runs), this process's changes are written
+        alone, as for a pending file that cannot be read.
+        """
+        assert self._path is not None
+        waiting = pending_path(self._path)
+        try:
+            write_pins_file(waiting, self._pending_merged_with_disk())
+        except PinsFileNotWritten:
+            write_pins_file(waiting, self._pending)
 
     def _merged_with_disk(self) -> PinsFile:
         """The pins file as it is on disk, with the pins this process made put in. Called with the lock held.

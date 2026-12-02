@@ -5,6 +5,7 @@ the answer arrives later, on another path. So check_call can hand back a
 pending decision, and finish_approval turns the answer into the final one.
 """
 
+import hashlib
 import tempfile
 import threading
 import unittest
@@ -12,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import POLICY, audit_records, without_ref
-from agent_sentinel import Decision, Firewall, Policy
+from agent_sentinel import Decision, Firewall, Policy, audit_chain
 from agent_sentinel import firewall as firewall_module
 from agent_sentinel.policy import NOT_PERMITTED
 
@@ -68,6 +69,23 @@ class PendingDecisions(unittest.TestCase):
     def test_a_pending_decision_cannot_be_allowed(self):
         with self.assertRaises(ValueError):
             Decision(True, "x", pending=True)
+
+    def test_a_pending_decision_carries_the_digest_of_the_call_to_show_with_the_question(self):
+        firewall = Firewall(POLICY)
+        pending = firewall.check_call("send_email", {"to": "a@example.com", "subject": "Lunch"}, defer_ask=True)
+        written = b'["send_email",{"subject":"Lunch","to":"a@example.com"}]'
+        self.assertEqual(pending.call_digest, hashlib.sha256(written).hexdigest()[:16])
+        other = firewall.check_call("send_email", {"to": "a@example.com", "subject": "lunch"}, defer_ask=True)
+        self.assertNotEqual(other.call_digest, pending.call_digest)
+        # Only a call that waits for a person has one.
+        self.assertIsNone(firewall.check_call("read_file", {"path": "a.txt"}, defer_ask=True).call_digest)
+        self.assertIsNone(firewall.check_call("delete_file", {"path": "a.txt"}, defer_ask=True).call_digest)
+
+    def test_arguments_json_cannot_write_wait_without_a_digest(self):
+        # bytes reach the checks as they are (only a library caller can pass them); no digest could stand for them.
+        policy = Policy.from_dict({"tools": {"upload": "ask"}})
+        pending = Firewall(policy).check_call("upload", {"data": b"\x00\x01"}, defer_ask=True)
+        self.assertEqual((pending.pending, pending.call_digest), (True, None))
 
 
 class FinishingAnApproval(unittest.TestCase):
@@ -212,6 +230,66 @@ class TheAuditTrail(unittest.TestCase):
         self.assertEqual(asked["ref"], answered["ref"])
         self.assertIn("refused by dialog", answered["reason"])
         self.assertNotIn("args", answered)
+
+    def answered(self, approved, **how):
+        """The records of one deferred call: (the pending decision, the final one, the wait, the answer)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            audit = Path(tmp) / "audit.jsonl"
+            firewall = Firewall(POLICY, audit_path=audit, log_args=False)
+            pending = firewall.check_call("send_email", EMAIL, defer_ask=True)
+            final = firewall.finish_approval(pending, approved, "dialog (OK)", **how)
+            return (pending, final, *read_audit(audit))
+
+    def test_the_answer_is_recorded_with_the_digest_of_the_call_and_the_approver_that_was_asked(self):
+        digest = hashlib.sha256(b'["send_email",{"to":"a@example.com"}]').hexdigest()[:16]
+        for approved in (True, False):
+            with self.subTest(approved=approved):
+                pending, final, asked, answered = self.answered(approved, approver="dialog")
+                self.assertEqual((pending.call_digest, final.call_digest, final.approver), (digest, digest, "dialog"))
+                self.assertEqual((answered["event"], answered["approver"], answered["call_digest"]),
+                                 ("approval", "dialog", digest))
+                # The record of the wait names the same call, also when its arguments are not logged.
+                self.assertEqual(asked["call_digest"], digest)
+                self.assertNotIn("args", asked)
+                self.assertNotIn("approver", asked)  # nobody had been asked yet
+
+    def test_an_answer_that_names_no_approver_records_none(self):
+        # Nobody could be asked, or a caller of its own (the hook, `check --history`) asked in its own way.
+        _, final, _, answered = self.answered(False, asked=False)
+        self.assertIsNone(final.approver)
+        self.assertNotIn("approver", answered)
+        self.assertIn("call_digest", answered)
+
+    def test_a_hostile_approver_name_is_recorded_printable_and_short(self):
+        _, final, _, answered = self.answered(False, approver="dia\x1b[2Jlog" + "x" * 1000)
+        self.assertNotIn("\x1b", answered["approver"])
+        self.assertLess(len(answered["approver"]), 100)
+
+    def test_a_log_from_before_the_digest_still_verifies_with_the_new_records_after_it(self):
+        # Before 0.6.1 an answer was recorded without "call_digest" and "approver". The chain covers each line as
+        # it was written, so such a log keeps verifying when a newer proxy adds records that have them.
+        with tempfile.TemporaryDirectory() as tmp:
+            audit = Path(tmp) / "audit.jsonl"
+            with mock.patch.object(firewall_module, "_digest_to_show", return_value=None):
+                old = Firewall(POLICY, audit_path=audit)
+                old.finish_approval(old.check_call("send_email", EMAIL, defer_ask=True), False, "dialog (Cancel)")
+            new = Firewall(POLICY, audit_path=audit)
+            new.finish_approval(new.check_call("send_email", EMAIL, defer_ask=True), True, "dialog (OK)",
+                                approver="dialog")
+            answers = [record for record in read_audit(audit) if record["event"] == "approval"]
+            self.assertEqual(audit_chain.check_files([str(audit)]).state, audit_chain.INTACT)
+        self.assertEqual([("call_digest" in record, record.get("approver")) for record in answers],
+                         [(False, None), (True, "dialog")])
+
+    def test_an_answer_for_a_call_that_is_not_waiting_is_recorded_without_a_digest_of_another_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audit = Path(tmp) / "audit.jsonl"
+            firewall = Firewall(POLICY, audit_path=audit)
+            foreign = Firewall(POLICY).check_call("send_email", {"to": "b@example.com"}, defer_ask=True)
+            final = firewall.finish_approval(foreign, True, "dialog", approver="dialog")
+            (answered,) = read_audit(audit)
+        self.assertFalse(final.allowed)
+        self.assertNotIn("call_digest", answered)  # this firewall never checked that call
 
 
 if __name__ == "__main__":

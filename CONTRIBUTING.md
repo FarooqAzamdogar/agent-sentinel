@@ -7,7 +7,7 @@ Thanks for helping. This page explains how the code is organized, how a message 
 There is nothing to install. You need Python 3.10 or newer. The package uses only the standard library.
 
 ```bash
-python -m unittest discover tests -v     # run all tests (about eight minutes)
+python -m unittest discover tests -v     # run all tests (about ten minutes)
 python -m agent_sentinel demo            # see the library and the proxy at work
 ```
 
@@ -30,27 +30,28 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `commands.py` | Reads a Bash or PowerShell command line and sorts what it does into classes (`network`, `install`, `secret_read`, `config_write`, `obfuscation`, `encoded_host`), or says it is unreadable. | templates, textutil |
 | `policy_errors.py` | Error messages that help fix a policy file (did-you-mean, line and caret, the doubled-backslash hint). Home of `PolicyError`. | textutil |
 | `session.py` | What the agent has read this session (flow marks), the end of the last delivered result and the session's counts: a memory store, a locked file store (hook mode) and the store that the proxies of a session group share. | filelock, jsonutil |
-| `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data, for the approval question. | matchers, policy, session, textutil |
+| `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data and the digest of the call, for the approval question. | matchers, policy, session, textutil |
 | `tail_scan.py` | Reads the end of the last delivered result together with the start of the next, so that an injection split over two results is seen. | detector, session, textutil |
 | `filelock.py` | Operating-system file locks, replacing a file in one step, and making an owner-only folder. | nothing |
 | `audit_chain.py` | The audit log's hash chain: appending a record, signing it with a key, rotating the log, and checking a log (`audit verify`). | auditlog, filelock, jsonutil, textutil |
-| `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, session, session_limits, tail_scan, textutil |
+| `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, session, session_limits, stderr_lines, tail_scan, textutil |
 | `tool_guard.py` | `guard()`: the firewall around a tool function. | firewall |
-| `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable`, the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
+| `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable` (and `printable_ends`, which keeps the end of long text in sight), the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
 | `jsonutil.py` | Strict JSON reading (no repeated keys, NaN or Infinity), used by every reader of a file or event. | policy_errors, textutil |
+| `stderr_lines.py` | Writing a line to stderr: never to stdout instead when there is no stderr, never raising when it cannot be written, and in the proxy from a thread of its own with a bounded queue, so that a stderr nobody reads holds up nothing. Every line the package says on stderr goes through it. | nothing |
 
 ### The MCP proxy
 
 | File | What it does | Depends on |
 |---|---|---|
-| `mcp_proxy.py` | Puts the firewall between an MCP client and server: parses, checks, rebuilds and forwards each message; the `proxy` command's options and its order at startup. | firewall, the modules below, and launch and home |
+| `mcp_proxy.py` | Puts the firewall between an MCP client and server: parses, checks, rebuilds and forwards each message; the `proxy` command's options and its order at startup. | firewall, stderr_lines, the modules below, and launch and home |
 | `mcp_protocol.py` | What the proxy knows about MCP message shapes and protocol revisions; the protocol coverage table (`COVERAGE`). Pure functions. | matchers, textutil |
 | `pins.py` | What the proxy remembers of tools, prompts, templates and instructions, and of the server itself (`--pin-server`): the pins file (version 2) and its `.pending` file. | filelock, jsonutil, textutil |
 | `elicitation.py` | What an elicitation may ask the user (URLs, form fields). Pure functions. Also used by the Claude Code hook. | matchers, mcp_protocol, textutil |
 | `server_env.py` | The environment the server is started with (`--clean-env`, `--pass-env`, `--env-file`), and which names look secret. | nothing |
 | `containment.py` | Keeping the server's processes in check: `--contain` (a job object on Windows, a process group elsewhere), the limits, and the words for the `bwrap` and `sandbox-exec` sandboxes. | home |
 | `schema_check.py` | A bounded JSON Schema validator for a call's arguments and a result's `structuredContent`; references that lead outside a schema; the store of checked schemas. | textutil |
-| `approvers.py` | How the proxy asks a person to approve a call: dialog, command, elicitation; what the person is shown. | textutil |
+| `approvers.py` | How the proxy asks a person to approve a call: dialog, command, elicitation; what the person is shown; where the dialog program may come from. | textutil |
 | `proxy_report.py` | What the proxy tells the operator on stderr: the startup summary, one line per block, the line budget. | firewall, home, leaks, policy, textutil |
 | `client_run.py` | Which run of the MCP client a proxy belongs to (the client's process and when it started), for `--session-group`. One reader per operating system. | nothing |
 | `uri_template.py` | Whether a URI may come from a quarantined resource template (a bounded, broad RFC 6570 match). | policy, textutil |
@@ -73,18 +74,36 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `auditlog.py` | Reading audit logs with bounded lines; times and filters; which records describe the log and the session and not a call (`META_EVENTS`). |
 | `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. |
 | `home.py` | The agent-sentinel home folder (`~/.agent-sentinel`, or `AGENT_SENTINEL_HOME`). |
-| `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration and control settings. |
+| `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration, control settings and agent-sentinel's own installed code. |
 | `server_probe.py` | Start a server, list its tools through a real `Proxy`, stop it (inspect, init --). |
 | `clients.py` | The MCP clients and where their configurations are; snippets for the others. |
 | `config_file.py` | Reading a client's configuration strictly, and changing entries in it without disturbing the rest (backup, atomic write). |
 | `wrapping.py` | One server entry: its kind, wrapping and unwrapping it, reading a wrapped command line. Lists every option of the proxy (`VALUE_OPTIONS`, `FLAG_OPTIONS`). |
 | `launch.py` | What a server's launch command runs, behind wrappers too: its packages, what is risky about it (doctor, clients, wrap, inspect), and what a server pin records. |
 | `advisories.py` | Known-bad MCP packages and well-known package names. Data only, with a date. |
-| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files (doctor's "Control plane" section; the warnings of wrap and hook install). |
+| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files and the installation it runs from (doctor's "Control plane" section; the warnings of wrap and hook install). |
 | `doctor_baseline.py` | `doctor --save-baseline` and `--baseline`: what was added, changed or removed since. |
 | `demo_server.py` | The deliberately poisoned server of `agent-sentinel demo`. |
 
 Other folders: `examples/` (the library demo, the fake MCP server the tests use, and the Claude Agent SDK and LangChain recipes), `docs/` (the website, served by GitHub Pages: plain HTML, CSS and a little JavaScript, no build step), `.github/workflows/` (tests, and the release to PyPI on a version tag).
+
+`MANIFEST.in` says what the source archive (the sdist) holds besides the package: every other file git tracks, so that the tests run from an unpacked archive. A file of a new kind, or in a new folder, needs a rule there, and `tests/test_packaging.py` fails until it has one. The release workflow builds the archive, checks that it holds the tracked files and no other, and runs the tests from it. Its header says what else it checks before anything is published.
+
+`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` call an entry that starts the proxy with `uvx` or `pipx run` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
+
+### Releasing to PyPI
+
+A release that is not uploaded (0.6.1 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+
+1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
+2. `tests.yml` passed for that very commit, on every system and Python. The release itself runs the tests on Ubuntu with Python 3.13 only.
+
+Give the repository a tag ruleset (Settings, Rules, Rulesets; target: tags named `v*`) that limits who may create, move or delete such a tag.
+
+**Before the first upload**, in the commit that is tagged for it:
+
+- Reword the README's Install section so that it is true on the page PyPI shows. `pyproject.toml` makes the README the project's description on PyPI, and the description of an uploaded release cannot be changed afterwards. Today the section says "**not on PyPI yet**" and warns that the name does not belong to the project, and `tests/test_wrapping.py` (`test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so`) holds it to those words: change that test with the section. The page of the first uploaded release must not say that the project is not on PyPI.
+- `PUBLISHED_ON_PYPI` stays `False` in that release: it is set to `True` in the release after the upload, never before, because until the upload the name is not the project's. So say in the Install section and in CHANGELOG.md that the `doctor` and `clients` of the first uploaded release still call an entry that starts the proxy with `uvx`, `uv tool run` or `pipx run` broken, and that `wrap` skips it, until the release after.
 
 ## The tests
 
@@ -96,11 +115,12 @@ Tests are in `tests/`, one file (or a few) per module. From the project folder, 
 | Secrets | `test_leaks.py`, `test_secret_guard.py` |
 | Policy | `test_policy.py`, `test_policy_errors.py`, `test_policy_sections.py`, `test_policy_hardening.py` (argument names, paths with variables, write protection, label warnings, the templates for Claude Code), `test_matchers.py`, `test_commands.py` (the command reader), `test_rule_ids.py`, `test_flows.py` |
 | Firewall | `test_firewall.py`, `test_call_arguments.py` (the JSON copy of the arguments), `test_results.py`, `test_approval.py`, `test_audit_identity.py`, `test_audit_chain.py` (the chain, rotation, keys, `audit verify`), `test_session.py`, `test_session_limits.py` (flow exceptions, session budgets, approval memory, `check --history`), `test_warnings_and_tail.py` (the notice, content marks, `server_labels`, the tail scan), `test_jsonutil.py`, `test_tool_guard.py` |
-| Proxy | `test_proxy.py`, `test_proxy_hardening.py`, `test_proxy_lists.py`, `test_proxy_pins.py`, `test_proxy_client_requests.py`, `test_proxy_launch.py`, `test_proxy_approvals.py`, `test_proxy_report.py`, `test_approvers.py`, `test_proxy_gaps.py` (unseen tools, sampling, template quarantine, pages of a list, the call timeout), `test_proxy_schemas.py`, `test_schema_check.py`, `test_containment.py`, `test_session_groups.py`, `test_server_pins.py` |
+| Proxy | `test_proxy.py`, `test_proxy_hardening.py`, `test_proxy_lists.py`, `test_proxy_pins.py`, `test_proxy_client_requests.py`, `test_proxy_launch.py`, `test_proxy_approvals.py`, `test_proxy_report.py`, `test_stderr_lines.py` (a stderr that is missing, cannot be written or is never read), `test_approvers.py`, `test_proxy_gaps.py` (unseen tools, sampling, template quarantine, pages of a list, the call timeout), `test_proxy_schemas.py`, `test_schema_check.py`, `test_containment.py`, `test_session_groups.py`, `test_server_pins.py` |
 | MCP protocol | `test_protocol.py`, `test_protocol_elicitation.py`, `test_protocol_coverage.py` |
 | Claude Code | `test_claude_hooks.py` and `test_hook_events.py` (with events in the shape Claude Code sends them, in `claude_code_events/`), `test_hook_state.py`, `test_cli_hook.py`, `test_recipes.py` |
 | Commands | `test_cli.py`, `test_cli_commands.py`, `test_cli_cases.py`, and `test_cli_<command>.py` for each command (`audit verify` is tested in `test_audit_chain.py`); `test_auditlog.py`, `test_fix_hints.py`, `test_home.py`, `test_clients.py`, `test_config_file.py`, `test_wrapping.py`, `test_launch.py` (the launch check, advisories, what a server pin holds), `test_doctor_checks.py` (doctor's launch lines, control plane, permissions, baseline), `test_shortened_options.py` (every shortening 0.5.0 took, against today's parsers) |
 | Several parts together | `test_json_arguments_meet_the_rules.py`, `test_checks_meet_the_session.py`, `test_hook_session_features.py`, `test_server_pin_and_flows.py`, `test_startup_audit_and_sandbox.py`, `test_shared_marks_and_one_trail.py` |
+| What is published | `test_packaging.py` (`MANIFEST.in` against the files git tracks; the README's links, which must work on the PyPI page); the workflows are checked in `test_integration.py` |
 | Everything together | `test_integration.py`, `test_second_review.py` (one test for each gap found in the 0.4.0 review), `test_end_to_end.py` (real processes, as a user runs them: the library, every command, the Claude Code hook, and the proxy in both protocol eras), and the end-to-end modules of single areas: `test_core_end_to_end.py`, `test_detection_end_to_end.py`, `test_audit_end_to_end.py` |
 
 Shared helpers: `tests/support.py` (the example policy, a typical injection, and `audit_records(path)`, which reads an audit log without the records about the log and the session), `tests/cli_support.py` (an in-process command runner, temporary folders, and `IsolatedHomeTest`), `tests/scripted_mcp_server.py` (a server driven by a scenario, for `inspect` and `init`), `tests/e2e_mcp_server.py` (a server whose tools make it send requests, notifications and any reply, for the end-to-end tests).
@@ -112,7 +132,7 @@ Shared helpers: `tests/support.py` (the example policy, a typical injection, and
 - **Read an audit log with `support.audit_records`.** Every new log starts with a `chain_start` record, and the proxy adds `session_start`, `protocol` and `session_end`. A test that takes the first line for the first call, or counts lines, breaks on them.
 - **List the tools before you call one** in a proxy test with flow rules. A tool that no checked `tools/list` has shown counts as untrusted and a sink, and the flow rule refuses the call instead of what you meant to test.
 - **Timing tests and a busy machine.** About thirty test modules check that hostile input stays fast, with `assertLess(seconds, limit)`. On an idle machine no check uses more than about 40% of its limit. A second test run on the same machine at the same time makes the scans three to four times slower, and then the 5-second checks with an idle time above about 1.2 seconds can fail: the hostile-input classes of `test_hidden_text.py`, `test_result_rules.py`, `test_detector.py` and `test_proxy_gaps.py`. Run the suite alone before you read such a failure as a regression, and do not raise a limit to make a loaded run pass.
-- **Tests for another system skip themselves.** The tests of POSIX file modes, the Linux sandbox and the Windows job object run only where they can. On Windows 20 tests are skipped; they run in CI. Nothing runs on macOS, so the code for it (the `sandbox-exec` profile, the `ps` reader of `client_run.py`) is tested as text or with a stand-in: say so in SECURITY.md when you add to it.
+- **Tests for another system skip themselves.** The tests of POSIX file modes, the Linux sandbox and the Windows job object run only where they can. On Windows 36 tests are skipped; they run in CI. Nothing runs on macOS, so the code for it (the `sandbox-exec` profile, the `ps` reader of `client_run.py`) is tested as text or with a stand-in: say so in SECURITY.md when you add to it.
 - **Tests that use pydantic** must skip when it is not installed. The package itself never imports it.
 - **The attack corpus.** `tests/attack_corpus/benign_tool_metadata.json` holds 650 real tool descriptions: none may be high, read as metadata and as tool output with the parameter names of real tools. `tests/attack_corpus/published/` holds one file per published attack (87 of them), written by `make_published.py` (run it after editing; a test checks the files are what it writes).
 
@@ -187,7 +207,7 @@ These are the security properties of the project. A pull request that breaks one
 1. **Fail closed.** If a message cannot be parsed, matched or checked, it is dropped or answered with an error. It is never forwarded "just in case". An exception inside a check counts as a failed check. Session state that cannot be read counts as every mark set. Monitor mode lifts policy and scanner blocks only, never these.
 2. **Everything from the server is scanned.** Do not add a path that forwards server text to the client without passing through `scan_result` or `check_result`, and scan `text_views(...)`, not a hand-made join.
 3. **Forward only what was checked.** The proxy re-serializes messages and rebuilds replies. Never forward the raw bytes that came in, a server's envelope, or the original of something that was changed (forward `checked.content`).
-4. **Untrusted text is never printed raw.** Anything from a server, an agent, a log or a config that reaches a terminal goes through `printable`; the audit log escapes control characters. A command line shown to the user goes through `shown_command` (it redacts secrets).
+4. **Untrusted text is never printed raw.** Anything from a server, an agent, a log or a config that reaches a terminal goes through `printable`; the audit log escapes control characters. A command line shown to the user goes through `shown_command` (it redacts secrets). A line for stderr is said with `stderr_lines.say` (the commands' `print_error` does), never with `print(..., file=sys.stderr)`: when Python has no stderr that prints to stdout, which is the proxy's MCP stream and the hook's answer, and it raises or waits when stderr cannot be written or is never read.
 5. **Bounded work on hostile input.** Text is attacker-controlled, in both directions. Cap counts, sizes and decoding rounds. Read the note at the top of `detector.py` before adding a pattern, and add a case to the hostile-input tests.
 6. **Do not tell the agent how the policy works.** What goes to the agent is `public_reason`: it may name an argument, never a rule, a pattern or the default. Rule ids, patterns and argument rules go only to the audit log, stderr and operator commands. Tell a refused server nothing at all.
 7. **No dependencies.** The package uses only the standard library, which keeps the supply chain of a security tool small. Operating-system calls go through `ctypes`, guarded per platform.
@@ -196,7 +216,7 @@ These are the security properties of the project. A pull request that breaks one
 10. **Say what a feature does not do.** Every limit of a new defence goes into SECURITY.md, and code that could not be run on the system it is written for is listed there under "What has not been run on a real system".
 11. **Readable code.** Small functions, plain-English docstrings, comments that say why, names that say what things are.
 
-Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; `agent-sentinel validate` names every setting of a policy that decides something; and every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`).
+Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; the README gives the advisory list's date, its number of entries and each package on it; `agent-sentinel validate` names every setting of a policy that decides something; every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`); and no module but `stderr_lines.py` names `sys.stderr` in its code, apart from the lines listed in `tests/test_stderr_lines.py`.
 
 ## How to add a detector rule
 
@@ -280,11 +300,17 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 
 `agent_sentinel/advisories.py` is data: the packages `doctor` fails or warns about, and the names a typosquat imitates. It is a snapshot. `doctor` never looks anything up online, so the list is only as fresh as the release.
 
-1. Add an `Advisory` to `MALICIOUS` (a version that is itself malware: give `first_bad`, every later version counts too) or to `VULNERABLE` (a published vulnerability: give `fixed`, the first version with the fix). Name the package as its registry spells it, give the CVE numbers or a short name of the incident, one sentence for the operator, and an `https://` source. Add only what a source you can cite confirms.
+1. Add an `Advisory` to `MALICIOUS` (a version that is itself malware: give `first_bad`, every later version counts too) or to `VULNERABLE` (a published vulnerability: give `fixed`, the first version with the fix). Name the package as its registry spells it, give the advisory numbers (CVE, GHSA) or a short name of the incident, one sentence for the operator, and an `https://` source. Add only what a source you can cite confirms.
+   - Read the versions from the advisory's own page ("Affected versions" and "Patched versions" of a GitHub advisory), not from an article about it, and read from the registry how the package is numbered and what its newest release is.
+   - An entry of `VULNERABLE` counts every version below `fixed`. When the advisory counts fewer, say which: `introduced` is the first version it counts.
+   - Versions are compared as numbers, so a release line that ended without the fix and is numbered above it (a package numbered by date that went back to `1.0.0`) needs an entry of its own, with `introduced` and `last_affected`, its first and last version. So does a second release line that has a fix of its own, with `introduced`.
+   - No two entries of a package may count the same version; a test checks this.
+   - When a package has several advisories, `fixed` is the first version that none of them counts any more. `ids` names the advisories that between them count every version the entry does, each with its versions when it does not count them all, so that no warning says an advisory counts a version it does not. What only some of those versions have besides goes into the summary, with the versions.
 2. To report typosquats of a well-known package, add its name to `POPULAR`. No two names in it may be one edit apart; a test checks this. A legitimate package that is one edit from a popular name goes into `LOOKALIKES_OK`.
 3. **Set `LAST_UPDATED` to the day you checked the list**, also when you only went through it and changed nothing. The date tells users how stale the list may be.
-4. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
-5. Add a line to CHANGELOG.md. Go through the list before every release.
+4. Give the README the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
+5. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
+6. Add a line to CHANGELOG.md. Go through the list before every release: every package on it, and all the advisories its repository has published since (the `source` of the reference servers' and the Inspector's entries lists them, newest first).
 
 ## Style
 

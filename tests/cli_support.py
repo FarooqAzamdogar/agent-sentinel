@@ -74,6 +74,13 @@ class IsolatedHomeTest(TempFolderTest):
     AGENT_SENTINEL_HOME is unset, and the current folder is `self.project`.
     So the commands that find client configurations (clients, wrap, doctor)
     can never read or change the real ones of the person running the tests.
+
+    The installation `doctor` examines is a stand-in too (`self.installation`):
+    the paths of an installed copy under `self.folder / "python"`, of which
+    nothing exists until a test calls `install()`. Without that, what doctor
+    said would depend on the Python the tests happen to run from - a checkout
+    here, a per-user Python on one machine and a system one on the next - and
+    its checks would look at the real installation's folders.
     """
 
     def setUp(self):
@@ -87,6 +94,11 @@ class IsolatedHomeTest(TempFolderTest):
         self.project = self.folder / "project"
         for folder in (self.user, self.appdata, self.local_appdata, self.project):
             folder.mkdir()
+        self.installation = self._described_installation(development=False)
+        running = mock.patch("agent_sentinel.control_plane.running_installation",
+                             side_effect=lambda: self.installation)
+        running.start()
+        self.addCleanup(running.stop)
         environment = mock.patch.dict(os.environ, {
             "HOME": str(self.user), "USERPROFILE": str(self.user), "APPDATA": str(self.appdata),
             "LOCALAPPDATA": str(self.local_appdata), "XDG_CONFIG_HOME": str(self.user / ".config"),
@@ -131,6 +143,38 @@ class IsolatedHomeTest(TempFolderTest):
         path = self.write(name, content)
         os.chmod(path, home_module.PRIVATE_FILE_MODE)  # 0600 keeps the owner's write permission: rmtree still works
         return path
+
+    def _described_installation(self, development):
+        """The stand-in installation as the files under `self.folder / "python"` now describe it."""
+        from agent_sentinel import control_plane
+
+        python = self.folder / "python"
+        package = (self.folder / "checkout" if development else python / "lib" / "site-packages") / "agent_sentinel"
+        return control_plane.installation_from(str(package), interpreter=[str(python / "bin")],
+                                               prefixes=[str(python)], library=[str(python / "lib")])
+
+    def install(self, development=False, environment=False, startup_files=("distutils-precedence.pth",)):
+        """Create the stand-in installation on disk and make it the one `doctor` examines; return it.
+
+        A Python with its program in python/bin and its library in python/lib, and agent-sentinel either
+        installed into python/lib/site-packages (with the start-up files named) or, for a development
+        install, run from a checkout beside it. `environment` makes it a virtual environment: a
+        pyvenv.cfg in python/. Nothing of the real installation is read or written.
+        """
+        python = self.folder / "python"
+        self.write("python/bin/python", "")
+        self.write("python/lib/os.py", "")
+        self.write("python/lib/site-packages/requests/api.py", "")
+        if environment:
+            self.write("python/pyvenv.cfg", "home = /usr/bin\n")
+        for name in startup_files:
+            self.write(f"python/lib/site-packages/{name}", "")
+        package = "checkout/agent_sentinel" if development else "python/lib/site-packages/agent_sentinel"
+        for name in ("__init__.py", "policy.py"):
+            self.write(f"{package}/{name}", "")
+        self.assertTrue(python.is_dir())
+        self.installation = self._described_installation(development)
+        return self.installation
 
     def program_on_path(self, name):
         """Make `name` findable as a program on PATH for this test, with a stand-in where the system has none.

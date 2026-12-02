@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import POLICY, ROOT
+from support import POLICY, ROOT, after_input, child_environment, exit_code_with_a_pipe_gone, without_stderr
 from agent_sentinel import Firewall
 
 
@@ -160,6 +160,34 @@ class PrintingAServerCommand(unittest.TestCase):
                 self.assertNotIn(token, shown)
                 self.assertIn("[redacted GitHub token]", shown)
                 self.assertTrue(shown.startswith("npx -y @acme/server --token"))
+
+
+class AStderrThatIsMissingOrHasLostItsReader(unittest.TestCase):
+    """What a command says on stderr is never printed to stdout instead, and never changes its exit code."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.bad = self.home / "bad.json"
+        self.bad.write_text('{"default": "maybe"}', encoding="utf-8")
+        # Each ends with exit code 2, having said why on stderr and nothing on stdout.
+        self.mistakes = (["validate", self.bad], ["check", self.bad, "read_file"], ["validate", "--no-such-option"],
+                         ["no-such-command"], ["report", self.home / "no_such.log"])
+
+    def test_without_a_stderr_an_error_is_not_printed_to_stdout_and_the_exit_code_stays(self):
+        for words in self.mistakes:
+            with self.subTest(words=words[:1]):
+                done = subprocess.run(without_stderr(*words), stdin=subprocess.DEVNULL, capture_output=True,
+                                      cwd=self.tmp.name, env=child_environment(self.home), timeout=60)
+                self.assertEqual((done.returncode, done.stdout), (2, b""))
+
+    def test_a_stderr_whose_reader_has_gone_leaves_the_exit_code_as_the_command_chose_it(self):
+        # Not 1 (an error nobody caught, from the line that could not be written), and not 120 (Python's own
+        # code for a stream it could not flush as it ended).
+        for words in self.mistakes:
+            with self.subTest(words=words[:1]):
+                self.assertEqual(exit_code_with_a_pipe_gone(after_input(*words), "stderr", self.home), (2, b""))
 
 
 if __name__ == "__main__":

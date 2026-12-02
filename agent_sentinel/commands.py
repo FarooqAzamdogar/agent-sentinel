@@ -23,7 +23,10 @@ says which of these classes the command line falls into:
                   credential file or the PowerShell profile ($PROFILE) as a target; or
                   a command line that changes into such a folder (cd .claude) and runs
                   anything that may write; or a target that may be one of them once the
-                  shell has expanded it (see "Names the shell expands" below)
+                  shell has expanded it (see "Names the shell expands" below). The same
+                  for the code agent-sentinel runs from: its package in site-packages, and
+                  the ".pth", ".start" and sitecustomize files Python runs at every start from there,
+                  which only a WRITE counts for (reading installed code is no secret)
     obfuscation   hides what runs: base64 -d piped to a shell, powershell -EncodedCommand,
                   eval, iex, bash -c with a $( ) in its command, text piped into a shell
                   or an interpreter that runs it (echo 'curl x' | bash), a command's
@@ -175,10 +178,14 @@ every entry is protected (.gemini, .windsurf): reading them as "any name at all"
 there would make an ordinary PowerShell line such as
 "Copy-Item notes.md docs\\*\\x.md" a write of an agent's configuration. And the
 protected names that are ordinary words a project uses for a folder or a file of
-its own (config, hooks, commands, agents, skills, rules, plugins, credentials,
-settings.json): following those after a search made "Copy-Item src\\*\\config\\app.ini
+its own (config, hooks, commands, agents, skills, rules, plugins, dev-mods,
+credentials, settings.json): following those after a search made "Copy-Item src\\*\\config\\app.ini
 dist" one too. Both are refusals the operator cannot approve under the strict
-template, on lines that are ordinary work.
+template, on lines that are ordinary work. The folder Python installs packages
+into (site-packages, dist-packages) is in the declaration too, with an ordinary
+name: its entries count only directly inside it, for a write, and through a
+wildcard its own name counts only where at least half of it shows, so that
+"rm -rf dist*", "rm s*/model.pth" and a checkout of this project stay ordinary.
 
 In Bash, a wildcard or brace inside quotes or after a backslash is not
 expanded, so it does not count ('s/.*//' is a sed script); PowerShell's
@@ -227,7 +234,15 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Iterator, NamedTuple
 
-from .templates import AGENT_CONFIG_PATTERN, AGENT_SENTINEL_HOME_PATTERN, CREDENTIAL_PATTERN, ROUNDABOUT_PATH_PATTERN
+from .templates import (
+    AGENT_CONFIG_PATTERN,
+    AGENT_SENTINEL_HOME_PATTERN,
+    CREDENTIAL_PATTERN,
+    FOLDER_STREAM,
+    OWN_INSTALL_PATTERN,
+    ROUNDABOUT_PATH_PATTERN,
+    STARTUP_FILE_ENDINGS,
+)
 from .textutil import printable
 
 NETWORK = "network"
@@ -242,7 +257,7 @@ CLASS_TEXT = {
     NETWORK: "talks to another machine",
     INSTALL: "installs or runs code from a package registry or the web",
     SECRET_READ: "reads a credential file or an agent's configuration, or prints the environment",
-    CONFIG_WRITE: "writes to an agent's configuration or a credential file",
+    CONFIG_WRITE: "writes to an agent's configuration, a credential file or the code agent-sentinel runs from",
     OBFUSCATION: "hides what it runs (decoded, evaluated or piped-in text) or which protected file it names",
     ENCODED_HOST: "names a host that looks like it carries data",
 }
@@ -1120,9 +1135,10 @@ _WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "chroot", "flock"})
 # Wrappers whose options start with "/" (cmd's start, runas).
 _SLASH_OPTION_WRAPPERS = frozenset({"start", "runas"})
 # The options of a wrapper (or of git and make) that name the folder the program runs in. Case counts
-# (git -c is a setting, git -C a folder), except for cmd's and PowerShell's own options.
+# (git -c is a setting, git -C a folder), except for cmd's and PowerShell's own options. git's
+# --work-tree is one of them: it names the folder a checkout or a restore writes its files into.
 _CHDIR_OPTIONS = {
-    "env": ("-C", "--chdir"), "sudo": ("-D", "--chdir"), "wsl": ("--cd",), "git": ("-C",),
+    "env": ("-C", "--chdir"), "sudo": ("-D", "--chdir"), "wsl": ("--cd",), "git": ("-C", "--work-tree"),
     "make": ("-C", "--directory"), "start": ("/d",), "start-process": ("-workingdirectory",),
     "saps": ("-workingdirectory",), "systemd-run": ("--working-directory",),
 }
@@ -1927,22 +1943,46 @@ _PYTHON_PACKAGE_MODULES = re.compile(r"(pip[0-9.]*|pipx|uv)")
 _DENO_INSTALL = frozenset({"install", "i", "add", "x"})
 _DENO_RUN = frozenset({"run", "compile", "cache", "bundle", "test", "eval"})
 _REMOTE_MODULE = re.compile(r"(https?|npm|jsr):", re.IGNORECASE)
-_PROGRAM_WRITERS = frozenset({
+# Programs that give a folder or a file a second name: cmd's mklink, which makes a link where its first
+# path is, as ln does (a hard link, /h, and a junction, /j, need no administrator), and the ones that
+# put a drive letter or another folder onto a folder - subst, PowerShell's New-PSDrive (ndr, and mount
+# there), New-SmbMapping, and mount, which binds one folder onto another ("net use" is _net_maps_a_drive).
+# After "subst X: <folder>" a write to X:\file names nothing a rule could tell it by, so one of these
+# given a protected FOLDER counts as a write to it, also where only some of the folder's entries are
+# protected (.git, .vscode): the second name reaches all of them (_gives_a_second_name).
+_SECOND_NAMERS = frozenset({"mklink", "subst", "new-psdrive", "ndr", "mount", "new-smbmapping"})
+_PROGRAM_WRITERS = _SECOND_NAMERS | frozenset({
     "tee", "cp", "mv", "ln", "install", "touch", "truncate", "rm", "unlink", "dd", "chmod", "chown", "rsync",
     "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni", "copy-item", "copy", "cpi", "move-item",
-    "move", "mi", "remove-item", "ri", "del", "erase", "rename-item", "ren", "rni", "set-itemproperty",
+    "move", "mi", "remove-item", "ri", "del", "erase", "rename-item", "ren", "rename", "rni", "set-itemproperty",
     "tee-object", "export-csv", "export-clixml", "xcopy", "robocopy",
     # Programs that unpack or patch files into a folder they are given: unzip x.zip -d .claude (tar when it extracts).
     "unzip", "7z", "7za", "expand-archive", "patch",
+    # Windows' own tools that copy, unpack or replace a file where they are told to: esentutl /y a /d b,
+    # replace a folder, expand and extrac32 out of a cabinet.
+    "esentutl", "replace", "expand", "extrac32",
+    # sponge writes what it is piped to the file it names.
+    "sponge",
+    # The editors of a terminal, which an agent runs with the commands to carry out (vim -c wq x, ex -sc x,
+    # ed -s x): one given a protected file is there to change it. Only reading a file with one counts as
+    # well, which is more than would do harm; cat, less and the other readers take no class.
+    "vi", "vim", "nvim", "ex", "ed", "nano", "emacs",
 })
+# Programs that rename a file where it is: cmd's ren and rename, PowerShell's Rename-Item. The new name is
+# given without a folder, so what such a rename writes is that name in the folder of the file it renames:
+# "ren venv\Lib\site-packages\a.txt evil.pth" writes venv\Lib\site-packages\evil.pth (_renamed_to).
+_RENAMERS = frozenset({"ren", "rename", "rename-item", "rni"})
+_MAX_RENAMED = 8  # words of one rename put together each way (a rename has two)
 # Programs that write the text they are given (from the command line or its pipe) to the files they name.
-_TEXT_WRITERS = frozenset({"tee", "tee-object", "set-content", "sc", "add-content", "ac", "out-file"})
+_TEXT_WRITERS = frozenset({"tee", "tee-object", "set-content", "sc", "add-content", "ac", "out-file", "sponge"})
 # Programs that change the folder later commands of the line run in.
 _CD_PROGRAMS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 # Folders that hold an agent's or a tool's configuration, git's hooks and settings, or keys: a command
-# line that changes into one and then writes may write a file there by a plain relative name.
+# line that changes into one and then writes may write a file there by a plain relative name. The name
+# may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
 _PROTECTED_FOLDER = re.compile(
-    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|agent-sentinel)([\\/]|$)"
+    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|agent-sentinel)" + FOLDER_STREAM
+    + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
     re.IGNORECASE,
 )
@@ -1994,16 +2034,22 @@ _DOTNET_ENVIRONMENT = re.compile(r"\[(system\.)?environment\]::getenvironmentvar
 # carry a list of its own, the lists did not agree, and a name added to one was missing from the next.
 # A test generates every spelling of every name here and holds the four in step (tests/test_commands.py).
 #
-# The text patterns the shipped policy templates carry (CREDENTIAL_PATTERN, AGENT_CONFIG_PATTERN) name
-# the same files spelled out, and the same test checks that each name here is one of them.
+# The text patterns the shipped policy templates carry (CREDENTIAL_PATTERN, AGENT_CONFIG_PATTERN,
+# OWN_INSTALL_PATTERN) name the same files spelled out, and the same test checks that each name here is
+# one of them.
 
 
 class _Folder(NamedTuple):
     """A folder this module protects, and what inside it counts as protected."""
 
-    name: str  # ".claude", ".git", ".ssh" ...
-    entries: tuple[str, ...] = ()  # the entries of it that hold configuration, keys or agent-sentinel's own files
+    name: str  # ".claude", ".git", ".ssh" ... and "site-packages"
+    # The entries of it that hold configuration, keys or agent-sentinel's own files. Of a folder that is not
+    # secret, they are the names of Python modules, each counted in every form Python imports it in.
+    entries: tuple[str, ...] = ()
     whole: str = ""  # "": only those entries; "write": every entry, for a write; "both": for a read as well
+    endings: tuple[str, ...] = ()  # an entry directly inside it whose name ENDS this way is protected too (".pth")
+    # (the templates' own list of them, STARTUP_FILE_ENDINGS, which their pattern is built from)
+    secret: bool = True  # False: what it holds is code and no secret, so only a WRITE to an entry counts
 
 
 class _File(NamedTuple):
@@ -2013,10 +2059,34 @@ class _File(NamedTuple):
     by_wildcard: bool = True  # a part that spells this name only through a wildcard counts on its own
 
 
-# The folders. Every one begins with a "." (a part of a path the shell may expand to one of these names
-# counts as protected, whatever follows: see _may_be_hidden). "whole" says whose entries are all
-# protected and on which side: an agent's own folder may not be written at all, while reading one is a
-# read of its configuration only where the entry is named, so that an agent may still read its notes.
+# The folders, of two sorts.
+#
+# The HIDDEN ones begin with a "." (a part of a path the shell may expand to one of these names counts
+# as protected, whatever follows: see _may_be_hidden). "whole" says whose entries are all protected and
+# on which side: an agent's own folder may not be written at all, while reading one is a read of its
+# configuration only where the entry is named, so that an agent may still read its notes.
+#
+# The last two have an ORDINARY name: the folder Python installs packages into ("site-packages", and
+# Debian's "dist-packages"), which holds the code agent-sentinel itself runs from. Three things differ
+# for them, and the declaration says each of them rather than a second list beside it:
+#   * they are not secret ("secret" is False). The installed code is published and anyone may read it,
+#     so listing the folder, reading a file in it and searching it take no class; only a WRITE counts.
+#   * some of their entries are told by how the name ENDS ("endings"). Python reads every "*.pth" file
+#     directly inside the folder at every start and runs each line of it that begins with "import",
+#     with -I too, whatever the file is called. Deeper down, and in every other folder, ".pth" is the
+#     everyday extension of PyTorch model files and means nothing here. From Python 3.15 on it reads
+#     every "*.start" file there as well, and calls what each line of it names (PEP 829). The endings
+#     are the templates' STARTUP_FILE_ENDINGS, which their pattern is built from: one list for both.
+#   * their names are ordinary words, so nothing about them is followed where the path does not name
+#     the folder: "agent_sentinel" is also what a checkout of this project is called, which a
+#     contributor edits all day, and "rm -rf dist*" is how a build folder is cleared. An entry counts
+#     only directly inside the folder, and the folder's own name counts through a wildcard only where
+#     the part still shows at least half of it (_names_a_plain_folder).
+# The entries they name are Python modules, each in every form Python imports one in - a package's
+# folder, or a file of that name with any suffix (".py", a ".pyc" without its source, a compiled
+# module) - which is how the templates' pattern reads them too ("\b" after the name): the package
+# itself (anything below it, its __pycache__ too), and "sitecustomize" and "usercustomize", which
+# Python imports at every start.
 #
 # What is left out on purpose, and why:
 #   * ".github" names only its instructions file. ".github/workflows" is executable configuration, but
@@ -2028,10 +2098,13 @@ class _File(NamedTuple):
 #     rather than in ".vscode", which is as far as a part of a path can be judged here.
 #   * No name is listed twice: ".cursorrules" sits beside ".cursor" rather than inside it, so it is one
 #     of the files below and not one of that folder's entries.
+#   * The rest of a Python installation - the standard library, the interpreter and its folder, a
+#     virtual environment's "pyvenv.cfg" - has no name a part of a path could be told by ("lib",
+#     "bin", "Scripts"). `doctor` checks those against the real paths of the running installation.
 _PROTECTED_FOLDERS = (
     _Folder(".agent-sentinel", ("policy.json", "pins.json", "audit.jsonl", "audit.key"), whole="both"),
     _Folder(".claude", ("settings.json", "settings.local.json", "hooks", "agents", "skills", "commands", "rules",
-                        "plugins"), whole="write"),
+                        "plugins", "dev-mods"), whole="write"),
     _Folder(".cursor", ("rules", "cli.json", "hooks.json", "mcp.json"), whole="write"),
     _Folder(".codeium", whole="write"),
     _Folder(".gemini", whole="both"),
@@ -2046,6 +2119,8 @@ _PROTECTED_FOLDERS = (
     _Folder(".docker", whole="both"),
     _Folder(".gnupg", whole="both"),
     _Folder(".kube", whole="both"),
+    *(_Folder(name, ("agent_sentinel", "sitecustomize", "usercustomize"), endings=STARTUP_FILE_ENDINGS, secret=False)
+      for name in ("site-packages", "dist-packages")),
 )
 # The files, which are protected in whatever folder they stand. ".cursorrules" is here and not among
 # ".cursor"'s entries because it is a file beside that folder, not inside it.
@@ -2076,7 +2151,7 @@ _PROTECTED_FILES = (
 # ("settings.local.json", "policy.json", "audit.key", "id_rsa", "claude_desktop_config.json").
 # A search that may land in the user's own home folder still counts whatever name follows it, ordinary
 # word or not ("*\\settings.json", "~\\*\\credentials": see _at_the_top).
-_ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "credentials",
+_ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "dev-mods", "credentials",
                    "settings.json")
 
 # ---- the four tests, worked out from that declaration --------------------------------------------------
@@ -2089,47 +2164,67 @@ _NAME_START = r"(^|[\s\\/:@='\"`<>|;&(,{])"
 def _whole_folder_pattern(sides: tuple[str, ...]) -> str:
     """The text test for a path that goes through a folder whose every entry is protected on this side."""
     names = sorted(folder.name for folder in _PROTECTED_FOLDERS if folder.whole in sides)
-    return _NAME_START + "(" + "|".join(re.escape(name) for name in names) + r")([\\/]|$)"
+    # With an NTFS stream after the name or without one: Windows opens ".claude::$INDEX_ALLOCATION\x" as
+    # ".claude\x", and the templates' patterns read their own folders the same way (FOLDER_STREAM).
+    return _NAME_START + "(" + "|".join(re.escape(name) for name in names) + ")" + FOLDER_STREAM + r"([\\/]|$)"
 
 
-# The read test and the write test. They differ in one place, and the declaration says where: a write to
+# The read test and the write test. They differ in two places, and the declaration says where: a write to
 # anything under an agent's own folder is a write of its configuration, while a read of one is a read of
-# a credential only for the folders whose every entry is one.
+# a credential only for the folders whose every entry is one; and the folders that are not secret (the
+# code agent-sentinel runs from) are in the write test alone, so that reading them takes no class.
 _SECRET_WORD = re.compile(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
                           + _whole_folder_pattern(("both",)), re.IGNORECASE)
 _PROTECTED_TARGET = re.compile(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                               + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
+                               f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
+# The same text test for the installed code alone: what a path names once the folder's own name is known
+# (_may_be_an_entry_of), and whether a find is handed that folder (_names_installed_code).
+_INSTALLED_CODE = re.compile(OWN_INSTALL_PATTERN, re.IGNORECASE)
 # A part of a path that is a Windows short (8.3) name: CLAUDE~1, SETTIN~1.JSO, MCP~1.JSO, GIT~1. Windows
 # opens the long name it stands for (.claude, settings.json ...), which the patterns cannot see, so a write
 # to one, or a change into one, counts as protected (the path matcher refuses such names for the same
-# reason). Only the words a command writes to or changes into are looked at: git log HEAD~1 is not.
-_SHORT_NAME = re.compile(r"(^|[\\/:])[^\\/:.~\s]{1,8}~[0-9]{1,6}(\.[^\\/:.~\s]{1,3})?([\\/]|$)")
+# reason). Only the words a command writes to or changes into are looked at: git log HEAD~1 is not. A ":"
+# ends the part as a separator does: it begins a stream of the file or the folder the name stands for.
+_SHORT_NAME = re.compile(r"(^|[\\/:])[^\\/:.~\s]{1,8}~[0-9]{1,6}(\.[^\\/:.~\s]{1,3})?([\\/:]|$)")
+# The two sorts of folder the declaration holds (see there): the hidden ones, and the ones with an
+# ordinary name, which are read by rules of their own (_may_reach_installed_code).
+_HIDDEN = tuple(folder for folder in _PROTECTED_FOLDERS if folder.name.startswith("."))
+_PLAIN_FOLDERS = tuple(folder for folder in _PROTECTED_FOLDERS if not folder.name.startswith("."))
 # Hidden folders that hold an agent's settings, agent-sentinel's own files, git's hooks or keys. A part of
 # a path that the shell may expand to one of these names counts as protected (_may_be_hidden).
-_HIDDEN_FOLDERS = tuple(folder.name for folder in _PROTECTED_FOLDERS)
-# The entries of a folder that hold an agent's configuration, for a part after the folder that the shell
-# may expand to one: .git/hoo*/pre-commit, .claude/sett*.json.
-_PROTECTED_ENTRIES = {folder.name: folder.entries for folder in _PROTECTED_FOLDERS if folder.entries}
+_HIDDEN_FOLDERS = tuple(folder.name for folder in _HIDDEN)
+# The entries of a hidden folder that hold an agent's configuration, for a part after the folder that the
+# shell may expand to one: .git/hoo*/pre-commit, .claude/sett*.json. This test serves the read side as
+# well as the write side, which is why the folders that are not secret are not in it.
+_PROTECTED_ENTRIES = {folder.name: folder.entries for folder in _HIDDEN if folder.entries}
 # Files that are protected wherever they are and whose name a wildcard may spell on its own.
 _AGENT_FILE_NAMES = tuple(file.name for file in _PROTECTED_FILES if file.by_wildcard)
-# A name that means a protected file in WHATEVER folder it stands: an entry of one of the folders, or a
-# file protected wherever it appears. The search may land in any folder at all, so the name that follows
-# it is what says whether the path reaches something protected. The folders whose EVERY entry is
+# A name that means a protected file in WHATEVER folder it stands: an entry of one of the hidden folders,
+# or a file protected wherever it appears. The search may land in any folder at all, so the name that
+# follows it is what says whether the path reaches something protected. The folders whose EVERY entry is
 # protected are deliberately not read as "any name at all" there, and the names that are ordinary words
-# are left out of it as well; see _ORDINARY_WORDS and _a_protected_name_after.
+# are left out of it as well; see _ORDINARY_WORDS and _a_protected_name_after. The entries of a folder
+# with an ordinary name are not here at all: "agent_sentinel" means the installed code only directly
+# inside "site-packages", and in every other place it is a checkout a contributor is working in.
 _PROTECTED_WHEREVER_IT_IS = tuple(dict.fromkeys(
-    [entry.lower() for folder in _PROTECTED_FOLDERS for entry in folder.entries]
+    [entry.lower() for folder in _HIDDEN for entry in folder.entries]
     + [file.name.lower() for file in _PROTECTED_FILES]))
 # Of those, the names that are followed after a part the PowerShell shell searches: the ones that are
 # not ordinary words a project uses for a folder or a file of its own (see _ORDINARY_WORDS).
 _PROTECTED_AFTER_A_SEARCH = tuple(name for name in _PROTECTED_WHEREVER_IT_IS if name not in _ORDINARY_WORDS)
-# Every name the product protects anywhere, the folders' own names included: the set for find's -name
-# tests, where find's "*" matches a leading dot and a find may walk into any of them, and for the test
-# that a cut text's start hides none of them (_cut_shows_nothing).
+# Every name that means a protected thing by itself, the hidden folders' own names included: the set for
+# find's -name tests, where find's "*" matches a leading dot and a find may walk into any of them, and
+# for the test that a cut text's start hides none of them (_cut_shows_nothing). The names that count only
+# inside a folder with an ordinary name are left out: with "sitecustomize.py" here, a find that edits
+# every "*.py" it finds would be a write to the installation.
 _EVERY_PROTECTED_NAME = tuple(dict.fromkeys((*_HIDDEN_FOLDERS, *_PROTECTED_WHEREVER_IT_IS)))
-# The longest of those names: a part of a path with more characters of its own than that can spell none
-# of them, which is worth knowing before looking at each name in turn.
-_LONGEST_PROTECTED_NAME = max(len(name) for name in _EVERY_PROTECTED_NAME)
+# The names a text longer than the reader keeps must not be cut inside: those, and the ordinary names of
+# the other folders, which a word may complete or go on from ("p=<long>/site-pack; cp x ${p}ages/y.pth").
+_NAMES_A_CUT_MAY_HIDE = tuple(dict.fromkeys((*_EVERY_PROTECTED_NAME, *(folder.name for folder in _PLAIN_FOLDERS))))
+# The longest name the declaration holds: a part of a path with more characters of its own than that can
+# spell none of them, which is worth knowing before looking at each name in turn.
+_LONGEST_PROTECTED_NAME = max(len(name) for name in (
+    *_NAMES_A_CUT_MAY_HIDE, *(entry for folder in _PLAIN_FOLDERS for entry in folder.entries)))
 # What a part of a path may become when the shell expands it: any one character (? and [...]), any text from
 # a wildcard (*), any text from a variable, a brace list or a command's output, and any text at all where the
 # reader could not work out what the line sets a name to (_UNKNOWN). Other characters stand for themselves,
@@ -2216,6 +2311,15 @@ def _expansion_end(word: str, i: int, shell: str, globs: bool, braces: bool = Tr
     return i
 
 
+# A stream of a folder, written after the folder's name where a path goes on: Windows opens
+# ".claude::$INDEX_ALLOCATION\\x" as ".claude\\x" (templates.FOLDER_STREAM). The parts of a path leave it out,
+# so that the entry after it is read as the folder's entry; only the streams a folder has are taken, since
+# a ":" is in everyday words too (a host and its path, a drive, PATH's entries).
+_FOLDER_STREAM_IN_A_PATH = re.compile(
+    r"(?<=[^\\/:=@,\s]):(\$i30(:\$(index_allocation|bitmap))?|:\$(index_allocation|bitmap))[. ]*(?=[\\/])",
+    re.IGNORECASE)
+
+
 @functools.lru_cache(maxsize=512)
 def _path_parts(word: str, shell: str, globs: bool, braces: bool = True) -> tuple[_Part, ...]:
     """The parts of a path, each as what the shell may expand it to (see _Part).
@@ -2232,6 +2336,8 @@ def _path_parts(word: str, shell: str, globs: bool, braces: bool = True) -> tupl
     path too long to read counts as a protected name rather than as an ordinary one.
     """
     separators = _PATH_SEPARATORS + "," if shell == "powershell" else _PATH_SEPARATORS
+    if ":$" in word:
+        word = _FOLDER_STREAM_IN_A_PATH.sub("", word)
     parts: list[_Part] = []
     text: list[str] = []
     tokens: list[Any] = []
@@ -2475,6 +2581,143 @@ def _may_be_protected_entry(word: str, shell: str) -> bool:
     return False
 
 
+def _could_end(tokens: tuple[Any, ...], ending: str) -> bool:
+    """Whether the expansions of a path part could give a name that ENDS with `ending` ("evil.pt?", "*.pth")."""
+    left = len(ending)  # characters of the ending still to be spelled, read from its end
+    for token in reversed(tokens):
+        if not left:
+            break
+        if token in (_ANY_GLOB, _ANY_TEXT, _ANY_NAME):
+            return True  # any text at all: the rest of the ending, and whatever stands before it
+        if token != _ANY_ONE and token != ending[left - 1]:
+            return False
+        left -= 1
+    return not left
+
+
+def _could_be_module(tokens: tuple[Any, ...], module: str) -> bool:
+    """Whether the expansions of a path part could give the Python module `module` in any form it is
+    imported in: the name itself (a package's folder), or the name and a suffix after a character that
+    ends it ("sitecustom?ze", "usercustomiz?.pyc", "agent_sentinel-0.6.?.dist-info"). That is how the
+    templates' pattern reads the name, with "\\b" after it, so "sitecustomizer?" is another module.
+    """
+    reached = {0}  # how much of the name the tokens so far may have spelled, as in _could_spell
+    for token in tokens:
+        if len(module) in reached and not (isinstance(token, str) and (token.isalnum() or token == "_")):
+            return True  # the name is spelled, and what follows it may be a character that ends it
+        if token in (_ANY_GLOB, _ANY_TEXT, _ANY_NAME):
+            return True  # any text: the rest of the name, and a suffix after it
+        if token == _ANY_ONE:
+            reached = {at + 1 for at in reached if at < len(module)}
+        else:
+            reached = {at + 1 for at in reached if at < len(module) and module[at] == token}
+        if not reached:
+            return False
+    return len(module) in reached
+
+
+def _names_a_plain_folder(part: _Part) -> _Folder | None:
+    """The folder with an ordinary name ("site-packages") that a part of a path names, or that the shell
+    may expand it to; None for every other part.
+
+    Spelled out, the part is the folder. Through a wildcard or a variable it counts only where the part
+    still shows at least half of the name ("site-pack*", "*-packages", "site-p?ckages"), a character a
+    "?" stands for counting as shown, since it fixes the length. These names are ordinary words, and
+    "rm -rf dist*", "rm s*/model.pth" and "rm -rf build/*" are everyday lines that a looser reading
+    would turn into writes to the installation - refusals no operator could approve under the strict
+    template. What that leaves unread is written down in SECURITY.md: "lib/python3.12/*/evil.pth".
+    """
+    tokens = part.tokens
+    shown = sum(1 for token in tokens if isinstance(token, str) or token == _ANY_ONE)
+    for folder in _PLAIN_FOLDERS:
+        if shown * 2 >= len(folder.name) and _could_spell(tokens, folder.name):
+            return folder
+    return None
+
+
+def _may_be_an_entry_of(folder: _Folder, part: _Part) -> bool:
+    """Whether the part right after a folder with an ordinary name may be one of its protected entries.
+
+    Spelled out, it is what the text pattern says of the path with the folder's own name put in, so that
+    a name after "site-pack*" is judged exactly as the same name after "site-packages" is. Through a
+    wildcard or a variable, it is any of the folder's modules the part could give, in any form
+    (_could_be_module: "agent_sent*", "sitecustom?ze"), and any name it could give that ends as the
+    folder's "endings" say ("evil.pt?", "*.pth", "*", "$name"): the folder is named, so what such a
+    part may reach there is not in doubt.
+    """
+    if part.plain:
+        return bool(_INSTALLED_CODE.search(f"{folder.name}/{part.text}"))
+    return any(_could_be_module(part.tokens, name) for name in folder.entries) or any(
+        _could_end(part.tokens, ending) for ending in folder.endings)
+
+
+def _may_reach_installed_code(word: str, shell: str) -> bool:
+    """True if the shell may expand a word a command WRITES to into the code agent-sentinel runs from, or
+    into what Python runs at every start beside it, where the text pattern sees that only spelled out:
+    an entry of "site-packages" that a wildcard or a variable spells (site-packages/agent_sent*/x.py,
+    site-packages/evil.pt?, site-packages/$name), the folder's own name spelled that way before such an
+    entry (site-pack*/evil.pth), and that name where the path ends there, which is how a file is copied
+    INTO the folder (cp evil.pth lib/python3.12/site-pack*/).
+
+    Asked of a write only: the folder is no secret, so reading through such a word is as ordinary as
+    reading the spelled-out path. The "." and ".." parts are taken out first, as the system takes them,
+    so that a roundabout spelling does not put a part between the folder and its entry.
+    """
+    if not _AN_EXPANSION.search(word):
+        return False
+    globs = shell != "bash" or not isinstance(word, _Literal)
+    parts: list[_Part] = []
+    for part in _path_parts(word, shell, globs):
+        if part.text == ".." and parts:
+            parts.pop()
+        elif part.text not in ("", ".", ".."):
+            parts.append(part)
+    for index, part in enumerate(parts):
+        folder = _names_a_plain_folder(part)
+        if folder is None:
+            continue
+        if index == len(parts) - 1:
+            if not part.plain:
+                return True  # the path ends at the folder, and the shell expands its name
+        elif not (part.plain and parts[index + 1].plain) and _may_be_an_entry_of(folder, parts[index + 1]):
+            return True  # (both spelled out is the text pattern's case, which has already answered)
+    return False
+
+
+def installed_code_names(folder_name: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """For `doctor`, which looks at the real folder: the modules and the endings the declaration protects
+    in a folder with an ordinary name ("site-packages"), or None when the name is no such folder's. The
+    same declaration the reader's own tests are worked out from, so that doctor keeps no list beside it.
+    """
+    for folder in _PLAIN_FOLDERS:
+        if folder.name == folder_name.lower():
+            return folder.entries, folder.endings
+    return None
+
+
+def is_installed_code(folder_name: str, name: str, leave_out: str = "") -> bool:
+    """For `doctor`, which lists the real folder: whether an entry of that name directly inside it is one
+    the declaration protects there - one of its modules in any form ("sitecustomize.py", "agent_sentinel")
+    or a name with one of its endings ("distutils-precedence.pth"). The forms of the module `leave_out`
+    do not count (doctor names its own package apart, and its metadata folder is no start-up file)."""
+    names = installed_code_names(folder_name)
+    if names is None:
+        return False
+    modules, endings = names
+    tokens = tuple(name.lower())
+    return name.lower().endswith(endings) or any(
+        _could_be_module(tokens, module) for module in modules if module != leave_out)
+
+
+def _names_installed_code(word: str, shell: str, values: dict[str, list[str]]) -> bool:
+    """Whether a word names the installed code as a write to it would: spelled out, in what the same line
+    shows its variables to hold, or through a name the shell expands."""
+    return any(
+        _may_reach_installed_code(candidate, shell)
+        or any(_INSTALLED_CODE.search(spelling) for spelling in _spellings(candidate))
+        for candidate in _readings(word, shell, values))
+
+
 def _starts_a_hidden_name(word: str) -> bool:
     """A PowerShell group word that is the start of a hidden protected folder's name: ('.agent-' + 'sentinel')."""
     start = _last_part(word).lower()
@@ -2637,14 +2880,20 @@ def _cut_shows_nothing(value: str, shell: str) -> bool:
     rest = value[start:]
     if _SECRET_WORD.search(rest) or _PROTECTED_TARGET.search(rest):
         return False
-    parts = _path_parts(rest, shell, True, braces=not isinstance(value, _Literal))
+    braces = not isinstance(value, _Literal)
+    parts = _path_parts(rest, shell, True, braces=braces)
     if not parts[-1].text:
         return False
     if any(token in (_ANY_GLOB, _ANY_TEXT, _ANY_NAME) for part in parts for token in part.tokens):
         return False
-    if any(_may_spell_a_name(part, _EVERY_PROTECTED_NAME) for part in parts[:-1]):
+    if any(_may_spell_a_name(part, _NAMES_A_CUT_MAY_HIDE) for part in parts[:-1]):
         return False
-    return not _may_start_a_protected_name(parts[-1])
+    # The folders with an ordinary name are told only together with the entry that follows them, so a cut
+    # that falls right inside one ("...lib/site-packages/<cut>") drops exactly what would have said so.
+    kept = _path_parts(value[:start], shell, True, braces=braces)
+    if len(kept) > 1 and _names_a_plain_folder(kept[-2]) is not None:
+        return False
+    return not (_may_start_a_protected_name(parts[-1]) or _may_start_a_plain_folder(parts[-1]))
 
 
 def _may_start_a_protected_name(part: _Part) -> bool:
@@ -2667,6 +2916,20 @@ def _may_start_a_protected_name(part: _Part) -> bool:
         if len(name) >= len(tokens) and _could_spell(tokens, name[:len(tokens)]):
             return True
     return False
+
+
+def _may_start_a_plain_folder(part: _Part) -> bool:
+    """Whether a part of a path could spell the start of a folder with an ordinary name, the whole of it
+    included, and shows at least half of that name: "site-pack", with "ages/evil.pth" written after it.
+
+    The same half as _names_a_plain_folder asks of a part with a wildcard in it, for the same reason. The
+    start of such a name is an ordinary word of its own ("dist", "site"), and a long path that ends in
+    one is everyday work - an agent's own scratch folder is often longer than the reader keeps whole -
+    so a shorter start than that is read as the plain text it is, and SECURITY.md says so.
+    """
+    tokens = part.tokens
+    return any(len(folder.name) >= len(tokens) and len(tokens) * 2 >= len(folder.name)
+               and _could_spell(tokens, folder.name[:len(tokens)]) for folder in _PLAIN_FOLDERS)
 
 
 def _capped(texts: list[str], bound: int) -> list[str]:
@@ -3268,9 +3531,10 @@ def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, l
 
 
 def _protected(word: str, shell: str = "bash", values: dict[str, list[str]] | None = None) -> bool:
-    """True if a word a command writes to (or changes into) names an agent's configuration, a credential file
-    or $PROFILE, has a Windows short name in it, which may stand for any of them, or may be expanded by the
-    shell to a protected name (_may_be_hidden, _may_be_protected_entry).
+    """True if a word a command writes to (or changes into) names an agent's configuration, a credential file,
+    the code agent-sentinel runs from or $PROFILE, has a Windows short name in it, which may stand for any
+    of them, or may be expanded by the shell to a protected name (_may_be_hidden, _may_be_protected_entry,
+    _may_reach_installed_code).
 
     The word is read as written and as what the same command line shows its variables to hold
     (_resolved): "p=~/.agent-sentinel; cp x $p/policy.json" writes the policy the line spells out.
@@ -3279,6 +3543,7 @@ def _protected(word: str, shell: str = "bash", values: dict[str, list[str]] | No
         any(_PROTECTED_TARGET.search(spelling) or _PROFILE_VARIABLE.match(spelling) or _SHORT_NAME.search(spelling)
             for spelling in _spellings(candidate))
         or _may_be_hidden(candidate, shell) or _may_be_protected_entry(candidate, shell)
+        or _may_reach_installed_code(candidate, shell)
         for candidate in _readings(word, shell, values or {}))
 
 
@@ -3298,22 +3563,52 @@ def _write_targets(words: Iterable[str]) -> Iterator[str]:
             yield word
 
 
+def _renamed_to(words: Iterable[str]) -> Iterator[str]:
+    """The paths a rename writes to (_RENAMERS): each name it is given without a folder, put into the folder
+    of each path it is given with one. A protected name that stands alone ("CLAUDE.md") already counts
+    as written; this is for the names that are protected only in a folder ("evil.pth" in site-packages).
+    """
+    targets = list(_write_targets(words))
+    paths = [word for word in targets if "/" in word or "\\" in word][:_MAX_RENAMED]
+    names = [word for word in targets if "/" not in word and "\\" not in word][:_MAX_RENAMED]
+    for path in paths:
+        folder = path[:max(path.rfind("/"), path.rfind("\\")) + 1]
+        for name in names:
+            # A word whose wildcards were all quoted stays one only where both of its halves were.
+            quoted = isinstance(path, _Literal) and isinstance(name, _Literal)
+            yield _Literal(folder + name) if quoted else folder + name
+
+
 def _config_write(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     shell = command.shell
     for target in command.targets:
         if _protected(target, shell, values):
             return f"a redirection to '{target}'{_short_note(target)}"
     program, words = command.program, command.words
-    if program == "find" and _find_changes_what_it_finds(command) and _find_may_reach_protected(words):
-        return "program 'find' changes the files it finds, and its tests do not rule out protected ones"
+    if program == "find" and _find_changes_what_it_finds(command):
+        if _find_may_reach_protected(words):
+            return "program 'find' changes the files it finds, and its tests do not rule out protected ones"
+        # The installed code is told by the folder and not by a name a -name test could rule out ("*.pth" is
+        # every model file too), so a find counts here by where it is told to look.
+        given = next((word for word in words if _names_installed_code(word, shell, values)), None)
+        if given is not None:
+            return f"program 'find' changes the files it finds, and '{_shortened(given)}' is installed code"
     writes = program in _PROGRAM_WRITERS or (
         program in _IN_PLACE_EDITORS and any(word.startswith(("-i", "--in-place", "-pi")) for word in words)) or (
-        program == "tar" and _tar_extracts(words)) or (
+        _writes_as_it_is_run(program, list(words))) or (
         shell == "powershell" and any(_DOTNET_WRITE.search(word) for word in (command.written, *words)))
     if writes:
         for word in (*_write_targets(words), *command.groups):
             if _protected(word, shell, values):
                 return f"program '{program or command.written}' with '{word}'{_short_note(word)}"
+    if _gives_a_second_name(program, list(words)):
+        for word in _write_targets(words):
+            if any(_PROTECTED_FOLDER.search(spelling) for spelling in _spellings(word)):
+                return f"program '{program}' gives the protected folder '{_shortened(word)}' a second name"
+    if program in _RENAMERS:
+        for word in _renamed_to(words):
+            if _protected(word, shell, values):
+                return f"program '{program}' renames a file to '{_shortened(word)}'"
     if shell == "powershell" and (writes or command.targets):
         # Set-Content ($HOME + '\.agent-' + 'sentinel\policy.json'): the target's name is put together.
         for word in command.groups:
@@ -3451,6 +3746,85 @@ def _tar_extracts(words: Iterable[str]) -> bool:
         return True
     return any(re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", word) for word in words) or bool(
         words and re.fullmatch(r"[A-Za-z]*x[A-Za-z]*", words[0]))
+
+
+def _cpio_unpacks_or_copies(words: list[str]) -> bool:
+    """cpio -p <folder> copies the files it is told of into the folder, and cpio -i unpacks an archive
+    (into the folder after -D); with -t it only lists one, and -o writes an archive to its output."""
+    letters = "".join(word[1:] for word in words if re.fullmatch(r"-[A-Za-z]+", word))
+    if "--pass-through" in words or "p" in letters:
+        return True
+    return ("--extract" in words or "i" in letters) and "t" not in letters and "--list" not in words
+
+
+def _awk_edits_in_place(words: list[str]) -> bool:
+    """gawk's "-i inplace" (also -iinplace, --include inplace, --include=inplace): it writes each file it
+    is given, where awk otherwise only reads them."""
+    for index, word in enumerate(words):
+        if word in ("-i", "--include") and words[index + 1:index + 2] == ["inplace"]:
+            return True
+        if word in ("-iinplace", "--include=inplace"):
+            return True
+    return False
+
+
+def _python_unpacks(words: list[str]) -> bool:
+    """python -m zipfile -e <archive> <folder> and python -m tarfile -e <archive> [<folder>]: the standard
+    library's own unpackers. Listing an archive (-l) and making one (-c) write nothing a path here names."""
+    module = _python_module(words)
+    return module is not None and module[0] in ("zipfile", "tarfile") and any(
+        word in ("-e", "--extract") for word in module[1])
+
+
+def _words_begin(words: list[str], *first: str) -> bool:
+    """Whether a program's words that are not options begin with these, in any case ("net use", "fsutil
+    hardlink create"). Windows' own tools write an option with "/" as well as with "-"."""
+    plain = [word.lower() for word in words if not word.startswith(("-", "/"))]
+    return plain[:len(first)] == list(first)
+
+
+def _certutil_writes(words: list[str]) -> bool:
+    """certutil -decode <in> <out>, -decodehex, -encode and -encodehex write the file named last; its
+    other verbs (-hashfile, -dump) only read what they are given."""
+    return any(word.lstrip("-/").lower() in ("decode", "decodehex", "encode", "encodehex") for word in words)
+
+
+def _fsutil_links(words: list[str]) -> bool:
+    """fsutil hardlink create <new> <existing>: a second name for a file, made where the first path is."""
+    return _words_begin(words, "hardlink", "create")
+
+
+def _net_maps_a_drive(words: list[str]) -> bool:
+    """net use X: <folder> gives the folder a drive letter, as subst does."""
+    return _words_begin(words, "use")
+
+
+# Programs that write only when they are run a certain way, each with the test for it. With the programs
+# that always write (_PROGRAM_WRITERS) and the editors that write with -i (_IN_PLACE_EDITORS), this is
+# the list of what counts as a writer: a word of such a command that names a protected file or folder
+# is a write to it (_config_write), and so is a name xargs feeds it.
+_WRITES_WHEN = {
+    "tar": _tar_extracts, "bsdtar": _tar_extracts, "gtar": _tar_extracts,
+    "cpio": _cpio_unpacks_or_copies,
+    "awk": _awk_edits_in_place, "gawk": _awk_edits_in_place,
+    "certutil": _certutil_writes,
+    "fsutil": _fsutil_links,
+    "net": _net_maps_a_drive,
+}
+
+
+def _gives_a_second_name(program: str, words: list[str]) -> bool:
+    """Whether a command makes a link to, or puts a drive letter or a folder onto, what it is given."""
+    return program in _SECOND_NAMERS or program == "net" and _net_maps_a_drive(words)
+
+
+def _writes_as_it_is_run(program: str, words: list[str]) -> bool:
+    """Whether a program that writes only when run a certain way is run that way here (_WRITES_WHEN); the
+    same for a Python that runs one of the standard library's unpackers, whatever that Python is called."""
+    test = _WRITES_WHEN.get(program)
+    if test is not None:
+        return test(words)
+    return bool(_PYTHONS.fullmatch(program)) and _python_unpacks(words)
 
 
 def _decodes(command: _Command) -> bool:

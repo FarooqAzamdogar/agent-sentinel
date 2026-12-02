@@ -22,11 +22,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import server_probe
+from . import server_probe, stderr_lines
 from .cli_doctor import launch_lines
 from .launch import without_address_credentials
 from .cli_common import (
@@ -115,7 +114,7 @@ def run(args: argparse.Namespace) -> int:
     if malware:
         raise CommandError(f"the server was not started: {malware[0]}")
     for line in launch:  # before the server starts, so that a person can still stop it
-        print(f"agent-sentinel: warning: {line.text}", file=sys.stderr)
+        stderr_lines.say(f"agent-sentinel: warning: {line.text}")
     result = server_probe.probe(command, policy, args.timeout)
     if args.format == "json":
         data = as_json(result, policy)

@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -356,6 +357,111 @@ class AuditTrail(unittest.TestCase):
             (record,) = read_audit(audit)
         self.assertEqual(record["tool"], "server:delete_file")
         self.assertEqual(record["event"], "server_request")
+
+
+class Clock:
+    """Seconds that pass when a test says so."""
+
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class AFloodOfDroppedMessages(unittest.TestCase):
+    """A message dropped for its shape costs a record in the audit log's chain, and a peer can send them
+    without end: a server that prints its log to stdout sends one for every line. So in every ten seconds
+    the first of a kind is recorded in full, and the others are counted."""
+
+    JUNK = "dropped a server message that is not valid JSON"
+    MORE = "more message(s) of this kind without a record of each: a server message that is not valid JSON"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.audit = Path(self.tmp.name) / "audit.jsonl"
+        self.h = Harness(Firewall(POLICY, audit_path=self.audit))
+        self.clock = Clock()
+        self.h.proxy._drops = mcp_proxy._DroppedCounts(clock=self.clock)
+
+    def junk(self, count=1):
+        for _ in range(count):
+            self.h.from_server(b"DEBUG starting up")
+
+    def later(self):
+        self.clock.now += mcp_proxy.DROPPED_WINDOW_SECONDS
+
+    def reasons(self):
+        return [record["reason"] for record in read_audit(self.audit)]
+
+    def test_each_kind_costs_one_record_and_one_line_and_then_a_count(self):
+        self.junk(5000)
+        self.h.from_client(b"not json either")  # another kind of message: it has a record of its own
+        self.assertEqual(self.reasons(), [self.JUNK, "dropped a client message that is not valid JSON"])
+        self.later()
+        self.h.from_client(call(1, "read_file", {"path": "a.txt"}))  # the first message after those ten seconds
+        records = read_audit(self.audit)
+        self.assertEqual([record["event"] for record in records], ["dropped", "dropped", "dropped", "call"])
+        counted = records[2]
+        self.assertEqual((counted["action"], counted["rule"], counted["tool"]), ("block", "malformed", "?"))
+        self.assertEqual(counted["reason"], f"dropped 4999 {self.MORE}")
+        said = self.h.warnings.getvalue()
+        self.assertEqual(said.count(f"{self.JUNK} [rule malformed, ref"), 1)  # one line too, not five thousand
+        self.assertIn(f"dropped 4999 {self.MORE} [rule malformed, ref {counted['ref']}]", said)
+
+    def test_the_time_after_begins_with_a_record_in_full_again(self):
+        for _ in range(2):
+            self.junk(3)
+            self.later()
+        self.junk()
+        self.assertEqual(self.reasons(), [self.JUNK, f"dropped 2 {self.MORE}", self.JUNK, f"dropped 2 {self.MORE}",
+                                          self.JUNK])
+
+    def test_a_message_dropped_alone_in_its_time_has_its_record_and_no_count_follows(self):
+        for _ in range(3):
+            self.junk()
+            self.later()
+        self.h.proxy.close_report()
+        self.assertEqual(self.reasons(), [self.JUNK] * 3)
+
+    def test_what_was_only_counted_is_recorded_when_the_proxy_stops_under_quiet_too(self):
+        for report in (mcp_proxy.proxy_report.NORMAL, mcp_proxy.proxy_report.QUIET):
+            with self.subTest(report=report):
+                audit = Path(self.tmp.name) / f"audit-{report}.jsonl"
+                h = Harness(Firewall(POLICY, audit_path=audit), report=report)
+                for _ in range(50):
+                    h.from_server(b"DEBUG starting up")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    h.proxy.close_report()
+                    h.proxy.close_report()  # and once only
+                self.assertEqual([record["reason"] for record in read_audit(audit)],
+                                 [self.JUNK, f"dropped 49 {self.MORE}"])
+
+    def test_the_kinds_told_apart_at_a_time_are_bounded_too(self):
+        with mock.patch.object(mcp_proxy, "MAX_DROPPED_KINDS", 1):
+            self.junk()
+            for _ in range(3):
+                self.h.from_client(b"not json either")  # a second kind, where one is told apart
+            self.h.from_server(b"[1, 2]")  # and a third
+            self.later()
+            self.junk()
+        self.assertEqual(self.reasons(), [self.JUNK, "dropped 4 more message(s) of other kinds without a record of "
+                                                     "each", self.JUNK])
+
+    def test_messages_dropped_from_both_sides_at_once_are_counted_exactly(self):
+        def flood():
+            for _ in range(500):
+                self.h.proxy.handle_server_line(b"DEBUG starting up")
+
+        threads = [threading.Thread(target=flood) for _ in range(4)]
+        with contextlib.redirect_stderr(io.StringIO()):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.h.proxy.close_report()
+        self.assertEqual(self.reasons(), [self.JUNK, f"dropped 1999 {self.MORE}"])
 
 
 class FindingTheServerCommand(unittest.TestCase):

@@ -41,7 +41,10 @@ and `scan_result` on its own must call `mark_delivered` too.
 
 An "ask" can also be answered later: `check_call(..., defer_ask=True)` returns
 a pending Decision instead of calling the approver, and `finish_approval`
-turns the human's answer into the final Decision.
+turns the human's answer into the final Decision. The pending Decision
+carries a digest of the call (`call_digest`), which the question shows and
+the audit records of the wait and of the answer keep, with the approver
+that was asked: an answer is bound to the exact call it was given for.
 
 Added in 0.6 (see session_limits.py for the session limits and approval memory):
 
@@ -66,17 +69,16 @@ import json
 import math
 import os
 import re
-import sys
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Awaitable, Callable, Iterable, Mapping
 
-from . import session_limits, tail_scan
+from . import session_limits, stderr_lines, tail_scan
 from .audit_chain import CHAIN_FIELDS, append_chained, checked_max_bytes, read_key_file
 from .detector import (
     MAX_PARAMETER_NAMES,
@@ -166,6 +168,9 @@ APPROVAL_UNAVAILABLE = "unavailable"  # nobody could be asked: no approver, or i
 # Approval memory (session_limits.py): refused without asking, because a person refused this call, or
 # too many asks for its tool, a short while ago.
 APPROVAL_REPEAT = "refused (repeat)"
+# The name of the approver a question went to, as an audit record keeps it ("approver"): the proxy's are
+# "dialog", "command" and "elicitation"; a caller's own is cut to this.
+MAX_APPROVER_NAME_CHARS = 40
 # injection.warn_severity: the text put before a result that reads like instructions. It names no rule;
 # the ref after it leads to the audit record ("note"). Decision.notice is this, then " (ref <ref>)".
 NOTICE = (
@@ -286,6 +291,16 @@ class Decision:
     allowed decision monitor mode gives for what it would have blocked (its
     reason starts with WOULD_BLOCK_PREFIX).
 
+    `call_digest` is set on a pending decision and on the answer to it: the
+    digest of the call the person is asked about
+    (session_limits.approval_digest: the start of the SHA-256 of the tool's
+    name and the arguments as they were checked). Show it with the question;
+    the audit records of the wait and of the answer carry it, so that an
+    answer can be held against the exact call it was given for. None when
+    the arguments hold what JSON cannot write (bytes, from a library caller
+    only). `approver` is set on the answer: which approver the question went
+    to (finish_approval's `approver`), None when it went to none.
+
     For content (scan_result, check_result): `notice` is the text to put
     before an allowed result whose worst finding is at or above
     injection.warn_severity (NOTICE and " (ref <ref>)"; `ref` is set too).
@@ -311,6 +326,8 @@ class Decision:
     notice: str | None = None  # an allowed result at or above injection.warn_severity: the text to put before it
     marks: frozenset[str] = frozenset()  # injection.mark_at: the marks the content sets once it is delivered
     tail: ChannelTail | None = field(default=None, repr=False, compare=False)  # (channel, the ends of the text)
+    call_digest: str | None = None  # a call a person is asked about: the digest of the call, to show with the question
+    approver: str | None = None  # the answer to such a call: which approver the question went to
 
     def __post_init__(self) -> None:
         if self.pending and self.allowed:
@@ -542,11 +559,13 @@ class Firewall:
                    Decision (allowed False, pending True, with a ref) once the
                    secret guard, the policy and the rate limits have passed it,
                    and the approver is NOT called. Show the human
-                   `decision.reason` and every argument (through `printable`),
-                   then call `finish_approval`. Without defer_ask, nothing
-                   changes. In monitor mode nothing waits: with no approver,
-                   such a call is counted in the limits as a real run would
-                   count it, then let through as would_block.
+                   `decision.reason`, every argument (through `printable`) and
+                   `decision.call_digest`, the digest of the call that the
+                   answer is recorded with, then call `finish_approval`.
+                   Without defer_ask, nothing changes. In monitor mode nothing
+                   waits: with no approver, such a call is counted in the
+                   limits as a real run would count it, then let through as
+                   would_block.
         call_id:   the id that links this call's audit records, when the caller
                    has one (a hook gets the client's tool_use_id). Default: a new
                    random id. Either way it is in `decision.call_id`; pass it to
@@ -594,7 +613,7 @@ class Firewall:
 
     def finish_approval(
         self, decision: Decision, approved: bool, answered_by: str, *, asked: bool = True,
-        remember_refusal: bool = True,
+        remember_refusal: bool = True, approver: str | None = None,
     ) -> Decision:
         """Turn a human's answer to a pending call into the final Decision, and log it.
 
@@ -604,9 +623,17 @@ class Firewall:
                   answer: approval "unavailable", as for `asked` False.
         answered_by: who or what answered, for the audit log, e.g. "dialog",
                   "elicitation" or "timeout". Shortened and made printable.
+        approver: which approver the question went to, by its name ("dialog",
+                  "command", "elicitation" for the proxy's), written into the
+                  audit record as "approver" beside the digest of the call
+                  ("call_digest"). None when it went to none: nobody could be
+                  asked, or the caller asks in a way of its own. Shortened and
+                  made printable.
         asked:    False when nobody could be asked after all: no approver could
                   ask (the Claude Code hook in a mode that shows no prompt), it
-                  failed, or the call could not wait. The refusal is then
+                  failed, the call could not wait, or it ended before any
+                  approver was shown it (the proxy: its turn did not come in
+                  time, or the client withdrew it first). The refusal is then
                   recorded as approval "unavailable", not "refused" (which means
                   a person or program said no, or did not answer in time), and
                   the call's session-limit counts are given back
@@ -657,6 +684,12 @@ class Firewall:
                 self._refund_session_limits(entry[5], tool, entry[3])
         else:
             final = self._approved_unless_a_flow_blocks(decision, tool, entry[3], base, who, entry[4])
+        # What the answer is bound to: the digest this Firewall worked out for the waiting call (never one
+        # that comes with a decision it does not know), and the approver the question went to.
+        final = replace(
+            final, call_digest=decision.call_digest if entry is not None else None,
+            approver=printable(str(approver), limit=MAX_APPROVER_NAME_CHARS) if approver is not None else None,
+        )
         written = self._audit("approval", tool, "allow" if final.allowed else "block", final, None)
         if final.allowed and not written:
             return self._unrecorded("approval", tool, final, ref=decision.ref)
@@ -1248,6 +1281,7 @@ class Firewall:
                 pending = Decision(
                     False, verdict.reason + WAITING_FOR_APPROVAL, public_reason=verdict.public,
                     rule=verdict.rule, matched_arg=verdict.matched_arg, call_id=call_id, pending=True,
+                    call_digest=_digest_to_show(tool, args),
                 )
                 self._remember_pending(pending, tool, args, self.policy.command_labels(tool, args), tuple(limits))
                 return pending
@@ -1789,6 +1823,11 @@ class Firewall:
             record["redacted"] = list(decision.redacted)
         if decision.approval is not None:
             record["approval"] = decision.approval
+        # A call a person was asked about: which approver the question went to, and the digest it showed.
+        for name in ("approver", "call_digest"):
+            value = getattr(decision, name)
+            if value is not None:
+                record[name] = value
         if args is not None and self.log_args:
             record["args"] = args
         if decision.findings:
@@ -1813,10 +1852,11 @@ class Firewall:
                 self._audit_failed = True
                 # Named like the proxy's own lines (agent-sentinel[NAME]:), so that in a client log with
                 # several proxies the line can be traced to its server; the path and error made printable.
+                # Said through stderr_lines: never on stdout, and never an error or a wait of its own.
                 who = f"agent-sentinel[{self.server_name}]" if self.server_name else "agent-sentinel"
                 then = "; what cannot be recorded is refused (audit required)" if self.audit_required else ""
-                print(f"{who}: cannot write audit log {printable(str(self.audit_path), limit=500)}: "
-                      f"{printable(exc, limit=500)}{then}", file=sys.stderr)
+                stderr_lines.say(f"{who}: cannot write audit log {printable(str(self.audit_path), limit=500)}: "
+                                 f"{printable(exc, limit=500)}{then}")
             return False
 
     def _chain_start_line(self, fields: dict[str, Any]) -> str:
@@ -1825,6 +1865,15 @@ class Firewall:
         record.update(event="chain_start", action="note")
         record.update(fields)
         return _audit_line(record, self._secret_guard())
+
+
+def _digest_to_show(tool: str, args: dict[str, Any]) -> str | None:
+    """The digest of a call that waits for a person (session_limits.approval_digest), from the arguments as
+    they were checked; None when they hold what JSON cannot write, since no digest could stand for them."""
+    try:
+        return session_limits.approval_digest(tool, args)
+    except session_limits.UnwritableValue:
+        return None
 
 
 def _checked_call_id(call_id: Any) -> str:

@@ -20,11 +20,15 @@ A record, as firewall.py writes it, looks like this (keys in this order, the
 ones in brackets only when they apply):
 
     time, [server], session, event, tool, [call_id], action, [rule],
-    [matched_arg], [ref], [policy], reason, [redacted], [approval], [args],
-    [findings], seq, prev, hash, [mac]
+    [matched_arg], [ref], [policy], reason, [redacted], [approval],
+    [approver], [call_digest], [args], [findings], seq, prev, hash, [mac]
 
-"policy" (blocks only) is the start of the policy's SHA-256. The last four
-are the integrity chain (audit_chain.py), on every record since 0.6.
+"policy" (blocks only) is the start of the policy's SHA-256. "approver" and
+"call_digest" (since 0.6.1) are on the records of a call a person is asked
+about: which approver the question went to, and the digest of the call that
+the question showed. A log written before has neither, and reads as before.
+The last four are the integrity chain (audit_chain.py), on every record
+since 0.6.
 
 Some records are not about a call or a check (META_EVENTS, all with action
 "note" and no tool): "chain_start" starts a chain (a new or rotated file),

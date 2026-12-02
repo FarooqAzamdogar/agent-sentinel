@@ -18,6 +18,7 @@ Module map:
     tool_guard.py     guard(): the firewall around a tool function
     textutil.py       helpers shared by the above
     jsonutil.py       strict JSON reading (no repeated keys, NaN or Infinity), for every file and event
+    stderr_lines.py   writes a line to stderr: never to stdout instead, never failing, never waiting (proxy)
 
   The MCP proxy
     mcp_proxy.py      puts the firewall in front of an MCP server
@@ -57,7 +58,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 from .claude_hooks import claude_sdk_hooks  # noqa: E402
 from .detector import Finding, scan  # noqa: E402

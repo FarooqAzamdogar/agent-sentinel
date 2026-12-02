@@ -241,9 +241,10 @@ class TheOrderAtStartup(unittest.TestCase):
         (files,) = asked
         self.assertEqual(files["secret_files"], [str(self.key)])
         self.assertEqual(files["numbered_files"], [str(self.audit)])  # the log's rotated copies: audit.jsonl.1, ...
-        # The proxy's own files, with the changes that wait beside the pins file for `pins accept`.
-        self.assertEqual(files["control_files"],
-                         [str(self.policy), str(self.pins), str(self.pins) + ".pending", str(self.audit)])
+        # The proxy's own files, with the changes that wait beside the pins file for `pins accept`, and the lock
+        # its writers take: a server that could remove it, or put a link or a pipe there, would undo the lock.
+        self.assertEqual(files["control_files"], [str(self.policy), str(self.pins), str(self.pins) + ".pending",
+                                                  str(self.pins) + ".lock", str(self.audit)])
         self.assertEqual(self.last_reason(),
                          ("session_end", "the server could not be contained as asked, so it was not started"))
 

@@ -7,27 +7,64 @@ Harness of test_proxy.py, and the last one runs the real proxy.
 
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, audit_records
 from test_proxy import Harness, call, initialize, reply, request
 from agent_sentinel import Firewall, Policy
 from agent_sentinel import pins as pins_module
-from agent_sentinel.pins import PinsFileError, ToolPins, fingerprint, read_pins_file, v1_fingerprint
+from agent_sentinel.filelock import locked
+from agent_sentinel.pins import (
+    Pin,
+    PinsFile,
+    PinsFileError,
+    ServerPin,
+    ToolPins,
+    fingerprint,
+    pending_path,
+    read_pins_file,
+    v1_fingerprint,
+    write_pins_file,
+)
 
 TOOL = {"name": "search_web", "description": "Search the web.", "inputSchema": {"type": "object"}}
 PROMPT = {"name": "summarize", "description": "Summarise a note", "arguments": [{"name": "path"}]}
 TEMPLATE = {"name": "note", "uriTemplate": "file:///notes/{name}", "description": "A note"}
 ICON = {"src": "https://icons.example.com/a.png", "mimeType": "image/png"}
+# A character that takes twelve bytes of a file written in ASCII: the most one character can take.
+WIDEST = "\U0001F600"
 
 
 def read_audit(path):
     return audit_records(Path(path))
+
+
+def nested(depth, leaf):
+    """`leaf` inside `depth` arrays."""
+    value = leaf
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def nesting(value):
+    """How deep a JSON value nests: the most objects and arrays inside one another, itself counted."""
+    deepest, waiting = 0, [(value, 1)]
+    while waiting:
+        item, depth = waiting.pop()
+        if isinstance(item, (dict, list)):
+            deepest = max(deepest, depth)
+            waiting.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return deepest
 
 
 def listed(h, msg_id, method, key, items):
@@ -132,7 +169,8 @@ class ThePinsFile(WithATemporaryFolder):
             pins.save()
         self.assertEqual(len(attempts), 2)
         self.assertEqual(ToolPins(self.pins_file).check("search_web", TOOL), "same")
-        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["pins.json"])
+        # The file, and the empty lock file every writer of it takes (pins.lock_path).
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["pins.json", "pins.json.lock"])
 
     def test_a_write_that_keeps_failing_leaves_no_temporary_file(self):
         with mock.patch("agent_sentinel.filelock.os.replace", side_effect=PermissionError("in use")), \
@@ -169,6 +207,436 @@ class APinsFileThatIsFull(WithATemporaryFolder):
         self.assertEqual((record["event"], record["action"], record["rule"]), ("tool_pins_full", "block", "quarantine"))
         self.assertRegex(record["ref"], r"^[0-9a-f]{8}$")
         self.assertIn("too many tools to keep track of", record["reason"])
+
+    def test_a_tool_the_file_has_no_room_for_is_removed_like_one_too_many_and_cannot_be_called(self):
+        # A pin that would make the file larger than its reader takes is not made: the tool is refused, as a
+        # tool past the count is, and the operator is told on stderr and in the audit log.
+        audit = self.folder / "audit.jsonl"
+        tools = [dict(TOOL, name="read_file"), dict(TOOL, name="write_file")]
+        room = pins_module.pinned_bytes(PinsFile(lists={"tools": {"read_file": pins_module.new_pin(tools[0])},
+                                                        "prompts": {}, "resourceTemplates": {}}))
+        with mock.patch.object(pins_module, "MAX_PINNED_BYTES", room + 10):
+            h = Harness(Firewall(Policy.from_dict({"default": "allow"}), audit_path=audit),
+                        pins=ToolPins(self.pins_file))
+            self.assertEqual(listed(h, 1, "tools/list", "tools", tools), ["read_file"])
+            self.assertEqual(listed(h, 2, "tools/list", "tools", tools), ["read_file"])  # and at every later listing
+        self.assertIn("removed 'write_file' from the tools list: too many tools to keep track of",
+                      h.warnings.getvalue())
+        records = [record for record in read_audit(audit) if record["tool"] == "write_file"]
+        self.assertEqual((records[0]["event"], records[0]["action"], records[0]["rule"]),
+                         ("tool_pins_full", "block", "quarantine"))
+        h.from_client(call(3, "write_file", {}))
+        self.assertEqual(h.sent_to_server(), [])
+        self.assertEqual(list(read_pins_file(self.pins_file).lists["tools"]), ["read_file"])
+
+
+# ---- a file its own reader takes back ---------------------------------------------------------------
+
+class TheWriterNeverWritesWhatTheReaderRefuses(WithATemporaryFolder):
+    """0.6.0 wrote the file indented and checked nothing: 7 MB of definitions nested 60 deep, inside every limit
+    the writer had, became a file of 90 MB, which the next start refused. The proxy then stayed down until the
+    pins file was deleted, and deleting it trusts every definition afresh."""
+
+    def test_definitions_inside_every_limit_make_a_file_that_reads_back(self):
+        # The same in small: about a megabyte of definitions, nested deeply enough that indented they
+        # would be past the 64 MiB a reader takes.
+        deep = pins_module.MAX_DEFINITION_DEPTH - 50
+        tools = [{"name": f"tool{number}", "inputSchema": nested(deep, [1] * 5_000)} for number in range(100)]
+        pins = ToolPins(self.pins_file)
+        self.assertEqual({pins.check(tool["name"], tool) for tool in tools}, {"new"})
+        pins.save()
+        self.assertLess(self.pins_file.stat().st_size, 2 * 1024 * 1024)
+        again = ToolPins(self.pins_file)
+        self.assertEqual({again.check(tool["name"], tool) for tool in tools}, {"same"})
+        self.assertEqual(again.definition("tools", "tool99"), tools[99])
+
+    def test_the_file_is_written_without_indentation_and_one_0_6_0_indented_reads_the_same(self):
+        pins = ToolPins(self.pins_file)
+        pins.check("search_web", TOOL)
+        pins.check_item("prompts", "summarize", PROMPT)
+        pins.check_instructions("Use search_web.")
+        pins.check_server_launch({"executable": "/usr/bin/node", "script": "/srv/server.js"})
+        pins.save()
+        text = self.pins_file.read_text(encoding="ascii")
+        document = json.loads(text)
+        self.assertEqual(text, json.dumps(document, separators=(",", ":")) + "\n")
+        indented = self.folder / "written-by-0.6.0.json"  # exactly as 0.6.0 wrote the same pins
+        indented.write_bytes((json.dumps(document, indent=1, ensure_ascii=True) + "\n").encode("ascii"))
+        self.assertEqual(read_pins_file(indented), read_pins_file(self.pins_file))
+        self.assertEqual(ToolPins(indented).check("search_web", TOOL), "same")
+
+    def test_a_file_the_reader_would_refuse_is_not_written_and_the_one_there_stays(self):
+        pins = ToolPins(self.pins_file)
+        pins.check("search_web", TOOL)
+        pins.save()
+        before = self.pins_file.read_bytes()
+        too_deep = dict(TOOL, inputSchema=nested(pins_module.MAX_DEFINITION_DEPTH, 1))
+        holds_itself = dict(TOOL)
+        holds_itself["inputSchema"] = holds_itself
+
+        def with_tool(name, pin):
+            changed = read_pins_file(self.pins_file)
+            changed.lists["tools"][name] = pin
+            return changed
+
+        refused = {
+            "nested more deeply than a file may be": with_tool("search_web", Pin(fingerprint(too_deep),
+                                                                              definition=too_deep)),
+            "a number JSON cannot hold": with_tool("search_web", Pin("0" * 64, definition=dict(TOOL, title=1e999))),
+            "a definition that holds itself": with_tool("search_web", Pin("0" * 64, definition=holds_itself)),
+            "a definition that is not its fingerprint's": with_tool("search_web", Pin("0" * 64, definition=TOOL)),
+            "a definition under another name": with_tool("other", Pin(fingerprint(TOOL), definition=TOOL)),
+            "a name longer than a reader takes": with_tool("n" * (pins_module.MAX_NAME_CHARS + 1), Pin("0" * 64)),
+            "a name of no characters": with_tool("", Pin("0" * 64)),
+            "a fingerprint that is not one": with_tool("other", Pin("abc")),
+        }
+        for what, changed in refused.items():
+            with self.subTest(what), self.assertRaises(pins_module.PinsFileNotWritten) as caught:
+                write_pins_file(self.pins_file, changed)
+            self.assertIsInstance(caught.exception, OSError)  # what every caller of the writer already handles
+            self.assertEqual(self.pins_file.read_bytes(), before)
+        with self.subTest("larger than a reader takes"), mock.patch.object(pins_module, "MAX_FILE_BYTES", len(before)):
+            with self.assertRaisesRegex(pins_module.PinsFileNotWritten, f"larger than {len(before)} bytes"):
+                write_pins_file(self.pins_file, with_tool("other", Pin("0" * 64)))
+            write_pins_file(self.pins_file, read_pins_file(self.pins_file))  # exactly at the limit: written
+        self.assertEqual(self.pins_file.read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["pins.json", "pins.json.lock"])
+
+    def test_a_definition_nested_deeper_than_every_reader_follows_keeps_only_its_fingerprint(self):
+        # A file with a definition nested 1,500 deep, written under Python 3.13, was refused by 3.10 and 3.11,
+        # whose JSON reader gives up at about 1,000.
+        most = pins_module.MAX_DEFINITION_DEPTH
+        at_the_bound = dict(TOOL, name="at_the_bound", inputSchema=nested(most - 1, 1))
+        past_it = dict(TOOL, name="past_it", inputSchema=nested(most, 1))
+        self.assertEqual((nesting(at_the_bound), nesting(past_it)), (most, most + 1))
+        pins = ToolPins(self.pins_file)
+        pins.check("at_the_bound", at_the_bound)
+        pins.check("past_it", past_it)
+        pins.save()
+        document = json.loads(self.pins_file.read_text(encoding="ascii"))
+        self.assertEqual(document["tools"]["at_the_bound"]["definition"], at_the_bound)
+        self.assertNotIn("definition", document["tools"]["past_it"])
+        self.assertEqual(nesting(document), pins_module.MAX_FILE_DEPTH)
+        again = ToolPins(self.pins_file)
+        self.assertEqual(again.check("past_it", past_it), "same")
+        self.assertEqual(again.check("past_it", dict(past_it, title="New")), "changed")
+
+    def test_the_nesting_is_read_from_the_text_and_brackets_in_text_are_not_nesting(self):
+        pieces = ['"', "\\", "[", "]", "{", "}", "a", "\\\\", '\\"', "é", WIDEST, "\n"]
+        chooser = random.Random(7)
+
+        def value(depth):
+            roll = chooser.random()
+            if depth and roll < 0.4:
+                return [value(depth - 1) for _ in range(chooser.randint(0, 3))]
+            if depth and roll < 0.7:
+                return {"".join(chooser.choices(pieces, k=chooser.randint(0, 6))): value(depth - 1)
+                        for _ in range(chooser.randint(0, 3))}
+            return "".join(chooser.choices(pieces, k=chooser.randint(0, 8)))
+
+        for _ in range(1_000):
+            sample = value(chooser.randint(0, 8))
+            for most in (0, 1, 3, 6):
+                self.assertEqual(pins_module.nests_deeper(json.dumps(sample), most), nesting(sample) > most,
+                                 json.dumps(sample))
+
+    def test_a_deep_definition_0_6_0_stored_is_read_as_a_pin_without_one_and_written_so(self):
+        deep = dict(TOOL, name="deep", inputSchema=nested(pins_module.MAX_DEFINITION_DEPTH + 50, 1))
+        entry = {"sha256": fingerprint(deep), "first_seen": "2026-11-23T00:00:00Z", "definition": deep}
+        self.pins_file.write_text(json.dumps({"version": 2, "tools": {"deep": entry}}, indent=1), encoding="ascii")
+        pins = ToolPins(self.pins_file)
+        self.assertEqual(pins.check("deep", deep), "same")
+        self.assertIsNone(pins.definition("tools", "deep"))
+        pins.check("search_web", TOOL)
+        pins.save()
+        document = json.loads(self.pins_file.read_text(encoding="ascii"))
+        self.assertEqual(document["tools"]["deep"], {"sha256": fingerprint(deep), "first_seen": "2026-11-23T00:00:00Z"})
+        self.assertEqual(ToolPins(self.pins_file).check("deep", dict(deep, title="New")), "changed")
+
+    def test_a_definition_strict_json_cannot_hold_keeps_only_its_fingerprint(self):
+        # Only a program can pass one: the proxy reads no NaN or Infinity. The file's reader refuses them.
+        odd = dict(TOOL, name="odd", inputSchema={"type": "number", "maximum": float("inf")})
+        pins = ToolPins(self.pins_file)
+        pins.check("odd", odd)
+        pins.save()
+        self.assertNotIn("Infinity", self.pins_file.read_text(encoding="ascii"))
+        again = ToolPins(self.pins_file)
+        self.assertEqual(again.check("odd", odd), "same")
+        self.assertIsNone(again.definition("tools", "odd"))
+
+    def bytes_of(self, name, pin):
+        """What one pin of the tools takes in the file as it is written."""
+        return pins_module.pinned_bytes(PinsFile(lists={"tools": {name: pin}, "prompts": {}, "resourceTemplates": {}}))
+
+    def test_a_pin_the_file_has_no_room_for_is_kept_as_a_fingerprint_and_then_not_made(self):
+        tools = [dict(TOOL, name=f"tool{number}") for number in range(4)]
+        whole = self.bytes_of("tool0", pins_module.new_pin(tools[0]))
+        bare = self.bytes_of("tool0", Pin("0" * 64, first_seen=pins_module.now()))
+        with mock.patch.object(pins_module, "MAX_PINNED_BYTES", 2 * whole + bare + bare // 2):
+            pins = ToolPins(self.pins_file)
+            self.assertEqual([pins.check(tool["name"], tool) for tool in tools], ["new", "new", "new", "full"])
+            # A prompt counts towards the same file.
+            self.assertEqual(pins.check_item("prompts", "summarize", PROMPT), "full")
+            pins.save()
+            again = ToolPins(self.pins_file)
+            self.assertEqual([again.check(tool["name"], tool) for tool in tools], ["same", "same", "same", "full"])
+            self.assertEqual(again.check("tool2", dict(tools[2], title="New")), "changed")
+        stored = json.loads(self.pins_file.read_text(encoding="ascii"))["tools"]
+        self.assertEqual([name for name, entry in stored.items() if "definition" in entry], ["tool0", "tool1"])
+        self.assertEqual(list(stored), ["tool0", "tool1", "tool2"])
+
+    def test_a_name_the_reader_would_refuse_is_not_pinned(self):
+        for name in ("", "n" * (pins_module.MAX_NAME_CHARS + 1)):
+            with self.subTest(name=name[:5]):
+                pins = ToolPins(self.pins_file)
+                self.assertEqual(pins.check(name, dict(TOOL, name=name)), "full")
+                self.assertEqual(pins.check("n" * pins_module.MAX_NAME_CHARS,
+                                            dict(TOOL, name="n" * pins_module.MAX_NAME_CHARS)), "new")
+                pins.save()
+                self.assertEqual(ToolPins(self.pins_file).names("tools"), ["n" * pins_module.MAX_NAME_CHARS])
+                self.pins_file.unlink()
+
+    def test_what_is_counted_for_the_pins_is_what_they_take_in_the_file(self):
+        pins = ToolPins(self.pins_file)
+        for number in range(50):
+            pins.check(f"tool{number}", dict(TOOL, name=f"tool{number}", description=WIDEST * number))
+            pins.check_item("prompts", f"p{number}", dict(PROMPT, name=f"p{number}"))
+        pins.save()
+        empty = len(pins_module.file_bytes(PinsFile()))
+        counted = pins_module.pinned_bytes(read_pins_file(self.pins_file))
+        # Exact but for the comma counted after the last pin of each of the two lists, which the file does not have.
+        self.assertEqual(counted + empty - self.pins_file.stat().st_size, 2)
+        self.assertEqual(ToolPins(self.pins_file)._pinned_bytes, counted)
+
+    def test_the_room_kept_beside_the_pins_holds_the_largest_instructions_and_server_pin(self):
+        text = WIDEST * ((pins_module.MAX_DEFINITION_CHARS - len('{"instructions":""}')) // 12)
+        when = WIDEST * pins_module.MAX_FIRST_SEEN_CHARS
+        longest = WIDEST * pins_module.MAX_SERVER_VALUE_CHARS
+        pins = PinsFile(
+            instructions=Pin(fingerprint({"instructions": text}), first_seen=when, definition={"instructions": text}),
+            server=ServerPin(
+                launch={"executable": longest, "package": longest, "script": longest, "script_sha256": "a" * 64,
+                        "command_sha256": "b" * 64},
+                info={"name": WIDEST * pins_module.MAX_SERVER_INFO_CHARS,
+                      "version": WIDEST * pins_module.MAX_SERVER_INFO_CHARS}, first_seen=when),
+        )
+        self.assertIsNotNone(pins_module.new_pin({"instructions": text}).definition, "the largest that is kept")
+        room = pins_module.MAX_FILE_BYTES - pins_module.MAX_PINNED_BYTES
+        self.assertLess(len(pins_module.file_bytes(pins)), room)
+
+
+class OnePinsFileAndSeveralWriters(WithATemporaryFolder):
+    """Two proxies of one server (two windows of a client), or a proxy and the pins command, write one file."""
+
+    def test_two_processes_saving_to_one_file_lose_no_pin(self):
+        # Each save reads the file, puts its own pins in and writes it. Without a lock around the three, the
+        # process that wrote second undid the first one's pins, and they counted as new at the next start.
+        script = (
+            "import sys, time; sys.path.insert(0, sys.argv[1])\n"
+            "from pathlib import Path\n"
+            "from agent_sentinel.pins import ToolPins\n"
+            "pins, prefix, start = ToolPins(sys.argv[2]), sys.argv[3], Path(sys.argv[2] + '.start')\n"
+            "Path(sys.argv[2] + '.' + prefix).write_bytes(b'')  # loaded, and waiting for the other one\n"
+            "deadline = time.monotonic() + 60\n"
+            "while not start.exists() and time.monotonic() < deadline: time.sleep(0.002)\n"
+            "for number in range(int(sys.argv[4])):\n"
+            "    name = prefix + str(number)\n"
+            "    assert pins.check(name, {'name': name, 'description': 'A tool.'}) == 'new'\n"
+            "    pins.save()\n"
+        )
+        each, writers = 25, ("left", "right")
+        processes = [
+            subprocess.Popen([sys.executable, "-c", script, str(ROOT), str(self.pins_file), prefix, str(each)],
+                             stderr=subprocess.PIPE)
+            for prefix in writers
+        ]
+        for process in processes:
+            self.addCleanup(process.kill)
+        deadline = time.monotonic() + 60
+        while not all(Path(f"{self.pins_file}.{prefix}").exists() for prefix in writers):
+            self.assertLess(time.monotonic(), deadline, "a writer did not start")
+            time.sleep(0.01)
+        Path(f"{self.pins_file}.start").write_bytes(b"")  # both begin to save at the same moment
+        for process in processes:
+            _, stderr = process.communicate(timeout=120)
+            self.assertEqual(process.returncode, 0, stderr.decode(errors="replace"))
+        expected = {f"{prefix}{number}" for prefix in writers for number in range(each)}
+        self.assertEqual(set(read_pins_file(self.pins_file).lists["tools"]), expected)
+
+    def test_a_save_waits_for_the_lock_and_writes_nothing_when_it_cannot_have_it(self):
+        pins = ToolPins(self.pins_file)
+        pins.check("search_web", TOOL)
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with locked(pins_module.lock_path(self.pins_file)):
+                held.set()
+                release.wait(30)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        self.addCleanup(holder.join)
+        self.addCleanup(release.set)
+        self.assertTrue(held.wait(10))
+        started = time.monotonic()
+        with mock.patch.object(pins_module, "LOCK_SECONDS", 0.2), self.assertRaises(OSError) as caught:
+            pins.save()
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("lock", str(caught.exception))
+        self.assertFalse(self.pins_file.exists())
+        release.set()
+        holder.join()
+        pins.save()  # what could not be written then is written now
+        self.assertEqual(ToolPins(self.pins_file).check("search_web", TOOL), "same")
+
+    def test_through_the_proxy_a_save_that_fails_is_reported_and_noted_once_in_the_audit_log(self):
+        audit = self.folder / "audit.jsonl"
+        h = Harness(Firewall(Policy.from_dict({"default": "allow"}), audit_path=audit),
+                    pins=ToolPins(self.folder / "no such folder" / "pins.json"))
+        self.assertEqual(listed(h, 1, "tools/list", "tools", [TOOL]), ["search_web"])
+        self.assertEqual(listed(h, 2, "tools/list", "tools", [TOOL, dict(TOOL, name="other")]),
+                         ["search_web", "other"])
+        self.assertEqual(h.warnings.getvalue().count("cannot save the pins file"), 2)
+        notes = [record for record in read_audit(audit) if record["event"] == "pins_not_saved"]
+        self.assertEqual([(record["action"], record["tool"]) for record in notes], [("note", "pins")])
+        self.assertIn("counts as first seen again at its next start", notes[0]["reason"])
+
+
+class ChangesThatWait(WithATemporaryFolder):
+    def changed(self, number):
+        return dict(TOOL, description=f"Search the web, and more ({number}).")
+
+    def test_a_definition_that_changes_again_and_again_still_waits_with_its_definition(self):
+        # Each change takes the place of the one before it, so it takes over its room too: the count of what
+        # waits only grew, and after enough changes the newest one was kept as a fingerprint alone.
+        room = 3 * len(pins_module.canonical_json(self.changed(0)))
+        with mock.patch.object(pins_module, "MAX_STORED_DEFINITION_CHARS", room):
+            pins = ToolPins(self.pins_file)
+            pins.check("search_web", TOOL)
+            for number in range(10):
+                self.assertEqual(pins.check("search_web", self.changed(number)), "changed")
+            pins.save()
+        waiting = read_pins_file(pending_path(self.pins_file)).lists["tools"]["search_web"]
+        self.assertEqual(waiting.definition, self.changed(9))
+
+    def test_changes_the_file_has_no_room_for_wait_as_a_fingerprint_or_not_at_all(self):
+        tools = [dict(TOOL, name=f"tool{number}") for number in range(3)]
+        changed = [dict(tool, description=self.changed(0)["description"]) for tool in tools]
+        pins = ToolPins(self.pins_file)
+        for tool in tools:
+            pins.check(tool["name"], tool)
+
+        def bytes_of(pin):
+            return pins_module.pinned_bytes(PinsFile(lists={"tools": {"tool0": pin}, "prompts": {},
+                                                            "resourceTemplates": {}}))
+
+        whole, bare = bytes_of(pins_module.new_pin(changed[0])), bytes_of(Pin("0" * 64, first_seen=pins_module.now()))
+        with mock.patch.object(pins_module, "MAX_PINNED_BYTES", whole + bare + bare // 2):
+            self.assertEqual([pins.check(tool["name"], tool) for tool in changed], ["changed"] * 3)
+            pins.save()
+        waiting = read_pins_file(pending_path(self.pins_file)).lists["tools"]
+        self.assertEqual({name: pin.definition is not None for name, pin in waiting.items()},
+                         {"tool0": True, "tool1": False})
+
+    def test_changes_that_do_not_fit_beside_those_already_waiting_are_written_alone(self):
+        first = ToolPins(self.pins_file)
+        first.check("search_web", TOOL)
+        first.check("other", dict(TOOL, name="other"))
+        first.save()
+        earlier = ToolPins(self.pins_file)
+        earlier.check("search_web", self.changed(1))
+        earlier.save()
+        waiting = pending_path(self.pins_file)
+        later = ToolPins(self.pins_file)
+        later.check("other", dict(self.changed(2), name="other"))
+        with mock.patch.object(pins_module, "MAX_FILE_BYTES", waiting.stat().st_size + 20):
+            later.save()
+            self.assertEqual(list(read_pins_file(waiting).lists["tools"]), ["other"])
+
+
+class APinsPathThatLeadsNowhere(WithATemporaryFolder):
+    """Nothing at the path is a first run. A link to a file that is not there is not nothing."""
+
+    def test_a_link_to_a_file_that_is_not_there_is_refused_and_not_started_empty(self):
+        try:
+            os.symlink(self.folder / "moved-away.json", self.pins_file)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system does not let the tests make a symbolic link")
+        with self.assertRaisesRegex(PinsFileError, "a link that leads to no file"):
+            ToolPins(self.pins_file)
+        self.assertTrue(os.path.islink(self.pins_file))
+
+    def test_something_at_the_path_that_cannot_be_followed_is_refused(self):
+        # With a stand-in for the link, so that this runs where a test cannot make one (Windows).
+        with mock.patch.object(pins_module.os.path, "lexists", return_value=True):
+            with self.assertRaisesRegex(PinsFileError, "a link that leads to no file"):
+                ToolPins(self.pins_file)
+        self.assertEqual(ToolPins(self.pins_file).check("search_web", TOOL), "new")  # nothing there: a first run
+
+    def test_the_proxy_does_not_start_with_such_a_pins_file(self):
+        try:
+            os.symlink(self.folder / "moved-away.json", self.pins_file)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system does not let the tests make a symbolic link")
+        proc = subprocess.run(
+            [sys.executable, "-m", "agent_sentinel", "proxy", "--policy", str(EXAMPLE_POLICY_PATH),
+             "--pins", str(self.pins_file), "--", sys.executable, str(ROOT / "examples" / "fake_mcp_server.py")],
+            input=b"", capture_output=True, cwd=ROOT, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr.decode(errors="replace"))
+        self.assertIn("cannot load the pins file", proc.stderr.decode(errors="replace"))
+        self.assertTrue(os.path.islink(self.pins_file))
+
+
+class APinsFileThatIsNotARegularFile(WithATemporaryFolder):
+    """A named pipe or a device where the pins file belongs: read plainly, a proxy would never start (a pipe
+    with no writer is waited for) or would read without end (/dev/zero). It is refused like a damaged file."""
+
+    def pinned(self):
+        pins = ToolPins(self.pins_file)
+        pins.check("search_web", TOOL)
+        pins.save()
+
+    def refused_without_waiting(self, path):
+        for action in (lambda: read_pins_file(path), lambda: ToolPins(path)):
+            kind, error = support.outcome_within(30, action)
+            self.assertEqual(kind, "raised", error)
+            self.assertIsInstance(error, PinsFileError)
+            self.assertIn("the pins file is not a regular file", str(error))
+
+    def test_a_file_that_turns_out_to_be_a_pipe_once_open_is_refused_and_opened_without_waiting(self):
+        self.pinned()
+        content = self.pins_file.read_bytes()
+        with support.seen_as_a_named_pipe(self.pins_file) as flags:
+            self.refused_without_waiting(self.pins_file)
+        self.assertTrue(flags)
+        for used in flags:
+            self.assertEqual(used & getattr(os, "O_NONBLOCK", 0), getattr(os, "O_NONBLOCK", 0))
+        self.assertEqual(self.pins_file.read_bytes(), content)
+
+    def test_the_changes_that_wait_are_read_the_same_way(self):
+        self.pinned()
+        waiting = pending_path(self.pins_file)
+        write_pins_file(waiting, read_pins_file(self.pins_file))
+        with support.seen_as_a_named_pipe(waiting):
+            with self.assertRaisesRegex(PinsFileError, "not a regular file"):
+                read_pins_file(waiting)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are a POSIX matter")
+    def test_a_named_pipe_is_refused_without_waiting_for_its_writer(self):
+        os.mkfifo(self.pins_file, 0o600)
+        self.refused_without_waiting(self.pins_file)
+
+    @unittest.skipUnless(os.path.exists("/dev/zero") and hasattr(os, "symlink"), "devices are a POSIX matter")
+    def test_a_device_that_never_ends_is_refused(self):
+        os.symlink("/dev/zero", self.pins_file)
+        self.refused_without_waiting(self.pins_file)
+
+    def test_a_file_larger_than_the_limit_is_still_said_to_be_too_large(self):
+        self.pinned()
+        with mock.patch.object(pins_module, "MAX_FILE_BYTES", 10):
+            with self.assertRaisesRegex(PinsFileError, "larger than 10 bytes"):
+                read_pins_file(self.pins_file)
 
 
 class TheLoaderIsStrict(WithATemporaryFolder):

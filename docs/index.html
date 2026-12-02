@@ -60,7 +60,7 @@
       "about": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#software" },
       "mainEntity": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#software" },
       "primaryImageOfPage": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#og-image" },
-      "dateModified": "2026-11-26"
+      "dateModified": "2026-12-03"
     },
     {
       "@type": "ImageObject",
@@ -84,8 +84,8 @@
       "applicationSubCategory": "MCP security proxy and guardrails for AI agent tool calls",
       "operatingSystem": "Cross-platform (any system with Python 3.10 or newer)",
       "softwareRequirements": "Python 3.10 or newer",
-      "softwareVersion": "0.6.0",
-      "dateModified": "2026-11-23",
+      "softwareVersion": "0.6.1",
+      "dateModified": "2026-12-03",
       "releaseNotes": "https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md",
       "softwareHelp": {
         "@type": "CreativeWork",
@@ -231,7 +231,7 @@
   <section class="hero" id="top" aria-labelledby="hero-title">
     <div class="container hero__inner">
       <div class="hero__copy">
-        <p class="hero__eyebrow"><span class="pill pill--accent">v0.6.0 alpha</span> Open-source MCP security proxy and AI agent firewall</p>
+        <p class="hero__eyebrow"><span class="pill pill--accent">v0.6.1 alpha</span> Open-source MCP security proxy and AI agent firewall</p>
         <h1 id="hero-title">A security layer between your AI agent and the tools it uses.</h1>
         <p class="hero__lead">It checks <span class="hl hl--mint">what your AI agent is about to do</span>, and <span class="hl hl--cyan">what it is about to read</span>, before either can cause harm. You write the rules, and it runs on your own machine.</p>
         <p class="hero__fit">Use it in front of the stdio MCP servers of Claude Desktop, Claude Code, Cursor, VS&nbsp;Code or Windsurf, as Claude Code hooks, or as a Python library.</p>
@@ -265,7 +265,7 @@ agent-sentinel demo</code></pre>
           <li class="badge">MIT license</li>
           <li class="badge">Python 3.10+</li>
           <li class="badge">Zero dependencies</li>
-          <li class="badge">About 3,250 automated tests</li>
+          <li class="badge">About 3,650 automated tests</li>
         </ul>
         <p class="hero__note">This is an early release. Read <a href="#limits">what it does not do</a> before you rely on it.</p>
       </div>
@@ -884,7 +884,7 @@ agent-sentinel demo</code></pre>
 agent-sentinel init --template starter
 
 <span class="t-c"># 2. See the change to Claude Desktop's settings</span>
-agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json</code></pre>
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog</code></pre>
               </div>
               <div class="code">
                 <div class="code__bar">
@@ -895,7 +895,7 @@ agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.js
                   </button>
                 </div>
                 <pre tabindex="0"><code><span class="t-c"># 3. Make the change</span>
-agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --apply
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply
 
 <span class="t-c"># 4. Restart the client, then check that every server is protected</span>
 agent-sentinel doctor</code></pre>
@@ -1133,8 +1133,8 @@ agent-sentinel scan page.html</code></pre>
     <div class="container">
       <header class="section__head">
         <p class="eyebrow"><span class="eyebrow__num">06</span> Features</p>
-        <h2 id="features-title">Features in version 0.6.0</h2>
-        <p class="section__lead">Guardrails for the tools an LLM agent can call: a default-deny permission policy, prompt-injection scanning and tool-poisoning defense, written as <span class="hl">rules you can read and test</span>. The project has about 3,250 automated tests, run on Linux and Windows with Python 3.10 to 3.13. New in 0.6.0: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server.</p>
+        <h2 id="features-title">Features in version 0.6.1</h2>
+        <p class="section__lead">Guardrails for the tools an LLM agent can call: a default-deny permission policy, prompt-injection scanning and tool-poisoning defense, written as <span class="hl">rules you can read and test</span>. The project has about 3,650 automated tests, run on Linux and Windows with Python 3.10 to 3.13. New in 0.6: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server.</p>
       </header>
 
       <div class="grid grid--3 features">
@@ -1572,7 +1572,7 @@ agent-sentinel scan page.html</code></pre>
             <h3 class="faq__q">Is it production ready?</h3>
             <svg class="icon faq__icon" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-chevron"/></svg>
           </summary>
-          <p class="faq__a">Not yet. Version 0.6.0 is an alpha release. It has not been tested against a wide range of third-party MCP servers, its macOS sandbox profile has never been run and its Linux sandbox has had little real-world testing, and it has had no independent audit. Start in monitor mode, read the limits, and treat it as one layer of defense.</p>
+          <p class="faq__a">Not yet. Version 0.6.1 is an alpha release. It has not been tested against a wide range of third-party MCP servers, its macOS sandbox profile has never been run and its Linux sandbox has had little real-world testing, and it has had no independent audit. Start in monitor mode, read the limits, and treat it as one layer of defense.</p>
         </details>
         <details class="faq__item">
           <summary class="faq__summary">
@@ -1705,7 +1705,7 @@ agent-sentinel demo</code></pre>
         <span class="brand__mark"><svg class="icon" aria-hidden="true" focusable="false" width="24" height="24"><use href="#i-shield"/></svg></span>
         <span class="brand__name">agent-sentinel</span>
       </a>
-      <p>A security layer between an AI agent and the tools it uses. Version 0.6.0, alpha.</p>
+      <p>A security layer between an AI agent and the tools it uses. Version 0.6.1, alpha.</p>
       <p>Released under the MIT license. Built in the open.</p>
     </div>
     <nav class="site-footer__nav" aria-label="Project links">

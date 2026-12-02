@@ -3,15 +3,17 @@ approval memory (POL-9), what an approval question shows, and `check` / `test` w
 """
 
 import contextlib
+import hashlib
 import io
 import json
+import re
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from cli_support import TempFolderTest, run_cli
-from support import audit_records
+from support import ROOT, audit_records
 from test_proxy import Harness, call
 from test_proxy_approvals import FakeApprover, wait_until
 from agent_sentinel import Firewall, Policy, PolicyError, fix_hints
@@ -28,9 +30,11 @@ from agent_sentinel.session import (
     SessionStateError,
 )
 from agent_sentinel.session_limits import (
+    APPROVAL_DIGEST_CHARS,
     MAX_DEPTH,
     MAX_LIST_ENTRIES,
     UnwritableValue,
+    approval_digest,
     call_digest,
     canonical_json,
     destinations,
@@ -778,6 +782,39 @@ class TheQuestion(unittest.TestCase):
         self.assertEqual(len(found), 10)
         self.assertTrue(all(entry.isprintable() and len(entry) <= 160 for entry in found))
 
+    def test_a_long_host_keeps_its_end_in_sight_which_says_whose_it_is(self):
+        # The labels at the start of a host's name are its owner's to choose; a cut after them hid the owner.
+        host = "accounts.google.com." + ".".join(["a" * 60] * 3) + ".evil.example"
+        (found,) = destinations(policy(), "fetch", {"url": f"https://{host}/login"})
+        self.assertTrue(found.startswith("https://accounts.google.com.aaa"), found)
+        self.assertTrue(found.endswith("aaa.evil.example (argument 'url')"), found)
+        self.assertIn(" characters left out) ... ", found)
+        self.assertLessEqual(len(found), 160)
+        # The question shows the entry as it came: it is not cut a second time.
+        request = ApprovalRequest("fetch", {"url": f"https://{host}/login"}, "r", "1", destinations=(found,))
+        self.assertIn(f"Where it sends data: {found}\n", approval_text(request, 60))
+        self.assertEqual(request.as_json(60)["destinations"], [found])
+
+    def test_a_long_argument_name_cannot_take_the_room_of_the_destination(self):
+        host = "accounts.google.com." + ".".join(["a" * 60] * 3) + ".evil.example"
+        for name in ("u" * 500, "ㅤ" * 60, "x" * 60 + "⠀" * 60):  # the last two take ten characters each
+            with self.subTest(name=ascii(name[:12])):
+                (found,) = destinations(policy(), "fetch", {name: f"https://{host}/login"})
+                self.assertIn("a.evil.example (argument '", found)
+                self.assertLessEqual(len(found), 160)
+                self.assertTrue(found.isprintable())
+        # A destination that fits is shown whole, as before, with its argument's name.
+        self.assertEqual(destinations(policy(), "fetch", {"url": "https://" + "b" * 60 + ".example/"}),
+                         ("https://" + "b" * 60 + ".example (argument 'url')",))
+
+    def test_the_question_shows_the_end_of_a_long_entry_it_is_given(self):
+        # A caller of its own may give longer entries than the firewall does.
+        long_entry = "path /srv/" + "d" * 300 + "/payroll.xlsx (argument 'path')"
+        text = approval_text(ApprovalRequest("t", {}, "r", "1", destinations=(long_entry,)), 60)
+        (line,) = [line for line in text.splitlines() if line.startswith("Where it sends data")]
+        self.assertTrue(line.endswith("/payroll.xlsx (argument 'path')"), line)
+        self.assertIn("characters left out", line)
+
     def test_the_question_lists_marks_and_destinations_and_the_client_form_lists_mark_labels_only(self):
         request = ApprovalRequest("send_email", {"to": "eve@evil.example"}, "rule says ask", "1a2b3c4d",
                                   marks=("untrusted (from 'fetch')", "x\u202ey", "untrusted (from 'search')"),
@@ -814,6 +851,67 @@ class TheQuestion(unittest.TestCase):
         library = Firewall(policy(tools={"send_email": "ask"}), approver=lambda t, a, reason: seen.append(reason))
         library.check_call("send_email", {"to": "eve@evil.example"})
         self.assertIn("the call sends data to: e-mail domain evil.example", seen[0])
+
+    def test_the_digest_is_the_start_of_the_sha256_of_the_call_written_as_json_in_one_fixed_way(self):
+        # As the README says it, so that anyone can work it out again from the call.
+        written = b'["send_email",{"body":"See you at noon.","to":"bob@example.com"}]'
+        expected = hashlib.sha256(written).hexdigest()[:APPROVAL_DIGEST_CHARS]
+        self.assertEqual(approval_digest("send_email", {"to": "bob@example.com", "body": "See you at noon."}), expected)
+        self.assertRegex(expected, r"\A[0-9a-f]{16}\Z")
+        # The order the agent wrote the arguments in does not change the call; anything else does.
+        self.assertEqual(approval_digest("send_email", {"body": "See you at noon.", "to": "bob@example.com"}), expected)
+        for tool, args in (("send_mail", {"to": "bob@example.com", "body": "See you at noon."}),
+                           ("send_email", {"to": "bob@example.com", "body": "See you at noon. "}),
+                           ("send_email", {"to": "bob@example.com", "body": "See you at noon.", "bcc": None}),
+                           ("send_email", {"to": ["bob@example.com"], "body": "See you at noon."}),
+                           ("send_email", {"to": "bob@example.com", "body": "See you at noon.", "n": 1}),
+                           ("send_email", {"to": "bob@example.com", "body": "See you at noon.", "n": 1.0}),
+                           ("send_email", {"to": "bob@example.com", "body": "See you at noon.", "n": True})):
+            with self.subTest(tool=tool, args=args):
+                self.assertNotEqual(approval_digest(tool, args), expected)
+        self.assertEqual(len({approval_digest("t", {"n": value}) for value in (1, 1.0, True, "1")}), 4)
+
+    def test_the_digest_reads_text_outside_ascii_as_utf8_and_every_call_the_reader_lets_through(self):
+        written = '["notes/écrire",{"texte":"naïve ☃ 😀"}]'.encode("utf-8")
+        self.assertEqual(approval_digest("notes/écrire", {"texte": "naïve ☃ 😀"}),
+                         hashlib.sha256(written).hexdigest()[:APPROVAL_DIGEST_CHARS])
+        # Half a surrogate pair, which JSON can spell (\ud83d) and UTF-8 cannot, still has a digest of its own.
+        self.assertNotEqual(approval_digest("t", {"x": "\ud83d"}), approval_digest("t", {"x": "\ud83e"}))
+        # The deepest arguments the reader lets through have one too: the call's own brackets add no depth.
+        read_in = 0
+        for leaf in ("x", {}, []):
+            for levels in range(MAX_ARGUMENT_DEPTH - 2, MAX_ARGUMENT_DEPTH + 3):
+                value: object = leaf
+                for _ in range(levels):
+                    value = [value]
+                try:
+                    args = normalised_arguments({"to": value})
+                except UnscannableError:
+                    continue
+                read_in += 1
+                self.assertRegex(approval_digest("send", args), r"\A[0-9a-f]{16}\Z")
+        self.assertTrue(read_in)
+
+    def test_the_readme_works_the_digest_out_as_the_code_does(self):
+        # Its example, and the line of Python it gives for working a digest out again from a call.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        tool, arguments = "send_email", {"to": "bob@example.com"}
+        digest = approval_digest(tool, arguments)
+        self.assertIn('that text is `["send_email",{"to":"bob@example.com"}]`', readme)
+        self.assertIn(f"Digest of this call: {digest}", readme)
+        self.assertIn(f'"digest": "{digest}"', readme)
+        (recipe,) = re.findall(r"In Python: `(hashlib\.sha256\(json\.dumps\(\[tool, arguments\][^`]+)`", readme)
+        names = {"hashlib": hashlib, "json": json}
+        self.assertEqual(eval(recipe, names, {"tool": tool, "arguments": arguments}), digest)
+        other = {"body": "naïve ☃", "to": ["a@example.com", "b@example.com"], "n": 1.5}
+        self.assertEqual(eval(recipe, names, {"tool": "x", "arguments": other}), approval_digest("x", other))
+
+    def test_a_call_that_json_cannot_write_has_no_digest(self):
+        # Only a library caller can pass these. A digest that left the value out would stand for other calls too.
+        for args in ({"data": b"bytes"}, {"x": {1, 2}}, {"when": object()}):
+            with self.subTest(args=args):
+                with self.assertRaises(UnwritableValue):
+                    approval_digest("t", args)
 
 
 # ---- check and test with a history ----------------------------------------------------------------
@@ -911,6 +1009,19 @@ class History(TempFolderTest):
                                self.write("bad.json", [{"call": "x", "answer": "maybe"}]))
         self.assertEqual(code, 2)
         self.assertIn("the history[0].answer", err)
+
+    def test_a_time_too_large_for_a_float_is_a_mistake_and_not_a_crash(self):
+        # JSON holds a whole number of hundreds of digits. math.isfinite raised OverflowError for one, so check
+        # ended with a traceback instead of saying which step is wrong.
+        for ago in (10**400, -10**400):
+            with self.subTest(digits=len(str(ago))):
+                with self.assertRaises(CommandError) as caught:
+                    parse_history([{"call": "x", "seconds_ago": ago}], "the history")
+                self.assertIn("the history[0].seconds_ago must be a number from 0 to", str(caught.exception))
+        code, _, err = run_cli("check", self.policy, "fetch_page", "--history",
+                               self.write("huge.json", [{"call": "x", "seconds_ago": 10**400}]))
+        self.assertEqual(code, 2)
+        self.assertIn("the history[0].seconds_ago must be a number", err)
 
     def test_test_cases_take_a_history(self):
         cases = self.write("cases.json", {"cases": [
