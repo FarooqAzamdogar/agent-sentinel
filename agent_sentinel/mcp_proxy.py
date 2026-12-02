@@ -55,7 +55,11 @@ Only an explicit yes lets it through; no answer before --approval-timeout,
 an error or anything else refuses it. Before a held call is sent on, the
 proxy checks again that the tool was not quarantined while it waited, and
 the firewall checks the flow rules again (finish_approval). One question is
-asked at a time, and at most MAX_WAITING_APPROVALS calls wait. The question
+asked at a time, and at most MAX_WAITING_APPROVALS calls wait. A held call
+that ends before any approver was shown it (its turn did not come in time,
+or the client cancelled it first) is nobody's refusal: it is recorded as one
+nobody could be asked about, with no approver, uses up no session limit and
+is left out of approval memory. The question
 shows a digest of the exact call, as the firewall worked it out from what it
 checked; the audit record of the answer carries that digest and the name of
 the approver that asked, and a call without one is not asked about.
@@ -318,9 +322,11 @@ from . import server_env
 from .approvers import (
     APPROVAL_ID_PREFIX,
     ELICITATION_VERSIONS,
+    MIN_SECONDS_TO_APPROVE,
     Answer,
     ApprovalBackend,
     ApprovalRequest,
+    DialogApprover,
     ElicitationApprover,
     NotShowable,
     check_showable,
@@ -570,8 +576,12 @@ class _Outcome:
 
 
 _DROP = _Outcome()
-# The answer for a held call the client cancelled; compared by identity (_ask_someone).
-_CANCELLED = Answer(False, "the client cancelled the request")
+# The answer for a held call the client cancelled once its question was shown; compared by identity
+# (_ask_someone, _approval_worker). The call stays counted in the session limits, as any call a person was
+# shown does, and approval memory leaves it out: the "no" is the client's, not the person's.
+_CANCELLED = Answer(False, "the client cancelled the request after its question was shown")
+# The answer for one the client cancelled before any approver was shown it: nobody was asked.
+_CANCELLED_UNASKED = Answer(False, "the client cancelled the request before anyone was asked about it", asked=False)
 
 
 @dataclass
@@ -580,7 +590,10 @@ class _WaitingCall:
 
     The worker thread that asks (Proxy._approval_worker) is the only one that
     sends anything for it. `answered` is set when an answer arrives or the
-    client cancels the request; `answer` and `cancelled` say which. Both are
+    client cancels the request; `answer` and `cancelled` say which. `shown`
+    is set once the call's question is put to an approver (the dialog or
+    program is started, the form is sent to the client): a call that ends
+    before that was shown to nobody, and is recorded so. All three are
     changed under Proxy._state.
     """
 
@@ -593,6 +606,7 @@ class _WaitingCall:
     answered: threading.Event = field(default_factory=threading.Event)
     answer: Answer | None = None
     cancelled: bool = False
+    shown: bool = False
 
 
 # ---- small helpers ----------------------------------------------------------
@@ -1621,8 +1635,10 @@ class Proxy:
             return self._check_subscriptions(message)
         if method.startswith(protocol.TASKS_METHOD_PREFIX):
             return self._refuse_task_request(message)
-        if method == "notifications/cancelled" and self._forget_cancelled_request(message):
-            return _DROP  # it cancelled a call held for approval, which the server never saw
+        if method == "notifications/cancelled" and (
+            self._approval_question_cancelled(message) or self._forget_cancelled_request(message)
+        ):
+            return _DROP  # it cancelled a call held for approval, or the proxy's own question: the server saw neither
         refused = self._refused_by_server_quarantine(message)
         if refused is not None:
             return refused
@@ -1724,6 +1740,35 @@ class Proxy:
             answer = Answer(False, "an answer that is neither a result nor an error", asked=False)
         self._take_answer(waiting, answer)
         return _DROP
+
+    def _approval_question_cancelled(self, message: JsonObject) -> bool:
+        """Take the client's cancellation of one of the proxy's own approval questions. True when it was one.
+
+        The client may cancel a request it was sent. The question is the
+        proxy's, and its id is never sent to the server: the notification
+        is not forwarded. It ends the question without a yes, so the call
+        that waited for the answer is refused at once, like one whose form
+        was answered with "cancel". One that names no waiting question
+        (answered already, withdrawn, or never asked) changes nothing and is
+        not forwarded either, unless the client gave that id to a request of
+        its own, which is then cancelled like any other
+        (_forget_cancelled_request).
+        """
+        params = message.get("params")
+        request_id = params.get("requestId") if isinstance(params, dict) else None
+        if not isinstance(request_id, str) or not request_id.startswith(APPROVAL_ID_PREFIX):
+            return False
+        with self._state:
+            waiting = self._questions.pop(request_id, None)
+            if waiting is None and (request_id in self._pending or any(
+                held.message.get("id") == request_id for held in self._waiting.values()
+            )):
+                return False
+        if waiting is None:
+            self._report("ignored the cancellation of an approval question that is no longer waiting")
+            return True
+        self._take_answer(waiting, Answer(False, "the client cancelled the question"))
+        return True
 
     def _check_input_responses(self, message: JsonObject) -> _Outcome | None:
         """Pass the answers a retried request carries through the secret guard; None when it may go on.
@@ -2309,7 +2354,15 @@ class Proxy:
 
         One question at a time: a person facing several questions at once
         could answer the wrong one. A call whose turn does not come before its
-        deadline is refused like one nobody answered.
+        deadline, or comes with too little time left to ask in (_take_turn),
+        is refused, and so is one the client cancels while it waits. No
+        approver was shown such a call, so nobody refused it: it is recorded
+        as one nobody could be asked about (Answer.asked False, no
+        approver), which gives its session-limit counts back and keeps it
+        out of approval memory. Once the question was shown
+        (_WaitingCall.shown), a cancelled call is the client's refusal: it
+        stays counted, as every call a person was shown does, and is not
+        remembered as the person's "no".
         """
         if not waiting.request.digest:
             # The firewall found no digest for the call (its arguments cannot be written as JSON, which
@@ -2324,25 +2377,38 @@ class Proxy:
             self._report_once(f"a call needs approval, but nobody can be asked: {why_nobody}", "nobody to ask",
                               why_nobody, limit=1000)
             return Answer(False, why_nobody, asked=False), "nobody", None
-        if not self._take_turn(waiting):
-            if waiting.cancelled:  # withdrawn while it waited for its turn: nobody is asked
-                return self._await_answer(waiting), "the client", None
-            answer = Answer(False, "no answer in time: other calls were being asked about")
-            return answer, approver.name, approver.name
-        if isinstance(approver, ElicitationApprover):
-            try:
-                answer = self._ask_client(waiting)
-            finally:
-                self._give_up_turn()
-        else:
-            answer = self._ask_on_this_machine(approver, waiting)  # gives the turn up once its question has gone
-        # Nobody refused a call the client withdrew: the record names the client, not the approver.
+        # A dialog refuses an approval given sooner than this after it opened (approvers.py), so one opened
+        # with less time left could only be refused: it is not opened, rather than have that count as a "no".
+        needs = MIN_SECONDS_TO_APPROVE if isinstance(approver, DialogApprover) else 0.0
+        answer = None
+        why_not = self._take_turn(waiting, needs, approver.name)
+        if why_not is None:
+            if isinstance(approver, ElicitationApprover):
+                try:
+                    answer = self._ask_client(waiting)
+                finally:
+                    self._give_up_turn()
+            else:
+                answer = self._ask_on_this_machine(approver, waiting)  # gives the turn up once its question has gone
+        with self._state:
+            shown, cancelled = waiting.shown, waiting.cancelled
+        if not shown or answer is None:  # no approver was shown the call: nobody refused it, and none is named
+            if cancelled:
+                return _CANCELLED_UNASKED, "the client", None
+            why_not = why_not or "no time was left to ask in when its turn came"
+            return Answer(False, why_not, asked=False), "the proxy", None
+        # A person did not refuse a call the client withdrew: the record names the client, not the approver.
         if answer is _CANCELLED:
             return answer, "the client", None
         return answer, approver.name, approver.name
 
-    def _take_turn(self, waiting: _WaitingCall) -> bool:
-        """Wait for this call's turn to be asked about; False when its deadline comes first, or the client cancels it.
+    def _take_turn(self, waiting: _WaitingCall, needs: float = 0.0, approver: str = "") -> str | None:
+        """Wait for this call's turn to be asked about; None once it has it, else why it is not asked about.
+
+        It gets no turn when its deadline comes first, when the client
+        cancels it, or when its turn comes with too little time left to ask
+        in: none, or less than `needs` seconds (what an approval through
+        `approver` takes at the least; 0 when it has no such time).
 
         A call the client cancels leaves at once (_forget_cancelled_request
         wakes it): it does not keep one of the MAX_WAITING_APPROVALS places
@@ -2351,10 +2417,17 @@ class Proxy:
         with self._state:
             self._state.wait_for(lambda: waiting.cancelled or not self._asking,
                                  timeout=max(0.0, waiting.deadline - time.monotonic()))
-            if waiting.cancelled or self._asking:
-                return False
+            if waiting.cancelled:
+                return "the client cancelled the request"
+            if self._asking:
+                return "its turn to be asked about did not come in time: other calls were being asked about"
+            left = waiting.deadline - time.monotonic()
+            if left <= 0:
+                return "no time was left to ask in when its turn came"
+            if left < needs:
+                return f"its turn came with less than the {needs:g} seconds left that the {approver} takes to approve"
             self._asking = True
-            return True
+            return None
 
     def _give_up_turn(self) -> None:
         """The question that was showing has gone: the next call may be asked about."""
@@ -2407,8 +2480,11 @@ class Proxy:
         questions at once, and a client that sends and cancels calls over
         and over would open a window, and keep a thread, for each of them.
         """
-        timeout = waiting.deadline - time.monotonic()
-        if timeout <= 0 or waiting.cancelled:
+        with self._state:
+            timeout = waiting.deadline - time.monotonic()
+            waiting.shown = timeout > 0 and not waiting.cancelled
+            shown = waiting.shown
+        if not shown:  # nothing is started, so nobody was asked (_ask_someone)
             self._give_up_turn()
             return self._await_answer(waiting)
 
@@ -2438,7 +2514,12 @@ class Proxy:
         request_id = APPROVAL_ID_PREFIX + token_hex(16)
         with self._state:
             version = self._negotiated_version or ""
-            self._questions[request_id] = waiting
+            waiting.shown = waiting.deadline > time.monotonic() and not waiting.cancelled
+            shown = waiting.shown
+            if shown:
+                self._questions[request_id] = waiting
+        if not shown:  # no form is sent, so nobody was asked (_ask_someone)
+            return self._await_answer(waiting)
         timeout = max(1.0, waiting.deadline - time.monotonic())
         self._send(_Outcome(to_client=ElicitationApprover.question(request_id, waiting.request, timeout, version)))
         answer = self._await_answer(waiting)
