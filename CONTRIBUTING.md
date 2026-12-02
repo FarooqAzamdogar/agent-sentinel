@@ -72,7 +72,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `cli_common.py` | What the commands share: exit codes, loading a policy, reading input, strict JSON, printing a command line. |
 | `shortened_options.py` | The shortened options that 0.5.0 read as one option and a newer option made ambiguous (`hook claude-code --au`, `wrap --con`, `check --s`): the table and the function that registers them on a parser. |
 | `auditlog.py` | Reading audit logs with bounded lines; times and filters; which records describe the log and the session and not a call (`META_EVENTS`). |
-| `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. |
+| `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. Where a rule is written in the policy file, and the exception `explain --draft` drafts for one blocked call, or the reason it drafts none. |
 | `home.py` | The agent-sentinel home folder (`~/.agent-sentinel`, or `AGENT_SENTINEL_HOME`). |
 | `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration, control settings and agent-sentinel's own installed code. |
 | `server_probe.py` | Start a server, list its tools through a real `Proxy`, stop it (inspect, init --). |
@@ -263,7 +263,7 @@ Every refusal names the rule that decided, and operators look it up with `explai
 
 1. A rule that is written in the policy gets the id of where it is written (`tools.NAME.deny_args[0]`, `limits.max_distinct[0]`). A fixed check gets a constant in `policy.py` (`RULE_*`), or in its own module when the check belongs to nothing a policy writes, as `elicitation.py` holds `elicitation.url` and `elicitation.form`.
 2. Describe it in `Policy.describe_rule`. A check that no policy writes has nothing to describe there, and `describe_rule` leaves it alone.
-3. Give it a kind and a hint in `fix_hints.py`. If the block protects against an attack and does not just show a gap in the policy, add the kind to `PROTECTIVE_KINDS`, so that `suggest` never offers to loosen it.
+3. Give it a kind and a hint in `fix_hints.py`. If the block protects against an attack and does not just show a gap in the policy, add the kind to `PROTECTIVE_KINDS`, so that `suggest` never offers to loosen it. Then put the kind in `DRAFTABLE_KINDS`, with a drafter, or in `NO_DRAFT`, with the reason `explain --draft` gives for drafting no exception; `tests/test_fix_hints.py` fails for a rule id that is in neither.
 4. Name it in the README, in the `rule` field of the audit log's table. A rule id reaches the operator, and one that no document names leaves the reader of a log with nothing to look up. `tests/test_rule_ids.py` reads every module for a rule-id constant and fails when the README names none.
 5. Add it to `tests/test_rule_ids.py` and `tests/test_fix_hints.py`.
 
