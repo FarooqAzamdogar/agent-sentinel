@@ -14,6 +14,15 @@
         asks the user, and the answer), and ConfigChange (settings files and
         skills changed during a session).
 
+    agent-sentinel hook install claude-code --policy FILE --managed --out FILE [the options above but --settings
+                                            and --apply]
+        Writes the same hooks as a managed-settings file to --out FILE, a new
+        file that is never one of the places Claude Code reads managed
+        settings from (control_plane.managed_location): an administrator puts
+        it there. It prints where that is on Windows, macOS and Linux, and
+        why: only hooks in managed settings run before every mod and stay on
+        under "disableAllHooks". The file holds "hooks" and nothing else.
+
 Both also take the audit options of the proxy: --audit-key-file FILE (sign
 every record), --audit-required (block a call whose record cannot be
 written) and --audit-max-bytes BYTES (rotate the log); install writes them
@@ -68,6 +77,8 @@ examples:
       print the hooks to add
   agent-sentinel hook install claude-code --policy ~/.agent-sentinel/policy.json --settings ~/.claude/settings.json
       show the change to that settings file; add --apply to make it (after a backup)
+  agent-sentinel hook install claude-code --policy ~/.agent-sentinel/policy.json --managed --out managed-settings.json
+      write the hooks as a managed-settings file, and say where an administrator must put it
 
 Codex, Cursor, VS Code (Copilot) and the Antigravity CLI are not supported yet.
 """
@@ -127,6 +138,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                          help="also scan a subagent's report (Agent, SubagentHandback). A flagged report stops the "
                               "whole agent, so this is off by default")
     install.add_argument("--apply", action="store_true", help="write the change (after a backup); needs --settings")
+    install.add_argument("--managed", action="store_true",
+                         help="write the hooks as a managed-settings file to --out FILE, for an administrator to put "
+                              "where Claude Code reads managed settings: only there do hooks run before every mod, "
+                              "and no \"disableAllHooks\" switches them off")
+    install.add_argument("--out", metavar="FILE",
+                         help="with --managed: the new file to write (never a place Claude Code reads managed "
+                              "settings from, and never over a file that exists)")
 
 
 def _add_paths(parser: argparse.ArgumentParser) -> None:
@@ -291,6 +309,7 @@ def _send(answer: HookAnswer, line: str | None, held: str, stdout: TextIO) -> No
 def install_claude_code(args: argparse.Namespace) -> int:
     if args.apply and args.settings is None:
         raise CommandError("--apply needs --settings FILE: agent-sentinel changes only a settings file it is given")
+    managed_file = _managed_target(args)  # refused, if it must be, before anything is read or written
     policy_path = full_path(args.policy)
     policy = load_policy(policy_path)
     if policy is None:
@@ -318,6 +337,8 @@ def install_claude_code(args: argparse.Namespace) -> int:
     hooks = hook_groups(handler, scan_all_results=args.scan_all_results,
                         scan_subagent_reports=args.scan_subagent_reports)
     _print_header(policy_path, policy, audit, state, args)
+    if managed_file is not None:
+        return _write_managed(managed_file, hooks, handler["command"], python)
     if args.settings is None:
         _print_snippet(hooks, policy_path)
         _warn_about_python(handler["command"], python)
@@ -497,6 +518,10 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
           "keep it out of the agent's reach)")
     print('Needs Claude Code v2.1.295 or later: with "onFailure": "block", a hook that cannot start or times out '
           "blocks the call. Older versions let the call through.")
+    if not args.managed:
+        print("In a user's or a project's settings file, \"disableAllHooks\" can switch the hooks off and a mod can "
+              "decide a call before them. Only managed settings are safe from both: --managed --out FILE writes the "
+              "hooks for an administrator to put there.")
 
 
 def _print_snippet(hooks: dict[str, Any], policy_path: str) -> None:
@@ -566,6 +591,99 @@ def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespa
     print("Next: start a new Claude Code session (run /hooks in it to see the hooks), then try a call the policy "
           "blocks.")
     print("To undo: copy the backup back, or delete the entries that run 'agent_sentinel hook claude-code'.")
+    return EXIT_OK
+
+
+def _managed_target(args: argparse.Namespace) -> Path | None:
+    """The file `--managed --out FILE` writes, or None without --managed. Raises CommandError.
+
+    Never a place Claude Code reads managed settings from, on any system:
+    those belong to an administrator, and a file there takes effect at once
+    for every user of the machine. The path is judged by its text, and by
+    where the system says it leads (a link, another spelling of the folder);
+    nothing is created to find out.
+    """
+    if not args.managed:
+        if args.out is not None:
+            raise CommandError("--out is the file of --managed; without --managed the hooks are printed, or added "
+                               "to --settings FILE")
+        return None
+    if not args.out:
+        raise CommandError("--managed needs --out FILE: agent-sentinel writes the managed hooks to a file you name, "
+                           "never to the place Claude Code reads managed settings from")
+    if args.settings is not None:
+        raise CommandError("--managed writes a new file (--out FILE); it takes neither --settings nor --apply")
+    from . import control_plane
+
+    path = full_path(args.out)
+    for spelling in (path, _resolved(path)):
+        folder = control_plane.managed_location(spelling)
+        if folder is not None:
+            raise CommandError(f"--out {printable(path, limit=300)} is in {folder}, which is where Claude Code reads "
+                               "managed settings from. agent-sentinel does not write there: give --out a file "
+                               "elsewhere, and have an administrator put it in place")
+    return Path(path)
+
+
+def _resolved(path: str) -> str:
+    """Where the system says a path leads, links followed; the path itself when that cannot be told."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
+def _write_managed(path: Path, hooks: dict[str, Any], python_path: str, python: PythonCheck) -> int:
+    """Write the hooks as a managed-settings file, and say where an administrator must put it and why."""
+    from . import control_plane
+
+    if not path.parent.is_dir():
+        raise CommandError(f"the folder {path.parent} does not exist; create it first, or give another --out")
+    text = json.dumps({"hooks": hooks}, indent=2) + "\n"
+    try:
+        with open(path, "x", encoding="utf-8", newline="\n") as handle:  # "x": never over a file that exists
+            handle.write(text)
+    except FileExistsError:
+        raise CommandError(f"{path} already exists, and agent-sentinel does not overwrite a file; give another "
+                           "--out, or move that file away first") from None
+    except OSError as exc:
+        raise CommandError(f"cannot write {path}: {exc.strerror or exc}") from exc
+    folders = control_plane.MANAGED_FOLDERS
+    name = control_plane.MANAGED_SETTINGS_FILE
+    print(f"\nWrote {shown_path(path)}: the hooks in the form of Claude Code's managed settings. It does nothing "
+          "where it is.")
+    print(f"\nAn administrator must put it where Claude Code reads managed settings, as {name}:")
+    print(f"  Windows  {folders['win32']}\\{name}")
+    print(f"  macOS    {folders['darwin']}/{name}")
+    print(f"  Linux    {folders['linux']}/{name}")
+    print(f"If a {name} is already there, merge the \"hooks\" of this file into it by hand; do not replace it. The "
+          "file must stay valid JSON (Claude Code refuses to start with a managed file that is not), and only an "
+          "administrator should be able to change it or its folder.")
+    print("\nWhy: Claude Code runs hooks from managed settings before every mod, a mod cannot approve a call they "
+          "blocked, and \"disableAllHooks\" in a user's or a project's settings does not switch them off. Hooks in "
+          "any other settings file have none of the three. A managed settings file also makes Claude Code load its "
+          "built-in guard, with which a hook's block stands against a mod.")
+    print("\nWhat it does not do:")
+    print("  - It does not refuse a user's mods: that is \"allowManagedModsOnly\", which an administrator adds as "
+          "Claude Code's documentation on mods describes. A mod's own calls pass no hook, managed or not.")
+    print("  - Where device management sets Claude Code's policy (Windows: "
+          f"HKLM\\{control_plane.MANAGED_REGISTRY_KEY}; macOS: managed preferences, "
+          f"{control_plane.MANAGED_PREFERENCES_DOMAIN}; or settings its server manages), that comes before the "
+          "file and Claude Code reads only the first it finds, so the hooks belong there.")
+    print("  - Windows: C:\\ProgramData\\ClaudeCode is not read. WSL: Claude Code's documentation counts "
+          f"{folders['linux']} as a place the user can write.")
+    print("  - The hooks name this account's policy, audit log and state folder, and this Python. They stay where "
+          "they are, and the policy must keep the agent's tools out of them (agent-sentinel doctor checks).")
+    installation = control_plane.installation_files(control_plane.running_installation())
+    if any(control_plane.account_can_change(part) for part in installation):
+        print("\nWarning: this account can change the installation the hooks run "
+              f"({printable(python_path, limit=200)}), so an agent with a write tool could rewrite what the managed "
+              "hooks start. Install agent-sentinel where this account cannot write (see \"A hardened install\" in "
+              "the README), and write this file again with that Python.")
+    _warn_about_python(python_path, python)
+    print("\nNext: once the file is in place, take agent-sentinel's entries out of your own settings file (with "
+          "both, each call may be checked twice), start a new Claude Code session, and run agent-sentinel doctor: "
+          "it says whether the hooks are in managed settings.")
     return EXIT_OK
 
 

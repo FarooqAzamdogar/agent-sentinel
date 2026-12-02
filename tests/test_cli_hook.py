@@ -471,3 +471,132 @@ class TheCommandClaudeCodeRuns(InstallTest):
         self.assertEqual(code, 0)
         self.assertIn("usage: agent-sentinel hook claude-code", out)
         self.assertIn("--audit-required", out)
+
+
+class AManagedInstall(InstallTest):
+    """`hook install --managed --out FILE`: the hooks as a managed-settings file, for an administrator to place."""
+
+    def managed(self, *args, out=None):
+        out = self.folder / "handover" / "managed-settings.json" if out is None else out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        return (*self.install("--managed", "--out", out, *args), out)
+
+    def test_it_writes_the_hooks_and_nothing_else_to_the_file_it_is_given(self):
+        code, out, err, path = self.managed()
+        self.assertEqual(code, 0, err)
+        document = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(list(document), ["hooks"])
+        handler = cli_hook.hook_handler(
+            os.path.abspath(sys.executable), True, str(self.policy), str(self.home / "audit.jsonl"),
+            str(self.home / "hook-state"))
+        self.assertEqual(document["hooks"], cli_hook.hook_groups(handler))
+        self.assertEqual(len(self.our_handlers(document)), len(document["hooks"]))
+        self.assertIn(f"Wrote {path}", out.replace('"', ""))
+        # Nothing of Claude Code's own is created or changed, and no folder of agent-sentinel's is made.
+        self.assertFalse((self.user / ".claude").exists())
+        self.assertFalse(self.home.exists())
+
+    def test_it_takes_the_options_that_shape_the_hook_entries(self):
+        code, _, err, path = self.managed("--scan-all-results", "--no-log-args", "--audit-required",
+                                          "--audit", self.folder / "logs" / "audit.jsonl")
+        self.assertEqual(code, 0, err)
+        hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "*")
+        words = hooks["PreToolUse"][0]["hooks"][0]["args"]
+        self.assertIn("--no-log-args", words)
+        self.assertIn("--audit-required", words)
+        self.assertEqual(hooks["PreToolUse"][0]["hooks"][0]["onFailure"], "block")
+
+    def test_it_says_where_an_administrator_must_put_the_file_on_each_system_and_why(self):
+        code, out, _, _ = self.managed()
+        self.assertEqual(code, 0)
+        for place in ("C:\\Program Files\\ClaudeCode\\managed-settings.json",
+                      "/Library/Application Support/ClaudeCode/managed-settings.json",
+                      "/etc/claude-code/managed-settings.json"):
+            self.assertIn(place, out)
+        for words in ("An administrator must put it", "before every mod", "disableAllHooks", "built-in guard",
+                      "merge the \"hooks\"", "valid JSON", "allowManagedModsOnly", "agent-sentinel doctor",
+                      "HKLM\\SOFTWARE\\Policies\\ClaudeCode", "does nothing where it is"):
+            self.assertIn(words, out)
+
+    def test_it_never_overwrites_a_file(self):
+        target = self.write("handover/managed-settings.json", '{"theirs": true}')
+        code, out, err, _ = self.managed(out=target)
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", err)
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"theirs": true}')
+        self.assertNotIn("Wrote", out)
+
+    def test_it_refuses_to_write_into_a_place_claude_code_reads_managed_settings_from(self):
+        from agent_sentinel import control_plane
+
+        # The folder of this very system, spelled as that system spells paths. The refusal comes from the
+        # text of the path: the folder is not looked at, and nothing is created.
+        system = control_plane.managed_platform()
+        separator = "\\" if system == "win32" else "/"
+        folder = control_plane.MANAGED_FOLDERS[system]
+        with mock.patch("builtins.open", side_effect=AssertionError("nothing may be opened")):
+            for name in ("managed-settings.json", "agent-sentinel.json",
+                         "managed-settings.d" + separator + "agent-sentinel.json"):
+                code, out, err = self.install("--managed", "--out", folder + separator + name)
+                self.assertEqual(code, 2, name)
+                self.assertIn("is where Claude Code reads managed settings", err)
+                self.assertIn("--out", err)
+                self.assertNotIn("Wrote", out)
+
+    def test_a_link_that_leads_into_such_a_place_is_refused_too(self):
+        from agent_sentinel import control_plane
+
+        system = control_plane.managed_platform()
+        inside = control_plane.MANAGED_FOLDERS[system] + ("\\" if system == "win32" else "/") + "managed-settings.json"
+        with mock.patch("agent_sentinel.cli_hook._resolved", return_value=inside):
+            code, _, err, path = self.managed()
+        self.assertEqual(code, 2)
+        self.assertIn("is where Claude Code reads managed settings", err)
+        self.assertFalse(path.exists())
+
+    def test_managed_and_out_go_together_and_not_with_a_settings_file(self):
+        out = self.folder / "managed-settings.json"
+        for words, said in ((("--managed",), "--managed needs --out FILE"),
+                            (("--out", out), "--out is the file of --managed"),
+                            (("--managed", "--out", out, "--settings", self.settings), "--settings"),
+                            (("--managed", "--out", out, "--settings", self.settings, "--apply"), "--settings"),
+                            (("--managed", "--out", ""), "--managed needs --out FILE")):
+            code, printed, err = self.install(*words)
+            self.assertEqual(code, 2, words)
+            self.assertIn(said, err)
+            self.assertNotIn("Wrote", printed)
+        self.assertFalse(out.exists())
+        self.assertFalse(self.settings.exists())
+
+    def test_the_folder_of_the_file_must_be_there(self):
+        code, _, err = self.install("--managed", "--out", self.folder / "missing" / "managed-settings.json")
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+        self.assertFalse((self.folder / "missing").exists())
+
+    def test_a_policy_that_does_not_load_writes_nothing(self):
+        self.write("policy.json", "{not json")
+        code, _, _, path = self.managed()
+        self.assertEqual(code, 2)
+        self.assertFalse(path.exists())
+
+    def test_it_warns_when_the_python_the_hooks_run_can_be_changed_by_this_account(self):
+        code, out, _, _ = self.managed()
+        self.assertNotIn("this account can change", out)  # the stand-in installation: nothing of it is there
+        IsolatedHomeTest.install(self)  # the installation now exists, in this account's own folder
+        code, out, _, _ = self.managed(out=self.folder / "second" / "managed-settings.json")
+        self.assertEqual(code, 0)
+        self.assertIn("Warning: this account can change the installation the hooks run", out)
+        self.assertIn("A hardened install", out)
+
+    def test_doctor_reads_what_it_wrote_as_hooks_in_managed_settings(self):
+        """The file is in the form doctor looks for: put where the stand-in for the system's folder is, the
+        hooks are found there."""
+        _, _, _, path = self.managed(out=self.managed_folder / "managed-settings.json")
+        (self.user / ".claude").mkdir()
+        code, out, err = run_cli("doctor", "--format", "json")
+        self.assertEqual(code, 0, err)
+        lines = [line["text"] for line in json.loads(out)["claude_code"] if line["level"] == "ok"]
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"agent-sentinel's hooks are in managed settings (the managed settings file {path})", lines[0])
