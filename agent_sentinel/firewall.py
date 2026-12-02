@@ -631,7 +631,9 @@ class Firewall:
                   made printable.
         asked:    False when nobody could be asked after all: no approver could
                   ask (the Claude Code hook in a mode that shows no prompt), it
-                  failed, or the call could not wait. The refusal is then
+                  failed, the call could not wait, or it ended before any
+                  approver was shown it (the proxy: its turn did not come in
+                  time, or the client withdrew it first). The refusal is then
                   recorded as approval "unavailable", not "refused" (which means
                   a person or program said no, or did not answer in time), and
                   the call's session-limit counts are given back
