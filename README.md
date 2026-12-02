@@ -1392,7 +1392,7 @@ agent-sentinel[files]: blocked tools/call 'read_file': argument 'path' has a val
 
 The proxy prints at most 20 such lines in 10 seconds, and relays at most 60 lines a minute of the server's own stderr; the rest are counted. The audit log has every block.
 
-A client that does not read the proxy's stderr cannot hold up a call: the lines are written by a thread of their own, up to 1,000 of them wait, and after that lines are dropped and one line says how many (`37 line(s) for this log were lost`). A proxy started with no stderr at all loses these lines. They are never written to stdout, which carries the MCP messages.
+A client that does not read the proxy's stderr cannot hold up a call: once the server has been started the lines are written by a thread of their own (the start-up summary before that is written directly), up to 1,000 of them wait, and after that lines are dropped and one line says how many (`37 line(s) for this log were lost`). A proxy started with no stderr at all loses these lines. They are never written to stdout, which carries the MCP messages.
 
 The server command is looked up on `PATH` only, never in the current folder. To run a local file, write its path, such as `./server` or a full path. On Windows, a server started through a `.cmd` or `.bat` launcher (such as `npx`) cannot be given an argument that holds `&`, `%`, `^`, `|`, `<`, `>`, `!` or a quote: `cmd.exe` would change it, so the proxy refuses to start.
 

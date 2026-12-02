@@ -109,12 +109,18 @@ class LineWriter:
     queued lines a moment and then lets go of them.
 
     The thread starts with the first line and ends once the writer is closed
-    and nothing is left to write.
+    and nothing is left to write. A writer made with `threaded=False` starts
+    none, and takes no line, until use_thread() is called: the proxy must
+    have no thread of its own when it starts a contained server (see
+    containment.PosixContainment), so until then its lines are written by
+    whoever says them.
     """
 
     def __init__(
         self, lost_notice: Callable[[int], str], max_lines: int = MAX_QUEUED_LINES, max_chars: int = MAX_QUEUED_CHARS,
+        threaded: bool = True,
     ) -> None:
+        self._threaded = threaded
         self._lost_notice = lost_notice
         self._max_lines = max_lines
         self._max_chars = max_chars
@@ -135,7 +141,7 @@ class LineWriter:
         Never waits for stderr. A line there is no room for counts as taken: it is dropped and counted.
         """
         with self._changed:
-            if self._closed:
+            if self._closed or not self._threaded:
                 return False
             needed = 2 if self._lost else 1  # the line and, before it, how many were lost
             if len(self._queue) + needed > self._max_lines or self._queued_chars + len(text) > self._max_chars:
@@ -154,6 +160,11 @@ class LineWriter:
             self._queued_chars += len(text)
             self._changed.notify_all()
             return True
+
+    def use_thread(self) -> None:
+        """From now on lines are taken and written by the thread (for a writer made with `threaded=False`)."""
+        with self._changed:
+            self._threaded = True
 
     def lost(self) -> int:
         """How many lines were dropped or could not be written, and no line that was written tells of."""
@@ -215,18 +226,27 @@ def say(text: str) -> None:
         write(text)
 
 
-def start(lost_notice: Callable[[int], str]) -> LineWriter | None:
+def start(lost_notice: Callable[[int], str], threaded: bool = True) -> LineWriter | None:
     """From now on `say` hands its lines to a thread, and no caller of it waits for stderr (the proxy, while it runs).
 
     lost_notice: the line that says how many lines were lost (LineWriter).
+    threaded: False to start no thread yet. `say` then writes for itself
+    until use_thread() is called.
     Returns the writer, for `stop`; None when one is at work already, which
     stays in charge.
     """
     global _writer
     if _writer is not None:
         return None
-    _writer = LineWriter(lost_notice)
+    _writer = LineWriter(lost_notice, threaded=threaded)
     return _writer
+
+
+def use_thread() -> None:
+    """Let the writer `start` made with `threaded=False` begin its thread with the next line. Nothing otherwise."""
+    writer = _writer
+    if writer is not None:
+        writer.use_thread()
 
 
 def stop(writer: LineWriter | None, timeout: float = STOP_SECONDS) -> bool:

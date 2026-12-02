@@ -5031,10 +5031,12 @@ def main(argv: list[str] | None = None) -> int:
     """
     under_way = _Started()
     stderr_lines.replace_missing()  # for argparse, which writes to sys.stderr whether or not there is one
-    # From here on no line waits for stderr: a thread of their own writes them (_warn), so a client that
-    # never reads the proxy's stderr holds up no message. Whatever is still queued when the proxy
-    # leaves gets a moment to be written, and no longer.
-    lines = stderr_lines.start(_lost_lines_notice)
+    # Once the server has been started no line waits for stderr: a thread of their own writes them (_warn),
+    # so a client that never reads the proxy's stderr holds up no message. Whatever is still queued when
+    # the proxy leaves gets a moment to be written, and no longer. Until the server has been started the
+    # lines are written as they are said, as the start-up summary always was: on Linux and macOS a
+    # contained server is refused while the proxy has a thread of its own (containment.PosixContainment).
+    lines = stderr_lines.start(_lost_lines_notice, threaded=False)
     try:
         return _run(argv, under_way)
     except BaseException:
@@ -5206,6 +5208,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         firewall.provenance(audit_chain.SESSION_END, "the server could not be started")
         return 2
     under_way.running(server, contained, firewall)
+    stderr_lines.use_thread()
     try:
         contained.after_start(server)
     except containment.ContainmentError as exc:

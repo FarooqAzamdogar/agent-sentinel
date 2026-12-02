@@ -308,6 +308,27 @@ class StartingAndStopping(WriterTest):
         self.assertEqual(stream.getvalue().splitlines(), [*(f"line {number}" for number in range(50)), "after"])
         self.assertIs(stderr_lines.stop(None), True)
 
+    def test_a_writer_started_without_a_thread_has_none_until_it_is_told_to(self):
+        """On Linux and macOS a contained server is refused while the proxy has a thread of its own, and the
+        proxy says its start-up lines before it starts the server. The writer began its thread with the
+        first of them, so every contained server was refused."""
+        stream = self.stderr(io.StringIO())
+        names = lambda: sorted(thread.name for thread in threading.enumerate())  # noqa: E731
+        before = names()
+        writer = stderr_lines.start(lost, threaded=False)
+        self.addCleanup(self.finish, writer)
+        for number in range(3):
+            stderr_lines.say(f"early {number}")
+        self.assertEqual(names(), before)
+        self.assertEqual(stream.getvalue().splitlines(), ["early 0", "early 1", "early 2"])  # written at once
+        stderr_lines.use_thread()
+        self.assertEqual(names(), before)  # the thread begins with the next line
+        stderr_lines.say("late")
+        self.assertIn("agent-sentinel stderr writer", names())
+        self.assertIs(stderr_lines.stop(writer), True)
+        self.assertEqual(stream.getvalue().splitlines(), ["early 0", "early 1", "early 2", "late"])
+        stderr_lines.use_thread()  # with no writer at work: nothing
+
     def test_say_does_not_wait_for_a_stderr_nobody_reads_and_stopping_is_bounded(self):
         self.never_read()
         writer = stderr_lines.start(lost)

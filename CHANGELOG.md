@@ -9,7 +9,7 @@ This release fixes what a security review of 0.6.0 found. A proxy started withou
 ### The proxy's own lines
 
 - **The proxy no longer writes to stdout when it is started without a stderr** (a client that closes it, or `pythonw`). Its lines about blocks, rule names included, went into the MCP stream to the client, and it then stopped with an error. The Claude Code hook started that way no longer blocks every call. Their lines are lost; they are never written to stdout.
-- A client that never reads the proxy's stderr no longer stops the proxy once the pipe is full. The proxy's lines are written by a thread of their own: at most 1,000 wait, and the rest are dropped and counted (`37 line(s) for this log were lost`).
+- A client that never reads the proxy's stderr no longer stops the proxy once the pipe is full. Once the server has been started, the proxy's lines are written by a thread of their own: at most 1,000 wait, and the rest are dropped and counted (`37 line(s) for this log were lost`).
 - A stderr whose reader has gone no longer changes an exit code. The hook still answers with 0 or 2, and every command ends with its own code instead of Python's 120. A command line that the hook or the proxy refuses ends with 2 on Python 3.10 too.
 - A line the proxy says once (a hidden tool, a name that breaks the naming rules, a dropped icon, nobody to ask for approval) is no longer lost when a flood of blocks has used up the line budget: it is said once there is room. The line that says the proxy quarantined more than it can track is always printed.
 - A server that floods the proxy with malformed messages no longer adds an audit record for each one.
