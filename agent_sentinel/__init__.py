@@ -59,6 +59,7 @@ Module map:
                       Code hooks off or get in before them: settings, managed sources, mods, versions (doctor)
     doctor_baseline.py  doctor --save-baseline / --baseline: what was added or changed since
     repo_scan.py      what a repository's agent files hold: instructions, skills, hooks, MCP files (scan-repo)
+    sarif.py          findings as a SARIF 2.1.0 log, for code scanning (doctor, inspect, scan: --format sarif)
     demo_server.py    the deliberately poisoned server of `agent-sentinel demo`
 """
 
