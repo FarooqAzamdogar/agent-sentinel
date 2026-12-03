@@ -553,7 +553,10 @@ class CompiledBytecode(DoctorTest):
         for name in (*compiled, *others):
             source = self.write(f"site/some_package/{name}", "VALUE = 1\n")
             if name in compiled:
-                py_compile.compile(str(source), doraise=True)
+                # Checked by the source's time and size, by name: with SOURCE_DATE_EPOCH set, as it is where the
+                # release builds, py_compile's default is a hash, which counts as current whatever the source.
+                py_compile.compile(str(source), doraise=True,
+                                   invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
         return folder
 
     def line(self, folder, writes=True, writable=False):
