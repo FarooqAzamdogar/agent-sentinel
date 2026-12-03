@@ -75,6 +75,7 @@ About 4,550 tests. Before the release they were run on Windows with Python 3.10 
 - **Nothing in this release ran against Codex, Copilot, Cursor, GitHub's code scanning or pre-commit.** The adapters rest on the hosts' documentation and, for Codex, its source at `rust-v0.173.0`.
 - No host's documents confirm that an event's `cwd` is the folder its shell tool runs in. An event with an empty or relative `cwd` is judged as in an ordinary folder.
 - Codex: which shell runs a command on Windows, whether a profile's `hooks = false` is honoured, and how the approval's hash is made (`doctor` cannot tell an approval of this entry from one of an earlier entry, and warns).
+- Off Windows a Codex hook entry has one command line. When another line is put in its place, nothing shows that the entry was agent-sentinel's, and `doctor` says that no hook was found, as where the hooks were never installed; it does not fail.
 - Copilot: the names and payload of MCP tools, the argument shapes of tools other than the shell (a shell call with any argument but `command` is refused), where folder trust is stored, and Copilot's own sign-in store.
 - The options `claude --settings` and `--setting-sources` and `codex -c` and `--config` were added from memory of the programs' command lines. An agent program started through `node …/cli.js` or a link is not recognised.
 - The Action's upload was held to a summary of GitHub's REST page, not its full text.
