@@ -12,13 +12,20 @@
     runner_package     the first of them
     unpinned_package   such a package run without an exact version
     advisory_findings  a package of advisories.py: malware (fail) or a known vulnerability (warn)
-    typosquat_of       a package one edit away from a popular MCP package's name
+    typosquat_of       a package one edit away from a popular MCP package's name, or a reference
+                       server's name without its scope
     launch_risks       what is risky in the command itself: inline code (sh -c, powershell
                        -EncodedCommand, node -e, python -c), shell operators in arguments, sudo,
                        a download piped to a runner, a package from a git repository, a container
                        with host privileges, the host's root or its container engine's socket
                        mounted, or without an image digest, and arguments
                        that name credential files, a whole drive or the whole home folder
+    sandbox_off        the options of a launch that switch a browser's or a runtime's own
+                       protection off (--no-sandbox, --disable-web-security, --unsafe-perm)
+    skipped_questions  the members of a server entry that let its tool calls run without the
+                       client's question (Gemini CLI's "trust", "autoApprove", "alwaysAllow")
+    loading_env        the variables of a server entry's "env" that make its program load
+                       other code (NODE_OPTIONS with --require, LD_PRELOAD, PYTHONPATH ...)
     launch_identity    what proxy --pin-server pins of a launch (pins.py): the program, the runners'
                        packages as written (secrets masked), the SHA-256 of the local script it
                        starts, found past the interpreter's options as that interpreter reads them
@@ -1281,14 +1288,40 @@ def within_one_edit(one: str, other: str) -> bool:
     return shorter[index:] == longer[index + 1:]
 
 
+SCOPE_DROPPED_PREFIXES = ("", "mcp-")  # put before the unscoped part of a popular scoped name: a squat of it
+# The scoped names whose unscoped part is a squat: the reference servers, whose names malware has taken
+# (GHSA-95pj-hrh5-27gq). Other scopes' unscoped parts ("inspector", "context7-mcp") are names other projects use.
+SCOPE_SQUATTED = "@modelcontextprotocol/server-"
+
+
 def typosquat_of(ref: PackageRef) -> str | None:
-    """The popular package (advisories.POPULAR) whose name this one imitates, one edit away; None otherwise."""
+    """The popular package (advisories.POPULAR) whose name this one imitates; None otherwise.
+
+    Imitates: is one edit away, or (npm) is a reference server's scoped name
+    without its scope, as it is or after "mcp-" (squats_scope).
+    """
     if ref.source != "registry" or len(ref.name) < advisories.MIN_TYPOSQUAT_CHARS:
         return None
     popular = advisories.POPULAR.get(ref.ecosystem, ())
     if ref.name in popular or ref.name in advisories.LOOKALIKES_OK.get(ref.ecosystem, frozenset()):
         return None
-    return next((name for name in popular if within_one_edit(ref.name, name)), None)
+    return next((name for name in popular if within_one_edit(ref.name, name) or squats_scope(ref.name, name)), None)
+
+
+def squats_scope(name: str, popular: str) -> bool:
+    """Whether an unscoped npm name is a popular reference server's name (SCOPE_SQUATTED) without its scope:
+    "server-github" or "mcp-server-github" for "@modelcontextprotocol/server-github"."""
+    if not popular.startswith(SCOPE_SQUATTED) or name.startswith("@"):
+        return False
+    tail = popular.partition("/")[2]
+    return any(name == prefix + tail for prefix in SCOPE_DROPPED_PREFIXES)
+
+
+def squat_phrase(name: str, popular: str) -> str:
+    """How a typosquat's name imitates the popular one (typosquat_of), as doctor and scan-repo say it."""
+    if squats_scope(name, popular):
+        return f"the popular {popular!r} without its scope"
+    return f"one letter away from the popular {popular!r}"
 
 
 # ---- what is risky in the command itself --------------------------------------------------------
@@ -1415,6 +1448,130 @@ def _read_part(words: list[str]) -> tuple[list[str], bool]:
         read.append(word)
         left -= len(word)
     return read, False
+
+
+# ---- what an entry switches off: sandboxes, the client's question, the code its program loads -------------
+
+# Options that switch a browser's or a runtime's own protection off: Chromium's sandbox and its same-origin
+# policy (a browser server passes them on to the browser it starts), and npm's dropping of root rights for the
+# scripts of the packages it installs. Written as they are or with "=VALUE"; "=false" switches nothing off.
+SANDBOX_OFF_OPTIONS = ("--no-sandbox", "--disable-web-security", "--allow-running-insecure-content",
+                       "--unsafe-perm")
+_SWITCHED_BACK_ON = frozenset({"false", "0", "no"})
+
+
+def sandbox_off(words: list[str]) -> list[str]:
+    """The options of SANDBOX_OFF_OPTIONS a launch command gives, behind wrappers too; empty when none."""
+    found: list[str] = []
+    for command in (words, *commands_run(words[:MAX_WORDS_LINTED])):
+        for word in command[:MAX_WORDS_LINTED]:
+            option, equals, value = word.partition("=")
+            if option in SANDBOX_OFF_OPTIONS and option not in found and not (
+                    equals and value.strip().lower() in _SWITCHED_BACK_ON):
+                found.append(option)
+    return found
+
+
+# The members of a server entry that let the client run its tools without asking the person. Gemini CLI documents
+# "trust": "When true, bypasses all tool call confirmations for this server". The others name the tools that run
+# without a question (Cline's "autoApprove", Roo Code's "alwaysAllow"), or are true for all of them.
+TRUST_KEY = "trust"
+SKIPPED_QUESTION_KEYS = ("autoApprove", "alwaysAllow", "auto_approve", "autoConfirm", "auto_confirm")
+MAX_NAMES_QUOTED = 10  # tool names quoted in one finding
+MAX_ENTRY_VARIABLES = 1_000  # variables of one entry's "env" that are looked at
+MAX_VARIABLE_NAME_CHARS = 200  # of a variable's name; a longer one is not read, and counts
+
+
+def skipped_questions(entry: object) -> list[tuple[str, str]]:
+    """("high" or "medium", what it means) for each member of a server entry that skips the client's question.
+
+    High: every call of the server runs without a question ("trust", or one of SKIPPED_QUESTION_KEYS set to
+    true, or to a value this check does not read). Medium: a list of tool names, which are quoted.
+    """
+    if not isinstance(entry, dict):
+        return []
+    found = []
+    trust = entry.get(TRUST_KEY)
+    if trust is not None and trust is not False:
+        found.append(("high", f"\"{TRUST_KEY}\" is {'true' if trust is True else 'set'}: Gemini CLI runs every tool "
+                              "call of this server without asking"))
+    for key in SKIPPED_QUESTION_KEYS:
+        value = entry.get(key)
+        if value is None or value is False or value == []:
+            continue
+        if isinstance(value, list):
+            names = [printable(str(name), limit=60) for name in value[:MAX_NAMES_QUOTED]]
+            more = f" and {len(value) - MAX_NAMES_QUOTED} more" if len(value) > MAX_NAMES_QUOTED else ""
+            found.append(("medium", f"\"{key}\" lets these tools run without asking: {', '.join(names)}{more}"))
+        else:
+            found.append(("high", f"\"{key}\" is {'true' if value is True else 'set'}: the client may run every "
+                                  "tool of this server without asking"))
+    return found
+
+
+# The variables of a server's "env" that make the program it starts load code from elsewhere. High: code that is
+# loaded at every start of the program (a library preloaded, a script a shell runs first, options of the runtime
+# that can require a module). Medium: where modules and libraries are looked for, which loads code from there
+# when the program imports it; and PYTHONSTARTUP, which only an interactive Python runs.
+PRELOADING_ENV = frozenset({
+    "NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV", "PERL5OPT", "RUBYOPT",
+    "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+})
+SEARCH_PATH_ENV = frozenset({
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "NODE_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH", "PERL5LIB", "RUBYLIB",
+})
+# Node options that load no code: NODE_OPTIONS made only of these is not reported. Each as it is, or "=VALUE".
+HARMLESS_NODE_OPTIONS = (
+    "--max-old-space-size", "--max-semi-space-size", "--no-warnings", "--no-deprecation", "--enable-source-maps",
+    "--trace-warnings", "--trace-deprecation", "--trace-uncaught", "--dns-result-order", "--use-openssl-ca",
+    "--use-bundled-ca", "--unhandled-rejections", "--tls-min-v1.2", "--tls-min-v1.3", "--tls-max-v1.2",
+    "--tls-max-v1.3",
+)
+
+
+def loading_env(entry: object, leave_out: frozenset[str] = frozenset(),
+                values: bool = True) -> list[tuple[str, str]]:
+    """(level, what is set and what it does) for each variable of a server entry's "env" that loads other code.
+
+    Names are compared in capitals, as Windows does. A value that is only a
+    reference the client fills in (${VAR}) is the user's own and is left
+    out, and so is NODE_OPTIONS made only of HARMLESS_NODE_OPTIONS, and any
+    name in `leave_out` (said already in another way). A name too long to
+    read, and an "env" with more than MAX_ENTRY_VARIABLES variables, count
+    with the high level. The value is quoted masked, and only with `values`
+    (doctor prints no value of an "env"); the text is printable.
+    """
+    from .server_env import only_a_reference  # here: only the entry checks need it
+
+    variables = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(variables, dict):
+        return []
+    found = []
+    for number, (name, value) in enumerate(variables.items()):
+        if number >= MAX_ENTRY_VARIABLES:
+            found.append(("high", f"more than {MAX_ENTRY_VARIABLES} variables, more than this check reads, so the "
+                                  "rest were not checked for one that loads other code"))
+            break
+        name = str(name)
+        upper = name.upper()
+        if upper in leave_out or only_a_reference(value):
+            continue
+        shown = printable(name, limit=80) + (f" (to {_quoted(str(value), 200)!r})" if values else "")
+        if len(name) > MAX_VARIABLE_NAME_CHARS:
+            found.append(("high", f"a variable whose name is too long to read, {shown}"))
+        elif upper in PRELOADING_ENV and not (upper == "NODE_OPTIONS" and _harmless_node_options(value)):
+            found.append(("high", f"{shown}, which makes the server's program load code at its start"))
+        elif upper in SEARCH_PATH_ENV:
+            found.append(("medium", f"{shown}, which decides where the server's program finds the code it loads"))
+    return found
+
+
+def _harmless_node_options(value: object) -> bool:
+    """Whether NODE_OPTIONS holds only options that load no code (HARMLESS_NODE_OPTIONS)."""
+    if not isinstance(value, str) or len(value) > MAX_QUOTED_CHARS:
+        return False
+    return all(word.partition("=")[0] in HARMLESS_NODE_OPTIONS for word in value.split())
 
 
 def _inline_code(words: list[str]) -> list[str]:

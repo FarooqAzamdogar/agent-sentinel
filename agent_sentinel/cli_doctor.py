@@ -63,7 +63,11 @@ the host's root or home folder mounted, host namespaces or no image digest,
 and an argument that names a credential file, a whole drive or the whole
 home folder. The full command is then printed, never cut short. A package is
 found behind a wrapper too (cmd /c npx ..., env, sh -c "npx ...", npm exec,
-pnpm dlx, yarn dlx: launch.commands_run).
+pnpm dlx, yarn dlx: launch.commands_run). An option that switches a browser's
+or a runtime's protection off (--no-sandbox) warns too, and so does what an
+entry's own members switch off (setting_lines): the client's question before
+a tool call (Gemini CLI's "trust", "autoApprove", "alwaysAllow"), and a
+variable of its "env" that makes the server's program load other code.
 
 The control plane (control_plane.py): whether a server, a policy's
 allow_args root or a policy's write rules let the agent reach
@@ -726,7 +730,7 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
         report = ServerReport(shown_name, "remote", [Line(
             "warn", "NOT protected: a remote server (a URL); the proxy speaks stdio only, so it is not in front of it. "
                     f"To put it there through a stdio bridge: {fix}")])
-        report.lines += _secret_lines(entry)
+        report.lines += _secret_lines(entry) + setting_lines(entry)
         return report
     if kind == "broken":
         return ServerReport(shown_name, "broken", [Line("fail", "the entry has no usable \"command\" and \"args\"")])
@@ -745,11 +749,11 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
         fix = f"agent-sentinel wrap --client {client} --policy POLICY" if client else "agent-sentinel wrap"
         report = ServerReport(shown_name, "unprotected", [
             Line("fail", f"NOT protected: starts {_shown(words)} directly. To fix: {fix}")], command=words)
-        report.lines += launch_lines(words) + _secret_lines(entry)
+        report.lines += launch_lines(words) + _secret_lines(entry) + setting_lines(entry)
         return report
     report = ServerReport(shown_name, "protected", command=proxy.server)
     _check_wrapped(report, proxy, entry, project)
-    report.lines += launch_lines(proxy.server) + _secret_lines(entry)
+    report.lines += launch_lines(proxy.server) + _secret_lines(entry) + setting_lines(entry, proxy)
     report.bridge = bridge.state_of(entry, proxy.server)
     if report.bridge is not None and report.bridge.problem:
         report.lines.insert(0, Line("fail", f"NOT protected: {report.bridge.problem}", "doctor.server-bridge"))
@@ -1323,10 +1327,13 @@ def _check_env_redirects(lines: list[Line], proxy: ProxyCommand, entry: dict[str
 LAUNCH_RULES = {
     "launch.malware": "A server is started from a package that the built-in advisory list names as malware",
     "launch.vulnerable-package": "A server is started from a package version with a published vulnerability",
-    "launch.typosquat": "A server's package is named one letter away from a popular MCP package",
+    "launch.typosquat": "A server's package is named one letter away from a popular MCP package, or as a reference "
+                        "server without its scope",
     "launch.unpinned-package": "A package runner fetches a server's package without an exact version",
     "launch.risky-command": "A server's launch command does something risky (inline code, a shell operator, sudo, "
                             "a download piped to a runner, a privileged container, a credential file)",
+    "launch.sandbox-off": "A server's launch command switches a browser's or a runtime's own protection off "
+                          "(--no-sandbox, --disable-web-security, --unsafe-perm)",
 }
 
 def launch_lines(words: list[str]) -> list[Line]:
@@ -1348,8 +1355,8 @@ def launch_lines(words: list[str]) -> list[Line]:
         if squatted:
             subject = (f"the word {_piece(ref.spec, 120)!r}, which may be the package this command runs,"
                        if ref.unsure else f"the package {_piece(ref.spec, 120)!r}")
-            lines.append(Line("warn", f"{subject} is named one letter away from "
-                                      f"the popular {squatted!r}: a typosquat runs someone else's code under a "
+            lines.append(Line("warn", f"{subject} is named {launch.squat_phrase(ref.name, squatted)}: a typosquat "
+                                      "runs someone else's code under a "
                                       "name you meant to trust. Check that it is the package you mean",
                               "launch.typosquat"))
         found = launch.unpinned_spec(ref)
@@ -1366,6 +1373,25 @@ def launch_lines(words: list[str]) -> list[Line]:
     if risks:
         lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}",
                           "launch.risky-command"))
+    switched_off = launch.sandbox_off(words)
+    if switched_off:
+        lines.append(Line("warn", f"the launch command gives {', '.join(switched_off)}, which switches a browser's or "
+                                  "a runtime's own protection off: a page or a package the server reaches runs with "
+                                  "less in its way. Leave it out unless nothing else works", "launch.sandbox-off"))
+    return lines
+
+
+def setting_lines(entry: Any, proxy: ProxyCommand | None = None) -> list[Line]:
+    """What a server entry's own members switch off (launch.skipped_questions, launch.loading_env): the client's
+    question before a tool call, and the code the server's program loads. Variables that `env_redirects` already
+    reports for a wrapped entry are not said twice."""
+    lines = [Line("warn", f"the entry's {text}. Every call it covers reaches the server unasked: the proxy's policy "
+                          "still applies, the person's own check does not", "doctor.skips-confirmation")
+             for _, text in launch.skipped_questions(entry)]
+    said = frozenset(name.upper() for name, _ in env_redirects(entry, proxy)) if proxy is not None else frozenset()
+    lines += [Line("warn", f"the entry's \"env\" sets {text}. Check that you mean it: code from that place runs as the "
+                           "server (the value is not shown)", "doctor.code-loading-env")
+              for _, text in launch.loading_env(entry, said, values=False)]
     return lines
 
 
@@ -1781,6 +1807,10 @@ SARIF_RULES = {
                             "--bridge wrote it",
     "doctor.server-warning": "A wrapped server's entry leaves a protection out (pins, audit log, a name, an approver)",
     "doctor.secret-in-config": "A configuration holds a secret in plain text (names are shown, never values)",
+    "doctor.skips-confirmation": "A server entry lets its tool calls run without the client's question (trust, "
+                                 "autoApprove, alwaysAllow)",
+    "doctor.code-loading-env": "A server entry's env makes its program load other code (NODE_OPTIONS, LD_PRELOAD, "
+                               "PYTHONPATH ...)",
     "doctor.session-group": "The wrapped servers of one client do not share one session group",
     "doctor.desktop-extension": "Desktop Extensions cannot be wrapped, so they are not protected",
     "doctor.policy-does-not-load": "A policy does not load, so the proxy that names it will not start",

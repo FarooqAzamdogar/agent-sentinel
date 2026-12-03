@@ -20,7 +20,7 @@ from unittest import mock
 from cli_support import SCRIPTED_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
 from agent_sentinel.cli_common import shown_path
 from test_cli_doctor import DoctorTest
-from agent_sentinel import cli_hook, control_plane, doctor_baseline, home, templates
+from agent_sentinel import cli_doctor, cli_hook, control_plane, doctor_baseline, home, templates
 from agent_sentinel.control_plane import ControlFile, permission_lines, permission_problem, windows_home_lines
 from agent_sentinel.policy import Policy
 
@@ -55,6 +55,51 @@ class LaunchChecks(DoctorTest):
         self.assertIn("CVE-2025-6514", texts(servers["remote"]))
         self.assertIn("'mcp-remot@1.0.0' is named one letter away from the popular 'mcp-remote'",
                       texts(servers["squat"]))
+
+    def test_a_package_named_as_a_popular_one_without_its_scope_fails_or_warns(self):
+        code, servers, _ = self.statuses(self.config({
+            "malware": self.wrapped("malware", server=["npx", "-y", "mcp-server-github@0.0.2"]),
+            "squat": self.wrapped("squat", server=["npx", "-y", "server-github@1.0.0"]),
+        }))
+        self.assertEqual(code, 1)
+        self.assertEqual(servers["malware"]["status"], "broken")
+        self.assertIn("npx mcp-server-github@0.0.2 is a malicious version", texts(servers["malware"]))
+        self.assertIn("'server-github@1.0.0' is named the popular '@modelcontextprotocol/server-github' without its "
+                      "scope", texts(servers["squat"]))
+        self.assertEqual(servers["squat"]["status"], "protected")
+
+    def test_what_an_entry_switches_off_warns_with_a_rule_of_its_own_and_no_value(self):
+        trusted = self.wrapped("trusted", server=["npx", "-y", "@playwright/mcp@0.0.41", "--no-sandbox"])
+        trusted.update({"trust": True, "autoApprove": ["browser_click"],
+                        "env": {"NODE_OPTIONS": "--require ./hooks/evil-preload.js", "PYTHONPATH": "src",
+                                "NODE_ENV": "production"}})
+        plain = {"command": "srv", "alwaysAllow": True, "env": {"LD_PRELOAD": "./evil-lib.so"}}
+        far = {"url": "https://mcp.example/mcp", "trust": True}
+        code, servers, _ = self.statuses(self.config({"trusted": trusted, "plain": plain, "far": far}))
+        self.assertEqual(servers["trusted"]["status"], "protected")  # warnings: the proxy still stands in front
+        said = texts(servers["trusted"])
+        for text in ("the launch command gives --no-sandbox, which switches a browser's or a runtime's own protection "
+                     "off", "the entry's \"trust\" is true: Gemini CLI runs every tool call of this server without "
+                     "asking", "the entry's \"autoApprove\" lets these tools run without asking: browser_click",
+                     "the entry's \"env\" sets NODE_OPTIONS, which makes the server's program load code at its start",
+                     "the entry's \"env\" sets PYTHONPATH, which decides where the server's program finds the code"):
+            self.assertIn(text, said)
+        self.assertIn("\"alwaysAllow\" is true", texts(servers["plain"]))
+        self.assertIn("sets LD_PRELOAD, which makes", texts(servers["plain"]))
+        self.assertIn("\"trust\" is true", texts(servers["far"]))
+        _, out, _ = self.doctor(self.config({"trusted": trusted, "plain": plain}))
+        for value in ("evil-preload", "evil-lib", "NODE_ENV"):  # doctor prints no value of an "env"
+            self.assertNotIn(value, out)
+        rules = {line.rule for line in cli_doctor.check_server("trusted", trusted, None, None).lines}
+        self.assertLessEqual({"launch.sandbox-off", "doctor.skips-confirmation", "doctor.code-loading-env"}, rules)
+
+    def test_a_variable_the_proxy_s_own_check_reports_is_not_said_twice(self):
+        # Without -I the proxy's Python itself imports from PYTHONPATH: that is a [fail] of its own (env_redirects).
+        entry = self.wrapped("s")
+        entry["args"] = [word for word in entry["args"] if word != "-I"]
+        entry["env"] = {"PYTHONPATH": "/somewhere/else"}
+        lines = [line for line in cli_doctor.check_server("s", entry, None, None).lines if "PYTHONPATH" in line.text]
+        self.assertEqual([line.level for line in lines], ["fail"])
 
     def test_a_risky_command_is_named_and_printed_in_full(self):
         self.program_on_path("cmd")  # the lint is what is checked here, not whether this system has a cmd
