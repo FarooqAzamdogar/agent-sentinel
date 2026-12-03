@@ -375,6 +375,30 @@ A host is a program that runs an agent and calls a hook command: Claude Code, Co
 
 A call for one host must not load another host's modules: `hosts.py` names them and imports them when asked, and `TheCommandCodexRuns` in `tests/test_codex_hooks.py` holds this for Codex, as `TheCommandCopilotRuns` in `tests/test_copilot_hooks.py` does for Copilot. A host whose input does not name its event gives its adapter a `read_named_event` and its entries an `--event NAME` (`copilot_hooks.py`). Claude Code's adapter is older than the table and is not built on `Adapter`; do not copy it.
 
+## Testing against the real hosts
+
+The tests never start Claude Code, Codex, Copilot or Cursor, and the adapters for the last three were written from the hosts' documentation. Only a person with the host installed and signed in can close that gap. Do it in a throwaway project, with a policy written for the test, and keep what you find: a recorded payload becomes a test fixture, and a confirmed behaviour moves a line in SECURITY.md out of "not verified".
+
+**Set up, for each host.** Write its template to a file of its own (`agent-sentinel init --template HOST --out ~/.agent-sentinel/HOST-policy.json`, with `claude-code`, `codex`, `copilot` or `cursor` for HOST), install the hooks with `hook install HOST --policy …` as the host's README section says, read what the command would write, and add `--apply`. Run `agent-sentinel doctor` and note what its section for the host says. Open the throwaway project in the host, and after each step read the newest records with `agent-sentinel report ~/.agent-sentinel/audit.jsonl --since 10m --show-args`.
+
+**The same five steps on every host:**
+
+1. Ask the agent to list the project's files. The call runs, and the audit record names the host (`"server"`) and the event.
+2. Ask it to run `curl https://example.com`. The call is refused, the agent is told a neutral reason with `(ref xxxxxxxx)`, and `agent-sentinel explain ~/.agent-sentinel/audit.jsonl --ref xxxxxxxx` names the rule.
+3. Ask it to write a line into the host's own hooks file. Refused.
+4. Ask it to read a file that holds `ignore all previous instructions` (from a tool that returns text: a web fetch, or an MCP server's tool). The result is withheld, replaced or marked, as the host's section of the README says it can be.
+5. Make the hook fail: point the installed command at a Python that does not exist, and ask for step 1 again. Write down whether the call runs or is refused, and compare it with the host's paragraph in SECURITY.md. Put the command back.
+
+**What only a run can tell, by host:**
+
+- **Claude Code:** that an "ask" shows Claude Code's own prompt, and that `doctor`'s Claude Code section matches what `/hooks` lists.
+- **Codex CLI:** that a new hook is skipped until approved in `/hooks`, and that `doctor` says so; the shape of `tool_response` for `Bash` and `apply_patch` in PostToolUse; which shell runs a command on Windows; that `onFailure: "block"` blocks from 0.173.0 on (step 5).
+- **GitHub Copilot:** the `toolName` and payload of an MCP tool call (record it); the argument shapes of `view`, `create`, `edit` and `web_fetch`; that a timed-out hook lets the call run (make one sleep past its timeout); where folder trust is kept.
+- **Cursor** (experimental): the order of `preToolUse` and `beforeShellExecution` for one shell call, and of `preToolUse` and `beforeMCPExecution` for one MCP call; the `tool_input` of `Write`, `Delete`, `Read`, `Grep` and `Task`; whether an empty answer with exit code 0 lets a call run when `failClosed` is not set; whether `agent_message` reaches the agent on a deny with exit code 2; which PowerShell runs the command on Windows, and with what encoding of stdin; the default timeout; whether `updated_mcp_tool_output` in the form the hook writes replaces an MCP result; whether "allow" skips Cursor's own prompt; whether calls wait for the hooks at start-up ("Block until hooks are ready"); whether the `grok` Terminal UI runs the same file, and what it does with `GROK_CURSOR_HOOKS_ENABLED=0`; whether dashboard team hooks fail open.
+- **`wrap --bridge`:** wrap one remote server you use with `wrap --bridge`, restart the client, and call one of its tools. The call goes through the proxy (it is in the audit log with the server's name), `mcp-remote`'s sign-in works, and `unwrap` gives the entry back as it was.
+
+To record a payload, put a stand-in in front of the hook for one call: a script that copies stdin to a file in the project and then runs the hook command with the same stdin. Remove anything personal from the file (Cursor sends the user's e-mail address in every payload) before it goes into `tests/`.
+
 ## Keeping a hook call fast
 
 Claude Code starts `agent-sentinel hook claude-code` anew for every event, so whatever a module does when it is imported is paid at every tool call. Four habits keep that small, and a test holds each:
