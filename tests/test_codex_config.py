@@ -648,8 +648,14 @@ class WhatDoctorSays(CodexHomeTest):
                 change(groups[0]["hooks"][0])
 
         runs = "commandWindows" if sys.platform == "win32" else "command"
-        self.assertIn("is not the command line", changed(lambda hooks: every_handler(
-            hooks, lambda handler: handler.update({runs: "exit 0"}))))
+        replaced = changed(lambda hooks: every_handler(hooks, lambda handler: handler.update({runs: "exit 0"})))
+        if sys.platform == "win32":
+            self.assertIn("is not the command line", replaced)  # "command" still shows whose entry it is
+        else:
+            # Off Windows an entry has one command line. With another line in its place nothing shows that the
+            # entry was agent-sentinel's, so doctor says what it says where the hooks were never installed.
+            self.assertEqual(replaced, "")
+            self.assertIn("no agent-sentinel hook was found", " ".join(text for _, text in self.doctor()))
         self.assertIn("is not the command line", changed(lambda hooks: every_handler(
             hooks, lambda handler: handler.update({runs: handler[runs] + " >NUL 2>&1 & exit 0"}))))
         self.assertIn("is not scanned", changed(lambda hooks: hooks["PostToolUse"][0].update(matcher="^never$")))
