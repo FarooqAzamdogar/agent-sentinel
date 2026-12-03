@@ -30,25 +30,31 @@ name: release
 #     and the one Python of this job (Ubuntu, Python 3.13);
 #   - the wheel installs into an empty environment with no index to fetch from,
 #     and the installed command starts and runs the demo.
+# The publish job also needs the test job, which runs the tests of the tagged
+# commit on every system and Python that tests.yml tries (Linux and Windows,
+# Python 3.10 to 3.13). It runs them from the checkout; the build job runs them
+# from the source archive. Neither job can write to the repository, and only
+# the publish job can ask for an identity token.
 #
 # What these checks cannot hold, and what the reviewer of the "pypi" environment
 # therefore does by hand:
 #   - A pushed tag runs the release.yml of the tagged commit, not the one on
 #     main. A tag on a commit that is not on main can carry a workflow that has
-#     lost the check for main, and the comparison of the source archive and the
-#     tests with it. PyPI's trusted publisher is matched by the repository, the
-#     name of this file and the "pypi" environment, not by the branch or the
-#     commit. For such a tag only the environment's required reviewer stands
-#     between the push and the upload.
-#   - The tests here run on one system with one Python. Nothing ties this run to
-#     the run of tests.yml for the same commit, which tries Linux and Windows
-#     with every Python the package claims.
+#     lost the check for main, the comparison of the source archive, the test
+#     job and the tests with it. PyPI's trusted publisher is matched by the
+#     repository, the name of this file and the "pypi" environment, not by the
+#     branch or the commit. For such a tag only the environment's required
+#     reviewer stands between the push and the upload.
+#   - The test job has not run on GitHub yet: it was added in 0.8.0, and no
+#     release has been made with it. Until one has, nothing shows that it runs
+#     as written.
 # So before approving the "pypi" environment for a run, its reviewer confirms
 # that the commit of the run is on main (`git branch -r --contains COMMIT`
-# names origin/main), and that tests.yml passed for that very commit on every
-# system and Python. The repository should also have a tag ruleset (Settings,
+# names origin/main), and that the eight test jobs of the run itself passed
+# (the publish job does not start otherwise; for the first release with the
+# test job, look). The repository should also have a tag ruleset (Settings,
 # Rules, Rulesets; target: tags named "v*") that limits who may create, move or
-# delete such a tag. A test matrix in this workflow is left for a later release.
+# delete such a tag.
 #
 # Two builds of one tag give the same two files: the times in them are the
 # time of the tagged commit (SOURCE_DATE_EPOCH), the source archive names no
@@ -67,6 +73,33 @@ permissions:
   contents: read
 
 jobs:
+  # The same systems and Pythons as tests.yml tries, for the tagged commit. The publish job needs this
+  # job as well as the build job, so one failure here and nothing is published. A test holds the two
+  # matrices equal. Like every job of this workflow it can only read the repository.
+  test:
+    name: test on every system and Python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: tests
+        shell: bash
+        run: |
+          python -m unittest discover tests
+      # The tests import the package from the folder. This checks that it also installs and starts.
+      - run: python -m pip install .
+      - run: agent-sentinel --version
+
   build:
     name: build and check the package
     runs-on: ubuntu-latest
@@ -218,7 +251,8 @@ jobs:
 
   publish:
     name: publish to PyPI
-    needs: build
+    # Both must pass: the tests on every system and Python, and the build with its checks.
+    needs: [test, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
