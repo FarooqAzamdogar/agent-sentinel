@@ -410,6 +410,22 @@ Claude Code starts `agent-sentinel hook claude-code` anew for every event, so wh
 
 A change of this kind must not change an answer: the same verdict, message, rule id, audit record and exit code as before.
 
+## The injection benchmark
+
+`benchmarks/injection_benchmark.py` measures the detector on published injection datasets that no test and no rule has seen. `benchmarks/heldout_manifest.json` names each one: its address, its licence, the revision measured, the file to take, and how its rows are labelled. Only datasets whose licence allows the use are listed, and no text of them is committed: the files stay on your machine, outside the repository.
+
+1. Download each file from the revision the manifest names. A Hugging Face dataset comes as a Parquet file, which the standard library cannot read: export it to JSON Lines (one object per line, with the columns as keys) with a tool of your own.
+2. Run `python benchmarks/injection_benchmark.py --data deepset-prompt-injections=PATH --data injecagent-direct-harm=PATH ...` (`--json FILE` also writes the numbers). The script makes no network call. It refuses a file whose SHA-256 differs from the one the manifest records, and a row it cannot read or label.
+3. If the manifest records no SHA-256 for a dataset yet, add `--record` once: it writes the SHA-256 of each file into the manifest. Commit that with a line on where the file came from. Record again only for a new revision, and say so.
+4. For each dataset it prints the share of attack rows found at high and at medium or high, and the share of benign rows reported at high and at medium or high, on a sample drawn with the manifest's seed (`--seed` and `--sample` change it for a trial, not for a published number).
+
+The rules of the benchmark:
+
+- **Never tune a rule to the sample.** Do not read the rows it misses to write a rule for them, and do not change a rule because of a number it gives. A rule is written from an attack described elsewhere (a report, a paper, the attack corpus), and the benchmark only says afterwards how much it finds. A held-out set that rules were fitted to measures nothing.
+- **Publish the numbers as measured**, with the version, the seed, the datasets' revisions and SHA-256, and the false positives next to the detection. A low number is published too.
+- **The seed is chosen before the run**: the manifest's, changed at most once per release and in a commit of its own, never after a look at the result.
+- **No dataset text goes into the repository**, neither as a file nor as a test case. A test of the script writes rows of its own.
+
 ## Style
 
 - Every function that is not obvious has a docstring that says what it is for, and comments explain why, not what.
