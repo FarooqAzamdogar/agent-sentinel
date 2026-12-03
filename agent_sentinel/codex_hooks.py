@@ -28,7 +28,12 @@ apply_patch        Every file write and edit. `tool_input` is {"command": the wh
                    adds, updates, deletes or moves, a move as both its names, each joined to the
                    event's `cwd` when it is not a full path. A rule for apply_patch judges "paths" as
                    a rule for Claude Code's Write judges "file_path". A patch that cannot be read
-                   with certainty is refused.
+                   with certainty is refused. The lines that name a file are those of Codex's parser
+                   (patched_files says which source files, and what is refused that Codex takes).
+                   Codex joins a name to the folder it is given by its caller, and to a folder
+                   inside it when the patch came in a shell command as `cd DIR && apply_patch`
+                   (invocation.rs); that the caller's folder is the event's `cwd`, and that such a
+                   command reaches the hook as Bash, is outside the crate that was read.
 mcp__SERVER__TOOL  An MCP tool: `tool_input` is the tool's arguments. Codex sends the raw text when
                    they were not valid JSON; that is refused. Nothing says where the server comes
                    from, so a tool rule with "sources" refuses every call.
@@ -132,9 +137,14 @@ _ADD_FILE = "*** Add File: "
 _DELETE_FILE = "*** Delete File: "
 _UPDATE_FILE = "*** Update File: "
 _MOVE_TO = "*** Move to: "
+# A line that may follow the first: the patch is for an environment of that name. It is refused.
+_ENVIRONMENT_ID = "*** Environment ID:"
 # The words of those lines, in lower case: a line that holds one anywhere but where the format puts it
 # is not read as a line of a file's text.
-_MARKER_WORDS = ("begin patch", "end patch", "end of file", "add file", "delete file", "update file", "move to")
+_MARKER_WORDS = ("begin patch", "end patch", "end of file", "add file", "delete file", "update file", "move to",
+                 "environment id")
+# The signs a URI's scheme may hold after its first letter (RFC 3986).
+_SCHEME_SIGNS = "+.-"
 
 
 class Unjudgeable(ValueError):
@@ -222,12 +232,14 @@ def _only_the_command(tool: str, given: Any, event_name: str) -> str:
 def _from_folder(path: str, cwd: str) -> str:
     """A file of a patch as a full path: joined to the event's cwd, unless it is one already or cwd is none.
 
-    Codex applies a patch in the folder the event names. A path that starts
-    at a root, a drive or "~" is left as written, and so is every path when
-    the event's cwd is not a full path itself: the policy then judges the
-    text it was given.
+    Codex joins each name to the folder it applies the patch in
+    (`hunk.resolve_path(cwd)` and, for a move, `cwd.join(dest)` in lib.rs),
+    and a full path stays what it is. A path that starts at a root or a
+    drive is left as written, and so is every path when the event's cwd is
+    not a full path itself: the policy then judges the text it was given.
+    A name that starts with "~" never comes here (_patch_path).
     """
-    if path.startswith(("/", "\\", "~")) or path[1:2] == ":":
+    if path.startswith(("/", "\\")) or path[1:2] == ":":
         return path
     if not (cwd.startswith(("/", "\\")) or cwd[1:3] in (":\\", ":/")):
         return path
@@ -245,14 +257,38 @@ def patched_files(patch: str) -> list[PatchedFile]:
                                   start with " ", "+", "-" or "@@", empty lines, and *** End of File
         *** End Patch
 
-    Strict where Codex's own reader is forgiving, because what is read here
-    decides which files are judged: the first and last lines must be the
-    envelope's (blank lines may follow the last), every line between them
-    must be one the format has at that place, and a line that holds one of
-    the format's own words after "***" anywhere else (indented, or after a
-    file's "+" lines ended) is refused, not taken for text. A patch wrapped
-    in a shell here-document is refused for the same reason. Bounded:
-    MAX_PATCH_FILES files, MAX_PATCH_PATH_CHARS characters a name.
+    Held to Codex's own parser at the tag rust-v0.173.0, read on 2026-12-03
+    in codex-rs/apply-patch/src: parser.rs (the grammar at its top, the
+    lines' texts, the envelope), streaming_parser.rs (the lines, mode by
+    mode), lib.rs and invocation.rs (how a name becomes a file); parser.rs
+    word for word, of the other three the expressions that decide each point
+    below. Those four lines are the only ones that name a file, and they
+    are matched with their capitals. A line ends at "\\n", and one "\\r" before it is dropped.
+
+    Strict where that parser is forgiving, because what is read here
+    decides which files are judged. Codex also applies, and this refuses:
+
+    * blank text before the first line and blanks around the envelope's two
+      lines (it trims the text and both lines);
+    * a here-document around the patch ("<<EOF", "<<'EOF'" or '<<"EOF"' as
+      the first line and a last line that ends with EOF);
+    * a header behind blanks. After the first line, an added file's lines or
+      a deleted file, Codex trims a line before it looks for a header, so
+      "  *** Delete File: x" deletes x there; inside an updated file it
+      trims the end only, and the same line is that file's text. Here a
+      line that holds one of the format's own words after "***" anywhere
+      but at its first column, in any case, is refused in every place;
+    * blanks at the end of a header or of a move (Codex drops them);
+    * "*** Environment ID: NAME" after the first line: a patch for another
+      environment, whose files nothing in the hook's input places.
+
+    What this takes and Codex refuses is harmless, since Codex reads the
+    whole patch before it writes anything: an updated file with no lines,
+    "@@" with other text straight after it. A patch that Codex reads may
+    still fail half-way, with its earlier files written; every file was
+    judged before the first.
+
+    Bounded: MAX_PATCH_FILES files, MAX_PATCH_PATH_CHARS characters a name.
     """
     lines = [line[:-1] if line.endswith("\r") else line for line in patch.split("\n")]
     while lines and not lines[-1].strip():
@@ -278,6 +314,9 @@ def patched_files(patch: str) -> list[PatchedFile]:
             may_move = False
             continue
         may_move = False
+        if line.strip().startswith(_ENVIRONMENT_ID):
+            raise Unjudgeable(f"line {number} of the patch names an environment (\"*** Environment ID:\"), and "
+                              "nothing says where the files of such a patch are")
         if _names_a_marker(line) and not (kind == "update" and line == _END_OF_FILE):
             raise Unjudgeable(f"line {number} of the patch holds one of the format's own lines where it has none")
         if kind == "add" and line.startswith("+"):
@@ -299,11 +338,28 @@ def _file_header(line: str) -> tuple[str, str] | None:
 
 def _patch_path(path: str, number: int) -> str:
     """A file's name from one of the patch's lines, when it is a name to judge: not empty, no blank at either
-    end, no control character, not longer than MAX_PATCH_PATH_CHARS."""
+    end, no control character, not longer than MAX_PATCH_PATH_CHARS, and a plain path.
+
+    Codex joins the name to a folder with a function of another crate
+    (PathUri::join), which was not read, and nothing in the crate that was
+    read expands "~". A name that starts with "~" or with a URI's scheme
+    ("file:", "name://") could be judged as one file and written as
+    another, so it is refused. One letter before a colon is a drive.
+    """
     if (not path or path != path.strip() or len(path) > MAX_PATCH_PATH_CHARS
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)):
         raise Unjudgeable(f"line {number} of the patch names a file that cannot be read with certainty")
+    if path.startswith("~") or _starts_with_a_scheme(path):
+        raise Unjudgeable(f"line {number} of the patch names a file with \"~\" or a URI's scheme at its start, "
+                          "which Codex is not recorded to read as a plain path")
     return path
+
+
+def _starts_with_a_scheme(path: str) -> bool:
+    """Whether a name starts as a URI does: a letter, then letters, digits, "+", "." or "-", then a colon."""
+    scheme, colon, _ = path.partition(":")
+    return (bool(colon) and len(scheme) > 1 and scheme.isascii() and scheme[0].isalpha()
+            and all(ch.isalnum() or ch in _SCHEME_SIGNS for ch in scheme))
 
 
 def _names_a_marker(line: str) -> bool:

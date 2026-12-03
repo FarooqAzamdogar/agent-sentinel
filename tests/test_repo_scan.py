@@ -77,7 +77,7 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # A name added to the table belongs in this list or in templates.AGENT_CONFIG_PATTERN.
         self.assertEqual(repo_scan.beyond_the_templates(), [
             ".windsurfrules", ".github/instructions/", "SKILL.md", ".agents/skills/", ".codex/skills/",
-            ".cursor/skills/", ".github/skills/", ".codex/hooks.json", ".github/hooks/",
+            ".cursor/skills/", ".github/skills/", ".github/hooks/",
             ".github/copilot/settings.json", ".github/copilot/settings.local.json", ".cursor/mcp.json",
             ".vscode/mcp.json"])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
@@ -86,6 +86,17 @@ class TheTableOfAgentFiles(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(pattern.search("repo/" + name))
                 self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))))
+
+    def test_the_rows_for_codex_are_the_files_its_adapter_declares_and_the_templates_protect_them(self):
+        from agent_sentinel import codex_config
+
+        rows = {row.where: row.kind for row in repo_scan.AGENT_FILES}
+        for name in (codex_config.HOOKS_FILE, codex_config.CONFIG_FILE):
+            where = f"{codex_config.FOLDER}/{name}"
+            self.assertEqual(rows[where], repo_scan.HOOKS)
+            self.assertNotIn(where, repo_scan.beyond_the_templates())
+        self.assertEqual(sorted(where for where in rows if where.startswith(".codex/")),
+                         [".codex/config.toml", ".codex/hooks.json", ".codex/skills/"])
 
     def test_the_settings_that_run_a_program_are_the_rest_of_the_baselines_list(self):
         self.assertLessEqual(set(repo_scan.SETTINGS_THAT_RUN_NOTHING), set(doctor_baseline.SETTINGS_KEYS))

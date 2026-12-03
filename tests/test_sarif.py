@@ -781,6 +781,49 @@ class EveryFindingOfDoctorHasARule(unittest.TestCase):
         self.assertEqual({finding[1] for finding in found}, {"fail", "warn"})
         self.assertEqual({rule for rule, _, _ in cli_doctor.sarif_rules()}, set(self.RULES))
 
+    def test_a_line_of_any_section_of_the_report_is_a_finding_and_none_is_passed_over(self):
+        # Each list of lines that doctor prints as a section (the control plane, Claude Code's hooks, Codex's ...)
+        # is a field of Extras. A section added there and forgotten in sarif_findings would exit with 1 and
+        # leave the log empty: this fails for it.
+        import dataclasses
+
+        sections = [field.name for field in dataclasses.fields(cli_doctor.Extras) if field.type == "list[Line]"]
+        self.assertLessEqual({"control_plane", "claude_code", "codex"}, set(sections))
+        for section in sections:
+            for level in ("fail", "warn"):
+                with self.subTest(section=section, level=level):
+                    extras = cli_doctor.Extras(**{section: [cli_doctor.Line(level, "a line"),
+                                                            cli_doctor.Line("ok", "fine")]})
+                    found = cli_doctor.sarif_findings([], {}, [], extras)
+                    self.assertEqual([(finding[1], finding[2]) for finding in found], [(level, "a line")])
+                    self.assertIn(found[0][0], self.RULES)
+
+    def test_the_lines_of_the_codex_section_get_the_codex_rules(self):
+        line = cli_doctor.Line
+        extras = cli_doctor.Extras(codex=[line("fail", "not trusted"), line("warn", "cannot tell"),
+                                          line("info", "reads files only")])
+        self.assertEqual([finding[:3] for finding in cli_doctor.sarif_findings([], {}, [], extras)],
+                         [("doctor.codex-hooks-off", "fail", "not trusted"),
+                          ("doctor.codex-hooks", "warn", "cannot tell")])
+
+    def test_what_a_wrapped_entry_lets_through_is_a_finding_with_a_rule(self):
+        # The lines for --allow-method and --allow-extension are a server's lines: a warning for what the
+        # entry lets through, a failure for more names than the proxy takes.
+        def findings(*extra):
+            entry = {"command": sys.executable, "args": ["-I", "-m", "agent_sentinel", "proxy", "--policy", "p.json",
+                                                         *extra, "--", sys.executable, "server.py"]}
+            server = cli_doctor.check_server("srv", entry, "cursor", None)
+            report = cli_doctor.ConfigReport("cursor", Path("x.json"), servers=[server])
+            return [(rule, level) for rule, level, text, _, _ in cli_doctor.sarif_findings([report], {}, [])
+                    if "--allow-" in text or "lets" in text]
+
+        found = findings("--allow-method", "x/one", "--allow-extension", "com.example/ext")
+        self.assertTrue(found)
+        self.assertLessEqual({rule for rule, _ in found}, set(self.RULES))
+        self.assertIn("warn", {level for _, level in found})
+        many = [word for number in range(40) for word in ("--allow-method", f"x/m{number}")]
+        self.assertIn(("doctor.server-broken", "fail"), findings(*many))
+
 
 class InspectAsSarif(IsolatedHomeTest):
     FAKE = [sys.executable, str(FAKE_SERVER)]

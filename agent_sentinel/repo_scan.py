@@ -18,10 +18,11 @@ Each row names a file, or a folder whose every file counts, by the end of its
 path: "AGENTS.md" is that file in any folder, ".cursor/rules/" every file
 below such a folder at any depth. Names are compared without case. The rows
 for Claude Code's settings come from control_plane.PROJECT_SETTINGS and the
-MCP configurations from the project locations of clients.py; the rest is
-declared here. Most of those names are the ones the templates protect from
-being written (templates.AGENT_CONFIG_PATTERN); `beyond_the_templates` gives
-the rows that pattern does not cover, and a test holds that list.
+MCP configurations from the project locations of clients.py, Codex's two
+files from codex_config.py; the rest is declared here. Most of those names
+are the ones the templates protect from being written
+(templates.AGENT_CONFIG_PATTERN); `beyond_the_templates` gives the rows
+that pattern does not cover, and a test holds that list.
 A folder that holds a SKILL.md is a skill wherever it is, and every file in
 and below it is read as part of the skill.
 
@@ -99,7 +100,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import clients, commands, control_plane, doctor_baseline, jsonutil, launch, wrapping
+from . import clients, codex_config, commands, control_plane, doctor_baseline, jsonutil, launch, wrapping
 from .cli_common import readings, shell_line
 from .detector import SEVERITY_ORDER, scan_views
 from .firewall import shown_excerpt
@@ -161,7 +162,8 @@ def _project_mcp_files() -> list[str]:
 
 # Codex also takes hooks written under [hooks] in a config.toml beside its hooks.json. The file is TOML,
 # which Python 3.10 cannot read: it is reported, never read (_check_toml).
-CODEX_CONFIG = ".codex/config.toml"
+CODEX_CONFIG = f"{codex_config.FOLDER}/{codex_config.CONFIG_FILE}"
+CODEX_HOOKS = f"{codex_config.FOLDER}/{codex_config.HOOKS_FILE}"
 # Each file of this folder is a hook file of GitHub Copilot, and "disableAllHooks" in one is about itself.
 COPILOT_HOOKS_FOLDER = ".github/hooks/"
 
@@ -178,7 +180,7 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
                                                             ".github")),
     # Hook and settings files: they name programs the agent's host runs.
     *(AgentFiles(HOOKS, path.as_posix()) for path in control_plane.PROJECT_SETTINGS),
-    AgentFiles(HOOKS, ".codex/hooks.json"), AgentFiles(HOOKS, CODEX_CONFIG), AgentFiles(HOOKS, ".cursor/hooks.json"),
+    AgentFiles(HOOKS, CODEX_HOOKS), AgentFiles(HOOKS, CODEX_CONFIG), AgentFiles(HOOKS, ".cursor/hooks.json"),
     AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, ".github/copilot/settings.json"), AgentFiles(HOOKS, ".github/copilot/settings.local.json"),
     # MCP configurations: the servers a client starts in this project.
@@ -940,26 +942,9 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
 
 # ---- MCP configurations ----------------------------------------------------------------------------------
 
-# The clients that write their configuration as JSON with comments (JSONC): VS Code. Such a file is read
+# The clients that write their configuration as JSON with comments (JSONC), by clients.py. Such a file is read
 # with jsonutil.loads_with_comments; every other file is strict JSON.
-CLIENTS_WITH_COMMENTS = frozenset({"vscode"})
-# An "env" or "headers" value that is only a reference the client fills in when it starts the server
-# (${VAR}, ${env:VAR}, ${input:name}, and "Bearer " before one): it holds no secret. A value with a default
-# (${VAR:-text}) or any other text beside the reference is not one.
-_REFERENCE = re.compile(r"(?:Bearer )?\$\{(?:env:|input:)?[A-Za-z_][A-Za-z0-9_.-]{0,127}\}")
-
-
-def _without_references(entry: Any) -> Any:
-    """A server entry without the "env" and "headers" members whose value is only a reference."""
-    if not isinstance(entry, dict):
-        return entry
-    kept = dict(entry)
-    for key in ("env", "headers"):
-        values = entry.get(key)
-        if isinstance(values, dict):
-            kept[key] = {name: value for name, value in values.items()
-                         if not (isinstance(value, str) and _REFERENCE.fullmatch(value))}
-    return kept
+CLIENTS_WITH_COMMENTS = frozenset(name for name, client in clients.CLIENTS.items() if client.comments)
 
 
 def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
@@ -994,7 +979,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
 
     server = f"server '{printable(name, limit=60)}'"
     kind = wrapping.kind_of(entry)
-    for found in cli_doctor._secret_lines(_without_references(entry)):
+    for found in cli_doctor._secret_lines(entry):  # a value that is only a reference is none (server_env)
         run.add("mcp.secret-in-file", parts, f"{server}: {found.text}", line)
     if kind == "remote":
         run.add("mcp.remote-server", parts, f"{server} is a remote server (a URL): the proxy speaks stdio only, so "

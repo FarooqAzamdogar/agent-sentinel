@@ -256,6 +256,42 @@ class Refusals(WrapTest):
         self.assertIn("agent-sentinel reads only plain JSON", err)
         self.assertEqual(self.backups(), [])
 
+    VSCODE_WITH_COMMENTS = ('{\n  // the servers of this project\n  "servers": {\n'
+                            '    "a": {"type": "stdio", "command": "npx", "args": ["pkg"]}, /* one */\n  },\n}\n')
+
+    def test_a_vscode_file_with_comments_is_read_and_never_written_and_the_refusal_says_what_to_do(self):
+        vscode = self.write("project/.vscode/mcp.json", self.VSCODE_WITH_COMMENTS)
+        for command, extra in (("wrap", ["--policy", self.policy]), ("wrap", ["--policy", self.policy, "--apply"]),
+                               ("unwrap", []), ("unwrap", ["--apply"])):
+            with self.subTest(command=command, extra=extra):
+                code, out, err = run_cli(command, "--client", "vscode", *extra)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("has comments or trailing commas", err)
+                self.assertIn("nothing was changed", err)
+                self.assertIn("wrap --client vscode --policy POLICY --name NAME --", err)
+                self.assertNotIn("the servers of this project", err)
+        self.assertEqual(vscode.read_text(encoding="utf-8"), self.VSCODE_WITH_COMMENTS)
+        self.assertEqual(self.backups(vscode), [])
+        self.assertEqual(os.listdir(vscode.parent), ["mcp.json"])
+
+    def test_the_same_vscode_file_without_its_comments_is_wrapped_with_a_backup(self):
+        plain = '{\n  "servers": {\n    "a": {"type": "stdio", "command": "npx", "args": ["pkg"]}\n  }\n}\n'
+        vscode = self.write("project/.vscode/mcp.json", plain)
+        code, _, err = run_cli("wrap", "--client", "vscode", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wrapping.status_of(json.loads(vscode.read_text(encoding="utf-8"))["servers"]["a"]),
+                         "protected")
+        self.assertEqual([backup.read_text(encoding="utf-8") for backup in self.backups(vscode)], [plain])
+
+    def test_comments_are_read_only_where_the_client_documents_them(self):
+        self.assertEqual([name for name, client in clients.CLIENTS.items() if client.comments], ["vscode"])
+        cursor = self.write("project/.cursor/mcp.json", '{\n  // mine\n  "mcpServers": {"a": {"command": "npx"}}\n}\n')
+        code, _, err = run_cli("wrap", "--client", "cursor", "--project", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 2)
+        self.assertIn("agent-sentinel reads only plain JSON", err)
+        self.assertEqual(self.backups(cursor), [])
+
     def test_a_json_mistake_is_reported_by_line_without_quoting_the_line(self):
         # A missing comma right after a token: the quoted line would show it.
         self.config.parent.mkdir(parents=True)
@@ -572,9 +608,13 @@ class ListingClients(WrapTest):
         self.place()
         (self.config.parent / "Claude Extensions" / "ant.dir.filesystem").mkdir(parents=True)
         self.write("project/.mcp.json", {"mcpServers": {"x": {"command": "npx"}}})
-        self.write("project/.vscode/mcp.json", "{ // comment\n}")
+        # VS Code documents comments in its file and Cursor does not: one is read, the other is not.
+        self.write("project/.vscode/mcp.json", '{ // comment\n "servers": {"v": {"command": "npx"},},\n}')
+        self.write("project/.cursor/mcp.json", "{ // comment\n}")
         code, out, err = run_cli("clients")
         self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"vscode \(project\).*\n.*1 server\(s\): 1 NOT protected")
+        self.assertEqual(out.count("cannot be read:"), 1)
         self.assertIn(shown_path(self.config), out)
         self.assertIn("4 server(s): 2 NOT protected, 1 remote (cannot be protected), 1 broken", out)
         self.assertIn("1 Desktop Extension(s), which cannot be wrapped: ant.dir.filesystem", out)

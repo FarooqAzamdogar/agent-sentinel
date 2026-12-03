@@ -132,6 +132,58 @@ class ReadingAPatch(unittest.TestCase):
             with self.subTest(what), self.assertRaises(Unjudgeable):
                 patched_files(patch)
 
+    def test_what_codexs_own_parser_forgives_is_refused_and_never_read_another_way(self):
+        # Codex's parser (codex-rs/apply-patch/src/parser.rs and streaming_parser.rs at rust-v0.173.0) trims the
+        # whole text and the envelope's two lines, takes a here-document around the patch, and trims a line
+        # before it looks for a header after the first line, an added file's lines or a deleted file: each of
+        # these is a patch Codex applies. The reader refuses them all, so that none is read as less than it is.
+        forgiven = {
+            "a blank line before the envelope": "\n*** Begin Patch\n*** Add File: a\n+x\n*** End Patch",
+            "blanks after the envelope's first line": "*** Begin Patch  \n*** Add File: a\n+x\n*** End Patch",
+            "an indented last line": "*** Begin Patch\n*** Add File: a\n+x\n  *** End Patch",
+            "a here-document": "<<'EOF'\n*** Begin Patch\n*** Add File: a\n+x\n*** End Patch\nEOF",
+            "a here-document, no quotes": "<<EOF\n*** Begin Patch\n*** Add File: a\n+x\n*** End Patch\nEOF\n",
+            "an indented first header": "*** Begin Patch\n  *** Delete File: .codex/hooks.json\n*** End Patch",
+            "an indented header after an added file": "*** Begin Patch\n*** Add File: a\n+x\n"
+                                                      "  *** Delete File: .codex/hooks.json\n*** End Patch",
+            "a header behind a tab after an added file": "*** Begin Patch\n*** Add File: a\n+x\n"
+                                                         "\t*** Add File: .codex/hooks.json\n+{}\n*** End Patch",
+            "a header behind a no-break space": "*** Begin Patch\n*** Add File: a\n+x\n"
+                                                "\u00a0*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch",
+            "an indented header after a deleted file": "*** Begin Patch\n*** Delete File: a\n"
+                                                       " *** Delete File: .codex/hooks.json\n*** End Patch",
+            "a header with blanks at its end": "*** Begin Patch\n*** Delete File: a  \n*** End Patch",
+            "a move with a blank at its end": "*** Begin Patch\n*** Update File: a\n*** Move to: b \n@@\n-a\n+b\n"
+                                              "*** End Patch",
+        }
+        for what, patch in forgiven.items():
+            with self.subTest(what), self.assertRaises(Unjudgeable):
+                patched_files(patch)
+
+    def test_a_patch_for_another_environment_is_refused_and_the_refusal_says_so(self):
+        # "*** Environment ID: NAME" may follow the first line (the grammar in parser.rs). Nothing in the hook's
+        # input says where the files of such a patch are.
+        for line in ("*** Environment ID: remote-1", "  *** Environment ID: remote-1", "*** Environment ID:"):
+            with self.subTest(line), self.assertRaises(Unjudgeable) as caught:
+                patched_files(f"*** Begin Patch\n{line}\n*** Add File: a\n+x\n*** End Patch")
+            self.assertIn("Environment ID", str(caught.exception))
+        patch = "*** Begin Patch\n*** Add File: a\n+*** Environment ID: text of the file\n*** End Patch"
+        self.assertEqual(patched_files(patch), [PatchedFile("add", "a")])
+
+    def test_a_name_codex_is_not_recorded_to_read_as_a_plain_path_is_refused(self):
+        # Codex joins a name to its folder with a function this module's sources do not hold, and nothing in
+        # them expands "~". A name that starts with one, or with a URI's scheme, is judged as neither reading.
+        for name in ("~/notes.txt", "~", "~other/x", "file:///etc/passwd", "file:/etc/passwd", "vscode-remote://h/x",
+                     "ab:cd"):
+            for body in (f"*** Add File: {name}\n+x\n", f"*** Delete File: {name}\n",
+                         f"*** Update File: a\n*** Move to: {name}\n@@\n-a\n+b\n"):
+                with self.subTest(body=body), self.assertRaises(Unjudgeable):
+                    patched_files(f"*** Begin Patch\n{body}*** End Patch")
+        for name in ("C:\\work\\a.txt", "c:/work/a.txt", "/etc/hosts", "src/a:b.txt", "a~b", "docs/~x", "./x:y"):
+            with self.subTest(name=name):
+                self.assertEqual(patched_files(f"*** Begin Patch\n*** Delete File: {name}\n*** End Patch"),
+                                 [PatchedFile("delete", name)])
+
     def test_more_files_than_the_bound_are_refused_and_not_cut_short(self):
         many = "".join(f"*** Delete File: f{n}\n" for n in range(codex_hooks.MAX_PATCH_FILES + 1))
         with self.assertRaises(Unjudgeable):
@@ -251,6 +303,12 @@ class APatchBeforeItIsApplied(CodexTest):
                          hosts.HookAnswer())
         record = self.records(event="call")[0]
         self.assertEqual(record["args"]["paths"], ["/workspace/src/app.py", "/workspace/lib/app.py"])
+
+    def test_a_full_path_is_judged_as_written_and_any_other_from_the_events_folder(self):
+        self.begun()
+        self.patch("*** Add File: /srv/a.txt\n+x\n*** Add File: C:\\srv\\b.txt\n+x\n*** Add File: ../c.txt\n+x\n")
+        self.assertEqual(self.records(event="call")[0]["args"]["paths"],
+                         ["/srv/a.txt", "C:\\srv\\b.txt", "/workspace/../c.txt"])
 
     def test_agent_configuration_credentials_and_our_own_files_are_refused(self):
         protected = [".codex/hooks.json", ".codex/config.toml", ".codex/requirements.toml", "sub/.codex/hooks.json",

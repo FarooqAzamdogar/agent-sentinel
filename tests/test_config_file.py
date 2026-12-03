@@ -74,6 +74,59 @@ class ReadingStrictly(TempFolderTest):
             read_config(self.write("c.json", '{\n  // comment\n  "servers": {}\n}'))
         self.assertIn("agent-sentinel reads only plain JSON: no comments, no trailing commas", str(caught.exception))
 
+    COMMENTED = ('{\n  // my servers\n  "servers": {\n    /* the first */\n'
+                 '    "a": {"command": "npx", "args": ["x//y", "/* z */",],},\n  },\n}\n')
+
+    def test_a_file_whose_client_documents_comments_is_read_with_them_when_the_caller_says_so(self):
+        config = read_config(self.write("mcp.json", self.COMMENTED.encode("utf-8")), comments=True)
+        self.assertEqual(config.document, {"servers": {"a": {"command": "npx", "args": ["x//y", "/* z */"]}}})
+        self.assertTrue(config.commented)
+        # The text is the file's with each comment and trailing comma as blanks: the same lines and columns.
+        self.assertEqual(len(config.text), len(self.COMMENTED))
+        self.assertEqual(config.text.count("\n"), self.COMMENTED.count("\n"))
+        self.assertEqual(config.text.index('"a"'), self.COMMENTED.index('"a"'))
+        self.assertNotIn("my servers", config.text)
+        self.assertEqual(config.raw, self.COMMENTED.encode("utf-8"))
+        plain = read_config(self.write("plain.json", ORIGINAL.encode("utf-8")), comments=True)
+        self.assertFalse(plain.commented)
+        self.assertEqual(plain.text, ORIGINAL)
+
+    def test_with_comments_everything_else_is_as_strict_and_the_reason_does_not_blame_comments(self):
+        for what, text in (("a repeated key", '{ // c\n "servers": {}, "servers": {} }'),
+                           ("a comment that is not closed", '{ "servers": {} /* open }'),
+                           ("a comma with nothing before it", '{ "servers": [,] }'),
+                           ("NaN", '{ // c\n "servers": NaN }'),
+                           ("no object", '// c\n[1]')):
+            with self.subTest(what), self.assertRaises(ConfigError) as caught:
+                read_config(self.write("mcp.json", text), comments=True)
+            self.assertNotIn("no comments", str(caught.exception))
+        with self.assertRaises(ConfigError) as caught:
+            read_config(self.write("mcp.json", '{ // c\n "servers": {}, "servers": {} }'), comments=True)
+        self.assertIn("comments and trailing commas are read in this file", str(caught.exception))
+
+    def test_a_file_with_comments_is_read_but_never_opened_for_writing(self):
+        path = self.write("mcp.json", self.COMMENTED.encode("utf-8"))
+        with self.assertRaises(ConfigError) as caught:
+            read_config(path, for_writing=True, comments=True)
+        message = str(caught.exception)
+        self.assertIn("has comments or trailing commas", message)
+        self.assertIn("nothing was changed", message)
+        self.assertEqual(path.read_bytes(), self.COMMENTED.encode("utf-8"))
+        only_a_comma = self.write("comma.json", '{"servers": {"a": {"command": "npx"},}}')
+        with self.assertRaises(ConfigError):
+            read_config(only_a_comma, for_writing=True, comments=True)
+        plain = self.write("plain.json", ORIGINAL.encode("utf-8"))
+        self.assertFalse(read_config(plain, for_writing=True, comments=True).commented)
+
+    def test_a_file_read_with_its_comments_is_never_written(self):
+        path = self.write("mcp.json", self.COMMENTED.encode("utf-8"))
+        config = read_config(path, comments=True)
+        with self.assertRaises(ConfigError) as caught:
+            write_config(config, '{"servers": {}}')
+        self.assertIn("comments", str(caught.exception))
+        self.assertEqual(path.read_bytes(), self.COMMENTED.encode("utf-8"))
+        self.assertEqual([entry.name for entry in path.parent.iterdir() if entry.name.endswith(".bak")], [])
+
     def test_encodings_and_sizes(self):
         with self.assertRaises(ConfigError) as caught:
             read_config(self.write("u16.json", '{"a": 1}'.encode("utf-16")))
