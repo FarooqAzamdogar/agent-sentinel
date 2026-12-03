@@ -63,6 +63,14 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, shell commands a skill runs while it loads, MCP prompts run as commands, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
 | `hook_state.py` | Rate-limit counts per session, the snapshot of Claude Code's settings, and the policy file a session began with, each in a file (every hook run is a new process). Also the owner-only state folder and the pruning of old sessions' files. | filelock, firewall, jsonutil, session |
 
+### The other hosts
+
+| File | What it does | Depends on |
+|---|---|---|
+| `hosts.py` | The table of hosts, and what their hook adapters share: the order an event is answered in, the judgement of a call and of a result (Claude Code's, called from here), the refusals, the command line of a hook. Names each host's modules and loads them only for that host. | audit_chain, auditlog, claude_hooks, firewall, hook_state, jsonutil, policy, session, textutil, wrapping |
+| `codex_hooks.py` | Codex CLI's hook contract: its events read in (a patch read into the files it writes), its answers written out. | firewall, hosts, policy, textutil |
+| `codex_config.py` | Codex CLI's hook files: what `hook install codex` writes and `hook uninstall` takes out, the strict TOML reader, and what `doctor` reads about approval and switches. | audit_chain, cli_common, cli_hook, clients, codex_hooks, config_file, control_plane, home, hosts, launch, leaks, textutil |
+
 ### The command line
 
 | File | What it does |
@@ -133,6 +141,7 @@ Tests are in `tests/`, one file (or a few) per module. From the project folder, 
 | Proxy | `test_proxy.py`, `test_proxy_hardening.py`, `test_proxy_lists.py`, `test_proxy_pins.py`, `test_proxy_client_requests.py`, `test_proxy_launch.py`, `test_proxy_approvals.py`, `test_proxy_report.py`, `test_stderr_lines.py` (a stderr that is missing, cannot be written or is never read), `test_approvers.py`, `test_proxy_gaps.py` (unseen tools, sampling, template quarantine, pages of a list, the call timeout), `test_proxy_schemas.py`, `test_schema_check.py`, `test_containment.py`, `test_session_groups.py`, `test_server_pins.py` |
 | MCP protocol | `test_protocol.py`, `test_protocol_elicitation.py`, `test_protocol_coverage.py` |
 | Claude Code | `test_claude_hooks.py` and `test_hook_events.py` (with events in the shape Claude Code sends them, in `claude_code_events/`), `test_hook_state.py`, `test_cli_hook.py`, `test_recipes.py` |
+| Codex CLI | `test_codex_hooks.py` (events in the shape Codex's documentation gives, the patch reader, the table of hosts), `test_codex_config.py` (install and uninstall, the TOML reader, `doctor`, the `codex` template) |
 | Commands | `test_cli.py`, `test_cli_commands.py`, `test_cli_cases.py`, and `test_cli_<command>.py` for each command (`audit verify` is tested in `test_audit_chain.py`); `test_auditlog.py`, `test_fix_hints.py`, `test_home.py`, `test_clients.py`, `test_config_file.py`, `test_wrapping.py`, `test_launch.py` (the launch check, advisories, what a server pin holds), `test_doctor_checks.py` (doctor's launch lines, control plane, permissions, baseline, and what can switch the Claude Code hooks off), `test_shortened_options.py` (every shortening 0.5.0 took, against today's parsers) |
 | Several parts together | `test_json_arguments_meet_the_rules.py`, `test_checks_meet_the_session.py`, `test_hook_session_features.py`, `test_server_pin_and_flows.py`, `test_startup_audit_and_sandbox.py`, `test_shared_marks_and_one_trail.py` |
 | What is published | `test_packaging.py` (`MANIFEST.in` against the files git tracks; the README's links, which must work on the PyPI page); the workflows are checked in `test_integration.py` |
@@ -327,6 +336,23 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 4. Give the README the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
 5. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
 6. Add a line to CHANGELOG.md. Go through the list before every release: every package on it, and all the advisories its repository has published since (the `source` of the reference servers' and the Inspector's entries lists them, newest first).
+
+## How to add a host
+
+A host is a program that runs an agent and calls a hook command: Claude Code, Codex CLI. `hosts.py` holds what every host shares (the order of the checks, the judgement, the refusals, the audit records); a host's two modules hold its contract and nothing else. `codex_hooks.py` and `codex_config.py` are the pattern to copy.
+
+1. **Write down the contract first**, with where each fact comes from: the events, every field of the input, the exact output the host accepts, what an exit code means, what happens when the hook fails, and which calls never reach a hook. Build only on what the host's documentation or source says. Where they are silent, refuse, and write the gap into SECURITY.md.
+2. **Add a row to `hosts.HOSTS`**: the name on the command line (it is also the `"server"` of the host's audit records), the title, and the names of the two modules. Add the name to `cli_hook.OTHER_HOSTS`; `hook NAME`, `hook install NAME` and `hook uninstall NAME` then exist.
+3. **Write `<host>_hooks.py` with an `ADAPTER`** (`hosts.Adapter`). `read_event` turns the host's input into the shared event shape (the docstring of `hosts.py` describes it) and raises `MalformedEvent` for an unknown event, a field of the wrong type, or arguments of another shape than the contract records. Each handler calls `hosts.judge_call` or `hosts.judge_result` and writes the answer in the host's own schema. `failed`, `session_problem` and `policy_changed` are the answers when nothing could be judged. Add no check of your own: a rule that exists for one host only is a bug.
+4. **Give the policy plain arguments.** Where the host's tool input is not what a rule can match (a patch, a script), read it in the adapter and hand the policy the paths or the command, as `codex_hooks.judged_arguments` does. Refuse what you cannot read.
+5. **Decide "ask" from the contract.** If the host shows its own prompt for a hook's "ask", answer with it. If it does not, pass `why_nobody_is_asked` to `judge_call`, which refuses the call, and say so on stderr.
+6. **Write `<host>_config.py` with an `INSTALLATION`** (`hosts.Installation`): `install` and `uninstall` (build the command with `hosts.hook_words`, change a file only with `--apply` and through `config_file`, keep every entry that `is_ours` does not claim, never write to a system folder), `is_ours`, and `doctor`, which returns `(level, text)` lines and reads files only (`cli_doctor.codex_lines` shows them; give the new host its own section there). If the host must approve or trust a hook before it runs, `doctor` reports it; what it cannot read is "cannot tell" and never "trusted".
+7. **Protect the host's own files**: add them to `templates.AGENT_CONFIG_PATTERN` and to the folders of `commands.py`, so that a write tool and a shell command are both kept out. Update the copy of the pattern in the README's policy (a test compares them).
+8. **Add a template** with the host's tool names and a dated table of the tools it documents (`templates.CODEX_DOCUMENTED_TOOLS` is the example), and a test that holds the template to the table.
+9. **Tests**: `tests/test_<host>_hooks.py` with events in the host's documented shape (every event, every refusal, an unreadable input, the output held to the host's schema key by key) and `tests/test_<host>_config.py` (install, a second install, another program's entries, a damaged file, uninstall, `doctor` against a temporary home). `IsolatedHomeTest` only; clear the host's own environment variables in `tests/support.py`. Never start the host.
+10. **Documents**: a section in the README whose first lines say whether the adapter has run against the host, a subsection in SECURITY.md under "Known limits" and a line under "What has not been run on a real system", the module map in `__init__.py`, and the tables in this file.
+
+A call for one host must not load another host's modules: `hosts.py` names them and imports them when asked, and `TheCommandCodexRuns` in `tests/test_codex_hooks.py` holds this for Codex. Claude Code's adapter is older than the table and is not built on `Adapter`; do not copy it.
 
 ## Keeping a hook call fast
 

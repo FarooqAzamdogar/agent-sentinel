@@ -2112,7 +2112,7 @@ _PROTECTED_FOLDERS = (
     _Folder(".codeium", whole="write"),
     _Folder(".gemini", whole="both"),
     _Folder(".windsurf", whole="both"),
-    _Folder(".codex", ("config.toml",), whole="write"),
+    _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml"), whole="write"),
     _Folder(".git", ("hooks", "config")),
     _Folder(".github", ("copilot-instructions.md",)),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),

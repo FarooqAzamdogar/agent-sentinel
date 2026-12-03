@@ -40,6 +40,11 @@ Module map:
                       elicitations, settings changes); claude_sdk_hooks() for the Agent SDK
     hook_state.py     rate-limit counts per session, in a file (hook mode)
 
+  The other hosts (agents that run hooks)
+    hosts.py          the table of hosts, and what their hook adapters share: one judgement for all of them
+    codex_hooks.py    Codex CLI's hook contract: its events read in, its answers written out
+    codex_config.py   Codex CLI's hook files: what `hook install codex` writes and `doctor` reads
+
   The command line
     __main__.py       the `agent-sentinel` command line: the parser, then one module per command
     cli_<command>.py  each command (cli_check.py, cli_wrap.py, cli_pins.py, ...)

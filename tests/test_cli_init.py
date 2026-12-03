@@ -312,8 +312,8 @@ class InitFromATemplate(IsolatedHomeTest):
     def test_the_next_step_of_a_template_that_asks_wraps_with_a_way_to_ask(self):
         # A proxy with nobody to ask refuses every "ask": the wrap command the template prints must give it one.
         for name in templates.TEMPLATES:
-            if name.startswith("claude-code"):
-                continue  # for the hooks, where Claude Code's own prompt asks
+            if name.startswith("claude-code") or name == "codex":
+                continue  # for the hooks: Claude Code's own prompt asks, and the codex template asks nothing
             with self.subTest(template=name):
                 policy_path = self.folder / f"{name}.json"
                 code, out, err = run_cli("init", "--template", name, "--out", policy_path)
