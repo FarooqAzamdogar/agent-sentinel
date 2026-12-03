@@ -172,6 +172,8 @@ APPROVAL_REPEAT = "refused (repeat)"
 # The name of the approver a question went to, as an audit record keeps it ("approver"): the proxy's are
 # "dialog", "command" and "elicitation"; a caller's own is cut to this.
 MAX_APPROVER_NAME_CHARS = 40
+# How long an approver took to answer, as an audit record keeps it ("answer_seconds"): to the millisecond.
+ANSWER_SECONDS_DIGITS = 3
 # injection.warn_severity: the text put before a result that reads like instructions. It names no rule;
 # the ref after it leads to the audit record ("note"). Decision.notice is this, then " (ref <ref>)".
 NOTICE = (
@@ -300,7 +302,9 @@ class Decision:
     answer can be held against the exact call it was given for. None when
     the arguments hold what JSON cannot write (bytes, from a library caller
     only). `approver` is set on the answer: which approver the question went
-    to (finish_approval's `approver`), None when it went to none.
+    to (finish_approval's `approver`), None when it went to none; and
+    `answer_seconds`: how long the answer took from when the question was
+    put (finish_approval's `answer_seconds`), None when that is not known.
 
     For content (scan_result, check_result): `notice` is the text to put
     before an allowed result whose worst finding is at or above
@@ -329,6 +333,7 @@ class Decision:
     tail: ChannelTail | None = field(default=None, repr=False, compare=False)  # (channel, the ends of the text)
     call_digest: str | None = None  # a call a person is asked about: the digest of the call, to show with the question
     approver: str | None = None  # the answer to such a call: which approver the question went to
+    answer_seconds: float | None = None  # the answer to such a call: how long it took, when that is known
 
     def __post_init__(self) -> None:
         if self.pending and self.allowed:
@@ -642,7 +647,7 @@ class Firewall:
 
     def finish_approval(
         self, decision: Decision, approved: bool, answered_by: str, *, asked: bool = True,
-        remember_refusal: bool = True, approver: str | None = None,
+        remember_refusal: bool = True, approver: str | None = None, answer_seconds: float | None = None,
     ) -> Decision:
         """Turn a human's answer to a pending call into the final Decision, and log it.
 
@@ -658,6 +663,14 @@ class Firewall:
                   ("call_digest"). None when it went to none: nobody could be
                   asked, or the caller asks in a way of its own. Shortened and
                   made printable.
+        answer_seconds: how long the answer took, counted from when the
+                  question was put to the approver, written into the audit
+                  record as "answer_seconds" (to the millisecond). It decides
+                  nothing: a command approver is the operator's own program
+                  and may answer in a moment, and `report` counts the
+                  approvals that came sooner than a person reads a question.
+                  None, or anything that is not a time (negative, not finite,
+                  not a number), records none.
         asked:    False when nobody could be asked after all: no approver could
                   ask (the Claude Code hook in a mode that shows no prompt), it
                   failed, the call could not wait, or it ended before any
@@ -718,6 +731,7 @@ class Firewall:
         final = replace(
             final, call_digest=decision.call_digest if entry is not None else None,
             approver=printable(str(approver), limit=MAX_APPROVER_NAME_CHARS) if approver is not None else None,
+            answer_seconds=_seconds_taken(answer_seconds),
         )
         written = self._audit("approval", tool, "allow" if final.allowed else "block", final, None)
         if final.allowed and not written:
@@ -1853,8 +1867,9 @@ class Firewall:
             record["redacted"] = list(decision.redacted)
         if decision.approval is not None:
             record["approval"] = decision.approval
-        # A call a person was asked about: which approver the question went to, and the digest it showed.
-        for name in ("approver", "call_digest"):
+        # A call a person was asked about: which approver the question went to, the digest it showed, and
+        # how long the answer took.
+        for name in ("approver", "call_digest", "answer_seconds"):
             value = getattr(decision, name)
             if value is not None:
                 record[name] = value
@@ -1899,6 +1914,20 @@ class Firewall:
         record.update(event="chain_start", action="note")
         record.update(fields)
         return _audit_line(record, self._secret_guard())
+
+
+def _seconds_taken(seconds: Any) -> float | None:
+    """How long an answer took, as the audit record keeps it (finish_approval's `answer_seconds`): to the
+    millisecond. None for what is not a time: nothing given, not a number, negative, or not finite."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return None
+    try:
+        taken = float(seconds)
+    except OverflowError:  # a whole number too large for a float
+        return None
+    if not math.isfinite(taken) or taken < 0:
+        return None
+    return round(taken, ANSWER_SECONDS_DIGITS)
 
 
 def _digest_to_show(tool: str, args: dict[str, Any]) -> str | None:

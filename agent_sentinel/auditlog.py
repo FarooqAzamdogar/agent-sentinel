@@ -21,12 +21,15 @@ ones in brackets only when they apply):
 
     time, [server], session, event, tool, [call_id], action, [rule],
     [matched_arg], [ref], [policy], reason, [redacted], [approval],
-    [approver], [call_digest], [args], [findings], seq, prev, hash, [mac]
+    [approver], [call_digest], [answer_seconds], [args], [findings], seq,
+    prev, hash, [mac]
 
 "policy" (blocks only) is the start of the policy's SHA-256. "approver" and
 "call_digest" (since 0.6.1) are on the records of a call a person is asked
 about: which approver the question went to, and the digest of the call that
 the question showed. A log written before has neither, and reads as before.
+"answer_seconds" (since 0.8.0) is on the record of the answer: how long the
+approver took, in seconds, when an answer of its own came.
 The last four are the integrity chain (audit_chain.py), on every record
 since 0.6.
 

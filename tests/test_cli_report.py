@@ -67,6 +67,66 @@ class Filters(TempFolderTest):
         self.assertEqual(code, 2)
 
 
+class QuickApprovals(TempFolderTest):
+    """A dialog refuses an approval that comes sooner than a person can read the question; a command approver
+    has no such floor. report counts the approvals that came sooner than that, by approver."""
+
+    def answer(self, approver, seconds, action="allow", **fields):
+        return record("send_email", action, "approval", approver=approver, answer_seconds=seconds, **fields)
+
+    def report(self, records, *options):
+        code, out, err = run_cli("report", self.write_log("audit.jsonl", records), *options)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_approvals_that_came_sooner_than_a_person_reads_are_counted_by_approver(self):
+        records = [self.answer("command", 0.004), self.answer("command", 0.02), self.answer("command", 41.5),
+                   self.answer("elicitation", 1.5), self.answer("dialog", 6.0),
+                   self.answer("command", 0.001, action="block")]  # a quick "no" is not an approval
+        out = self.report(records)
+        self.assertIn("\nApprovals: 5 call(s) approved by an approver (command 3, dialog 1, elicitation 1).\n", out)
+        self.assertIn("  3 of them came less than 3 seconds after the question was put (command 2, elicitation 1): "
+                      "sooner than a person reads one. Expected of a command: approver that is an automated check; "
+                      "otherwise look at what answers.\n", out)
+        found = json.loads(self.report(records, "--format", "json"))["approvals"]
+        self.assertEqual(found, {"approved": 5, "by_approver": {"command": 3, "dialog": 1, "elicitation": 1},
+                                 "quick": {"under_seconds": 3.0, "count": 3,
+                                           "by_approver": {"command": 2, "elicitation": 1}}})
+
+    def test_a_time_at_the_limit_is_not_quick(self):
+        out = self.report([self.answer("command", 3.0)])
+        self.assertIn("Approvals: 1 call(s) approved by an approver (command 1).", out)
+        self.assertNotIn("sooner than a person", out)
+
+    def test_a_log_without_such_records_reads_as_before(self):
+        # Records written before 0.8.0 carry no time: nothing is said of them, and nothing is guessed.
+        old = [record("send_email", "allow", "approval", approver="command"), record()]
+        out = self.report(old)
+        self.assertNotIn("Approvals:", out)
+        self.assertEqual(json.loads(self.report(old, "--format", "json"))["approvals"],
+                         {"approved": 0, "by_approver": {}, "quick": {"under_seconds": 3.0, "count": 0,
+                                                                     "by_approver": {}}})
+
+    def test_the_filters_choose_these_records_too(self):
+        records = [self.answer("command", 0.01, server="mail"), self.answer("command", 0.01, server="files")]
+        self.assertIn("Approvals: 1 call(s) approved", self.report(records, "--server", "mail"))
+
+    def test_hostile_values_are_not_counted_and_hostile_names_are_shown_printable_and_few(self):
+        records = [self.answer("command", value) for value in (True, "0.1", -2, None, [0.1], {"a": 1}, 1e400)]
+        records += ['{"time": "t", "event": "approval", "tool": "t", "action": "allow", "reason": "r", '
+                    '"approver": "command", "answer_seconds": NaN}']
+        self.assertNotIn("Approvals:", self.report(records))
+        named = [self.answer(f"n{number}\x1b[2J" + "x" * 500, 0.1) for number in range(200)]
+        named += [self.answer(["a list"], 0.1), self.answer(None, 0.1)]
+        out = self.report(named)
+        self.assertNotIn("\x1b", out)
+        (line,) = [line for line in out.splitlines() if line.startswith("Approvals:")]
+        self.assertIn("202 call(s) approved", line)
+        self.assertIn("(other names)", line)
+        self.assertLess(len(line), 2500)
+        self.assertLessEqual(len(json.loads(self.report(named, "--format", "json"))["approvals"]["by_approver"]), 17)
+
+
 class WhatIsShown(TempFolderTest):
     def test_show_args_lists_the_arguments_of_each_block(self):
         with_args = record(args={"path": "/home/me/.ssh/id_rsa"}, rule="deny_args[0]", ref="7f3a9c21")

@@ -265,6 +265,28 @@ class TheAuditTrail(unittest.TestCase):
         self.assertNotIn("\x1b", answered["approver"])
         self.assertLess(len(answered["approver"]), 100)
 
+    def test_the_answer_is_recorded_with_how_long_it_took(self):
+        # A command approver that always prints yes approves in a moment; the record lets the operator see it.
+        for approved in (True, False):
+            with self.subTest(approved=approved):
+                _, final, asked, answered = self.answered(approved, approver="command", answer_seconds=0.0041234)
+                self.assertEqual((final.answer_seconds, answered["answer_seconds"]), (0.004, 0.004))
+                self.assertNotIn("answer_seconds", asked)
+                self.assertLess(list(answered).index("call_digest"), list(answered).index("answer_seconds"))
+        _, final, _, answered = self.answered(True, approver="dialog", answer_seconds=7)
+        self.assertEqual(answered["answer_seconds"], 7.0)
+
+    def test_an_answer_whose_time_is_not_known_records_none(self):
+        # As every caller before 0.8.0 calls it, and for a time that is no time: the answer itself stands.
+        for how in ({}, {"answer_seconds": None}, {"answer_seconds": -1.0}, {"answer_seconds": float("nan")},
+                    {"answer_seconds": float("inf")}, {"answer_seconds": True}, {"answer_seconds": "0.5"},
+                    {"answer_seconds": 10 ** 400}):
+            with self.subTest(how=how):
+                _, final, _, answered = self.answered(True, approver="command", **how)
+                self.assertTrue(final.allowed)
+                self.assertIsNone(final.answer_seconds)
+                self.assertNotIn("answer_seconds", answered)
+
     def test_a_log_from_before_the_digest_still_verifies_with_the_new_records_after_it(self):
         # Before 0.6.1 an answer was recorded without "call_digest" and "approver". The chain covers each line as
         # it was written, so such a log keeps verifying when a newer proxy adds records that have them.
@@ -275,7 +297,7 @@ class TheAuditTrail(unittest.TestCase):
                 old.finish_approval(old.check_call("send_email", EMAIL, defer_ask=True), False, "dialog (Cancel)")
             new = Firewall(POLICY, audit_path=audit)
             new.finish_approval(new.check_call("send_email", EMAIL, defer_ask=True), True, "dialog (OK)",
-                                approver="dialog")
+                                approver="dialog", answer_seconds=4.2)
             answers = [record for record in read_audit(audit) if record["event"] == "approval"]
             self.assertEqual(audit_chain.check_files([str(audit)]).state, audit_chain.INTACT)
         self.assertEqual([("call_digest" in record, record.get("approver")) for record in answers],
