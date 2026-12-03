@@ -215,6 +215,7 @@ It prints a `.mcp.json` entry and a `claude mcp add --scope user github -- ...` 
 What `wrap` does and does not do:
 
 - It changes only the entries it wraps. Unknown keys, order, spacing and line endings stay as they are.
+- It edits plain JSON only. VS Code lets you write comments and trailing commas in `.vscode/mcp.json`; `doctor` and `clients` read such a file, but `wrap` and `unwrap` do not change it, because an edit could lose or misplace a comment. They say so, change nothing and make no backup. Take the comments out, or print an entry with `--name NAME -- <server command>` and paste it yourself. No other client's file is read with comments.
 - Each wrapped server gets the full paths of the policy, the audit log (`audit.jsonl` in the home folder) and its own pins file (in `pins/` in the home folder), and `--name` with the server's name.
 - Each wrapped server also gets `--session-group` with the client's name (`claude-desktop`, `cursor` ...). The servers of one client then share their flow marks, so a flow rule sees what every one of them delivered. `--session-group NAME` picks another name, and `--no-session-group` leaves it out. See [Sessions shared across servers](#sessions-shared-across-servers).
 - Entries that are already wrapped are left alone, with one exception: an entry wrapped by a version before 0.6 has no `--session-group`, and `wrap` offers to add it. That one option is the whole change, shown in the diff like any other, and `--apply` writes it after a backup. An entry that another launcher or Python starts, or that has no `--name`, is skipped with the reason; unwrap and wrap it again. So is an entry that starts the proxy with a package runner (`uvx`, `uv tool run`, `pipx run`): the line says that it is not protected (see step 5).
@@ -856,7 +857,7 @@ A `[fail]` line here makes doctor exit with code 1. `--format json` has the same
 
 ### Limits of the Codex adapter
 
-- It was written from Codex's documentation and source and has never run against Codex. The headers of the patch format (`*** Add File:` and the others) come from the format's public description.
+- It was written from Codex's documentation and source and has never run against Codex. The headers of the patch format (`*** Add File:` and the others) are held to Codex's own parser at the tag `rust-v0.173.0`; the hook is stricter than that parser and refuses some patches Codex would apply (a here-document around the patch, an indented header, a name that starts with `~`). Whether Codex applies a patch in the folder the hook is told is not confirmed.
 - Before Codex 0.173.0, a hook that cannot start, crashes or times out lets the call run. `"onFailure"` is in Codex's source and not in its documentation, so it may change.
 - Codex skips a hook that you have not approved with `/hooks`, and anything that can write your `config.toml` can switch the hooks off.
 - Hooks do not see Codex's hosted tools (web search), input sent to a running command, or cloud tasks.

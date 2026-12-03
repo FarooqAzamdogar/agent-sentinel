@@ -5,6 +5,11 @@ agent-sentinel does, so this module refuses whatever it is not sure of:
 
   * only plain JSON is read: a file with comments or trailing commas (JSONC),
     a repeated key, NaN, or an absurdly long number is refused, never "fixed";
+  * the one exception is a file whose client documents comments (VS Code's
+    mcp.json; clients.py says which). It is read with them, so that `doctor`
+    and `clients` can report it, and it is never written: `wrap` and `unwrap`
+    refuse a file that has a comment or a trailing comma, and say so,
+    because an edit could lose or misplace what the user wrote there;
   * a change replaces only the text of the entries that change. Everything
     else in the file, unknown keys, their order, spacing and line endings, is
     kept byte for byte. The edited text is read back and must equal the
@@ -58,17 +63,26 @@ class ConfigFile:
 
     path: Path
     raw: bytes  # the exact bytes, to detect a change before writing and to back up
-    text: str  # decoded, without a byte order mark
+    text: str  # decoded, without a byte order mark; each comment and trailing comma as blanks (see commented)
     bom: bool
     document: dict[str, Any]
+    commented: bool = False  # the file has comments or trailing commas, which its client documents: never written
 
     @property
     def newline(self) -> str:
         return "\r\n" if "\r\n" in self.text else "\n"
 
 
-def read_config(path: Path, for_writing: bool = False) -> ConfigFile:
-    """Read and parse a configuration file strictly. Raises ConfigError with a message a person can act on."""
+def read_config(path: Path, for_writing: bool = False, comments: bool = False, client: str = "") -> ConfigFile:
+    """Read and parse a configuration file strictly. Raises ConfigError with a message a person can act on.
+
+    With `comments` (a file whose client documents them, clients.Client.comments)
+    comments and trailing commas are read as blanks, and everything else is
+    as strict. The text of the ConfigFile is then the file's with those
+    blanks: the same length, lines and columns. Such a file is not read
+    `for_writing`: ConfigError, which names `client` in the command that
+    prints an entry to paste instead.
+    """
     if for_writing and path.is_symlink():
         raise ConfigError(f"{path} is a link; agent-sentinel edits only a plain file. "
                           "Give --config the file it points to")
@@ -90,15 +104,29 @@ def read_config(path: Path, for_writing: bool = False) -> ConfigFile:
         hint = " (it is saved as UTF-16)" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ""
         raise ConfigError(f"{path} is not UTF-8 text{hint}") from exc
     try:
-        document = jsonutil.loads(text)
+        plain = jsonutil.without_comments(text) if comments else text
+        document = jsonutil.loads(plain)
     except (ValueError, RecursionError) as exc:
         raise ConfigError(
             f"{_json_error(path, exc)}\n"
-            "agent-sentinel reads only plain JSON: no comments, no trailing commas, no repeated keys"
+            + ("comments and trailing commas are read in this file; it must be plain JSON otherwise: no repeated keys"
+               if comments else
+               "agent-sentinel reads only plain JSON: no comments, no trailing commas, no repeated keys")
         ) from exc
     if not isinstance(document, dict):
         raise ConfigError(f"{path} does not hold a JSON object ({{ ... }}) at the top")
-    return ConfigFile(path, raw, text, bom, document)
+    if for_writing and plain != text:
+        raise ConfigError(_not_edited(path, client))
+    return ConfigFile(path, raw, plain, bom, document, commented=plain != text)
+
+
+def _not_edited(path: Path, client: str) -> str:
+    """Why a file with comments is not changed, and the two things its owner can do."""
+    return (f"{path} has comments or trailing commas. agent-sentinel reads such a file and does not edit it, "
+            "because an edit could lose or misplace them; nothing was changed.\n"
+            "Take the comments and trailing commas out and run the command again, or print an entry to paste "
+            "into the file yourself:\n"
+            f"  agent-sentinel wrap --client {client or 'CLIENT'} --policy POLICY --name NAME -- <server command>")
 
 
 def _json_error(path: Path, error: Exception) -> str:
@@ -349,7 +377,11 @@ def write_config(config: ConfigFile, text: str, now: datetime | None = None) -> 
     """Back up the file, then replace it atomically with `text`. Returns the backup's path.
 
     Refuses if the file changed since it was read: the change would be lost.
+    Refuses a file that was read with its comments: they would be lost.
     """
+    if config.commented:
+        raise ConfigError(f"{config.path} has comments or trailing commas, which agent-sentinel does not write "
+                          "back; nothing was changed")
     try:
         with open(config.path, "rb") as handle:
             current = handle.read(MAX_CONFIG_BYTES + 1)

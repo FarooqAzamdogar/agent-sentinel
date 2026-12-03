@@ -602,6 +602,22 @@ class WhatDoctorSays(CodexHomeTest):
         self.assertEqual(code, 2)
         self.assertIn("three numbers", err)
 
+    def test_each_fail_and_warn_line_of_the_section_is_a_result_of_the_sarif_log(self):
+        self.installed()
+        code, out, err = run_cli("doctor", "--format", "sarif", "--codex-version", "0.172.0")
+        self.assertEqual(code, 1, err)
+        run = json.loads(out)["runs"][0]
+        text = run_cli("doctor", "--format", "json", "--codex-version", "0.172.0")[1]
+        lines = [line for line in json.loads(text)["codex"] if line["level"] in ("fail", "warn")]
+        self.assertTrue({"fail", "warn"} <= {line["level"] for line in lines}, lines)
+        results = [result for result in run["results"] if result["ruleId"].startswith("doctor.codex-")]
+        self.assertEqual([(result["ruleId"], result["level"]) for result in results],
+                         [("doctor.codex-hooks-off", "error") if line["level"] == "fail"
+                          else ("doctor.codex-hooks", "warning") for line in lines])
+        self.assertTrue(any("installed but not trusted" in result["message"]["text"] for result in results))
+        rules = {rule["id"] for rule in run["tool"]["driver"]["rules"]}
+        self.assertLessEqual({"doctor.codex-hooks-off", "doctor.codex-hooks"}, rules)
+
     def test_doctor_says_nothing_of_codex_on_a_machine_without_it(self):
         self.codex.rmdir()
         code, out, _ = run_cli("doctor")

@@ -97,7 +97,7 @@ def _print_location(location: Location) -> None:
     if location.note:
         print(f"  {'':24} {location.note}")
     try:
-        config = read_config(location.path)
+        config = read_config(location.path, comments=CLIENTS[location.client].comments)
     except ConfigError as exc:
         print(f"  {'':24} cannot be read: {printable(str(exc).splitlines()[0], limit=200)}")
         return

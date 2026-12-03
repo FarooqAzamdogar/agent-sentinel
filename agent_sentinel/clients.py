@@ -8,7 +8,8 @@ Editable (plain JSON, so `wrap` can change them):
                     macOS:    ~/Library/Application Support/Claude/
                     Linux:    ~/.config/Claude/
     cursor          ~/.cursor/mcp.json (user), .cursor/mcp.json (project), "mcpServers"
-    vscode          .vscode/mcp.json (project), "servers"
+    vscode          .vscode/mcp.json (project), "servers"; VS Code writes it with comments, and a file
+                    that has any is read (doctor, clients) but not changed
     claude-code     .mcp.json (project), "mcpServers"
     windsurf        ~/.config/devin/mcp_config.json (%APPDATA%\\devin\\ on Windows), "mcpServers";
                     ~/.codeium/windsurf/mcp_config.json is read only for discovery
@@ -61,6 +62,9 @@ class Client:
     editable: bool  # `wrap` may change its configuration file
     restart: str  # what to do so that the client starts the wrapped servers
     note: str = ""  # for snippet-only clients: where the entry goes
+    # The client documents comments and trailing commas in its file (JSONC). Such a file is read with them
+    # (config_file.read_config) and never written: an edit could lose a comment.
+    comments: bool = False
 
 
 CLIENTS: dict[str, Client] = {client.name: client for client in (
@@ -71,7 +75,8 @@ CLIENTS: dict[str, Client] = {client.name: client for client in (
            "Restart Cursor, or turn each server off and on in its MCP settings. "
            "Proxy messages appear in the Output panel (MCP Logs)."),
     Client("vscode", "VS Code", "servers", True,
-           "Restart each server (command palette: MCP: List Servers). Proxy messages appear in its output."),
+           "Restart each server (command palette: MCP: List Servers). Proxy messages appear in its output.",
+           comments=True),
     Client("claude-code", "Claude Code", "mcpServers", True,
            "Start a new Claude Code session in this project (approve the changed servers if asked); /mcp shows them."),
     Client("windsurf", "Windsurf", "mcpServers", True,

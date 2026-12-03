@@ -245,7 +245,7 @@ def open_config(client: str, config: str | None, project: bool) -> ConfigFile:
             "scope, print a command to run instead:\n"
             "  agent-sentinel wrap --client claude-code --policy POLICY --name NAME -- <server command>"
         )
-    return read_config(path, for_writing=True)
+    return read_config(path, for_writing=True, comments=CLIENTS[client].comments, client=client)
 
 
 def servers_of(config: ConfigFile, client: str) -> dict[str, Any]:

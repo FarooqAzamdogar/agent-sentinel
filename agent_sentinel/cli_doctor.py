@@ -151,6 +151,7 @@ from .pins import pending_path
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message
 from .server_env import looks_secret  # the proxy's own test, so that doctor and the proxy agree
+from .server_env import only_a_reference
 from .textutil import printable
 from .wrapping import (
     CONTAIN_OPTIONS,
@@ -443,7 +444,7 @@ def _work_tree_top(path: Path) -> Path | None:
 def check_config(path: Path, client: str | None, scope: str, note: str) -> ConfigReport:
     report = ConfigReport(client, path, scope, note)
     try:
-        config = read_config(path)
+        config = read_config(path, comments=client in CLIENTS and CLIENTS[client].comments)
     except ConfigError as exc:
         report.error = printable(str(exc).splitlines()[0], limit=300)
         return report
@@ -1362,7 +1363,12 @@ def _windows_word(word: str) -> str:
 
 
 def _secret_lines(entry: Any) -> list[Line]:
-    """Env (and header) names that look like secrets, and arguments that hold one. Never a value."""
+    """Env (and header) names that look like secrets, and arguments that hold one. Never a value.
+
+    A value that is only a reference the client fills in (`${VAR}`,
+    server_env.only_a_reference) is no secret in the file and is not named;
+    a reference with any other text beside it is.
+    """
     if not isinstance(entry, dict):
         return []
     lines = []
@@ -1370,8 +1376,8 @@ def _secret_lines(entry: Any) -> list[Line]:
         values = entry.get(key)
         if not isinstance(values, dict):
             continue
-        named = [name for name in values if looks_secret(str(name))
-                 or (isinstance(values[name], str) and find_secrets(values[name]))]
+        named = [name for name in values if not only_a_reference(values[name]) and (
+            looks_secret(str(name)) or (isinstance(values[name], str) and find_secrets(values[name])))]
         if named:
             shown = ", ".join(printable(name, limit=60) for name in named[:10])
             lines.append(Line("warn", f"{key} holds {shown} in plain text in this file (values not shown); anything "
@@ -1712,6 +1718,8 @@ SARIF_RULES = {
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
+    "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
+    "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -1777,6 +1785,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
               for line in extras.control_plane if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.claude-code-hooks-off" if line.level == "fail" else "doctor.claude-code-hooks"),
                line.level, line.text, None, None) for line in extras.claude_code if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.codex-hooks-off" if line.level == "fail" else "doctor.codex-hooks"),
+               line.level, line.text, None, None) for line in extras.codex if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]
