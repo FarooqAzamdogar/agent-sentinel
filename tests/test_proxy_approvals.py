@@ -161,7 +161,9 @@ class HoldingACall(ApprovalTest):
         self.assertEqual((asked.tool, asked.arguments), ("send_email", dict(EMAIL, bcc="eve@example.com")))
         self.assertEqual(asked.reason, "rule 'send_email' says ask")
         self.assertRegex(asked.ref, r"\A[0-9a-f]{8}\Z")
-        self.assertTrue(0 < timeout <= 30)
+        # The time left is a deadline minus the clock. On a clock that has not moved since the deadline was set
+        # (Windows, Python 3.10), the two roundings can give a hair more than 30.
+        self.assertTrue(0 < timeout < 30.001, timeout)
 
     def test_only_an_explicit_yes_approves(self):
         for answer in ("yes", 1, None, [True], "True"):
