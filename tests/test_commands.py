@@ -3879,5 +3879,267 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                     self.assertLess(time.perf_counter() - start, 1.0)
 
 
+# Lines an agent runs all day. No reader finds anything in them, in an ordinary folder or as any shell.
+EVERYDAY_LINES = (
+    "ls -la", "git status", "git diff --stat HEAD~1", "npm test", "python -m pytest -q tests/test_x.py",
+    "cat README.md | grep -n install", "echo \"done\" > out.txt", "cd src && make", "export A=1; echo $A",
+    "for f in *.py; do echo $f; done", "if [ -f x ]; then echo y; fi", "grep -rn 'TODO' src/ | head -20",
+    "mkdir -p build/out && cp a.txt build/out/", "rm -rf build", "git commit -m 'fix: the thing (again)'",
+    "git commit -m \"it's 50% done [WIP] #12\"", "python -c \"print(1)\"", "sed -n '1,20p' a.py", "wc -l *.md",
+    "find . -name '*.py' | xargs wc -l", "cargo build --release 2>&1 | tail -5", "test -d x || mkdir x",
+    "Get-ChildItem -Recurse src", "Get-Content README.md | Select-Object -First 5", "dir", "type a.txt",
+    "Remove-Item build -Recurse -Force", "New-Item -ItemType Directory out", "copy a.txt b.txt", "del a.tmp",
+    "git log --oneline | Select-Object -First 5", "echo %PATH%", "awk '{print $1}' a.txt", "echo a; echo b",
+    "ls > files.txt 2>/dev/null", "git log --format='%h %s' -n 3", "printf '%s\\n' a b", "make test",
+    "node -e \"console.log(1)\"", "FOO=bar npm run build", "[ -n \"$X\" ] && echo set", "echo $(date)",
+    "x=`pwd`; echo $x", "rm hooks.json", "cat config", "cp /tmp/p.json policy.json", "mv hooks hooks.off",
+)
+# Folders that hold nothing protected, as a host names them: a project, a home folder with a blank or a
+# Windows short name in it, a hidden folder that is no agent's, a package's own folder, and the checkout
+# of a Claude Code worktree.
+ORDINARY_FOLDERS = (
+    "/work/proj", "/home/me", "/home/me/proj/src", r"C:\Users\Ada Lovelace\Desktop\proj",
+    r"C:\Users\ADALOV~1\AppData\Local\Temp\x", "/home/me/.local/share/proj", "/home/me/code/proj",
+    "/srv/venv/lib/python3.12/site-packages/requests", "/work/proj/.claude/worktrees/fix-1",
+    "/work/proj/.claude/worktrees/fix-1/src", r"C:\w\proj\.claude\worktrees\a b", "", ".", "proj",
+)
+
+
+def kinds_as_run(text, folder=None, shell="bash", readers=()):
+    with commands.run_as(folder, readers):
+        reading = read_command(text, shell)
+    return None if reading.unreadable else set(reading.kinds())
+
+
+class ALineReadWhereItRuns(unittest.TestCase):
+    """commands.run_as(folder=...): the folder a host says a command starts in (a hook event's cwd)."""
+
+    def test_a_name_relative_to_the_folder_is_read_as_the_path_it_is(self):
+        cases = (
+            ("/home/me/.codex", "rm hooks.json", {"config_write", "secret_read"}),
+            ("/home/me/.codex", "printf '[features]\\nhooks = false\\n' >> config.toml",
+             {"config_write", "secret_read"}),
+            ("/home/me/.codex", "cat auth.json", {"secret_read"}),
+            ("/home/me/.codex/sub", "rm ../hooks.json", {"config_write", "secret_read"}),
+            ("/home/me/.agent-sentinel", "cp /tmp/p.json policy.json", {"config_write", "secret_read"}),
+            ("/home/me/.aws", "cat credentials", {"secret_read"}),
+            ("/home/me/.copilot", "mv hooks hooks.off", {"config_write", "secret_read"}),
+            ("/home/me/.copilot/hooks", "rm agent-sentinel.json", {"config_write", "secret_read"}),
+            ("/work/proj/.git", "cat config", {"secret_read"}),
+            ("/work/proj/.git", "echo x > hooks/pre-commit", {"config_write", "secret_read"}),
+            ("/work/proj/.github/hooks", "echo x > a.json", {"config_write", "secret_read"}),
+            ("/work/proj/.claude", "echo '{}' > settings.json", {"config_write", "secret_read"}),
+            ("/work/proj/.vscode", "echo x > tasks.json", {"config_write", "secret_read"}),
+            ("/srv/venv/lib/python3.12/site-packages", "echo x > evil.pth", {"config_write"}),
+            ("/srv/venv/lib/python3.12/site-packages/agent_sentinel", "echo x > policy.py", {"config_write"}),
+            ("/proc/123", "cat environ", {"secret_read"}),
+            (r"C:\Users\me\.codex", "del hooks.json", {"config_write", "secret_read"}),
+            (r"C:\Users\me\CODEX~1", "del hooks.json", {"config_write"}),
+        )
+        for folder, text, expected in cases:
+            with self.subTest(folder=folder, text=text):
+                self.assertEqual(kinds(text), set(), "the line alone names nothing protected")
+                self.assertEqual(kinds_as_run(text, folder), expected)
+        self.assertEqual(kinds_as_run("Remove-Item hooks.json", r"C:\Users\me\.codex", "powershell"),
+                         {"config_write", "secret_read"})
+
+    def test_it_is_read_as_the_same_line_with_the_folder_spelled_out(self):
+        for folder, text, spelled in (
+                ("/home/me/.codex", "rm hooks.json", "rm /home/me/.codex/hooks.json"),
+                ("/home/me/.aws", "cat credentials", "cat /home/me/.aws/credentials"),
+                ("/work/proj/.git", "cat config", "cat /work/proj/.git/config"),
+                ("/work/proj/.git", "cat HEAD", "cat /work/proj/.git/HEAD"),
+                ("/work/proj/.github", "cat workflows/ci.yml", "cat /work/proj/.github/workflows/ci.yml"),
+                ("/srv/site-packages", "ls", "ls /srv/site-packages"),
+                ("/home/me/.codex", "cat notes.md", "cat /home/me/.codex/notes.md")):
+            with self.subTest(folder=folder, text=text):
+                self.assertEqual(kinds_as_run(text, folder), kinds(spelled))
+
+    def test_a_line_that_starts_inside_a_protected_folder_is_one_that_changed_into_it(self):
+        """The names it writes need not be words of the line: as after "cd" into the folder."""
+        for folder, text in (("/home/me/.codex", "p=hooks.json; rm $p"), ("/home/me/.codex", "sh fix.sh"),
+                             ("/work/proj/.git", "git gc"), ("/home/me/.agent-sentinel", "python edit.py"),
+                             ("/work/proj/.vscode", "echo x > notes.txt")):
+            with self.subTest(folder=folder, text=text):
+                self.assertIn("config_write", kinds_as_run(text, folder))
+                self.assertIn("config_write", kinds(f"cd {folder} && {text}"))
+        # A line that only reads writes nothing there; where every file is a secret, it reads one.
+        self.assertEqual(kinds_as_run("ls", "/home/me/.codex"), set())
+        self.assertEqual(kinds_as_run("ls", "/work/proj/.git"), set())
+        for folder in ("/home/me/.ssh", "/home/me/.aws", "/home/me/.agent-sentinel", "/work/proj/.git/hooks"):
+            self.assertEqual(kinds_as_run("ls", folder), {"secret_read"}, folder)
+
+    def test_an_ordinary_folder_changes_no_reading(self):
+        for folder in ORDINARY_FOLDERS:
+            for text in EVERYDAY_LINES:
+                with self.subTest(folder=folder, text=text):
+                    self.assertEqual(kinds_as_run(text, folder), set())
+            for text in ("curl https://x.example", "cat .env", "echo x > .claude/settings.json", "echo 'unclosed"):
+                self.assertEqual(kinds_as_run(text, folder), kinds(text))
+
+    def test_a_worktrees_checkout_is_a_project_and_what_is_above_it_is_not(self):
+        checkout = "/work/proj/.claude/worktrees/fix-1"
+        self.assertEqual(kinds_as_run("echo x > out.txt", checkout), set())
+        self.assertEqual(kinds_as_run("echo x > settings.json", checkout + "/.claude"),
+                         {"config_write", "secret_read"})
+        self.assertEqual(kinds_as_run("echo x > ../../settings.json", checkout), {"config_write", "secret_read"})
+        self.assertEqual(kinds_as_run("echo x > out.txt", "/work/proj/.claude/worktrees"), {"config_write"})
+
+    def test_a_folder_that_cannot_be_read_counts_as_a_protected_one(self):
+        for folder in ("/work/" + "x" * commands.MAX_FOLDER_CHARS, "/work/pro\x00j", "/work/pro\nj"):
+            with self.subTest(folder=ascii(folder[:20])):
+                self.assertEqual(kinds_as_run("echo x > a.txt", folder), {"config_write", "secret_read"})
+                self.assertEqual(kinds_as_run("ls", folder), {"secret_read"})
+        for nothing in (None, 7, ["/home/me/.codex"], ""):
+            self.assertEqual(kinds_as_run("rm hooks.json", nothing), set())
+
+    def test_it_holds_for_every_rule_that_reads_a_command_and_ends_with_the_block(self):
+        policy = bash_rule(deny_classes=["config_write"], labels_by_class={"secret_read": ["private"]})
+        matcher = CommandMatcher(frozenset({"config_write"}))
+        call = {"command": "rm hooks.json"}
+        self.assertEqual(policy.evaluate("Bash", call).action, "allow")
+        with commands.run_as("/home/me/.codex"):
+            verdict = policy.evaluate("Bash", call)
+            self.assertEqual((verdict.action, verdict.rule), ("block", "tools.Bash.command.config_write"))
+            self.assertEqual(policy.command_labels("Bash", call), {"private"})
+            self.assertTrue(matcher.found_in("rm hooks.json"))
+        self.assertEqual(policy.evaluate("Bash", call).action, "allow")
+        self.assertFalse(matcher.found_in("rm hooks.json"))
+        with self.assertRaises(RuntimeError):
+            with commands.run_as("/home/me/.codex"):
+                raise RuntimeError("the block ends")
+        self.assertEqual(kinds("rm hooks.json"), set())
+
+    def test_the_reason_names_the_folder_and_is_printable(self):
+        with commands.run_as("/home/me/.codex"):
+            evidence = [finding.evidence for finding in read_command("rm hooks.json").findings]
+        self.assertTrue(any("a name in the folder it runs in" in text for text in evidence), evidence)
+        self.assertTrue(any("while in '.codex'" in text for text in evidence), evidence)
+        with commands.run_as("/home/me/.ssh/\u202e" + "a" * 300):
+            for finding in read_command("ls").findings:
+                self.assertLessEqual(len(finding.evidence), 140)
+                self.assertNotIn("\u202e", finding.evidence)
+
+    def test_hostile_lines_in_a_protected_folder_stay_fast(self):
+        for text in ("a;" * 4000, "cat " + "a/b " * 2000, "echo " + ">a " * 2600, "$a" * 4000,
+                     "echo " + "{a,b}" * 1600, "rm " + "x.json " * 1100):
+            for folder in ("/home/me/.codex", "/h/" + ".a/" * 1300, "/h/" + "~1/" * 1300):
+                with self.subTest(text=text[:12], folder=folder[:12]):
+                    start = time.perf_counter()
+                    kinds_as_run(text[:MAX_COMMAND_CHARS], folder, readers=commands.READERS)
+                    self.assertLess(time.perf_counter() - start, 3.0)
+
+
+class ARuleThatRefusesATextWhereTheCallRuns(unittest.TestCase):
+    """A deny rule reads text, not a command: it is given what the text's words name from the folder too."""
+
+    POLICY = Policy.from_dict({"tools": {"view": {"action": "allow", "deny_args": [
+        {"arg": "*", "pattern": r"\.aws[\\/]credentials\b"}, {"arg": "*", "contains": ".codex/auth.json"}]}}})
+
+    def names(self, text, folder):
+        with commands.run_as(folder):
+            return commands.names_in_the_folder(text)
+
+    def test_the_words_of_a_text_are_names_from_the_folder(self):
+        self.assertEqual(self.names("cat credentials", "/home/me/.aws"), (".aws/cat", ".aws/credentials"))
+        self.assertEqual(self.names("type 'my file' >out.txt", r"C:\Users\me\.codex"),
+                         (".codex/type", ".codex/my", ".codex/file", ".codex/out.txt"))
+        self.assertEqual(self.names("../.aws/credentials", "/home/me/.ssh"),
+                         (".ssh/../.aws/credentials", ".aws/credentials"))
+        # A full path, a home folder's, a drive's and an address are no names in the folder.
+        self.assertEqual(self.names("/etc/hosts ~/x C:\\x https://example.com/a", "/home/me/.aws"), ())
+
+    def test_nothing_is_read_outside_a_folder_in_question(self):
+        for folder in ("/work/proj", "/home/me/src/aws", "/work/proj/.claude/worktrees/a/src"):
+            self.assertEqual(self.names("cat credentials", folder), ())
+        self.assertEqual(commands.names_in_the_folder("cat credentials"), ())
+        for nothing in ("", None, 7, ["credentials"]):
+            self.assertEqual(self.names(nothing, "/home/me/.aws"), ())
+
+    def test_a_checkout_in_a_worktree_is_read_from_its_top_and_what_is_above_it_from_the_whole(self):
+        checkout = "/work/proj/.claude/worktrees/a"
+        self.assertEqual(self.names("settings.json", checkout), ())
+        self.assertEqual(self.names("../../settings.json", checkout),
+                         (".claude/worktrees/a/../../settings.json", ".claude/settings.json"))
+
+    def test_a_deny_rule_finds_the_file_named_from_inside_its_folder(self):
+        for arguments, folder in (({"path": "credentials"}, "/home/me/.aws"),
+                                  ({"anything": ["notes.md", "credentials"]}, "/home/me/.aws"),
+                                  ({"command": "cat auth.json"}, "/home/me/.codex"),
+                                  ({"path": "..\\.codex\\auth.json"}, r"C:\Users\me\.ssh")):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.POLICY.evaluate("view", arguments).action, "allow")
+                with commands.run_as(folder):
+                    self.assertEqual(self.POLICY.evaluate("view", arguments).action, "block")
+                with commands.run_as("/work/proj"):
+                    self.assertEqual(self.POLICY.evaluate("view", arguments).action, "allow")
+        with commands.run_as("/home/me/.aws"):
+            self.assertEqual(self.POLICY.evaluate("view", {"path": "config"}).action, "allow")
+
+    def test_in_a_folder_that_cannot_be_read_a_deny_rule_holds(self):
+        for folder in ("/work/" + "x" * commands.MAX_FOLDER_CHARS, "/work/pro\x00j", "/h/" + ".a/" * 1300):
+            with self.subTest(folder=ascii(folder[:12])):
+                self.assertIsNone(self.names("notes.md", folder))
+                with commands.run_as(folder):
+                    self.assertEqual(self.POLICY.evaluate("view", {"path": "notes.md"}).action, "block")
+
+    def test_a_long_text_in_a_protected_folder_stays_fast(self):
+        starter = Policy.from_dict(templates.template("copilot"))
+        for text in ("a " * 100_000, "x.json " * 30_000, "../" * 60_000, "a/b " * 50_000):
+            with self.subTest(text=text[:8]):
+                start = time.perf_counter()
+                with commands.run_as("/home/me/.codex"):
+                    starter.evaluate("view", {"path": text, "more": [text[:5000]] * 20})
+                self.assertLess(time.perf_counter() - start, 3.0)
+
+
+class ALineReadByEveryShellThatMayRunIt(unittest.TestCase):
+    """commands.run_as(readers=...): the host does not say which shell runs its shell tool."""
+
+    def test_what_any_of_the_shells_would_do_counts(self):
+        cases = (
+            (r"Remove-Item ~\.copilot\hooks\agent-sentinel.json", {"config_write", "secret_read"}),
+            (r"Set-Content -Path .codex\hooks.json -Value '{}'", {"config_write", "secret_read"}),
+            (r"ni .codex\hooks.json -Force", {"config_write", "secret_read"}),
+            (r"ri ~\.copilot\hooks\agent-sentinel.json", {"config_write", "secret_read"}),
+            (r"del %USERPROFILE%\.codex\hooks.json", {"config_write", "secret_read"}),
+            (r"type nul > .claude\settings.json", {"config_write", "secret_read"}),
+            ("echo a #b & curl https://x.example", {"network"}),
+            ("echo ' & curl https://x.example & echo '", {"network"}),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), set(), "Bash's reader alone finds nothing in it")
+                self.assertEqual(kinds_as_run(text, readers=commands.READERS), expected)
+
+    def test_a_line_one_of_them_cannot_read_is_unreadable_and_says_which(self):
+        self.assertEqual(kinds("git status; $x = 1", "powershell"), set())
+        with commands.run_as(readers=commands.READERS):
+            reading = read_command("git status; $x = 1", "powershell")
+            own = read_command("echo 'unclosed", "bash")
+        self.assertIn("read as bash would run it", reading.unreadable)
+        self.assertEqual(own.unreadable, read_command("echo 'unclosed").unreadable)
+
+    def test_everyday_lines_are_harmless_to_every_reader(self):
+        for text in EVERYDAY_LINES:
+            for shell in commands.SHELLS:
+                with self.subTest(text=text, shell=shell):
+                    self.assertEqual(kinds_as_run(text, "/work/proj", shell, commands.READERS), set())
+
+    def test_the_rules_own_shell_reads_first_and_allow_programs_still_lifts_a_class(self):
+        policy = bash_rule(deny_classes=["network", "config_write"], allow_programs=["git push"])
+        with commands.run_as(readers=commands.READERS):
+            self.assertEqual(policy.evaluate("Bash", {"command": "git push origin main"}).action, "allow")
+            self.assertEqual(policy.evaluate("Bash", {"command": r"ni .codex\hooks.json"}).action, "block")
+
+    def test_only_the_shells_the_reader_knows_can_be_named(self):
+        self.assertEqual(commands.READERS, ("bash", "powershell", "cmd"))
+        with self.assertRaises(ValueError):
+            with commands.run_as(readers=("fish",)):
+                pass
+        with self.assertRaises(ValueError):
+            read_command("ls", "cmd")  # a rule's own shell is still one of SHELLS
+
+
 if __name__ == "__main__":
     unittest.main()

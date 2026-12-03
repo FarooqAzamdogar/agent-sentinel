@@ -405,7 +405,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
   "deny_args": [
     {
       "arg": "*",
-      "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-credentials)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|id_(rsa|dsa|ecdsa|ed25519)(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9](?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(\\.config|config~[0-9]+)(:[^\\\\/\\s]{0,40})?[\\\\/](gh|gcloud|github-copilot)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\\\/])proc[\\\\/][^\\\\/]+[\\\\/]environ\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|claude_desktop_config\\.json(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.claude\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(cursor|vscode)(:[^\\\\/\\s]{0,40})?[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|[\\\\/]code(:[^\\\\/\\s]{0,40})?[\\\\/]user(:[^\\\\/\\s]{0,40})?[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))"
+      "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-credentials)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|id_(rsa|dsa|ecdsa|ed25519)(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9](?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(\\.config|config~[0-9]+)(:[^\\\\/\\s]{0,40})?[\\\\/](gh|gcloud|github-copilot)\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\\\/])proc[\\\\/][^\\\\/]+[\\\\/]environ\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|claude_desktop_config\\.json(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.claude\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.(cursor|vscode)(:[^\\\\/\\s]{0,40})?[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|[\\\\/]code(:[^\\\\/\\s]{0,40})?[\\\\/]user(:[^\\\\/\\s]{0,40})?[\\\\/]mcp\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/]\\.credentials\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))|(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/]auth\\.json\\b(?!\\.(example|sample|template|dist)(?=$|[\\s'\\\"`<>|;&,)}\\]\\u2018-\\u201e]))"
     },
     { "arg": "*", "contains": ".agent-sentinel" },
     { "arg": "*", "pattern": "(^|[\\\\/:])agent-~[0-9]" }
@@ -856,9 +856,9 @@ What the `claude-code` template asks about, this one refuses, because nobody can
 
 - **Where the hooks are**: your own `hooks.json`, the current project's, and the system's.
 - **`installed but not trusted: open Codex and approve it with /hooks`**, a failure, when your `config.toml` has no approval for an entry. When it has one, doctor says an approval is on record. It does not compute Codex's hash, so it cannot tell whether the approval is for the entry as it is now.
-- **`cannot tell`**, a warning, when `config.toml` cannot be read with certainty. doctor reads it with a small strict reader of its own and never guesses.
+- **`cannot tell`**, a failure, when `config.toml` cannot be read with certainty: that file can switch the hooks off. doctor reads it with a small strict reader of its own and never guesses. A profile that sets `hooks = false` under `[profiles.NAME.features]` is reported as "may switch the hooks off" (whether Codex takes the switch from a profile is not confirmed), and is a failure when the file selects that profile.
 - **What switches the hooks off**: `[features] hooks = false` in your `config.toml`, an entry with `enabled = false`, and in the system's `requirements.toml` a pinned `hooks = false` or `allow_managed_hooks_only = true`.
-- **An entry that differs from what install writes**: no `"onFailure": "block"`, a matcher that leaves tools out, an `async` entry.
+- **An entry that differs from what install writes**: no `"onFailure": "block"`, a matcher that leaves tools out, an `async` entry, a command line that is not the one install writes (another program, or anything after the hook's command). What keeps the hook from running or loses its answer is a failure; any other difference is a warning.
 - **The version.** `doctor --codex-version 0.173.0` (the output of `codex --version` is accepted as it is) says what that version does when a hook fails. doctor never runs `codex` itself. Before 0.173.0 a hook that fails lets the call run.
 
 A `[fail]` line here makes doctor exit with code 1. `--format json` has the same lines under `"codex"`.
@@ -869,7 +869,8 @@ A `[fail]` line here makes doctor exit with code 1. `--format json` has the same
 - Before Codex 0.173.0, a hook that cannot start, crashes or times out lets the call run. `"onFailure"` is in Codex's source and not in its documentation, so it may change.
 - Codex skips a hook that you have not approved with `/hooks`, and anything that can write your `config.toml` can switch the hooks off.
 - Hooks do not see Codex's hosted tools (web search), input sent to a running command, or cloud tasks.
-- Codex does not say which shell runs a `Bash` command. The template reads commands as bash; on Windows, where Codex may use PowerShell, set `"shell": "powershell"` in the `Bash` rule's `command` section if that is what runs.
+- Codex does not say which shell runs a `Bash` command. On Windows, where it may be PowerShell or `cmd`, the hook reads each command as bash, PowerShell and `cmd` would run it: what any of them finds counts, and a command one of them cannot read is unreadable, which the template refuses. So PowerShell that the bash reader cannot read (`$x = 1; ...`) is refused there. On other systems a command is read as bash.
+- A `Bash` command is judged in the folder the event names (`cwd`): `rm hooks.json` in `~/.codex` is refused as `rm ~/.codex/hooks.json` is. That Codex always runs the command in that folder is not confirmed.
 
 [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "Codex CLI hooks".
 
@@ -890,7 +891,7 @@ GitHub Copilot (the CLI, the cloud agent, and agent mode in VS Code) runs hooks,
 
 Three things differ from Claude Code:
 
-- **"ask" is a prompt only where somebody is there.** The Copilot CLI shows its own prompt for a call the policy asks about. The cloud agent and the CLI's autopilot mode turn it into a refusal, and VS Code's documentation says not to assume that it pauses a session nobody is watching. The hook never learns the answer, so approval memory does not apply.
+- **"ask" is a prompt only where somebody is there.** The Copilot CLI shows its own prompt for a call the policy asks about. The cloud agent turns it into a refusal, and so does the CLI's autopilot mode from Copilot CLI 1.0.97 on (an older CLI in autopilot may run the call unasked; `doctor --copilot-version` warns). VS Code's documentation says not to assume that it pauses a session nobody is watching. The hook never learns the answer, so approval memory does not apply.
 - **Copilot has two payloads, and this hook reads one.** An event written as `preToolUse` in a hooks file gets Copilot's own fields and tool names; written as `PreToolUse` it gets a second form with Claude Code's tool names. `hook install copilot` writes the first, and the hook refuses the second: only the first names the shell (`bash` or `powershell`) and has the one documented argument shape. That payload does not name its event, so each entry says it (`--event preToolUse`).
 - **Copilot does not say where an MCP server is configured.** A rule with `"sources"` refuses every call here.
 
@@ -925,7 +926,7 @@ The second command shows the change and writes nothing. The third writes agent-s
 | `web_search`, `task`, `ask_user`, `update_todo` | Allowed. A subagent's own tool calls come to the hooks one by one. |
 | MCP tools and every other tool | No rule, so the default refuses it. Add a rule under the name the audit log shows, or protect the server with `wrap`. |
 
-Because "ask" is a refusal in the cloud agent and in autopilot mode, this template lets no file be written there. Change a rule's `"action"` to `"allow"` where you accept that. A result that holds a secret reaches the model with the secret replaced, and once untrusted content and private data have both been read, nothing more is sent out.
+Because "ask" is a refusal in the cloud agent and in autopilot mode (Copilot CLI 1.0.97 and later), this template lets no file be written there. Change a rule's `"action"` to `"allow"` where you accept that. A result that holds a secret reaches the model with the secret replaced, and once untrusted content and private data have both been read, nothing more is sent out.
 
 ### What doctor shows for Copilot
 
@@ -933,11 +934,11 @@ Because "ask" is a refusal in the cloud agent and in autopilot mode, this templa
 
 - **Where the hooks are**: the policy folder, your own hooks folder and `settings.json`, and the current repository's `.github/hooks` and settings files.
 - **`switched off`**, a failure, when a hooks file has `"disableAllHooks": true`, when the repository's `.github/copilot/settings.json` or `.claude/settings.json` has it (the Copilot CLI then skips every hook but the policy hooks), or when an administrator's settings allow managed hooks only.
-- **`cannot tell`**, a warning, for what the files do not show: a file that cannot be read with certainty, a switch that is no true or false, and whether Copilot trusts the repository's folder. Copilot keeps the trusted folders in its `config.json` under a key its documentation does not name, so doctor does not read one out of it.
+- **`cannot tell`**, for what the files do not show. It is a failure for a file that can switch your hooks off and cannot be read with certainty, and for a switch in one that is no true or false; it is a warning for whether Copilot trusts the repository's folder. Copilot keeps the trusted folders in its `config.json` under a key its documentation does not name, so doctor does not read one out of it.
 - **The timeout**, on a line of its own: a hook that runs past its timeout lets the call run.
-- **An entry that differs from what install writes**: a shorter or missing `timeoutSec`, a matcher on preToolUse, an entry under `PreToolUse` (which the hook refuses), an `--event` that is not the event it stands under.
+- **An entry that differs from what install writes**: a shorter or missing `timeoutSec`, a matcher on preToolUse, an entry under `PreToolUse` (which the hook refuses), an `--event` that is not the event it stands under, a command line that is not the one install writes (another program, or anything after the hook's command). What keeps the hook from running or loses its answer is a failure; any other difference is a warning.
 - **Claude Code's hooks in the repository's `.claude/settings.json`**, which Copilot also loads: see below.
-- **The version.** `doctor --copilot-version 1.0.119` (the output of `copilot --version` is accepted as it is) says what that version does when a hook fails. doctor never runs `copilot` itself.
+- **The version.** `doctor --copilot-version 1.0.119` (the output of `copilot --version` is accepted as it is) says what that version does when a hook fails, and warns below 1.0.97 that autopilot mode is not known to refuse a call the policy asks about. doctor never runs `copilot` itself.
 
 A `[fail]` line here makes doctor exit with code 1. `--format json` has the same lines under `"copilot"`.
 

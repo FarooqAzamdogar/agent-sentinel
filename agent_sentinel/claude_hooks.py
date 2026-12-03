@@ -169,7 +169,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
-from . import __version__, audit_chain
+from . import __version__, audit_chain, commands
 from .auditlog import SESSION_START as SESSION_START_RECORD
 from .firewall import (
     MAX_CALL_ID_CHARS,
@@ -878,7 +878,9 @@ def answer_with(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     """The answer to an event that `checked_event` passed, from this firewall. Never raises."""
     name = event["hook_event_name"]
     # Every record of the event says where its call comes from, and the tool rules' "sources" are judged by it.
-    with firewall.call_origin(call_source(event), origin_fields(event)):
+    # A command is read as run in the folder the event names (commands.run_as): a name relative to it is
+    # judged as the path it is.
+    with firewall.call_origin(call_source(event), origin_fields(event)), commands.run_as(folder=event.get("cwd")):
         try:
             return _HANDLERS[name](firewall, event)
         except Exception as exc:  # fail closed: an error is a refusal, never a pass

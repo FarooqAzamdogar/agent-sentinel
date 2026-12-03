@@ -49,12 +49,19 @@ unknown, and says of the other payload that it is "parsed from JSON string
 when possible"): a text is read as strict JSON, and must hold an object.
 
 bash, powershell  {"command": TEXT} and nothing else, which is all the documentation records. The policy's
-                  rule for the tool and its command section judge the text, each by its own shell.
+                  rule for the tool and its command section judge the text, each by its own shell (the
+                  tool's name says which), as run in the event's `cwd` (commands.run_as): a name relative
+                  to it is judged as the path it is, and a command that starts inside a protected folder
+                  as one that changed into it. That `cwd` is the folder the tool runs in is not documented.
 anything else     the arguments as they are. Their names are NOT documented for any tool (view, create,
                   edit, glob, grep, web_fetch, task ...), so a rule can judge them only where it does not
                   need a name: "arg": "*". How Copilot names an MCP tool is not documented either: a name
                   that is none of its own tools is judged by the policy under the name it comes with, which
-                  the policy's default refuses until a rule says otherwise.
+                  the policy's default refuses until a rule says otherwise. Where the event's `cwd` is
+                  inside a folder that holds protected files, a rule that refuses a text also reads each
+                  word of an argument as a name in that folder (commands.names_in_the_folder): which
+                  argument names the file is not known, so every word that is no full path is taken for
+                  one. That can only add refusals.
 
 What this module answers
 ------------------------
@@ -64,8 +71,11 @@ fields. Copilot takes stdout that is empty or no JSON as "no decision".
 preToolUse    allow: nothing, so Copilot's own permission rules still apply (never "allow", which would
               take its prompt away). block: {"permissionDecision": "deny", "permissionDecisionReason": TEXT},
               the neutral reason and its ref. ask: {"permissionDecision": "ask", ...}, which shows Copilot's
-              prompt in the CLI (1.0.4 and later); the cloud agent and the CLI's autopilot mode turn it into
-              a deny. `modifiedArgs` is never written: a call runs with the arguments that were judged.
+              prompt in the CLI (1.0.4 and later); the cloud agent turns it into a deny, and so does the
+              CLI's autopilot mode from 1.0.97 on (an older CLI in autopilot lets the call through).
+              Nothing in the payload says which mode the session is in, so the answer stays "ask" and
+              cannot be made a deny for autopilot alone; `doctor copilot --copilot-version` warns below
+              1.0.97. `modifiedArgs` is never written: a call runs with the arguments that were judged.
 postToolUse   a result that is let through: nothing, or {"additionalContext": the notice} for a finding at or
               above injection.warn_severity. A result with secrets replaced (secrets.in_results "redact"):
               {"modifiedResult": {"resultType": "success", "textResultForLlm": the copy}}. A blocked result:
@@ -220,6 +230,8 @@ def judged_arguments(event: dict[str, Any]) -> dict[str, Any]:
             others = ", ".join(sorted(printable(key, limit=40) for key in given if key != COMMAND_KEY)[:10])
             raise Unjudgeable(f"the input of {tool} is not the one text \"{COMMAND_KEY}\" that Copilot is recorded to "
                               "send" + (f" (it also holds: {others})" if others else ""))
+    # The folder the call runs in reaches the rules another way (hosts.py, commands.run_as): the arguments
+    # are judged as Copilot sent them.
     return given
 
 
@@ -244,7 +256,8 @@ def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
         decision = hosts.refuse_call(firewall, event, f"the call could not be read with certainty: {exc}")
     if decision is None:  # a refusal is a Decision that is false: never `or`
         # An "ask" is answered with Copilot's own "ask" (why_nobody_is_asked None): the CLI shows its prompt,
-        # and where nobody can be asked (the cloud agent, autopilot) Copilot itself turns it into a deny.
+        # and where nobody can be asked (the cloud agent, autopilot from 1.0.97) Copilot itself turns it
+        # into a deny. The payload does not tell the mode, so this hook cannot do that itself.
         decision = hosts.judge_call(firewall, event, why_nobody_is_asked=None)
     if decision.allowed:
         return HookAnswer()  # nothing: Copilot's own permission rules decide the rest

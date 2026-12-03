@@ -60,15 +60,15 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 
 | File | What it does | Depends on |
 |---|---|---|
-| `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, shell commands a skill runs while it loads, MCP prompts run as commands, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
+| `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, shell commands a skill runs while it loads, MCP prompts run as commands, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, commands, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
 | `hook_state.py` | Rate-limit counts per session, the snapshot of Claude Code's settings, and the policy file a session began with, each in a file (every hook run is a new process). Also the owner-only state folder and the pruning of old sessions' files. | filelock, firewall, jsonutil, session |
 
 ### The other hosts
 
 | File | What it does | Depends on |
 |---|---|---|
-| `hosts.py` | The table of hosts, and what their hook adapters share: the order an event is answered in, the judgement of a call and of a result (Claude Code's, called from here), the refusals, the command line of a hook. Names each host's modules and loads them only for that host. | audit_chain, auditlog, claude_hooks, firewall, hook_state, jsonutil, policy, session, textutil, wrapping |
-| `codex_hooks.py` | Codex CLI's hook contract: its events read in (a patch read into the files it writes), its answers written out. | firewall, hosts, policy, textutil |
+| `hosts.py` | The table of hosts, and what their hook adapters share: the order an event is answered in, the judgement of a call and of a result (Claude Code's, called from here), the refusals, the command line of a hook. Names each host's modules and loads them only for that host. | audit_chain, auditlog, claude_hooks, commands, firewall, hook_state, jsonutil, policy, session, textutil, wrapping |
+| `codex_hooks.py` | Codex CLI's hook contract: its events read in (a patch read into the files it writes), its answers written out. | commands, firewall, hosts, policy, textutil |
 | `codex_config.py` | Codex CLI's hook files: what `hook install codex` writes and `hook uninstall` takes out, the strict TOML reader, and what `doctor` reads about approval and switches. | audit_chain, cli_common, cli_hook, clients, codex_hooks, config_file, control_plane, home, hosts, launch, leaks, textutil |
 | `copilot_hooks.py` | GitHub Copilot's hook contract: the one of its two payloads it reads (and the event its entry names), a shell call's one recorded shape, its answers written out. | firewall, hosts, jsonutil, policy, textutil |
 | `copilot_config.py` | GitHub Copilot's hook files: what `hook install copilot` writes (a line for bash and one for PowerShell) and `hook uninstall` takes out, and what `doctor` reads about the switches that turn hooks off. | audit_chain, cli_common, cli_hook, clients, config_file, control_plane, copilot_hooks, home, hosts, launch, leaks, textutil |

@@ -113,7 +113,8 @@ class TheCommandLinesOfAHook(unittest.TestCase):
             self.assertEqual(copilot_config.powershell_words(entry["powershell"]), [*POSIX_WORDS, "--event", event])
             self.assertEqual(copilot_config.named_event(entry), event)
             self.assertEqual(copilot_config.entry_problems(event, entry, platform="linux"), [])
-            self.assertEqual(copilot_config.entry_problems(event, entry, platform="win32"), [])
+            windows = copilot_config.hook_entry(event, WINDOWS_WORDS)
+            self.assertEqual(copilot_config.entry_problems(event, windows, platform="win32"), [])
         self.assertGreater(copilot_config.HOOK_TIMEOUT_SECONDS, copilot_config.DEFAULT_TIMEOUT_SECONDS)
         self.assertEqual(set(EVENTS), set(copilot_hooks.EVENTS))  # what is installed is what the hook answers
 
@@ -141,7 +142,8 @@ class TheCommandLinesOfAHook(unittest.TestCase):
         self.assertEqual([level for level, _ in problems("PreToolUse")], ["fail"])
         self.assertIn("other payload", problems("PreToolUse")[0][1])
         self.assertEqual([level for level, _ in problems("permissionRequest")], ["warn"])
-        self.assertEqual([level for level, _ in problems("postToolUse")], ["fail"])  # its --event says preToolUse
+        # Its --event says preToolUse: a failure for the line this system runs, a warning for the other.
+        self.assertEqual([level for level, _ in problems("postToolUse")], ["fail", "warn"])
         self.assertIn("--event", problems("postToolUse")[0][1])
         self.assertEqual([level for level, _ in problems(type="prompt")], ["fail"])
         self.assertEqual([level for level, _ in problems(timeoutSec=None)], ["warn"])
@@ -149,14 +151,60 @@ class TheCommandLinesOfAHook(unittest.TestCase):
         self.assertEqual([level for level, _ in problems(timeoutSec=10)], ["warn"])
         self.assertEqual([level for level, _ in problems(timeoutSec="long")], ["warn"])
         self.assertEqual([level for level, _ in problems(timeoutSec=True)], ["warn"])
-        self.assertEqual(problems(timeoutSec=600), [])
-        self.assertEqual([level for level, _ in problems(matcher="bash")], ["warn"])
-        self.assertEqual([level for level, _ in problems(matcher="bash|powershell")], ["warn"])
-        self.assertEqual(copilot_config.entry_problems("postToolUse", copilot_config.hook_entry(
-            "postToolUse", POSIX_WORDS), "web_fetch", "linux"), [])  # only preToolUse must cover every tool
-        self.assertEqual([level for level, _ in problems(platform="win32", powershell=None)], ["fail"])
+        self.assertEqual([level for level, _ in problems(timeoutSec=600)], ["warn"])
+        self.assertEqual([level for level, _ in problems(timeoutSec=0)], ["fail"])
+        self.assertIn("no time to answer", problems(timeoutSec=0)[0][1])
+        self.assertEqual([level for level, _ in problems(matcher="bash")], ["fail"])
+        self.assertEqual([level for level, _ in problems(matcher="bash|powershell")], ["fail"])
+        after = copilot_config.entry_problems("postToolUse", copilot_config.hook_entry(
+            "postToolUse", POSIX_WORDS), "never", "linux")  # a result no hook is run for is not scanned
+        self.assertEqual([level for level, _ in after], ["fail"])
+        self.assertIn("is not scanned", after[0][1])
+        self.assertEqual([level for level, _ in problems("sessionStart", matcher="x", bash=entry["bash"].replace(
+            "preToolUse", "sessionStart"), powershell=entry["powershell"].replace("preToolUse", "sessionStart"))],
+            ["warn"])
         self.assertEqual([level for level, _ in problems(platform="linux", bash=None)], ["fail"])
-        self.assertEqual(problems(platform="win32", bash=None), [])
+        self.assertEqual([level for level, _ in problems(platform="linux", powershell=None)], ["warn"])
+        found = problems(env={"X": "1"}, cwd="/nowhere")
+        self.assertEqual([level for level, _ in found], ["warn", "warn"])
+        self.assertIn("\"env\", a field", found[0][1])
+
+    def test_a_command_line_is_held_whole_against_the_one_install_writes(self):
+        """An entry is not healthy because one of its lines starts the hook: the line this system runs must be
+        the hook's and nothing more, and the other one is a warning."""
+        for platform, words, here, there in (("win32", WINDOWS_WORDS, "powershell", "bash"),
+                                             ("linux", POSIX_WORDS, "bash", "powershell")):
+            entry = copilot_config.hook_entry("preToolUse", words)
+            self.assertEqual(copilot_config.line_words(here, entry[here]), [*words, "--event", "preToolUse"])
+
+            def levels(**changes):
+                return [level for level, _ in copilot_config.entry_problems("preToolUse", {**entry, **changes},
+                                                                            None, platform)]
+
+            self.assertEqual(levels(), [])
+            self.assertEqual(levels(**{here: "exit 0"}), ["fail"])
+            self.assertEqual(levels(**{there: "exit 0"}), ["warn"])
+            for tail in (" | Out-Null; exit 0", " >/dev/null; exit 0", "; exit 0", " || true", " 2>&1"):
+                with self.subTest(platform=platform, tail=tail):
+                    self.assertIsNone(copilot_config.line_words(here, entry[here] + tail))
+                    self.assertEqual(levels(**{here: entry[here] + tail}), ["fail"])
+                    self.assertEqual(levels(**{there: entry[there] + tail}), ["warn"])
+            # "command" is the line for a system that has none of its own: judged as that system's.
+            only = {key: value for key, value in entry.items() if key not in ("bash", "powershell")}
+            found = copilot_config.entry_problems("preToolUse", {**only, "command": entry[here]}, None, platform)
+            self.assertEqual(found, [])
+            found = copilot_config.entry_problems("preToolUse", {**only, "command": "exit 0"}, None, platform)
+            self.assertEqual([level for level, _ in found], ["fail"])
+
+    def test_words_install_does_not_write_are_a_warning(self):
+        by_name = ["python3", *POSIX_WORDS[1:]]
+        script = ["agent-sentinel", *POSIX_WORDS[4:]]
+        more = [*POSIX_WORDS, "--monitor"]
+        for words, said in ((by_name, "by name"), (script, "another way"), (more, "--monitor")):
+            found = copilot_config.entry_problems("preToolUse", copilot_config.hook_entry("preToolUse", words), None,
+                                                  "linux")
+            self.assertEqual({level for level, _ in found}, {"warn"}, words)
+            self.assertIn(said, found[0][1])
 
     def test_the_system_locations_are_told_by_their_text_on_every_system(self):
         for path in ("/etc/github-copilot/policy.d/a.json", "/etc/github-copilot/managed-settings.json",
@@ -397,7 +445,7 @@ class WhatDoctorSays(CopilotHomeTest):
         self.said(lines, "fail", "no tool call is checked before it runs")
         self.put(self.own_file, self.entries(disableAllHooks="yes"))
         lines = self.doctor()
-        self.said(lines, "warn", "is no true or false")
+        self.said(lines, "fail", "is no true or false")
         self.put(self.own_file, self.entries(disableAllHooks=False))
         self.assertEqual(self.levels(self.doctor(), "fail"), [])
 
@@ -408,17 +456,19 @@ class WhatDoctorSays(CopilotHomeTest):
                 path = self.put(self.project.joinpath(*parts), {"disableAllHooks": True})
                 self.said(self.doctor(), "fail", "skips every hook from every other source")
                 self.put(path, {"disableAllHooks": [1]})
-                lines = self.doctor()
-                self.assertEqual(self.levels(lines, "fail"), [])
-                self.said(lines, "warn", "cannot tell whether hooks are switched off")
+                self.said(self.doctor(), "fail", "cannot tell whether hooks are switched off")
+                self.put(path, '{"disableAllHooks": false, "a": 1, "a": 2}')
+                self.said(self.doctor(), "fail", "a file that can switch agent-sentinel's hooks off")
                 path.unlink()
         for parts in copilot_config.PROJECT_LOCAL_SETTINGS:
             with self.subTest(parts=parts):
                 path = self.put(self.project.joinpath(*parts), {"disableAllHooks": True})
-                lines = self.doctor()
-                self.assertEqual(self.levels(lines, "fail"), [])
-                self.said(lines, "warn", "does not say whether it reads the switch from this file")
+                # Not known to be read from this file, so it counts as set: a failure, as for Claude Code.
+                self.said(self.doctor(), "fail", "does not say whether it reads the switch from this file")
+                self.put(path, {"disableAllHooks": "x"})
+                self.said(self.doctor(), "fail", "cannot tell whether hooks are switched off")
                 path.unlink()
+        self.assertEqual(self.levels(self.doctor(), "fail"), [])
 
     def test_policy_hooks_are_not_switched_off_by_a_repository_or_by_managed_only(self):
         self.put(self.system / "agent-sentinel.json", self.entries())
@@ -427,6 +477,17 @@ class WhatDoctorSays(CopilotHomeTest):
         lines = self.doctor()
         self.assertEqual(self.levels(lines, "fail"), [])
         self.said(lines, "ok", "policy hooks")
+        # Nor does what cannot be read of those files count against policy hooks.
+        self.put(self.project / ".github" / "copilot" / "settings.json", "{")
+        self.put(self.managed, {"allowManagedHooksOnly": "on"})
+        self.put(self.copilot / "settings.json", {"disableAllHooks": True})
+        lines = self.doctor()
+        self.assertEqual(self.levels(lines, "fail"), [])
+        self.said(lines, "warn", "cannot be read with certainty")
+        self.put(self.project / ".github" / "copilot" / "settings.json", {"disableAllHooks": True})
+        self.put(self.managed, {"allowManagedHooksOnly": True})
+        (self.copilot / "settings.json").unlink()
+        lines = self.doctor()
         self.said(lines, "info", "Policy hooks are not affected")
         self.said(lines, "warn", "past its timeout lets the call run")
 
@@ -436,9 +497,9 @@ class WhatDoctorSays(CopilotHomeTest):
             self.put(self.managed, {key: True})
             self.said(self.doctor(), "fail", f'"{key}": true')
             self.put(self.managed, {key: "on"})
-            self.said(self.doctor(), "warn", "cannot tell whether a user's hooks run")
+            self.said(self.doctor(), "fail", "cannot tell whether a user's hooks run")
         self.put(self.managed, "{")
-        self.said(self.doctor(), "warn", "cannot be read with certainty")
+        self.said(self.doctor(), "fail", "cannot be read with certainty")
 
     def test_whether_a_repositorys_folder_is_trusted_is_said_to_be_unknown(self):
         self.put(self.project / ".github" / "hooks" / "agent-sentinel.json", self.entries())
@@ -455,7 +516,15 @@ class WhatDoctorSays(CopilotHomeTest):
         self.said(lines, "warn", "no agent-sentinel hook was found")  # not "info": a file was not read
         self.installed()
         self.put(self.project / ".github" / "copilot" / "settings.json", '{"disableAllHooks": true, "a": 1, "a": 2}')
-        self.said(self.doctor(), "warn", "cannot be read with certainty")
+        self.said(self.doctor(), "fail", "cannot be read with certainty")
+        (self.project / ".github" / "copilot" / "settings.json").unlink()
+        self.put(self.copilot / "settings.json", "{")  # the user's settings may hold the switch too
+        self.said(self.doctor(), "fail", "cannot be read with certainty")
+        (self.copilot / "settings.json").unlink()
+        self.put(self.copilot / "hooks" / "broken.json", "{")  # another hooks file switches nothing off
+        lines = self.doctor()
+        self.assertEqual(self.levels(lines, "fail"), [])
+        self.said(lines, "warn", "cannot be read with certainty")
 
     def test_claude_codes_hooks_in_a_repositorys_settings_are_warned_about(self):
         handler = {"type": "command", "command": "agent-sentinel hook claude-code --policy p.json"}
@@ -478,12 +547,44 @@ class WhatDoctorSays(CopilotHomeTest):
         inline = {"hooks": {"preToolUse": [{"matcher": "bash", "hooks": self.entries()["hooks"]["preToolUse"]}]}}
         self.own_file.unlink()
         self.put(self.copilot / "settings.json", inline)
-        self.said(self.doctor(), "warn", "its matcher is bash")
+        self.said(self.doctor(), "fail", "its matcher is bash")
 
-    def test_the_users_settings_switch_is_said_to_be_unknown(self):
+    def test_a_disabled_entry_is_not_reported_as_healthy(self):
+        """What the review found: each of these left doctor without a failure."""
+        written = self.installed()
+        self.assertEqual(self.levels(self.doctor(), "fail"), [])  # as installed: healthy
+        here = "powershell" if sys.platform == "win32" else "bash"
+
+        def changed(change):
+            document = json.loads(json.dumps(written))
+            for entries in document["hooks"].values():
+                change(entries[0])
+            self.put(self.own_file, document)
+            return self.doctor()
+
+        self.said(changed(lambda entry: entry.update({here: "exit 0"})), "fail", "is not the command line")
+        self.said(changed(lambda entry: entry.update({here: entry[here] + " | Out-Null; exit 0"})), "fail",
+                  "more than the hook's command is on the line")
+        self.said(changed(lambda entry: entry.update(matcher="never")), "fail", "is not scanned")
+        lines = changed(lambda entry: entry.update(env={"A": "1"}, cwd="/nowhere"))
+        self.assertEqual(self.levels(lines, "fail"), [])
+        self.said(lines, "warn", "a field `hook install copilot` does not write")
+        self.said(lines, "warn", "Install the hooks again: agent-sentinel hook install copilot")
+        changed(lambda entry: entry.update({here: "exit 0"}))
+        self.assertEqual(run_cli("doctor")[0], 1)
+        self.put(self.own_file, written)
+        self.assertEqual(run_cli("doctor")[0], 0)  # a healthy installation still ends with 0
+
+    def test_the_users_settings_switch_counts_as_set(self):
         self.installed()
         self.put(self.copilot / "settings.json", {"disableAllHooks": True})
-        self.said(self.doctor(), "warn", "does not say what the switch does in a user's settings")
+        self.said(self.doctor(), "fail", "does not say what the switch does in a user's settings")
+        self.assertEqual(run_cli("doctor")[0], 1)
+        self.put(self.copilot / "settings.json", {"disableAllHooks": 1})
+        self.said(self.doctor(), "fail", "cannot tell whether your hooks run")
+        self.put(self.copilot / "settings.json", {"disableAllHooks": False})
+        self.assertEqual(self.levels(self.doctor(), "fail"), [])
+        self.assertEqual(run_cli("doctor")[0], 0)
 
     def test_the_version_is_judged_when_it_is_given_and_asked_for_when_not(self):
         self.installed()
@@ -494,6 +595,13 @@ class WhatDoctorSays(CopilotHomeTest):
         judged = copilot_config._version_lines  # by system: a PowerShell hook's exit code came later
         self.said(judged((1, 0, 56), "linux"), "warn", "older than 1.0.57")
         self.said(judged((1, 0, 60), "linux"), "ok", "Copilot CLI 1.0.60")
+        # Autopilot refuses an "ask" only from 1.0.97 on.
+        self.said(self.doctor(), "info", "from 1.0.97 on")
+        for old in ((1, 0, 4), (1, 0, 60), (1, 0, 96)):
+            self.said(judged(old, "linux"), "warn", "is not known to be refused")
+        self.said(judged((1, 0, 96), "win32"), "warn", "older than 1.0.97")
+        for new in ((1, 0, 97), (1, 0, 119), (2, 0, 0)):
+            self.assertFalse([text for _, text in judged(new, "linux") if "not known to be refused" in text])
         self.said(judged((1, 0, 60), "win32"), "warn", "older than 1.0.117")
         self.said(judged((1, 0, 117), "win32"), "ok", "Copilot CLI 1.0.117")
 

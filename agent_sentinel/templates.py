@@ -82,6 +82,11 @@ CREDENTIAL_PATTERN = (
     + r"|" + _NAME_START + r"\.claude\.json\b" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"\.(cursor|vscode)" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
     + r"|[\\/]code" + FOLDER_STREAM + r"[\\/]user" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
+    # Where an agent keeps its own sign-in: Claude Code's ".claude/.credentials.json" (on Linux and Windows;
+    # macOS keeps it in the keychain) and Codex's ".codex/auth.json". A tool of one agent has no reason to
+    # read another's, or its own.
+    + r"|" + _NAME_START + r"\.claude" + FOLDER_STREAM + r"[\\/]\.credentials\.json\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + r"\.codex" + FOLDER_STREAM + r"[\\/]auth\.json\b" + _EXAMPLE_FILE
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -667,10 +672,11 @@ def _copilot() -> dict[str, Any]:
 
       * a tool that writes asks a person every time, and is refused when
         any argument names the code agent-sentinel runs from;
-      * a tool that reads is allowed, and what the baseline refuses in any
-        argument of any call (credential files, agent-sentinel's folder)
-        is all that keeps it out of one. A search is asked about when an
-        argument spells a hidden name with wildcards;
+      * a tool that reads is allowed, and kept out of credential files by
+        what the baseline refuses in any argument of any call (credential
+        files, agents' own sign-in files, agent-sentinel's folder), by
+        text alone: a path entry needs the argument's name. A search is
+        asked about when an argument spells a hidden name with wildcards;
       * web_fetch asks, and never names this machine or the local network.
 
     The tools of MCP servers have no rule: nothing says under what name
@@ -687,6 +693,9 @@ def _copilot() -> dict[str, Any]:
             "command": {"shell": shell, "ask_classes": list(COMMAND_CLASSES_ASKED),
                         "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
         }
+    # No path entry as the claude-code template's Read has: a "type" entry needs the argument's name, and
+    # Copilot's are not documented. The baseline's text patterns read every argument (a test holds the three
+    # hosts' templates to the same refused reads).
     tools.update(_rules(COPILOT_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
     tools.update(_rules(COPILOT_SEARCH_TOOLS, {
         "action": "allow", "labels": ["private"],

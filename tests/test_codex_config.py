@@ -111,7 +111,7 @@ class TheCommandLineOfAHook(unittest.TestCase):
                 self.assertEqual((handler["type"], handler["timeout"]), ("command", 60))
                 self.assertEqual(handler.get("onFailure"), "block" if event != "SessionStart" else None)
                 self.assertTrue(codex_config.is_ours(handler))
-                self.assertEqual(codex_config.entry_problems(event, group, handler), [])
+                self.assertEqual(codex_config.entry_problems(event, group, handler, platform), [])
             self.assertNotIn("matcher", groups["PreToolUse"][0])
             self.assertEqual(groups["PostToolUse"][0]["matcher"], "^mcp__.*$")
             self.assertTrue(re.fullmatch(groups["PostToolUse"][0]["matcher"], "mcp__files__read"))
@@ -137,20 +137,74 @@ class TheCommandLineOfAHook(unittest.TestCase):
 
     def test_what_differs_from_what_install_writes_is_named(self):
         entry = codex_config.hook_entry("PreToolUse", POSIX_WORDS, "linux")
+
+        def judged(event, group, handler):
+            return codex_config.entry_problems(event, group, handler, "linux")
+
         problems = {
-            "onFailure": codex_config.entry_problems("PreToolUse", {}, {**entry, "onFailure": "continue"}),
-            "async": codex_config.entry_problems("PreToolUse", {}, {**entry, "async": True}),
-            "matcher": codex_config.entry_problems("PreToolUse", {"matcher": "Bash"}, entry),
-            "\"type\"": codex_config.entry_problems("PostToolUse", {}, {**entry, "type": "prompt"}),
-            "does not answer": codex_config.entry_problems("UserPromptSubmit", {}, entry),
+            "onFailure": ("warn", judged("PreToolUse", {}, {**entry, "onFailure": "continue"})),
+            "async": ("fail", judged("PreToolUse", {}, {**entry, "async": True})),
+            "matcher": ("fail", judged("PreToolUse", {"matcher": "Bash"}, entry)),
+            "is not scanned": ("fail", judged("PostToolUse", {"matcher": "^never$"}, entry)),
+            "\"type\"": ("fail", judged("PostToolUse", {}, {**entry, "type": "prompt"})),
+            "does not answer": ("warn", judged("UserPromptSubmit", {}, entry)),
+            "no time to answer": ("fail", judged("PreToolUse", {}, {**entry, "timeout": 0})),
+            "writes 60": ("warn", judged("PreToolUse", {}, {**entry, "timeout": 5})),
+            "no \"timeout\"": ("warn", judged("PreToolUse", {}, {k: v for k, v in entry.items() if k != "timeout"})),
+            "\"statusMessage\", a field": ("warn", judged("PreToolUse", {}, {**entry, "statusMessage": "x"})),
+            "\"if\", a field": ("warn", judged("PreToolUse", {"if": "x"}, entry)),
         }
-        for word, found in problems.items():
-            self.assertEqual(len(found), 1, word)
+        for word, (level, found) in problems.items():
+            self.assertEqual([each[0] for each in found], [level], word)
             self.assertIn(word, found[0][1])
         without = {key: value for key, value in entry.items() if key != "onFailure"}
-        self.assertEqual(codex_config.entry_problems("SessionStart", {}, without), [])
-        self.assertEqual(codex_config.entry_problems("PreToolUse", {"matcher": "*"}, entry), [])
-        self.assertEqual(codex_config.entry_problems("PostToolUse", {"matcher": "Bash"}, entry), [])
+        self.assertEqual(judged("SessionStart", {}, without), [])
+        self.assertEqual(judged("PreToolUse", {"matcher": "*"}, entry), [])
+        self.assertEqual(judged("PostToolUse", {"matcher": "*"}, entry), [])
+        self.assertEqual(judged("PostToolUse", {"matcher": codex_config.RESULTS_MATCHER}, entry), [])
+
+    def test_a_command_line_is_held_whole_against_the_one_install_writes(self):
+        """An entry that starts the hook and then throws its answer away, or whose line for this system runs
+        something else, is not healthy because another of its lines starts the hook."""
+        for platform, words in (("win32", WINDOWS_WORDS), ("linux", POSIX_WORDS)):
+            entry = codex_config.hook_entry("PreToolUse", words, platform)
+            line = entry["command"]
+            self.assertEqual(codex_config.line_words(line, platform), words)
+
+            def levels(platform=platform, **changes):
+                return [level for level, _ in codex_config.entry_problems("PreToolUse", {}, {**entry, **changes},
+                                                                          platform)]
+
+            for tail in (" >NUL 2>&1 & exit 0", " >/dev/null; exit 0", " || true", " | cat", "; exit 0", " & exit 0"):
+                with self.subTest(platform=platform, tail=tail):
+                    self.assertIsNone(codex_config.line_words(line + tail, platform))
+                    self.assertTrue(codex_config.is_ours({"command": line + tail}))  # still found, and judged
+                    self.assertIn("fail", levels(command=line + tail, commandWindows=line + tail))
+            # On Windows Codex runs "commandWindows", which is still the hook's: the other line is a warning.
+            self.assertIn("fail" if platform == "linux" else "warn", levels(command="exit 0"))
+        windows = codex_config.hook_entry("PreToolUse", WINDOWS_WORDS, "win32")
+        found = codex_config.entry_problems("PreToolUse", {}, {**windows, "commandWindows": "exit 0"}, "win32")
+        self.assertEqual([level for level, _ in found], ["fail"])
+        self.assertIn("the line Codex runs on this system", found[0][1])
+        # The same entry where Codex reads "command": the other system's line is a warning.
+        posix = codex_config.hook_entry("PreToolUse", POSIX_WORDS, "linux")
+        found = codex_config.entry_problems("PreToolUse", {}, {**posix, "commandWindows": "exit 0"}, "linux")
+        self.assertEqual([level for level, _ in found], ["warn"])
+        found = codex_config.entry_problems("PreToolUse", {}, {**windows, "command": "exit 0"}, "win32")
+        self.assertEqual([level for level, _ in found], ["warn"])
+        # A word that ends with a backslash is written doubled, and read back as it was.
+        ending = [*WINDOWS_WORDS[:-1], "C:\\s x\\state\\"]
+        self.assertEqual(codex_config.line_words(codex_config.shell_line(ending, "win32"), "win32"), ending)
+
+    def test_words_install_does_not_write_are_a_warning(self):
+        by_name = ["python3", *POSIX_WORDS[1:]]
+        script = ["agent-sentinel", *POSIX_WORDS[4:]]
+        more = [*POSIX_WORDS, "--monitor"]
+        for words, said in ((by_name, "by name"), (script, "another way"), (more, "--monitor")):
+            entry = codex_config.hook_entry("PreToolUse", words, "linux")
+            found = codex_config.entry_problems("PreToolUse", {}, entry, "linux")
+            self.assertEqual([level for level, _ in found], ["warn"], words)
+            self.assertIn(said, found[0][1])
 
 
 class Installing(CodexHomeTest):
@@ -483,8 +537,11 @@ class WhatDoctorSays(CodexHomeTest):
         self.trust(*codex_config.INSTALLED_EVENTS)
         lines = self.doctor()
         self.assertEqual(self.levels(lines, "fail"), [])
-        said = [text for text in self.levels(lines, "info") if "approval is on record" in text]
+        # A warning, not information: an entry changed after its approval looks the same from here.
+        self.assertFalse([text for text in self.levels(lines, "info") if "approval is on record" in text])
+        said = [text for text in self.levels(lines, "warn") if "approval is on record" in text]
         self.assertEqual(len(said), 1)
+        self.assertIn("doctor cannot tell whether it is for this entry", said[0])
         self.assertIn("does not compute Codex's hash", said[0])
         self.assertFalse([text for _, text in lines if re.search(r"\bis trusted\b", text)])
 
@@ -493,10 +550,10 @@ class WhatDoctorSays(CodexHomeTest):
         for text in ("[features\n", 'a = "unclosed', "a = true\na = true"):
             (self.codex / "config.toml").write_text(text, encoding="utf-8")
             lines = self.doctor()
-            warnings = " ".join(self.levels(lines, "warn"))
-            self.assertIn("config.toml cannot be read", warnings)
-            self.assertIn("cannot tell whether Codex trusts it", warnings)
-            self.assertFalse([text for text in self.levels(lines, "info") if "approval is on record" in text])
+            failures = " ".join(self.levels(lines, "fail"))
+            self.assertIn("config.toml cannot be read", failures)
+            self.assertIn("cannot tell whether Codex trusts it", failures)
+            self.assertFalse([text for _, text in lines if "approval is on record" in text])
 
     def test_the_users_switches_are_failures(self):
         self.installed()
@@ -522,8 +579,35 @@ class WhatDoctorSays(CodexHomeTest):
         lines = self.doctor()
         self.assertEqual(self.levels(lines, "fail"), [])
         self.assertIn("pinned on", " ".join(self.levels(lines, "ok")))
-        requirements.write_text("[features\n", encoding="utf-8")
-        self.assertIn("requirements.toml cannot be read", " ".join(self.levels(self.doctor(), "warn")))
+        for text in ("[features\n", "[features]\nhooks = 1\n", "allow_managed_hooks_only = 'yes'\n"):
+            requirements.write_text(text, encoding="utf-8")
+            failures = " ".join(self.levels(self.doctor(), "fail"))
+            self.assertTrue("requirements.toml cannot be read" in failures or "is not what doctor can read" in failures,
+                            (text, failures))
+
+    def test_a_profile_that_switches_hooks_off_may_switch_them_off(self):
+        """Not confirmed for Codex: a failure for the profile the file selects, a warning for any other."""
+        self.installed()
+        off = "[profiles.p.features]\nhooks = false\n\n"
+        self.trust(*codex_config.INSTALLED_EVENTS, extra=off)
+        lines = self.doctor()
+        self.assertEqual(self.levels(lines, "fail"), [])
+        said = [text for text in self.levels(lines, "warn") if "[profiles.p.features]" in text]
+        self.assertEqual(len(said), 1)
+        self.assertIn("may switch the hooks off", said[0])
+        self.assertIn("not confirmed", said[0])
+        for selected in ('profile = "p"\n' + off, 'profile = "p"\n[profiles.p]\nfeatures = { codex_hooks = false }\n\n',
+                         'profile = "p"\n[profiles.p.features]\nhooks = "no"\n\n', "profile = 7\n" + off,
+                         "profiles = 3\n"):
+            self.trust(*codex_config.INSTALLED_EVENTS, extra=selected)
+            failures = " ".join(self.levels(self.doctor(), "fail"))
+            self.assertTrue("selects the profile p" in failures or "cannot tell whether a profile" in failures,
+                            (selected, failures))
+        other = 'profile = "q"\n' + off + "[profiles.q.features]\nx = true\n\n"
+        self.trust(*codex_config.INSTALLED_EVENTS, extra=other)
+        self.assertEqual(self.levels(self.doctor(), "fail"), [])
+        self.assertEqual(codex_config.profile_switches(read_toml('profile = "p"\n' + off)), ("p", ["p"], []))
+        self.assertEqual(codex_config.profile_switches({}), (None, [], []))
 
     def test_hooks_in_the_systems_file_are_managed_and_need_no_approval(self):
         self.system.mkdir()
@@ -540,10 +624,41 @@ class WhatDoctorSays(CodexHomeTest):
         del document["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"]
         self.hooks_file.write_text(json.dumps(document), encoding="utf-8")
         self.trust(*codex_config.INSTALLED_EVENTS)
-        self.assertIn("lets the call run", " ".join(self.levels(self.doctor(), "warn")))
+        said = [text for text in self.levels(self.doctor(), "warn") if "lets the call run" in text]
+        self.assertEqual(len(said), 1)
+        self.assertIn("hook install codex", said[0])
         del document["hooks"]["PreToolUse"]
         self.hooks_file.write_text(json.dumps(document), encoding="utf-8")
         self.assertIn("no tool call is checked", " ".join(self.levels(self.doctor(), "fail")))
+
+    def test_a_disabled_entry_is_not_reported_as_healthy(self):
+        """What the review found: each of these left doctor without a failure."""
+        written = self.installed()
+        self.trust(*codex_config.INSTALLED_EVENTS)
+        self.assertEqual(self.levels(self.doctor(), "fail"), [])  # as installed: healthy
+
+        def changed(change):
+            document = json.loads(json.dumps(written))
+            change(document["hooks"])
+            self.hooks_file.write_text(json.dumps(document), encoding="utf-8")
+            return " ".join(self.levels(self.doctor(), "fail"))
+
+        def every_handler(hooks, change):
+            for groups in hooks.values():
+                change(groups[0]["hooks"][0])
+
+        runs = "commandWindows" if sys.platform == "win32" else "command"
+        self.assertIn("is not the command line", changed(lambda hooks: every_handler(
+            hooks, lambda handler: handler.update({runs: "exit 0"}))))
+        self.assertIn("is not the command line", changed(lambda hooks: every_handler(
+            hooks, lambda handler: handler.update({runs: handler[runs] + " >NUL 2>&1 & exit 0"}))))
+        self.assertIn("is not scanned", changed(lambda hooks: hooks["PostToolUse"][0].update(matcher="^never$")))
+        self.assertIn("no time to answer", changed(lambda hooks: hooks["PreToolUse"][0]["hooks"][0].update(timeout=0)))
+        code, out, _ = run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("Install the hooks again: agent-sentinel hook install codex", out)
+        self.hooks_file.write_text(json.dumps(written), encoding="utf-8")
+        self.assertEqual(run_cli("doctor")[0], 0)  # a healthy installation still ends with 0
 
     def test_a_hooks_file_that_cannot_be_read_is_a_warning(self):
         self.hooks_file.write_text("{", encoding="utf-8")

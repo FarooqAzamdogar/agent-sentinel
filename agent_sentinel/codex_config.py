@@ -88,6 +88,12 @@ RESULTS_MATCHER = "^mcp__.*$"
 EVERY_TOOL = ("", "*")
 # The longest command line of a hook entry that is split into words to see whose it is.
 MAX_COMMAND_CHARS = 16 * 1024
+# The words `hook install codex` may write after "hook codex": the options that take a value, and the switches.
+WRITTEN_OPTIONS = ("--policy", "--audit", "--state-dir", "--audit-key-file", "--audit-max-bytes")
+WRITTEN_SWITCHES = ("--no-log-args", "--audit-required")
+# How many fields or words that the installer does not write doctor names for one entry.
+MAX_SHOWN_DIFFERENCES = 5
+AGAIN = "Install the hooks again: agent-sentinel hook install codex"
 
 # The Codex versions that brought what the hooks rest on (read from its source at the release tags).
 HOOKS_SINCE = (0, 124, 0)  # hooks on by default
@@ -230,8 +236,35 @@ def is_ours(handler: Any) -> bool:
     return False
 
 
-def entry_problems(event: str, group: dict[str, Any], handler: dict[str, Any]) -> list[Finding]:
-    """What is wrong with one of agent-sentinel's entries, held against what `hook install codex` writes."""
+def line_words(line: str, platform: str | None = None) -> list[str] | None:
+    """The words of a hook entry's command line, when the WHOLE line is what shell_line writes for those words
+    on this system; None for any other line.
+
+    A line that starts the hook and then goes on (`... >NUL 2>&1 & exit 0`) is not such a line: what follows
+    the hook decides what Codex is answered.
+    """
+    if len(line) > MAX_COMMAND_CHARS:
+        return None
+    from .launch import shell_words
+
+    words = shell_words(line)
+    # shell_line doubles the backslashes a quoted word ends with; shell_words leaves them doubled.
+    halved = [word[:len(word.rstrip("\\"))] + "\\" * ((len(word) - len(word.rstrip("\\"))) // 2) for word in words]
+    for candidate in (words, halved):
+        try:
+            if candidate and shell_line(candidate, platform) == line:
+                return candidate
+        except CommandError:
+            continue
+    return None
+
+
+def entry_problems(event: str, group: dict[str, Any], handler: dict[str, Any],
+                   platform: str | None = None) -> list[Finding]:
+    """What is wrong with one of agent-sentinel's entries, held against what `hook install codex` writes on this
+    system (hook_entry, hook_groups): each command line as a whole, the matcher, the type, the timeout and the
+    failure switch. "fail": the hook does not run, or not for the calls it was installed for, or its answer is
+    lost. "warn": every other difference."""
     problems: list[Finding] = []
     if event not in codex_hooks.EVENTS:
         problems.append(("warn", f"it is written under {printable(event, limit=40)}, an event this hook does not "
@@ -241,14 +274,90 @@ def entry_problems(event: str, group: dict[str, Any], handler: dict[str, Any]) -
         problems.append(("fail", "its \"type\" is not \"command\", so Codex does not run it as a command"))
     if handler.get("async") is True:
         problems.append(("fail", "it has \"async\": true, and Codex lets an async hook block nothing"))
+    windows = (platform or sys.platform) == "win32"
+    runs = WINDOWS_COMMAND if windows and WINDOWS_COMMAND in handler else "command"
+    other = "command" if runs == WINDOWS_COMMAND else WINDOWS_COMMAND
+    problems += _line_problems(runs, handler.get(runs), True, platform)
+    if other in handler:
+        problems += _line_problems(other, handler[other], False, platform)
+    if windows and WINDOWS_COMMAND not in handler:
+        problems.append(("warn", f"it has no \"{WINDOWS_COMMAND}\" where `hook install codex` writes one on "
+                                 "Windows"))
     if event in BLOCKING_EVENTS and handler.get(ON_FAILURE) != BLOCK:
         problems.append(("warn", f"it has no \"{ON_FAILURE}\": \"{BLOCK}\", so on every Codex version a hook that "
                                  "cannot start, crashes or times out lets the call run"))
+    timeout = handler.get("timeout")
+    if timeout is None:
+        problems.append(("warn", f"it has no \"timeout\" where `hook install codex` writes {HOOK_TIMEOUT_SECONDS}, "
+                                 "so Codex waits its own time for the hook"))
+    elif isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        problems.append(("warn", "its \"timeout\" is no number, so doctor cannot tell how long Codex waits for the "
+                                 "hook"))
+    elif timeout <= 0:
+        problems.append(("fail", f"its \"timeout\" is {timeout:g}, which leaves the hook no time to answer"))
+    elif timeout != HOOK_TIMEOUT_SECONDS:
+        problems.append(("warn", f"its \"timeout\" is {timeout:g} where `hook install codex` writes "
+                                 f"{HOOK_TIMEOUT_SECONDS}, so Codex may not wait as long as a check takes"))
     matcher = group.get("matcher")
-    if event == codex_hooks.PRE_TOOL_USE and matcher is not None and matcher not in EVERY_TOOL:
+    written = (*EVERY_TOOL, RESULTS_MATCHER) if event == codex_hooks.POST_TOOL_USE else EVERY_TOOL
+    if matcher is not None and matcher not in written:
         shown = printable(matcher, limit=80) if isinstance(matcher, str) else "a value that is no text"
-        problems.append(("warn", f"its matcher is {shown}: calls of the tools it leaves out are not checked. `hook "
-                                 "install codex` writes PreToolUse without a matcher"))
+        if event == codex_hooks.PRE_TOOL_USE:
+            problems.append(("fail", f"its matcher is {shown}: calls of the tools it leaves out are not checked. "
+                                     "`hook install codex` writes PreToolUse without a matcher"))
+        elif event == codex_hooks.POST_TOOL_USE:
+            problems.append(("fail", f"its matcher is {shown}: what the tools it leaves out return is not scanned. "
+                                     f"`hook install codex` writes {RESULTS_MATCHER}, or no matcher with "
+                                     "--scan-all-results"))
+        else:
+            problems.append(("warn", f"its matcher is {shown} where `hook install codex` writes none, so Codex may "
+                                     "not run it for every event"))
+    known = (*hook_entry(codex_hooks.PRE_TOOL_USE, [], "win32"), "async")
+    unknown = [key for key in handler if key not in known] + [key for key in group if key not in ("matcher", "hooks")]
+    for key in unknown[:MAX_SHOWN_DIFFERENCES]:
+        problems.append(("warn", f"it has \"{printable(key, limit=40)}\", a field `hook install codex` does not "
+                                 "write, which may decide whether or how Codex runs the entry"))
+    return problems
+
+
+def _line_problems(key: str, line: Any, runs_here: bool, platform: str | None) -> list[Finding]:
+    """What is wrong with one command line of an entry: "fail" for the line Codex runs on this system, "warn"
+    for the other one."""
+    words = line_words(line, platform) if isinstance(line, str) else None
+    if words is None or not hosts.runs_our_hook(words, HOST):
+        where = ("which is the line Codex runs on this system, so the hook does not run here or its answer is "
+                 "lost" if runs_here else "which Codex runs on another system: the hook does not run there or its "
+                 "answer is lost")
+        return [("fail" if runs_here else "warn",
+                 f"its \"{key}\" is not the command line `hook install codex` writes (it does not start "
+                 f"agent-sentinel's hook, or more than the hook's command is on the line), {where}")]
+    return [("warn", f"its \"{key}\" {problem}") for problem in _words_problems(words, platform)]
+
+
+def _words_problems(words: list[str], platform: str | None) -> list[str]:
+    """What the words of a line that runs the hook hold that hosts.hook_words does not write."""
+    from . import home
+    from .wrapping import ISOLATED_MODULE, PLAIN_MODULE, command_start
+
+    problems = []
+    start = command_start(words) or 0
+    if words[1:start] not in (ISOLATED_MODULE, PLAIN_MODULE):
+        problems.append("starts agent-sentinel another way than `hook install codex` writes (the full path of a "
+                        "Python, then -I -m agent_sentinel)")
+    elif not home.is_absolute(words[0], platform):
+        problems.append(f"starts {printable(words[0], limit=120)} by name and not by its full path, so whatever has "
+                        "that name first on PATH would run")
+    rest, unknown, at = words[start + 2:], [], 0
+    while at < len(rest):
+        if rest[at] in WRITTEN_OPTIONS and at + 1 < len(rest):
+            at += 2
+            continue
+        if rest[at] not in WRITTEN_SWITCHES:
+            unknown.append(printable(rest[at], limit=40))
+        at += 1
+    if unknown:
+        problems.append("has words `hook install codex` does not write "
+                        f"({', '.join(unknown[:MAX_SHOWN_DIFFERENCES])})")
     return problems
 
 
@@ -377,8 +486,9 @@ def _print_header(policy_path: str, policy: Any, audit: str, state: str, args: A
               "that holds a secret is withheld whole.")
     if sys.platform == "win32":
         print("  Note: Codex calls its shell tool Bash on every system and does not say which shell runs the "
-              "command. If Codex runs commands with PowerShell here, set \"shell\": \"powershell\" in the "
-              "\"command\" section of the policy's Bash rule.")
+              "command. On Windows the hook reads each command as bash, PowerShell and cmd would run it: what any "
+              "of them finds counts, and a command one of them cannot read is refused where the policy refuses "
+              "unreadable commands.")
     print(f"Audit log:     {shown_path(audit)} (its records carry \"server\": \"{HOST.name}\")")
     print(f"Session state: {shown_path(state)} (keep it out of the agent's reach)")
     print(f"Needs Codex {version_text(ON_FAILURE_SINCE)} or later: with \"{ON_FAILURE}\": \"{BLOCK}\", a hook that "
@@ -892,6 +1002,30 @@ def feature_switch(tables: dict[str, Any] | None) -> bool | None | str:
     return True if values else None
 
 
+def profile_switches(tables: dict[str, Any] | None) -> tuple[str | None, list[str], list[str]]:
+    """What a config.toml's profiles say of the hooks feature: (the profile the file selects with `profile`,
+    or None; the profiles whose [profiles.NAME.features] sets hooks, or codex_hooks, to false; the profiles
+    whose features cannot be read with certainty).
+
+    Whether Codex takes the switch from a profile is NOT confirmed, so each one counts as "may switch the
+    hooks off". A `profile` that is no text, or a `profiles` that is no table, is in the last list as "".
+    """
+    if tables is None:
+        return None, [], []
+    selected, profiles = tables.get("profile"), tables.get("profiles", {})
+    off: list[str] = []
+    unsure: list[str] = []
+    if selected is not None and not isinstance(selected, str) or not isinstance(profiles, dict):
+        unsure.append("")
+    for name, profile in profiles.items() if isinstance(profiles, dict) else ():
+        switch = feature_switch(profile) if isinstance(profile, dict) else CANNOT_TELL
+        if switch is False:
+            off.append(name)
+        elif switch == CANNOT_TELL:
+            unsure.append(name)
+    return selected if isinstance(selected, str) else None, off, unsure
+
+
 def managed_only(tables: dict[str, Any] | None) -> bool | str:
     """Whether a requirements.toml lets only managed hooks run (allow_managed_hooks_only), or CANNOT_TELL.
 
@@ -990,17 +1124,21 @@ def doctor_lines(version: tuple[int, int, int] | None = None, environ: Mapping[s
                       "inside Codex: agent-sentinel hook install codex --policy POLICY"))
         return lines
     config, why = read_toml_file(user / CONFIG_FILE) if user is not None else (None, f"{HOME_VARIABLE} is unusable")
-    if config is None:
-        lines.append(("warn", f"Codex's {CONFIG_FILE} cannot be read: {why}. So doctor cannot tell whether the hooks "
-                              "are approved, or whether hooks are switched off"))
     requirements, why_not = read_toml_file(_joined(system, REQUIREMENTS_FILE)) if system is not None else ({}, None)
+    if config is None:
+        # A file that can switch every hook off, and that holds each hook's approval. Only an administrator's
+        # pin, with every entry in the system's file, leaves nothing for it to decide.
+        pinned = feature_switch(requirements) is True and all(layer == "system" for _, _, layer, _ in found)
+        lines.append(("warn" if pinned else "fail",
+                      f"Codex's {CONFIG_FILE} cannot be read: {why}. So doctor cannot tell whether the hooks are "
+                      "approved, or whether hooks are switched off. Repair the file"))
     if requirements is None:
-        lines.append(("warn", f"the system's {REQUIREMENTS_FILE} cannot be read: {why_not}. So doctor cannot tell "
+        lines.append(("fail", f"the system's {REQUIREMENTS_FILE} cannot be read: {why_not}. So doctor cannot tell "
                               "whether an administrator switched hooks off or allows only managed hooks"))
     lines += _switch_lines(config, requirements, any(layer == "system" for _, _, layer, _ in found))
     checked = False
     for what, path, layer, entries in found:
-        lines += _file_lines(what, path, layer, entries, config)
+        lines += _file_lines(what, path, layer, entries, config, platform)
         checked = checked or any(entry[0] == codex_hooks.PRE_TOOL_USE for entry in entries)
     if not checked:
         lines.append(("fail", "none of agent-sentinel's entries is under PreToolUse, so no tool call is checked "
@@ -1031,26 +1169,54 @@ def _switch_lines(config: dict[str, Any] | None, requirements: dict[str, Any] | 
         lines.append(("ok", f"the system's {REQUIREMENTS_FILE} has [features] hooks = true: hooks are pinned on, and "
                             "a user's config.toml cannot switch them off"))
     elif forced == CANNOT_TELL and requirements is not None:
-        lines.append(("warn", f"[features] in the system's {REQUIREMENTS_FILE} is not what doctor can read, so it "
+        lines.append(("fail", f"[features] in the system's {REQUIREMENTS_FILE} is not what doctor can read, so it "
                               "cannot tell whether hooks are switched off there"))
     if own is False and forced is not True:
         lines.append(("fail", f"Codex's {CONFIG_FILE} has [features] hooks = false (or its older name, codex_hooks): "
                               "Codex runs no hook, agent-sentinel's included. Remove the line"))
-    elif own == CANNOT_TELL and config is not None:
-        lines.append(("warn", f"[features] in Codex's {CONFIG_FILE} is not what doctor can read, so it cannot tell "
+    elif own == CANNOT_TELL and config is not None and forced is not True:
+        lines.append(("fail", f"[features] in Codex's {CONFIG_FILE} is not what doctor can read, so it cannot tell "
                               "whether hooks are switched off"))
+    if forced is not True:
+        lines += _profile_lines(config)
     only = managed_only(requirements)
     if only is True and not in_system_file:
         lines.append(("fail", f"the system's {REQUIREMENTS_FILE} has allow_managed_hooks_only = true: Codex skips "
                               "every hook that is not managed, and agent-sentinel's are in no managed file. An "
                               "administrator can install them there: agent-sentinel hook install codex --managed"))
     elif only == CANNOT_TELL and requirements is not None:
-        lines.append(("warn", f"allow_managed_hooks_only in the system's {REQUIREMENTS_FILE} is not what doctor can "
-                              "read, so it cannot tell whether only managed hooks run"))
+        lines.append(("warn" if in_system_file else "fail",
+                      f"allow_managed_hooks_only in the system's {REQUIREMENTS_FILE} is not what doctor can read, so "
+                      "it cannot tell whether only managed hooks run"))
     return lines
 
 
-def _file_lines(what: str, path: str, layer: str, entries: list[Any], config: dict[str, Any] | None) -> list[Finding]:
+def _profile_lines(config: dict[str, Any] | None) -> list[Finding]:
+    """The profiles of the user's config.toml that may switch hooks off: a failure for the one the file selects."""
+    selected, off, unsure = profile_switches(config)
+    lines: list[Finding] = []
+    unconfirmed = "Whether Codex takes this switch from a profile is not confirmed, so doctor counts it as one that"
+    for name in off[:MAX_SHOWN_DIFFERENCES]:
+        shown = printable(name, limit=60)
+        if name == selected:
+            lines.append(("fail", f"Codex's {CONFIG_FILE} selects the profile {shown} (profile = ...), and "
+                                  f"[profiles.{shown}.features] has hooks = false (or its older name, codex_hooks). "
+                                  f"{unconfirmed} switches every hook off, agent-sentinel's included. Remove the "
+                                  "line"))
+        else:
+            lines.append(("warn", f"[profiles.{shown}.features] in Codex's {CONFIG_FILE} has hooks = false (or its "
+                                  f"older name, codex_hooks). {unconfirmed} may switch the hooks off whenever Codex "
+                                  f"is started with that profile (--profile {shown})"))
+    for name in unsure[:MAX_SHOWN_DIFFERENCES]:
+        what = (f"[profiles.{printable(name, limit=60)}.features]" if name else "\"profile\" or \"profiles\"")
+        lines.append(("fail" if name in ("", selected) else "warn",
+                      f"{what} in Codex's {CONFIG_FILE} is not what doctor can read, so it cannot tell whether a "
+                      "profile switches hooks off"))
+    return lines
+
+
+def _file_lines(what: str, path: str, layer: str, entries: list[Any], config: dict[str, Any] | None,
+                platform: str | None = None) -> list[Finding]:
     """One hooks.json that holds agent-sentinel's entries: where, in which state, and what is wrong with each."""
     shown = printable(path, limit=300)
     events = ", ".join(dict.fromkeys(printable(entry[0], limit=40) for entry in entries))
@@ -1073,20 +1239,22 @@ def _file_lines(what: str, path: str, layer: str, entries: list[Any], config: di
                 lines.append(("fail", f"switched off ({listed}): Codex's {CONFIG_FILE} has enabled = false for it. "
                                       "Switch it on again in /hooks"))
             elif state == CANNOT_TELL:
-                lines.append(("warn", f"doctor cannot tell whether Codex trusts it ({listed}): the state in "
+                lines.append(("fail", f"doctor cannot tell whether Codex trusts it ({listed}): the state in "
                                       f"Codex's {CONFIG_FILE} could not be read with certainty. /hooks in Codex "
                                       "says"))
             else:
-                lines.append(("info", f"an approval is on record for it ({listed}). That proves it was approved "
-                                      "once, at this place in the file; doctor does not compute Codex's hash, so it "
-                                      "cannot tell whether the approval is for the entry as it is now. If /hooks "
-                                      "shows it as changed, approve it again"))
+                # A warning and not information: an entry that was changed after its approval looks the same
+                # here, and Codex skips that one without a word.
+                lines.append(("warn", f"an approval is on record for it ({listed}); doctor cannot tell whether it "
+                                      "is for this entry. It proves an approval was given once, at this place in "
+                                      "the file; doctor does not compute Codex's hash, and Codex skips an entry "
+                                      "that was changed since. If /hooks shows it as changed, approve it again"))
         if layer == "project":
             lines.append(("info", "Codex reads a project's hooks only in a project it trusts, which doctor cannot "
                                   "see"))
     for event, _, _, group, handler in entries:
-        for level, problem in entry_problems(event, group, handler):
-            lines.append((level, f"the {printable(event, limit=40)} entry in {shown}: {problem}"))
+        for level, problem in entry_problems(event, group, handler, platform):
+            lines.append((level, f"the {printable(event, limit=40)} entry in {shown}: {problem}. {AGAIN}"))
     return lines
 
 

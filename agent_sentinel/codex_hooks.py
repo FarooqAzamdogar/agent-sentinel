@@ -20,6 +20,13 @@ The arguments the policy judges, by tool (judged_arguments):
 
 Bash               Codex's shell tool, whatever shell runs it. `tool_input` is {"command": TEXT} and
                    nothing else; the policy's rule for Bash and its command section judge the text.
+                   The text is read as run in the event's `cwd` (commands.run_as): a name relative
+                   to it is judged as the path it is, and a command that starts inside a protected
+                   folder as one that changed into it. Codex's source says `cwd` "may be" the
+                   tool's own folder; that it always is was not confirmed. Which shell runs the
+                   tool on Windows is not recorded either, so there the text is read as Bash, as
+                   PowerShell and as cmd.exe would run it, and the strictest reading holds
+                   (shell_readers).
                    A command that holds the first line of a patch is refused: nothing records
                    whether Codex then applies it as a patch.
 apply_patch        Every file write and edit. `tool_input` is {"command": the whole patch} and
@@ -81,10 +88,11 @@ is Codex's to decide: see "Codex CLI" in SECURITY.md.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from typing import Any
 
-from . import hosts
+from . import commands, hosts
 from .firewall import APPROVAL_UNAVAILABLE, MAX_CALL_ID_CHARS, Decision, Firewall
 from .hosts import HookAnswer, MalformedEvent
 from .policy import RULE_SECRETS_IN_RESULTS
@@ -219,6 +227,25 @@ def judged_arguments(event: dict[str, Any]) -> dict[str, Any]:
         what = "the raw text of arguments that were not valid JSON" if isinstance(given, str) else "no JSON object"
         raise Unjudgeable(f"the arguments of {printable(tool, limit=80)} are {what}")
     return given
+
+
+def _platform() -> str:
+    """The system the hook runs on, which is the one Codex runs its shell tool on."""
+    return sys.platform
+
+
+def shell_readers(event: dict[str, Any]) -> tuple[str, ...]:
+    """The shells that may run the command of an event: on Windows every one the reader knows.
+
+    Codex names its shell tool "Bash" on every system, and nothing that was
+    read says which shell runs it on Windows. "Remove-Item ~\\.codex\\hooks.json"
+    is an ordinary line to Bash's reader, which drops the backslashes, and
+    removes the hooks in PowerShell. Elsewhere the tool runs a POSIX shell,
+    and the rule's own reader is the one.
+    """
+    if event.get("tool_name") == SHELL_TOOL and _platform() == "win32":
+        return commands.READERS
+    return ()
 
 
 def _only_the_command(tool: str, given: Any, event_name: str) -> str:
@@ -519,6 +546,7 @@ ADAPTER = hosts.Adapter(
     session_start=SESSION_START,
     policy_changed=_policy_changed,
     exit_block=EXIT_BLOCK,
+    shell_readers=shell_readers,
 )
 
 

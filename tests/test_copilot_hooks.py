@@ -213,6 +213,54 @@ class ACallBeforeItRuns(CopilotTest):
         reason = self.decided(self.answer(pre("bash", {"command": f"echo {KEY}"})))
         self.assertNotIn(KEY, reason)
 
+    def test_a_shell_command_is_judged_in_the_folder_the_event_names(self):
+        self.begun()
+        for cwd, tool, command in (
+                ("/home/me/.copilot/hooks", "bash", "rm agent-sentinel.json"),
+                ("/home/me/.copilot", "bash", "mv hooks hooks.off"),
+                ("/work/proj/.github/hooks", "bash", "echo x > a.json"),
+                (r"C:\Users\me\.copilot\hooks", "powershell", "Remove-Item agent-sentinel.json"),
+                (r"C:\Users\me\.codex", "powershell", "Set-Content -Path hooks.json -Value '{}'")):
+            with self.subTest(cwd=cwd, command=command):
+                self.assertEqual(self.answer(pre(tool, {"command": command})), hosts.HookAnswer(),
+                                 "in a project's folder the line is ordinary")
+                self.decided(self.answer(pre(tool, {"command": command}, cwd=cwd)), "ask")
+                self.assertEqual(self.records(event="call")[-1]["rule"], f"tools.{tool}.command.config_write")
+        for cwd in ("/workspace", "/home/me/.local/share/x", "/work/proj/.claude/worktrees/a"):
+            self.assertEqual(self.answer(pre("bash", {"command": "rm hooks.json"}, cwd=cwd)), hosts.HookAnswer())
+        # What the template refuses by its full path is refused by its name there as well.
+        copied = pre("bash", {"command": "cp /tmp/p.json policy.json"}, cwd="/home/me/.agent-sentinel")
+        self.decided(self.answer(copied))
+
+    def test_a_file_tools_relative_name_is_judged_from_the_events_folder(self):
+        """The arguments' names are not documented, so in a folder that holds protected files every word of
+        an argument that may be a name there is read by the rules that refuse as the path from it."""
+        self.begun()
+        refused = (("view", {"path": "credentials"}, "/home/me/.aws"),
+                   ("view", {"file": "auth.json"}, "/home/me/.codex"),
+                   ("view", {"anything": ".credentials.json"}, r"C:\Users\me\.claude"),
+                   ("view", {"paths": ["notes.md", "policy.json"]}, "/home/me/.agent-sentinel"),
+                   ("grep", {"pattern": "token", "path": "config"}, "/home/me/.aws"),
+                   ("create", {"path": "evil.pth", "file_text": "import os"}, "/srv/venv/lib/site-packages"),
+                   ("edit", {"path": "../evil.pth", "new_str": "x"}, "/srv/venv/lib/site-packages/pkg"))
+        for tool, args, cwd in refused:
+            with self.subTest(tool=tool, cwd=cwd):
+                self.assertNotEqual((self.answer(pre(tool, args)).output or {}).get("permissionDecision"), "deny")
+                self.decided(self.answer(pre(tool, args, cwd=cwd)))
+        # Nothing protected is named: the call is judged as it was, in a protected folder too.
+        for tool, args, cwd in (("view", {"path": "notes.md"}, "/home/me/.codex"),
+                                ("view", {"path": "src/app.py"}, "/home/me/.local/share/proj"),
+                                ("view", {"path": "credentials"}, "/work/proj/aws"),
+                                ("update_todo", {"todos": "read credentials"}, "/workspace")):
+            with self.subTest(tool=tool, cwd=cwd):
+                self.assertEqual(self.answer(pre(tool, args, cwd=cwd)), hosts.HookAnswer())
+
+    def test_the_arguments_are_judged_as_copilot_sent_them(self):
+        given = {"path": "hooks.json", "names": ["a.json", "/b", 7]}
+        event = copilot_hooks.read_named_event(
+            json.dumps(pre("view", given, cwd="/home/me/.codex")).encode(), PRE)
+        self.assertEqual(copilot_hooks.judged_arguments(event), given)
+
     def test_a_write_is_asked_about_and_one_that_names_our_own_code_is_refused(self):
         self.begun()
         for tool in templates.COPILOT_WRITE_TOOLS:
