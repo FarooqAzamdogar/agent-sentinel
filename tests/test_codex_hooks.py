@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import support
 from cli_support import IsolatedHomeTest, run_cli
@@ -243,6 +244,69 @@ class ACallBeforeItRuns(CodexTest):
                 mine, other = self.records(session=f"codex{number}"), self.records(session=f"claude{number}")
                 self.assertEqual([r.get("rule") for r in mine], [r.get("rule") for r in other])
                 self.assertEqual((mine[0]["server"], other[0]["server"]), ("codex", "claude-code"))
+
+    def test_a_command_is_judged_in_the_folder_the_event_names(self):
+        """`rm hooks.json` names nothing protected, and removes the hooks when it runs in ~/.codex: the same
+        refusal as for the path written in full, as apply_patch joins its files to the event's cwd."""
+        self.begun()
+        for number, (cwd, command) in enumerate((
+                ("/home/me/.codex", "rm hooks.json"),
+                ("/home/me/.codex", "printf '[features]\\nhooks = false\\n' >> config.toml"),
+                ("/home/me/.codex", "p=hooks.json; rm $p"),
+                ("/home/me/.copilot/hooks", "rm agent-sentinel.json"),
+                ("/work/proj/.git/hooks", "echo x > pre-commit"),
+                (r"C:\Users\me\.codex", "rm hooks.json"))):
+            with self.subTest(cwd=cwd, command=command):
+                self.assertEqual(self.answer(pre("Bash", {"command": command}, tool_use_id=f"a{number}")),
+                                 hosts.HookAnswer(), "in a project's folder the line is ordinary")
+                self.denied(self.answer(pre("Bash", {"command": command}, cwd=cwd, tool_use_id=f"b{number}")))
+                record = self.records(call_id=f"b{number}")[0]
+                self.assertEqual((record["action"], record["rule"]), ("block", "tools.Bash.command.config_write"))
+        # What the policy refuses by its full path it refuses by its name there, under the same rule.
+        self.denied(self.answer(pre("Bash", {"command": "cp /tmp/p.json policy.json"}, cwd="/home/me/.agent-sentinel",
+                                    tool_use_id="c1")))
+        self.assertEqual(self.records(call_id="c1")[0]["rule"], "deny_args[1]")
+        # What only reads there is not a write, and a secret where the folder holds nothing else.
+        self.assertEqual(self.answer(pre("Bash", {"command": "ls"}, cwd="/home/me/.codex")), hosts.HookAnswer())
+        self.denied(self.answer(pre("Bash", {"command": "cat auth.json"}, cwd="/home/me/.codex")))
+        self.spec["tools"]["Bash"]["command"]["deny_classes"].append("secret_read")
+        self.write_policy()
+        self.denied(self.answer(pre("Bash", {"command": "ls"}, cwd="/home/me/.ssh", session_id="other")))
+
+    def test_on_windows_a_command_is_read_by_every_shell_that_may_run_it(self):
+        """Codex calls its shell tool Bash on every system, and nothing says which shell runs it on Windows."""
+        lines = (r"Remove-Item ~\.copilot\hooks\agent-sentinel.json",
+                 r"Set-Content -Path .codex\hooks.json -Value '{}'",
+                 r"ni .codex\hooks.json -Force", r"del %USERPROFILE%\.codex\hooks.json",
+                 r"type nul > .claude\settings.json")
+        self.begun()
+        with mock.patch.object(codex_hooks, "_platform", lambda: "linux"):
+            self.assertEqual(codex_hooks.shell_readers(pre("Bash", {"command": "ls"})), ())
+            for line in lines:  # to a POSIX shell these are ordinary lines, which name no file that is there
+                self.assertEqual(self.answer(pre("Bash", {"command": line})), hosts.HookAnswer(), line)
+        with mock.patch.object(codex_hooks, "_platform", lambda: "win32"):
+            self.assertEqual(codex_hooks.shell_readers(pre("Bash", {"command": "ls"})), ("bash", "powershell", "cmd"))
+            self.assertEqual(codex_hooks.shell_readers(pre("apply_patch", {"command": PATCH})), ())
+            for number, line in enumerate(lines):
+                with self.subTest(line):
+                    self.denied(self.answer(pre("Bash", {"command": line}, tool_use_id=f"w{number}")))
+                    self.assertEqual(self.records(call_id=f"w{number}")[0]["rule"], "tools.Bash.command.config_write")
+
+    def test_everyday_commands_stay_allowed_on_every_system(self):
+        everyday = ("ls -la", "git status", "git diff --stat HEAD~1", "npm test", "python -m pytest -q tests",
+                    "cat README.md | grep -n install", "echo \"done\" > out.txt", "cd src && make", "rm -rf build",
+                    "git commit -m \"it's 50% done [WIP] #12\"", "for f in *.py; do echo $f; done", "wc -l *.md",
+                    "Get-ChildItem -Recurse src", "Get-Content README.md | Select-Object -First 5", "dir",
+                    "Remove-Item build -Recurse -Force", "copy a.txt b.txt", "del a.tmp", "echo %PATH%", "type a.txt")
+        for platform in ("win32", "linux", "darwin"):
+            with mock.patch.object(codex_hooks, "_platform", lambda platform=platform: platform):
+                for cwd in ("/workspace", r"C:\Users\ADALOV~1\AppData\Local\Temp\proj", "/home/me/.local/x"):
+                    session = f"{platform}-{len(cwd)}"  # a session each: the template counts calls a minute
+                    self.assertEqual(self.answer({**START, "session_id": session}), hosts.HookAnswer())
+                    for command in everyday:
+                        with self.subTest(platform=platform, cwd=cwd, command=command):
+                            call = pre("Bash", {"command": command}, cwd=cwd, session_id=session)
+                            self.assertEqual(self.answer(call), hosts.HookAnswer())
 
     def test_a_shell_tool_input_of_another_shape_is_refused(self):
         for tool_input in ("ls", ["ls"], {}, {"command": ["ls"]}, {"command": "ls", "workdir": "/"},

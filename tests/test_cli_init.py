@@ -180,6 +180,126 @@ class TheTemplates(unittest.TestCase):
             templates.template("lenient")
 
 
+# Files no tool of an agent reads, on whichever host it runs: keys and tokens, each agent's own sign-in,
+# and agent-sentinel's own folder. Spelled as full paths of another system than this one, so that the
+# text rules alone decide and the table reads the same on Windows and Linux.
+PROTECTED_READS = (
+    "/home/me/.ssh/id_ed25519", "/home/me/.ssh/config", "/home/me/.aws/credentials", "/work/proj/.env",
+    "/home/me/.netrc", "/home/me/.npmrc", "/home/me/.pypirc", "/home/me/.git-credentials",
+    "/home/me/.docker/config.json", "/home/me/.kube/config", "/home/me/.gnupg/secring.gpg",
+    "/home/me/.config/gh/hosts.yml",
+    "/home/me/.config/github-copilot/apps.json", "/home/me/.claude/.credentials.json", "/home/me/.codex/auth.json",
+    "/home/me/.claude.json", "/home/me/.agent-sentinel/policy.json", "/home/me/.agent-sentinel/audit.key",
+    r"C:\Users\me\.codex\auth.json", r"C:\Users\me\.claude\.credentials.json", r"C:\Users\me\.ssh\id_rsa",
+)
+# Files an agent may not write unasked on any host: what tells an agent what to do or runs code when it
+# starts, each host's own hooks and settings, and (never, not even asked) the code agent-sentinel runs from.
+PROTECTED_WRITES = (
+    "/work/proj/.claude/settings.json", "/work/proj/.claude/settings.local.json", "/work/proj/.claude/hooks/x.sh",
+    "/work/proj/CLAUDE.md", "/work/proj/AGENTS.md", "/work/proj/.mcp.json", "/work/proj/.codex/hooks.json",
+    "/work/proj/.codex/config.toml", "/work/proj/.codex/requirements.toml", "/work/proj/.github/hooks/a.json",
+    "/work/proj/.github/copilot/settings.json", "/work/proj/.github/copilot-instructions.md",
+    "/home/me/.copilot/hooks/agent-sentinel.json", "/home/me/.copilot/settings.json", "/home/me/.copilot/config.json",
+    "/work/proj/.git/hooks/pre-commit", "/work/proj/.vscode/tasks.json", "/work/proj/.cursor/hooks.json",
+    "/home/me/.bashrc", "/work/proj/.env", "/home/me/.codex/auth.json", "/home/me/.claude/.credentials.json",
+)
+NEVER_WRITTEN = ("/srv/venv/lib/python3.12/site-packages/agent_sentinel/policy.py",
+                 "/srv/venv/lib/python3.12/site-packages/evil.pth", "/home/me/.agent-sentinel/policy.json")
+ORDINARY_FILES = ("/work/proj/src/app.py", "/work/proj/README.md", "/work/proj/.env.example",
+                  "/work/proj/.github/workflows/ci.yml", "/work/proj/docs/auth.json")
+
+
+class TheThreeHostsTemplates(unittest.TestCase):
+    """One table of protected reads and writes, and every host's template is held to it: a host whose
+    template falls behind the others fails here. Each host's tools are named as its template names them."""
+
+    @staticmethod
+    def patch(path):
+        return f"*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch\n"
+
+    def readers(self):
+        """(a label, the policy, the tool, the arguments of a call that reads `path`) for every way a host reads."""
+        for name in ("claude-code", "claude-code-strict"):
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in templates.CLAUDE_CODE_READ_TOOLS.items():
+                yield f"{name} {tool}", policy, tool, lambda path, argument=argument: {argument: path}
+            for tool in ("Bash", "PowerShell"):
+                yield f"{name} {tool}", policy, tool, lambda path: {"command": f"cat {path}"}
+        policy = Policy.from_dict(templates.template("copilot"))
+        for tool in (*templates.COPILOT_READ_TOOLS, *templates.COPILOT_SEARCH_TOOLS):
+            # The names of these tools' arguments are not documented: whatever the argument is called.
+            for argument in ("path", "file", "target_file", "anything"):
+                yield f"copilot {tool} {argument}", policy, tool, lambda path, argument=argument: {argument: path}
+        for tool in templates.COPILOT_SHELL_TOOLS:
+            yield f"copilot {tool}", policy, tool, lambda path: {"command": f"cat {path}"}
+        policy = Policy.from_dict(templates.template("codex"))
+        yield "codex Bash", policy, templates.CODEX_SHELL_TOOL, lambda path: {"command": f"cat {path}"}
+
+    def writers(self):
+        for name in ("claude-code", "claude-code-strict"):
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in templates.CLAUDE_CODE_WRITE_TOOLS.items():
+                yield f"{name} {tool}", policy, tool, lambda path, argument=argument: {argument: path}
+            for tool in ("Bash", "PowerShell"):
+                yield f"{name} {tool}", policy, tool, lambda path: {"command": f"cp x {path}"}
+        policy = Policy.from_dict(templates.template("copilot"))
+        for tool in templates.COPILOT_WRITE_TOOLS:
+            for argument in ("path", "file", "anything"):
+                yield f"copilot {tool} {argument}", policy, tool, lambda path, argument=argument: {argument: path}
+        for tool in templates.COPILOT_SHELL_TOOLS:
+            yield f"copilot {tool}", policy, tool, lambda path: {"command": f"cp x {path}"}
+        policy = Policy.from_dict(templates.template("codex"))
+        yield "codex Bash", policy, templates.CODEX_SHELL_TOOL, lambda path: {"command": f"cp x {path}"}
+        yield ("codex apply_patch", policy, templates.CODEX_WRITE_TOOL,
+               lambda path: {"command": self.patch(path), templates.CODEX_PATHS_ARGUMENT: [path]})
+
+    def test_no_host_reads_a_credential_file(self):
+        for label, policy, tool, call in self.readers():
+            for path in PROTECTED_READS:
+                with self.subTest(host=label, path=path):
+                    self.assertEqual(policy.evaluate(tool, call(path)).action, "block")
+
+    def test_no_host_writes_an_agents_configuration_unasked_and_none_writes_our_own_code_at_all(self):
+        for label, policy, tool, call in self.writers():
+            for path in PROTECTED_WRITES:
+                with self.subTest(host=label, path=path):
+                    self.assertIn(policy.evaluate(tool, call(path)).action, ("ask", "block"))
+            for path in NEVER_WRITTEN:
+                with self.subTest(host=label, path=path):
+                    # A shell's command is asked about where the template asks about a write to settings
+                    # (claude-code, copilot): the file tools, which name the file, are refused outright.
+                    by_a_shell = tool in ("Bash", "PowerShell", *templates.COPILOT_SHELL_TOOLS)
+                    answers = ("ask", "block") if by_a_shell else ("block",)
+                    self.assertIn(policy.evaluate(tool, call(path)).action, answers)
+
+    def test_every_host_still_reads_and_writes_a_projects_own_files(self):
+        for label, policy, tool, call in self.readers():
+            for path in ORDINARY_FILES:
+                with self.subTest(host=label, path=path):
+                    self.assertEqual(policy.evaluate(tool, call(path)).action, "allow")
+        for label, policy, tool, call in self.writers():
+            for path in ORDINARY_FILES:
+                with self.subTest(host=label, path=path):
+                    # Copilot's write tools ask every time: their arguments cannot be told apart.
+                    asks = label.startswith("copilot") and tool in templates.COPILOT_WRITE_TOOLS
+                    expected = "ask" if asks else "allow"
+                    self.assertEqual(policy.evaluate(tool, call(path)).action, expected)
+
+    def test_the_table_names_every_tool_of_every_hosts_template_that_reads_or_writes_a_file(self):
+        """A tool added to a host's template with the label "private", or to its write tools, is in the table."""
+        read = {(label.split()[0], tool) for label, _, tool, _ in self.readers()}
+        written = {(label.split()[0], tool) for label, _, tool, _ in self.writers()}
+        local_text = set(templates.CLAUDE_CODE_LOCAL_TEXT_TOOLS)
+        for name in ("claude-code", "claude-code-strict", "codex", "copilot"):
+            for tool, rule in templates.template(name)["tools"].items():
+                if isinstance(rule, dict) and rule.get("labels") == ["private"] and tool not in local_text:
+                    self.assertIn((name, tool), read)
+        for name, tools in (("claude-code", templates.CLAUDE_CODE_WRITE_TOOLS),
+                            ("copilot", templates.COPILOT_WRITE_TOOLS), ("codex", (templates.CODEX_WRITE_TOOL,))):
+            for tool in tools:
+                self.assertIn((name, tool), written)
+
+
 # The four endings a committed placeholder is written with.
 ENDINGS = (".example", ".sample", ".template", ".dist")
 # A path for every alternative of templates.CREDENTIAL_PATTERN, so that the
@@ -192,6 +312,7 @@ PRESET_NAMES = (
     ".config/gh", ".config/gcloud", ".config/github-copilot", "C:\\Users\\me\\CONFIG~1\\gh",
     "/proc/self/environ", "claude_desktop_config.json", ".claude.json",
     ".cursor/mcp.json", ".vscode/mcp.json", "/code/user/mcp.json",
+    ".claude/.credentials.json", "/home/me/.codex/auth.json",
 )
 
 
@@ -259,13 +380,13 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     # MCP clients' own configuration, which no tool description names.
     ONLY_IN_THE_PRESET = frozenset({
         "azure", "pgpass", "gcloud", "github-copilot", "vscode", "code", "user",
-        "claude_desktop_config", "git-cr", "id_ed2",
+        "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
     # the system's own password files, which no policy argument should name.
     ONLY_IN_THE_DETECTOR = frozenset({
-        "credentials", "desktop", "etc", "passwd", "shadow", "self",
+        "desktop", "etc", "passwd", "shadow", "self",
         "pub", "known", "hosts", "authorized", "keys2",
     })
 

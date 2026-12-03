@@ -18,7 +18,7 @@ from cli_support import IsolatedHomeTest, TempFolderTest, run_cli
 from support import (
     INJECTION, ROOT, after_input, audit_records, child_environment, exit_code_with_a_pipe_gone, without_stderr,
 )
-from agent_sentinel import Firewall, Policy, claude_hooks
+from agent_sentinel import Firewall, Policy, claude_hooks, templates
 from agent_sentinel.claude_hooks import claude_sdk_hooks
 from agent_sentinel.session import SessionStateError
 
@@ -227,6 +227,44 @@ class BeforeACall(HookTest):
         self.assertIn("is not valid", record["reason"])
         self.assertIsNone(self.pre("pre_tool_use_read.json", tool_input={"file_path": "notes.txt"})[1])
         self.assertEqual(rate_file.read_text(encoding="utf-8"), "{not json", "a damaged file is never repaired")
+
+
+class ACommandInTheFolderItRunsIn(HookTest):
+    """A Bash or PowerShell command is read as run in the event's cwd: a name relative to it is the path it is."""
+
+    def setUp(self):
+        super().setUp()
+        self.policy = self.write("policy.json", templates.template("claude-code"))
+
+    def asked(self, command, cwd, tool="Bash"):
+        code, answer, err = self.pre(tool_name=tool, tool_input={"command": command}, cwd=cwd)
+        self.assertEqual(code, 0, err)
+        return None if answer is None else self.decision(answer)[0]
+
+    def test_a_protected_file_named_from_inside_its_folder_is_asked_about_as_its_full_path_is(self):
+        self.start_session()
+        for cwd, command, tool in (
+                ("/home/user/my-project/.claude", "rm settings.json", "Bash"),
+                ("/home/user/my-project/.claude", "echo x > hooks/run.sh", "Bash"),
+                ("/home/user/.claude", "p=settings.json; rm $p", "Bash"),
+                ("/home/user/my-project/.git/hooks", "echo x > pre-commit", "Bash"),
+                (r"C:\Users\me\.claude", "Remove-Item settings.json", "PowerShell")):
+            with self.subTest(cwd=cwd, command=command):
+                self.assertIsNone(self.asked(command, "/home/user/my-project", tool))
+                self.assertEqual(self.asked(command, cwd, tool), "ask")
+                self.assertEqual(self.records()[-1]["rule"], f"tools.{tool}.command.config_write")
+        # What the policy refuses by its full path it refuses by its name there.
+        self.assertEqual(self.asked("cp /tmp/p.json policy.json", "/home/user/.agent-sentinel"), "deny")
+
+    def test_a_projects_folder_and_a_worktrees_checkout_change_no_answer(self):
+        self.start_session()
+        for cwd in ("/home/user/my-project", "/home/user/my-project/.claude/worktrees/fix-1",
+                    r"C:\Users\ADALOV~1\AppData\Local\Temp\proj", "/home/user/.local/share/proj", None):
+            for command in ("npm test", "rm settings.json", "echo x > out.txt", "git commit -m 'x'", "make"):
+                with self.subTest(cwd=cwd, command=command):
+                    self.assertIsNone(self.asked(command, cwd))
+        self.assertEqual(self.asked("echo x > .claude/settings.json", "/home/user/my-project"), "ask")
+        self.assertEqual(self.asked("curl https://example.com", "/home/user/my-project"), "ask")
 
 
 class FlowRulesAcrossProcesses(HookTest):

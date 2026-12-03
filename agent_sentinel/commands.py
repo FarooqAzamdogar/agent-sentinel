@@ -233,9 +233,12 @@ file system or the network.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import posixpath
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterable, Iterator, NamedTuple
 
@@ -269,6 +272,9 @@ CLASS_TEXT = {
 # allow_programs can lift these classes for one program; the others are about words, not programs.
 PROGRAM_CLASSES = (NETWORK, INSTALL)
 SHELLS = ("bash", "powershell")
+# The shells a caller may name as the ones that could run a line (run_as): those, and cmd.exe, whose text
+# is read as "cmd /c TEXT" is.
+READERS = (*SHELLS, "cmd")
 UNREADABLE = "unreadable"
 
 MAX_COMMAND_CHARS = 8 * 1024
@@ -329,18 +335,97 @@ class Reading:
 
 
 def read_command(text: str, shell: str = "bash") -> Reading:
-    """Read one command line (see the module docstring). Never raises for any text."""
+    """Read one command line (see the module docstring). Never raises for any text.
+
+    Inside `run_as`, the line is also read as run where and by what the caller says.
+    """
     if not isinstance(text, str):
         return Reading(unreadable="the command is not text")
     if shell not in SHELLS:
         raise ValueError(f"unknown shell {shell!r}")
     if len(text) > MAX_COMMAND_CHARS:
         return Reading(unreadable=f"it is longer than {MAX_COMMAND_CHARS} characters")
-    return _cached_reading(text, shell)
+    folder, readers = getattr(_RUN, "folder", ""), getattr(_RUN, "readers", ())
+    if not folder and not readers:
+        return _cached_reading(text, shell)
+    return _reading_as_run(text, shell, folder, readers)
+
+
+# What `run_as` says of the commands a thread is reading. Per thread, so that two never see each other's.
+_RUN = threading.local()
+# The longest folder a caller's word is taken for; a longer one counts as a protected folder (_UNKNOWN).
+MAX_FOLDER_CHARS = 4096
+
+
+@contextmanager
+def run_as(folder: Any = None, readers: Iterable[str] = ()) -> Iterator[None]:
+    """While it is open, in this thread: what the caller knows of how the commands that are read are run.
+
+    For a caller that is told more than the command's text, as a hook is. It
+    holds for every reading made meanwhile, whichever rule of a policy asks
+    for it (a tool rule's command section, a "type": "command" entry, the
+    flow labels), so that no policy has to say it.
+
+    folder:  the folder the command starts in, as the host names it (a hook
+             event's `cwd`). A word that names a file relative to it is then
+             read as the full path too ("rm hooks.json" in ~/.codex removes
+             ~/.codex/hooks.json), and a command that starts inside a
+             protected folder is read as one that changed into it (see
+             _run_in_folder). Anything that is not text is no folder.
+    readers: the shells that may be the one that runs the command, of
+             READERS, when the host does not say which it is. The line is
+             read by each of them as well as by the shell its rule names,
+             and the readings add up: every class any of them finds counts,
+             and a line that one of them cannot read is unreadable.
+
+    Not to be nested. What was said ends with the block, whatever ends it.
+    """
+    readers = tuple(dict.fromkeys(readers))
+    if any(reader not in READERS for reader in readers):
+        raise ValueError(f"readers must be of {READERS}")
+    if not isinstance(folder, str) or not folder:
+        folder = ""
+    elif len(folder) > MAX_FOLDER_CHARS or any(ch < " " or ch == "\x7f" for ch in folder):
+        folder = _UNKNOWN  # not a folder to rest a reading on: every command there counts as in a protected one
+    _RUN.folder, _RUN.readers = folder, readers
+    try:
+        yield
+    finally:
+        _RUN.folder, _RUN.readers = "", ()
 
 
 @functools.lru_cache(maxsize=_READINGS_KEPT)
-def _cached_reading(text: str, shell: str) -> Reading:
+def _reading_as_run(text: str, shell: str, folder: str, readers: tuple[str, ...]) -> Reading:
+    """One line as each shell that may run it reads it, in the folder it starts in: the readings together."""
+    found: list[Finding] = []
+    for reader in dict.fromkeys((shell, *readers)):
+        if reader == "cmd":
+            reading = _cached_reading(_as_cmd_reads(text), "bash", folder)
+        else:
+            reading = _cached_reading(text, reader, folder)
+        if reading.unreadable is not None:
+            if reader == shell:
+                return reading
+            return Reading(unreadable=f"read as {reader} would run it, which may be the shell here: "
+                                      f"{reading.unreadable}")
+        found.extend(reading.findings)
+    return Reading(tuple(found))
+
+
+def _as_cmd_reads(line: str) -> str:
+    """A line of cmd.exe's as the text Bash's reader reads the same commands in.
+
+    cmd has no backslash escape: in its text a backslash only separates the
+    parts of a path, so it is read as "/" (Bash's reader would drop it). Nor
+    has it comments or single quotes: "echo a #b & curl x" and
+    "echo ' & curl x & echo '" run curl, so a "#" is kept as a character and
+    a "'" read as a blank (for /f runs what it puts in quotes: ('curl x')).
+    """
+    return line.replace("^", "").replace("\\", "/").replace("#", "\\#").replace("'", " ").strip()
+
+
+@functools.lru_cache(maxsize=_READINGS_KEPT)
+def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
     # The same command is read for the verdict, for the flow labels and for the marks: once is enough.
     if any(ch < " " and ch not in "\t\r\n" or ch == "\x7f" for ch in text):
         return Reading(unreadable="it holds a control character")
@@ -349,7 +434,7 @@ def _cached_reading(text: str, shell: str) -> Reading:
         commands = _read(text, shell, budget, 0)
         _substitution_values(commands, budget.values)
         _follow_chains(budget.values, shell)
-        return Reading(tuple(_findings(commands, budget.values)))
+        return Reading(tuple(_findings(commands, budget.values, folder)))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
     except Exception as exc:  # a tokenizer error, or a spelling this reader gets wrong: not read, so not trusted
@@ -1684,11 +1769,8 @@ def _shell_call(program: str, words: list[str]) -> _ShellCall | None:
         found = _CMD_RUN_SWITCH.search(line)
         if found is None:
             return _ShellCall(stdin=True)
-        # /ccurl x, /c"curl x", //ccurl x (Git Bash). cmd has no backslash escape: in its text a backslash
-        # only separates the parts of a path, so it is read as "/" (Bash's reader would drop it). Nor has it
-        # comments or single quotes: "echo a #b & curl x" and "echo ' & curl x & echo '" run curl, so a "#"
-        # is kept as a character and a "'" read as a blank (for /f runs what it puts in quotes: ('curl x')).
-        rest = line[found.end():].replace("^", "").replace("\\", "/").replace("#", "\\#").replace("'", " ").strip()
+        # /ccurl x, /c"curl x", //ccurl x (Git Bash), read as cmd reads its own text (_as_cmd_reads).
+        rest = _as_cmd_reads(line[found.end():])
         return _ShellCall(((rest, "bash"),)) if rest else _ShellCall(missing=True)
     return None
 
@@ -3310,8 +3392,8 @@ _BASE32_LABEL = LazyPattern(r"[a-z2-7]{20,}")
 _LONG_LABEL = 32
 
 
-def _findings(commands: list[_Command], values: dict[str, list[str]]) -> Iterator[Finding]:
-    """Every class each command falls into, with the evidence."""
+def _findings(commands: list[_Command], values: dict[str, list[str]], folder: str = "") -> Iterator[Finding]:
+    """Every class each command falls into, with the evidence. folder: where the line starts (run_as)."""
     pipelines: dict[int, list[_Command]] = {}
     for command in commands:
         pipelines.setdefault(command.pipeline, []).append(command)
@@ -3326,7 +3408,170 @@ def _findings(commands: list[_Command], values: dict[str, list[str]]) -> Iterato
             found.append(_finding(INSTALL, command, f"program '{command.program}' runs a command's output"))
     found.extend(_writes_after_changing_folder(commands, values))
     found.extend(_runs_what_it_wrote(commands))
+    if folder:
+        found.extend(_run_in_folder(commands, values, folder))
     yield from found
+
+
+# ---- the folder a line starts in -------------------------------------------------------------------
+#
+# A hook is told the folder its host runs a command in (run_as). "rm hooks.json" names nothing protected,
+# and removes Codex's hooks when that folder is ~/.codex. So the line is read once more from there.
+#
+# Only the part of the folder that can matter is used (_part_in_question): from its first part that is a
+# hidden name, the folder Python installs packages into, or another name the declaration tells a file by.
+# What stands before it is left out, so that a home folder with a blank or a Windows short name in it
+# ("C:\\Users\\ADALOV~1\\work") does not make every file of a project a protected one. A folder with no
+# such part is an ordinary one, and nothing more is read for it.
+
+# Claude Code keeps the checkouts of its worktrees in ".claude/worktrees/NAME" of a project. What is
+# inside one is a project's files and not Claude Code's configuration, so a line that starts there is
+# read from the checkout's own top. (A path that spells the folder out is read as it always was.)
+_WORKTREE = LazyPattern(r"(^|[\\/])\.claude[\\/]worktrees[\\/][^\\/]+([\\/]|$)", re.IGNORECASE)
+# Names with no "." at their start that a protected file is told by when it stands after them: the
+# folders of installed code, "proc/N/environ", and the editor's "Code/User/mcp.json".
+_PLAIN_PARTS_IN_QUESTION = ("site-packages", "dist-packages", "proc", "code")
+# A word a command is given that cannot be a name in the folder it runs in: an option, a path from a
+# root, a drive or the home folder, a variable, or an address.
+_NOT_A_RELATIVE_NAME = LazyPattern(r"[-/\\~$%<>|&;]|[A-Za-z]:|[A-Za-z][A-Za-z0-9+.-]*://")
+# What ends a word of a text that is read for names without being read as a command (names_in_the_folder).
+_WORD_ENDS = LazyPattern(r"[\s;|&<>()'\"`=,{}\[\]]+")
+# The longest part of a folder that is read (_part_in_question); a folder with a longer one counts as a
+# protected folder, like one that could not be read.
+_MAX_PART_IN_QUESTION_CHARS = 512
+
+
+def names_in_the_folder(text: Any) -> tuple[str, ...] | None:
+    """Inside `run_as`: what the words of an argument's text name when they are names in the folder the
+    call runs in, each as the path from there. For a policy's deny rules, which read text and no command:
+    "cat credentials" in ~/.aws names ".aws/credentials", and so does {"path": "credentials"}.
+
+    () outside `run_as`, in an ordinary folder, and for a text with no such word. None when the folder
+    could not be read, so that nothing can be said of the names in it: a rule then counts as matched.
+
+    The words are what blanks, quotes and the signs of a shell separate, with no more reading than a
+    text pattern gives the same line when it spells the path out; the command reader's own reading of
+    the line is _run_in_folder's. Of a text longer than MAX_COMMAND_CHARS, its first MAX_COMMAND_CHARS
+    characters are read.
+    """
+    folder = getattr(_RUN, "folder", "")
+    if not folder or not isinstance(text, str) or not text:
+        return ()
+    return _names_from(text[:MAX_COMMAND_CHARS], folder)
+
+
+@functools.lru_cache(maxsize=_READINGS_KEPT)
+def _names_from(text: str, folder: str) -> tuple[str, ...] | None:
+    part, whole = _part_in_question(folder), _part_in_question(folder, from_a_checkout=False)
+    if _UNKNOWN in (part, whole):
+        return None
+    names: dict[str, None] = {}
+    if part or whole:
+        for word in _WORD_ENDS.split(text):
+            start = whole if word.startswith("..") else part
+            if word and start and not _NOT_A_RELATIVE_NAME.match(word):
+                names[f"{start}/{word}"] = None
+                if word.startswith(".."):  # the plain path too: a text pattern does not see through "a/../b"
+                    names[posixpath.normpath(f"{start}/{word}".replace("\\", "/"))] = None
+    return tuple(names)
+
+
+def _part_in_question(folder: str, from_a_checkout: bool = True) -> str:
+    """from_a_checkout: read a folder inside a worktree's checkout from the checkout's top (_WORKTREE)."""
+    if folder == _UNKNOWN:
+        return folder
+    inside = None
+    for inside in _WORKTREE.finditer(folder):
+        pass
+    if inside is not None and from_a_checkout:
+        folder = folder[inside.end():]
+    parts = [part for part in re.split(r"[\\/]+", folder) if part and part != "."]
+    for index, part in enumerate(parts):
+        if (part.startswith(".") and part != ".." or part.lower() in _PLAIN_PARTS_IN_QUESTION
+                or _short_for_a_protected_folder(part) or _AN_EXPANSION.search(part)
+                or ":" in part and index > 0):  # a stream after a folder's name ("site-packages::$I30")
+            found = "/".join(parts[index:])
+            # Put in front of every word of the line, so it is kept short; a longer one is not read at all.
+            return found if len(found) <= _MAX_PART_IN_QUESTION_CHARS else _UNKNOWN
+    return ""
+
+
+def _short_for_a_protected_folder(part: str) -> bool:
+    """Whether a part is a Windows short name that may stand for a protected folder: CLAUDE~1, CODEX~1,
+    SITE-P~1. Its letters before the "~" are how such a folder's name starts, its "." left out. (A short
+    name Windows made from a hash of the long one, as it does after four that start alike, is not seen.)"""
+    stem, tilde, number = part.partition("~")
+    if not tilde or len(stem) < 3 or not number[:1].isdigit():
+        return False
+    return any(folder.name.lstrip(".").lower().startswith(stem.lower()) for folder in _PROTECTED_FOLDERS)
+
+
+def _run_in_folder(commands: list[_Command], values: dict[str, list[str]], folder: str) -> list[Finding]:
+    """What a line does by starting in `folder`, the folder its caller says it runs in (run_as).
+
+    Three readings, each of them the one the same line gets when it spells the
+    folder out:
+
+      * a word that names a file relative to the folder is read as the path
+        from there too: "rm hooks.json" in ~/.codex as "rm .codex/hooks.json",
+        "cat credentials" in ~/.aws as "cat .aws/credentials";
+      * a line that starts inside a folder a write is protected in, and runs
+        anything that may write, is config_write, as after "cd" into it
+        (_writes_after_changing_folder): the names it writes there need not
+        be words of the line at all ("p=hooks.json; rm $p");
+      * a line that starts inside a folder a read is protected in is
+        secret_read, whatever it runs ("ls" lists the keys).
+
+    The folder is a host's word and may not be where the shell really is: a
+    tool may be given a folder of its own that a hook is not shown, and a
+    "cd" in an earlier call is not seen here either.
+    """
+    part = _part_in_question(folder)
+    # A word that climbs out of the folder ("../x") may leave a checkout too: it is read from the whole path.
+    whole = _part_in_question(folder, from_a_checkout=False)
+    if not (part or whole) or not commands:
+        return []
+    found = []
+    unknown = part == _UNKNOWN
+    if unknown or any(_SECRET_WORD.search(spelling) for spelling in _spellings(part)):
+        found.append(_finding(SECRET_READ, commands[0], f"it runs in '{_shortened_folder(part)}'"))
+    if unknown or any(_PROTECTED_TARGET.search(spelling) or _PROTECTED_FOLDER.search(spelling)
+                      for spelling in _spellings(part)) or any(map(_short_for_a_protected_folder, part.split("/"))):
+        writer = next((command for command in commands if _may_write(command)), None)
+        if writer is not None:
+            what = f"program '{writer.program}'" if writer.program else "a redirection"
+            found.append(_finding(CONFIG_WRITE, writer, f"{what} while in '{_shortened_folder(part)}'"))
+    if unknown:
+        return found
+    for command in commands:
+        there = _named_from(command, part, whole)
+        if there is None:
+            continue
+        for kind, check in ((SECRET_READ, _secret_read), (CONFIG_WRITE, _config_write)):
+            evidence = check(there, [], values)
+            if evidence and not check(command, [], values):  # what the line says by itself is found already
+                found.append(_finding(kind, command, f"{evidence}, a name in the folder it runs in"))
+    return found
+
+
+def _shortened_folder(part: str) -> str:
+    return "a folder that could not be read" if part == _UNKNOWN else printable(part, limit=60)
+
+
+def _named_from(command: _Command, part: str, whole: str) -> _Command | None:
+    """The command with each word that may be a name in the folder it runs in written as the path from
+    `part` (from `whole` when the word climbs out of the folder); None when it has no such word."""
+    def there(word: str) -> str:
+        start = whole if word.startswith("..") else part
+        if not word or not start or _NOT_A_RELATIVE_NAME.match(word):
+            return word
+        return type(word)(f"{start}/{word}")  # a word whose wildcards were quoted stays one
+
+    words, targets = tuple(map(there, command.words)), tuple(map(there, command.targets))
+    groups = tuple(map(there, command.groups))
+    if (words, targets, groups) == (command.words, command.targets, command.groups):
+        return None
+    return dataclasses.replace(command, words=words, targets=targets, groups=groups)
 
 
 def _runs_what_it_wrote(commands: list[_Command]) -> list[Finding]:

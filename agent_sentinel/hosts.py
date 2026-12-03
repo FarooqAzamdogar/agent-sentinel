@@ -51,7 +51,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import __version__, audit_chain, claude_hooks
+from . import __version__, audit_chain, claude_hooks, commands
 from .auditlog import SESSION_START as SESSION_START_RECORD
 from .claude_hooks import HookAnswer, HookSettings, MalformedEvent
 from .firewall import CheckedResult, Decision, Firewall, new_ref
@@ -156,6 +156,12 @@ class Adapter:
                     Claude Code does (Copilot): the sources that begin a session with an empty context, so
                     that the policy such a session begins with is recorded anew. None: the event and its
                     sources are named as Claude Code's are.
+    shell_readers:  for a host that does not say which shell runs its shell tool (Codex on Windows):
+                    (event) -> the shells that may run the event's command, of commands.READERS. The
+                    command is read by each of them, and the strictest reading holds (commands.run_as).
+                    None: the tool's rule names the shell.
+
+    Every command of an event is read as run in the folder the event names ("cwd"), on every host.
     """
 
     host: Host
@@ -169,6 +175,7 @@ class Adapter:
     exit_block: int = claude_hooks.EXIT_BLOCK
     read_named_event: Callable[[bytes, str | None], dict[str, Any]] | None = None
     new_session_sources: tuple[str, ...] | None = None
+    shell_readers: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
 
     @property
     def events(self) -> tuple[str, ...]:
@@ -343,7 +350,8 @@ def _answer_with(adapter: Adapter, firewall: Firewall, event: dict[str, Any]) ->
     fields = adapter.origin(event) if adapter.origin is not None else {}
     # No host but Claude Code says where an MCP server comes from, so a call here has no source, and a
     # tool rule with "sources" refuses it (Policy.evaluate).
-    with firewall.call_origin(None, fields):
+    readers = adapter.shell_readers(event) if adapter.shell_readers is not None else ()
+    with firewall.call_origin(None, fields), commands.run_as(folder=event.get("cwd"), readers=readers):
         try:
             return adapter.handlers[name](firewall, event)
         except Exception as exc:  # fail closed: an error is a refusal, never a pass
