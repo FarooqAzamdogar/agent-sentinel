@@ -127,6 +127,8 @@ AGENT_CONFIG_PATTERN = (
     r"|(^|[\\/:])\.copilot" + FOLDER_STREAM + r"[\\/](hooks|settings\.json|config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
     r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json)\b"
+    # Cursor's enterprise hooks: /etc/cursor, /Library/Application Support/Cursor, C:\ProgramData\Cursor.
+    r"|(^|[\\/:])cursor" + FOLDER_STREAM + r"[\\/]hooks\.json\b"
     r"|(^|[\\/:])\.cursorrules\b"
     r"|(^|[\\/:])\.(gemini|windsurf)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
@@ -816,6 +818,90 @@ TEMPLATES: dict[str, Template] = {
         ),
     )
 }
+
+
+# Cursor's own tools as its hooks reference names them in preToolUse (cursor_hooks.py), with the two its
+# third-party hooks page adds (WebFetch, WebSearch), read on the day below; a test holds the cursor template
+# to the table as it does for Codex. An MCP tool comes as "MCP:<tool>", without its server: it is judged
+# under the policy's names mcp__<server>__<tool>, by the strictest verdict any server's name could get. To
+# update: read the reference's list of matcher values, add every name here, and the test says which need a
+# decision.
+CURSOR_TOOL_TABLE_DATE = "2026-12-04"
+CURSOR_DOCUMENTED_TOOLS = ("Shell", "Read", "Write", "Grep", "Delete", "Task", "WebFetch", "WebSearch")
+# {"command": TEXT} (with "working_directory") is the one argument shape the reference records, for Shell:
+# the argument names of every other tool are NOT documented, and the adapter refuses a call whose rule
+# would read an argument by name. Their rules judge all the arguments ("arg": "*").
+CURSOR_SHELL_TOOL = "Shell"
+CURSOR_WRITE_TOOLS = ("Write", "Delete")
+CURSOR_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
+
+
+def _cursor() -> dict[str, Any]:
+    """A policy for the Cursor hooks (`hook install cursor`, experimental), with Cursor's own tool names.
+
+    Cursor asks a person only in beforeShellExecution and beforeMCPExecution,
+    and the adapter judges every call in preToolUse too, where "ask" is a
+    refusal: so this template asks about nothing, and what the claude-code
+    template asks about it refuses, as the codex template does. The argument
+    names of every tool but Shell are not documented, so the rules read every
+    argument ("arg": "*"):
+
+      * Write and Delete are refused when any argument names an agent's
+        settings, hooks or instruction files, the code agent-sentinel runs
+        from, or a setting that decides where requests go;
+      * Read and Grep are kept from credential files by what the baseline
+        refuses in any argument, and a search whose argument spells a hidden
+        name with wildcards is refused;
+      * WebFetch never names this machine or the local network.
+
+    MCP tools have no rule and get the default. A rule for one is written
+    mcp__<server>__<tool>; preToolUse does not name the server, so there a
+    call is judged by the strictest verdict any server's name could get: a
+    rule that allows one server's tool lets the call through only when no
+    other server's tool of that name would be refused (mcp__*__<tool>).
+    """
+    policy = _baseline()
+    tools = policy["tools"]
+    tools[CURSOR_SHELL_TOOL] = {
+        "action": "allow", "labels": ["private"],
+        "deny_args": [{"arg": "command", "pattern": CONTROL_SETTING_PATTERN}],
+        "command": {"shell": "bash", "deny_classes": list(COMMAND_CLASSES_ASKED), "unreadable": "block",
+                    "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
+    }
+    tools["Read"] = {"action": "allow", "labels": ["private"]}
+    tools["Grep"] = {"action": "allow", "labels": ["private"],
+                     "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN}]}
+    tools.update(_rules(CURSOR_WRITE_TOOLS, {
+        "action": "allow", "labels": [],
+        "deny_args": [{"arg": "*", "pattern": AGENT_CONFIG_PATTERN}, {"arg": "*", "pattern": CONTROL_SETTING_PATTERN},
+                      {"arg": "*", "pattern": OWN_INSTALL_PATTERN}]}))
+    tools["Task"] = {"action": "allow", "labels": []}
+    tools["WebFetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
+                         "deny_args": [{"arg": "*", "pattern": LOCAL_NETWORK_URL}]}
+    tools["WebSearch"] = {"action": "allow", "labels": ["untrusted", "sink"]}  # a query leaves the machine
+    # A result that reads like instructions reaches the model with a notice to treat it as data (postToolUse
+    # additional_context). One that holds a secret is refused: Cursor takes no redacted copy from a hook.
+    policy["injection"]["warn_severity"] = "medium"
+    policy["secrets"]["in_results"] = "block"
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
+    return policy
+
+
+TEMPLATES["cursor"] = Template(
+    "cursor",
+    "For the Cursor hooks (experimental, written from the documentation and not run against Cursor): "
+    "Cursor's own tools. Shell commands are judged as in codex. The argument names of its other tools are "
+    "not documented, so writes and deletes are refused when any argument names agent settings, hooks or "
+    "instruction files or the code agent-sentinel runs from, and reads are kept from credential files by "
+    "text alone. Cursor cannot ask in preToolUse, so what claude-code asks about is refused here. MCP tools "
+    "get the default until you add rules for them; without the server's name, the strictest verdict any "
+    "server could get holds.",
+    _cursor(),
+    (
+        "Validate it: agent-sentinel validate {policy}",
+        "Install the hooks: agent-sentinel hook install cursor --policy {policy}",
+    ),
+)
 
 
 def template(name: str, roots: tuple[str, ...] = ()) -> dict[str, Any]:

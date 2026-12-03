@@ -605,7 +605,8 @@ class TheTemplatesCarryEveryLane(IsolatedHomeTest):
     def test_the_notice_is_on_where_a_template_lets_content_through_and_only_strict_marks(self):
         expected = {"starter": ("medium", None), "strict": ("medium", "medium"), "readonly": (None, None),
                     "monitor": (None, None), "claude-code": ("medium", None), "claude-code-strict": ("medium", None),
-                    "codex": ("medium", None), "copilot": ("medium", None)}
+                    "codex": ("medium", None), "copilot": ("medium", None),
+                    "cursor": ("medium", None)}
         self.assertEqual(set(expected), set(templates.TEMPLATES))
         for name, settings in expected.items():
             with self.subTest(template=name):

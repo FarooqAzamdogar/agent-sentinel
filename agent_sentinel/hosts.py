@@ -1,7 +1,7 @@
 """What the hook adapters for agent hosts share: the table of hosts, and one judgement for all of them.
 
 A host is a program that runs an agent and calls a hook command at fixed
-points of its work: Claude Code, Codex CLI, GitHub Copilot. Each has its own contract: the
+points of its work: Claude Code, Codex CLI, GitHub Copilot, Cursor. Each has its own contract: the
 names of its events, the JSON it hands the hook, the JSON and exit codes it
 reads back, and the files its hooks are written in. An adapter is the module
 that knows one host's contract and nothing else. Everything a host does NOT
@@ -99,6 +99,7 @@ HOSTS: dict[str, Host] = {
         Host("claude-code", "Claude Code"),
         Host("codex", "Codex CLI", adapter="codex_hooks", installation="codex_config"),
         Host("copilot", "GitHub Copilot", adapter="copilot_hooks", installation="copilot_config"),
+        Host("cursor", "Cursor", adapter="cursor_hooks", installation="cursor_config"),
     )
 }
 
@@ -382,10 +383,13 @@ def log_failure(settings: HookSettings, event: dict[str, Any] | None, reason: st
 
 # ---- the judgements --------------------------------------------------------------------------------
 
-def judge_call(firewall: Firewall, event: dict[str, Any], *, why_nobody_is_asked: str | None) -> Decision:
+def judge_call(firewall: Firewall, event: dict[str, Any], *, why_nobody_is_asked: str | None,
+               count: bool = True) -> Decision:
     """The decision on the call an event carries, before it is made.
 
-    Firewall.check_call on the event's tool_name and tool_input. A call the
+    Firewall.check_call on the event's tool_name and tool_input (count: False
+    for a host's second sighting of a call another event counts in the rate
+    and session limits). A call the
     policy asks a person about comes back pending when the host can show
     its own prompt for it (why_nobody_is_asked None), and is refused, with
     that reason in the audit record, when it cannot: a call that needs a
@@ -394,7 +398,7 @@ def judge_call(firewall: Firewall, event: dict[str, Any], *, why_nobody_is_asked
     they cannot be recorded.
     """
     tool = event["tool_name"]
-    decision = claude_hooks._call_decision(firewall, event)
+    decision = claude_hooks._call_decision(firewall, event, count)
     if decision.pending and why_nobody_is_asked is not None:
         # At most 100 characters reach the record (finish_approval shortens who answered).
         decision = firewall.finish_approval(decision, False, f"the hook: {why_nobody_is_asked}", asked=False)
