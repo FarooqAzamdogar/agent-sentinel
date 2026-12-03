@@ -1119,3 +1119,100 @@ class FailedAnswersOfTheNewEvents(unittest.TestCase):
         for name in ("PreSkillShellCommand", "UserPromptExpansion"):
             data = b'{"hook_event_name": "' + name.encode() + b'", "x": "' + b"a" * 100 + b'"'
             self.assertEqual(claude_hooks.event_name_of(data), name)
+
+
+# ---- `hook claude-code` started by another host ---------------------------------------------------------
+#
+# GitHub Copilot loads a repository's .claude/settings.json and Cursor loads ~/.claude/settings.json, so
+# either may start this command with its own payload. The shapes are those of the hosts' documentation as
+# read on 2026-12-03; none was recorded from a running host.
+
+# Copilot, an event configured in camelCase (the documentation's own example, with its session id).
+COPILOT_CAMEL = {"sessionId": "s1", "timestamp": 1704614400000, "cwd": "/tmp", "toolName": "bash",
+                 "toolArgs": {"command": "ls"}}
+# Copilot, an event configured in PascalCase, as it is in a Claude Code settings file: the "VS Code compatible"
+# payload, with Claude Code's tool names and Copilot's arguments.
+COPILOT_PASCAL = {"hook_event_name": "PreToolUse", "session_id": "s1", "timestamp": "2026-12-03T10:00:00.000Z",
+                  "cwd": "/tmp", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+# Cursor's own fields, which every hook of its Agents Window is sent.
+CURSOR_COMMON = {"conversation_id": "c1", "generation_id": "g1", "model": "m", "model_id": "m", "model_params": [],
+                 "cursor_version": "1.7.2", "workspace_roots": ["/project"], "user_email": None,
+                 "transcript_path": None}
+CURSOR_TOOL = {"tool_name": "Shell", "tool_input": {"command": "npm install", "working_directory": "/project"},
+               "tool_use_id": "abc123", "cwd": "/project", "agent_message": "Installing dependencies..."}
+
+
+class EventsOfAnotherHost(HookTest):
+    def setUp(self):
+        super().setUp()
+        # A policy that lets everything through: an answer of nothing would be a call nobody judged.
+        self.policy = self.write("policy.json", {"default": "allow", "tools": {"Bash": "allow", "Shell": "allow"}})
+
+    def raw(self, event):
+        return self.hook(json.dumps(event).encode("utf-8"))
+
+    def assert_refused_with_exit_code_2(self, event):
+        code, answer, err = self.raw(event)
+        self.assertEqual(code, 2, "exit code 2 is what Claude Code, Copilot and Cursor all take as a deny")
+        self.assertIsNotNone(answer)
+        self.assertRegex(err.strip(), REF + r"\.?( Look at the audit log before you go on\.)?$")
+        return self.records()[-1]
+
+    def test_a_copilot_call_in_either_casing_is_refused_and_never_passed_by_silence(self):
+        for event in (COPILOT_CAMEL, COPILOT_PASCAL, {**COPILOT_PASCAL, "tool_input": '{"command": "ls"}'},
+                      {**COPILOT_PASCAL, "tool_name": "Edit", "tool_input": {"path": ".claude/settings.json"}},
+                      {**COPILOT_PASCAL, "agent_id": "a1", "agent_type": "task"}):
+            with self.subTest(event=event):
+                record = self.assert_refused_with_exit_code_2(event)
+                self.assertEqual((record["action"], record["rule"]), ("block", "malformed"))
+
+    def test_the_record_of_a_copilot_call_says_which_command_answers_copilot(self):
+        record = self.assert_refused_with_exit_code_2(COPILOT_PASCAL)
+        self.assertIn("GitHub Copilot", record["reason"])
+        self.assertIn("hook copilot", record["reason"])
+
+    def test_a_cursor_call_in_either_casing_is_refused_and_never_passed_by_silence(self):
+        for name in ("preToolUse", "PreToolUse"):
+            with self.subTest(name):
+                record = self.assert_refused_with_exit_code_2({**CURSOR_COMMON, **CURSOR_TOOL, "hook_event_name": name})
+                self.assertEqual((record["action"], record["rule"]), ("block", "malformed"))
+        # Cursor's own events for a shell command, an MCP call and a file read, written under by hand.
+        for name, fields in (("beforeShellExecution", {"command": "ls", "cwd": "/project", "sandbox": False}),
+                             ("beforeMCPExecution", {"tool_name": "x", "tool_input": "{}", "mcp_server_name": "s"}),
+                             ("beforeReadFile", {"file_path": "/project/.env", "content": "x", "attachments": []})):
+            with self.subTest(name):
+                self.assert_refused_with_exit_code_2({**CURSOR_COMMON, **fields, "hook_event_name": name})
+
+    def test_an_event_named_in_another_casing_is_not_let_be_as_an_event_nobody_checks(self):
+        for name in ("preToolUse", "pretooluse", "PRETOOLUSE", "postToolUse", "sessionStart", "preSkillShellCommand"):
+            with self.subTest(name):
+                event = {"hook_event_name": name, "session_id": "s1", "tool_name": "Bash",
+                         "tool_input": {"command": "ls"}}
+                self.assert_refused_with_exit_code_2(event)
+        self.assertIn("another casing", self.records()[-1]["reason"])
+
+    def test_what_another_host_returned_is_not_scanned_as_claude_codes_and_the_record_says_so(self):
+        # Nothing this command can answer withholds a result on Copilot: the refusal is recorded, in Claude
+        # Code's own form for the event.
+        event = {**COPILOT_PASCAL, "hook_event_name": "PostToolUse",
+                 "tool_result": {"result_type": "success", "text_result_for_llm": INJECTION}}
+        code, answer, _ = self.raw(event)
+        self.assertEqual((code, answer["continue"], answer["decision"]), (0, False, "block"))
+        self.assertEqual(self.records()[-1]["rule"], "malformed")
+        code, answer, _ = self.raw({**COPILOT_CAMEL, "toolResult": {"resultType": "success",
+                                                                    "textResultForLlm": INJECTION}})
+        self.assertEqual((code, answer["continue"]), (2, False))
+
+    def test_a_real_claude_code_event_is_answered_as_before(self):
+        for name in ("pre_tool_use_bash.json", "pre_tool_use_read.json", "pre_tool_use_mcp.json"):
+            with self.subTest(name):
+                code, answer, _ = self.hook(recorded(name))
+                self.assertEqual((code, answer), (0, None))
+        # A field of the same name does not make a Claude Code event another host's: Copilot's payload is told
+        # by the timestamp together with the transcript path it does not have.
+        code, answer, _ = self.hook(recorded("pre_tool_use_bash.json", timestamp="2026-12-03T10:00:00.000Z"))
+        self.assertEqual((code, answer), (0, None))
+        # An event Claude Code has and this hook does not check is still let be.
+        code, answer, err = self.raw({"hook_event_name": "Notification", "session_id": "s1"})
+        self.assertEqual((code, answer), (0, None))
+        self.assertIn("does not check Notification events", err)
