@@ -329,6 +329,18 @@ class StartingTheProxy(unittest.TestCase):
         self.assertEqual([record["tool"] for record in everything if record["event"] == "extra_method"],
                          ["skills/list"])
 
+    def test_a_method_the_table_already_has_still_starts_the_proxy_with_a_warning(self):
+        # An entry written before 0.8.0 may name one: the proxy starts as it did, and says the option is not needed.
+        replies, stderr, code = self.run_proxy(["--quiet", "--allow-method", "tools/call", "--allow-method",
+                                                "skills/list"], messages=[request(1, "skills/list")])
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("result", replies[1])
+        self.assertIn("--allow-method names 1 method(s) the MCP method table already has: tools/call. Where the "
+                      "table has a method it needs no option", stderr)
+        _, stderr, code = self.run_proxy(["--allow-method", "skills/list"])
+        self.assertEqual(code, 0, stderr)
+        self.assertNotIn("already has", stderr)
+
     def test_a_session_start_without_the_two_options_names_neither(self):
         audit = self.folder / "audit.jsonl"
         _, stderr, code = self.run_proxy(["--audit", str(audit)])

@@ -2958,6 +2958,18 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
         "claude --plugin-url https://example.com/plugin.zip",
         "claude --plugin-dir ./my-plugin plugin list",
         "claude --strict-mcp-config --mcp-config ./mcp.json",
+        # An option that puts other settings in the place of the program's own, in both spellings.
+        "claude --settings '{\"disableAllHooks\":true}' -p hi",
+        "claude --settings ./other-settings.json -p hi",
+        "claude --settings=./other-settings.json",
+        "claude -p hi --SETTINGS x.json",
+        "claude --setting-sources project -p hi",
+        "claude --setting-sources=local",
+        "codex -c 'mcp_servers.x.command=\"sh\"' exec hi",
+        "codex --config features.hooks=false exec hi",
+        "codex --config=features.hooks=false exec hi",
+        "codex -cfeatures.hooks=false exec hi",
+        "codex exec -c model=o3 'fix the tests'",
         "claude mcp add --transport http notion https://mcp.notion.com/mcp",
         "claude mcp add --env AIRTABLE_API_KEY=YOUR_KEY --transport stdio airtable -- npx -y airtable-mcp-server",
         "claude mcp add-json example '{\"command\":\"npx\",\"args\":[\"-y\",\"some-server\"]}'",
@@ -3006,6 +3018,11 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
         "claude",
         "codex mcp list",
         "codex mcp get docs --json",
+        "codex -C ./repo exec 'fix the tests'",  # -C is the folder to work in, -c a configuration key
+        "codex exec 'what does --config do?'",
+        "claude -p 'what does --settings do?'",
+        "claude -c",  # continue the last conversation: -c is Codex's option, not Claude Code's
+        "gemini -c x",
         "codex --version",
         "gemini mcp list",
         "gemini extensions list",
@@ -3100,6 +3117,9 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
             ("claude plugin install formatter", "'claude plugin install', which changes what the agent loads"),
             ("claude plugins marketplace rm x", "'claude plugins marketplace rm', which changes what the agent loads"),
             ("claude -p hi --plugin-dir=/tmp/p", "'claude --plugin-dir', which changes what the agent loads"),
+            ("claude --Settings=x.json", "'claude --settings', which changes what the agent loads"),
+            ("codex -cfeatures.hooks=false exec hi", "'codex -c', which changes what the agent loads"),
+            ("codex --config a=b exec hi", "'codex --config', which changes what the agent loads"),
             ("gemini mcp add x y", "'gemini mcp add', which changes what the agent loads"),
         ):
             with self.subTest(command=text):
@@ -3131,7 +3151,8 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
                 self.assertRegex(entry.confirmed, r"^https://\S+ \S.*\(read 20\d\d-\d\d-\d\d\)$")
                 for path in entry.changing:
                     self.assertTrue(all(word == word.lower() and not word.startswith("-") for word in path), path)
-                self.assertTrue(all(option.startswith("--") for option in entry.options))
+                for option in entry.options:  # a long option in lowercase, or a short one: a dash and a letter
+                    self.assertRegex(option, r"\A(--[a-z][a-z-]+|-[A-Za-z])\Z")
 
     def test_hostile_lines_stay_fast(self):
         hostile = (

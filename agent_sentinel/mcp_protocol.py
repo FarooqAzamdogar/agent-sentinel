@@ -710,6 +710,15 @@ def _names_tasks(text: str) -> bool:
     return TASKS_CAPABILITY in text.casefold().split("/")
 
 
+def named_in_table(method: str) -> bool:
+    """Whether the method table names a method at all, for any sender, kind or era.
+
+    Such a method needs no --allow-method where the table has it. The option would only let it through
+    where the table does not: from the other side, or in the other era.
+    """
+    return any(row.name == method for row in METHODS)
+
+
 def extra_method(text: str) -> str:
     """Check a method the operator lets through although the table does not hold it (proxy --allow-method).
 

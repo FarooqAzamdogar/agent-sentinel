@@ -321,11 +321,19 @@ def _settings(args: argparse.Namespace, policy_path: str, python: PythonCheck) -
 
 
 def _check_extras(args: argparse.Namespace) -> None:
-    """Refuse more --allow-method or --allow-extension values than the proxy starts with, in the proxy's words."""
+    """Refuse more --allow-method or --allow-extension values than the proxy starts with, in the proxy's words,
+    and a method the method table already has."""
     for option, given in (("--allow-method", args.allow_method), ("--allow-extension", args.allow_extension)):
         if len(given) > mcp_proxy.protocol.MAX_EXTRA_NAMES:
             raise CommandError(f"{option} is given {len(given)} times; at most {mcp_proxy.protocol.MAX_EXTRA_NAMES} "
                                "are accepted")
+    # The proxy starts with such a name and warns (an entry written by hand before 0.8.0 may hold one);
+    # wrap writes none.
+    known = [method for method in args.allow_method if mcp_proxy.protocol.named_in_table(method)]
+    if known:
+        raise CommandError(f"--allow-method {known[0]}: the MCP method table already has this method, so it needs no "
+                           "option: leave it out. --allow-method is for a method outside the table, such as an "
+                           "extension's skills/list")
 
 
 def _approvers(values: list[str]) -> list[ApprovalBackend]:

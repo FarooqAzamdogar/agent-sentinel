@@ -36,7 +36,14 @@ branding:
 #   reads nothing but the log the step before wrote. The upload is one request to GitHub's own API
 #   (POST /repos/OWNER/REPO/code-scanning/sarifs), so that no further action has to be trusted.
 # * A pull request from a fork gets a token that cannot write: the upload is refused there, and the step
-#   says so. Use `upload: false` for those, and read the step's log.
+#   says so. Use `upload: false` for those, and read the step's log: without the upload the step prints
+#   each finding there. With the upload it does not, because the log of a public repository's run is
+#   public and its code scanning alerts are not. What could not be checked is always named in the log.
+# * scan-repo is run with --no-accept: the repository's own .agent-sentinel-accept.json is not read,
+#   because in a pull request it is the pull request's own file, and a change could accept its own
+#   findings with it. Give the accept file you trust with `accept-file`: one the workflow checked out from
+#   the base branch into another folder. A path inside the checked-out pull request is taken, and is then
+#   again a file the pull request wrote.
 # * scan-repo and scan run nothing and doctor never starts a server. `inspect` starts the server it is
 #   given, so this action does not offer it.
 #
@@ -79,6 +86,13 @@ inputs:
     default: ""
   policy:
     description: "scan only: judge the findings with this policy file's injection.block_severity. Not with fail-on."
+    required: false
+    default: ""
+  accept-file:
+    description: >-
+      scan-repo only: the file that names accepted findings. Empty: none is read, not even the repository's
+      own .agent-sentinel-accept.json, which a pull request could change to accept its own findings. Give a
+      file the pull request cannot write, such as one checked out from the base branch into another folder.
     required: false
     default: ""
   fail-on-findings:
@@ -126,6 +140,8 @@ runs:
         AGENT_SENTINEL_FILES: ${{ inputs.files }}
         AGENT_SENTINEL_FAIL_ON: ${{ inputs.fail-on }}
         AGENT_SENTINEL_POLICY: ${{ inputs.policy }}
+        AGENT_SENTINEL_ACCEPT_FILE: ${{ inputs.accept-file }}
+        AGENT_SENTINEL_UPLOAD: ${{ inputs.upload }}
       run: |
         python -I - <<'RUN'
         import json
@@ -136,6 +152,8 @@ runs:
         COMMANDS = ("scan-repo", "doctor", "scan")
         PROJECT_CONFIGURATIONS = (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json")
         MAX_FILES = 1000
+        MAX_PRINTED = 200  # findings, and things the run has to say, printed in the step's log
+        MAX_PRINTED_CHARS = 400  # of one of them
         # Start the pinned copy and no other: its folder goes first on the path of an isolated Python.
         START = ("import sys; sys.path.insert(0, sys.argv[1]); from agent_sentinel.__main__ import main; "
                  "sys.exit(main(sys.argv[2:]))")
@@ -148,6 +166,45 @@ runs:
 
         def setting(name):
             return os.environ.get(name, "").strip()
+
+
+        def plain(text):
+            """Text a file of the repository may have written, for the step's log: printable ASCII of a bounded
+            length, and nothing the runner reads as a command to itself."""
+            text = "".join(char if " " <= char <= "~" else "?" for char in str(text))[:MAX_PRINTED_CHARS]
+            return text.replace("::", ": :").replace("##[", "# #[")
+
+
+        def read_log(path):
+            """(what the run had to say, its results) from the log; ([], None) when the command wrote none."""
+            try:
+                with open(path, encoding="utf-8") as written:
+                    run = json.load(written)["runs"][0]
+                said = [note["message"]["text"] for invocation in run.get("invocations", [])
+                        for note in invocation.get("toolExecutionNotifications", [])]
+                return said, run["results"]
+            except (OSError, ValueError, LookupError, TypeError):
+                return [], None
+
+
+        def print_some(lines, what):
+            for line in lines[:MAX_PRINTED]:
+                print("  " + plain(line))
+            if len(lines) > MAX_PRINTED:
+                print(f"  ... and {len(lines) - MAX_PRINTED} more {what}")
+
+
+        def as_text(result):
+            """One result of the log as a line: level, rule, file and line, message."""
+            where = ""
+            for location in result.get("locations", [])[:1]:
+                place = location.get("physicalLocation", {})
+                where = place.get("artifactLocation", {}).get("uri", "")
+                line = place.get("region", {}).get("startLine")
+                where = f" {where}:{line}" if line else f" {where}"
+            accepted = " (accepted)" if result.get("suppressions") else ""
+            return (f"[{result.get('level', '')}{accepted}] {result.get('ruleId', '')}{where}: "
+                    f"{result.get('message', {}).get('text', '')}")
 
 
         command = setting("AGENT_SENTINEL_COMMAND")
@@ -166,8 +223,15 @@ runs:
                 stop("the input 'policy' is for scan only")
             if setting("AGENT_SENTINEL_FAIL_ON"):
                 words += ["--fail-on", setting("AGENT_SENTINEL_FAIL_ON")]
+            # Never the checked-out repository's own accept file by default: a pull request wrote it.
+            accept = setting("AGENT_SENTINEL_ACCEPT_FILE")
+            if accept.startswith("-"):
+                stop("the input 'accept-file' starts with '-': write it as ./NAME")
+            words += ["--accept-file", accept] if accept else ["--no-accept"]
             words += ["."]
         elif command == "doctor":
+            if setting("AGENT_SENTINEL_ACCEPT_FILE"):
+                stop("the input 'accept-file' is for scan-repo only")
             files = files or [name for name in PROJECT_CONFIGURATIONS if os.path.isfile(name)]
             if not files:
                 stop("no configuration file was found (" + ", ".join(PROJECT_CONFIGURATIONS) + "): name them in "
@@ -175,6 +239,8 @@ runs:
             for name in files:
                 words += ["--config", name]
         else:
+            if setting("AGENT_SENTINEL_ACCEPT_FILE"):
+                stop("the input 'accept-file' is for scan-repo only")
             if not files:
                 stop("scan needs the input 'files': the text files to scan, one per line")
             for option, name in (("--fail-on", "AGENT_SENTINEL_FAIL_ON"), ("--policy", "AGENT_SENTINEL_POLICY")):
@@ -189,10 +255,20 @@ runs:
         with open(log, "wb") as output:
             done = subprocess.run([sys.executable, "-I", "-c", START, action, *words], stdout=output, timeout=1800)
         code = done.returncode
-        if code not in (0, 1):
-            stop(f"agent-sentinel {command} ended with exit code {code}; see the lines above")
-        with open(log, encoding="utf-8") as written:
-            results = json.load(written)["runs"][0]["results"]
+        said, results = read_log(log)
+        if said:
+            print(f"agent-sentinel {command} says:")
+            print_some(said, "line(s)")
+        if code not in (0, 1) or results is None:
+            # An error of the command itself (an option it does not take, a file it cannot open) is on the
+            # lines the command wrote; what it could not check is in what it says, printed just above.
+            stop(f"agent-sentinel {command} ended with exit code {code}: "
+                 + ("what could not be checked is named in the lines above" if said else
+                    "the command's own error is in the lines above"))
+        if setting("AGENT_SENTINEL_UPLOAD") != "true" and results:
+            # Without the upload this log is the only place the findings are shown.
+            print(f"agent-sentinel {command} found:")
+            print_some([as_text(result) for result in results], "finding(s)")
         levels = [result.get("level") for result in results]
         print(f"agent-sentinel {command}: {len(results)} result(s): {levels.count('error')} error, "
               f"{levels.count('warning')} warning, {levels.count('note')} note; exit code {code}")

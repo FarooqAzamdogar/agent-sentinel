@@ -1986,7 +1986,9 @@ class _AgentProgram(NamedTuple):
     """An agent program, and the commands of it that change what an agent loads (_AGENT_PROGRAMS)."""
 
     changing: frozenset[tuple[str, ...]]  # the subcommands, each as its words in lowercase: ("plugin", "install")
-    options: tuple[str, ...] = ()  # the options that load a plugin or MCP servers for the run they start
+    # The options that load a plugin or MCP servers for the run they start, or put other settings in the
+    # place of the program's own. A long one is compared without case, a short one ("-c") exactly.
+    options: tuple[str, ...] = ()
     confirmed: str = ""  # where the forms were read, and on which day
 
 
@@ -1998,7 +2000,13 @@ def _subcommands(groups: Iterable[str], names: str) -> frozenset[tuple[str, ...]
 # Agent programs whose own commands change what an agent loads, with no file in the line the reader
 # could tell it by: a plugin (hooks, skills, MCP servers, programs on the PATH of the shell tool), an
 # extension or a skill installed, enabled, switched off or removed; an MCP server added or removed; a
-# plugin or a set of MCP servers loaded for one run by an option. Each is config_write. Only what the
+# plugin or a set of MCP servers loaded for one run by an option; the program's settings replaced or
+# overridden for one run by an option (claude --settings, which takes a file or the settings themselves
+# and can switch every hook off; --setting-sources, which leaves out the files hooks are installed in;
+# codex -c and --config, which set any key of its config.toml: a server to start, hooks switched off).
+# The four settings options are listed as these programs' command-line references give them; those pages
+# were not read again on the day the options were added, so the "confirmed" texts below do not cover them.
+# Each is config_write. Only what the
 # program's own documentation shows is listed, with where it was read and when; the subcommands that
 # only read (list, get, details, validate, --version) and those about a sign-in (login, logout) are
 # left out, and so is everything the pages did not show. Aliases are listed as the pages give them
@@ -2011,13 +2019,13 @@ _AGENT_PROGRAMS = {
                      "install i uninstall remove rm enable disable update configure prune autoremove")
         | _subcommands(("plugin marketplace", "plugins marketplace"), "add remove rm update")
         | _subcommands(("mcp",), "add add-json add-from-claude-desktop remove"),
-        ("--plugin-dir", "--plugin-url", "--mcp-config"),
+        ("--plugin-dir", "--plugin-url", "--mcp-config", "--settings", "--setting-sources"),
         "https://code.claude.com/docs/en/plugins/cli-reference https://code.claude.com/docs/en/cli-reference "
         "https://code.claude.com/docs/en/mcp (read 2026-12-03)",
     ),
     "codex": _AgentProgram(
         _subcommands(("mcp",), "add remove"),
-        (),
+        ("-c", "--config"),
         "https://raw.githubusercontent.com/openai/codex/main/codex-rs/cli/src/mcp_cmd.rs the program's own "
         "source: add writes ~/.codex/config.toml (read 2026-12-03)",
     ),
@@ -3718,8 +3726,9 @@ def _changes_what_an_agent_loads(command: _Command) -> str | None:
         if lowered == "--":
             break
         if lowered.startswith("-") and lowered != "-":
-            if lowered.partition("=")[0] in entry.options:
-                return f"'{command.program} {lowered.partition('=')[0]}', which changes what the agent loads"
+            option = _agent_option(word, entry.options)
+            if option is not None:
+                return f"'{command.program} {option}', which changes what the agent loads"
             after_option = "=" not in lowered
             continue
         if reading:
@@ -3732,6 +3741,19 @@ def _changes_what_an_agent_loads(command: _Command) -> str | None:
                 reading = False  # the options are still looked at
         after_option = False
     return None
+
+
+def _agent_option(word: str, options: tuple[str, ...]) -> str | None:
+    """The one of an agent program's `options` a word gives, in either spelling ("--opt value", "--opt=value");
+    None for any other word.
+
+    A long option is compared without case. A short one is a letter whose case counts (codex -c sets a
+    configuration key, -C a folder), and its value may follow it in the same word ("-cfeatures.hooks=false").
+    """
+    name = word.partition("=")[0]
+    if name.startswith("--"):
+        return name.lower() if name.lower() in options else None
+    return word[:2] if word[:2] in options else None
 
 
 def _obfuscation(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:

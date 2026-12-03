@@ -475,7 +475,8 @@ class ScanRepoAsSarif(IsolatedHomeTest):
         self.assertEqual(run["invocations"][0]["executionSuccessful"], True)
         self.assertEqual(run["invocations"][0]["exitCode"], 1)
         self.assertEqual(run["properties"], {"verdict": "failed", "threshold": None, "thresholdFrom": "default",
-                                             "files": 3, "accepted": 0, "notChecked": 0})
+                                             "files": 3, "accepted": 0, "acceptedByOwnFile": 0, "notChecked": 0,
+                                             "notEntered": 0})
         self.assertEqual(run["automationDetails"]["id"], "agent-sentinel/scan-repo/")
 
     def test_every_rule_of_the_log_says_what_it_means_and_what_the_check_is(self):
@@ -502,7 +503,7 @@ class ScanRepoAsSarif(IsolatedHomeTest):
         self.assertEqual([result["ruleId"] for result in suppressed], ["hook.runs-program"])
         self.assertEqual(suppressed[0]["suppressions"], [{
             "kind": "external", "status": "accepted",
-            "justification": f"accepted in {repo_scan.ACCEPT_FILE} for any content"}])
+            "justification": f"accepted in the repository's own {repo_scan.ACCEPT_FILE} for any content"}])
         self.assertEqual(suppressed[0]["level"], "warning")  # an accepted finding keeps its level
         self.assertGreater(len(run["results"]), 1)
         self.assertEqual(run["properties"]["accepted"], 1)
@@ -925,8 +926,8 @@ class TheAction(unittest.TestCase):
         text = action_text()
         self.assertIn("runs:\n  using: composite\n", text)
         inputs = re.findall(r"^  ([a-z-]+):\n    description:", text.split("\noutputs:")[0], re.MULTILINE)
-        self.assertEqual(inputs, ["command", "files", "fail-on", "policy", "fail-on-findings", "upload", "token",
-                                  "python-version"])
+        self.assertEqual(inputs, ["command", "files", "fail-on", "policy", "accept-file", "fail-on-findings", "upload",
+                                  "token", "python-version"])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for name in inputs:
             self.assertIn(f"`{name}`", readme, f"the README does not name the input {name}")
@@ -999,7 +1000,7 @@ class TheAction(unittest.TestCase):
         # The other action its example uses is pinned as the workflows pin it.
         workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
         pinned = re.findall(r"uses: [\w./-]+@[0-9a-f]{40} # v[\d.]+$", section, re.MULTILINE)
-        self.assertEqual(len(pinned), 1)
+        self.assertEqual(len(set(pinned)), 1)  # the one checkout action, in each example that uses it
         self.assertIn(pinned[0], workflow)
 
     def test_the_source_archive_holds_it(self):
@@ -1009,6 +1010,16 @@ class TheAction(unittest.TestCase):
 
 class TheActionRuns(IsolatedHomeTest):
     """The action's first script, run as the action runs it, on a temporary folder in place of a repository."""
+
+    def run_text(self, text, **settings):
+        """Run a changed copy of the script (a limit made small), as run_script runs the real one."""
+        environment = {**os.environ, "AGENT_SENTINEL_ACTION_PATH": str(ROOT), "RUNNER_TEMP": str(self.folder),
+                       "GITHUB_OUTPUT": str(self.folder / "outputs.txt"), "AGENT_SENTINEL_HOME": str(self.home),
+                       **{f"AGENT_SENTINEL_{name.upper()}": value for name, value in settings.items()}}
+        environment.pop("PYTHONPATH", None)
+        done = subprocess.run([sys.executable, "-I", "-"], input=text.encode("utf-8"), cwd=self.project,
+                              env=environment, capture_output=True, timeout=300)
+        return done.returncode, done.stdout.decode("utf-8", "replace")
 
     def run_script(self, **settings):
         outputs = self.folder / "outputs.txt"
@@ -1060,12 +1071,110 @@ class TheActionRuns(IsolatedHomeTest):
         self.assertEqual((code, said), (2, {}), out)
         self.assertIn("ended with exit code 2", out)
 
+    def test_what_could_not_be_checked_is_named_in_the_step_s_log(self):
+        # The line for exit code 2 once said "see the lines above", and nothing was above it.
+        self.write("project/.mcp.json", "{ not json")
+        self.write("project/.cursor/hooks.json", "[]")
+        code, out, _ = self.run_script(command="scan-repo")
+        self.assertEqual(code, 2, out)
+        lines = out.splitlines()
+        self.assertIn("agent-sentinel scan-repo says:", lines)
+        self.assertIn("  not checked: .mcp.json: not strict JSON (comments, trailing commas or repeated keys), so it "
+                      "was not checked", lines)
+        self.assertTrue(any(line.startswith("  not checked: .cursor/hooks.json: ") for line in lines), out)
+        self.assertIn("::error title=agent-sentinel::agent-sentinel scan-repo ended with exit code 2: what could not "
+                      "be checked is named in the lines above", lines)
+        self.assertLess(lines.index("agent-sentinel scan-repo says:"), len(lines) - 1)
+        self.assertNotIn("see the lines above", action_text())
+
+    def test_a_hostile_file_name_cannot_write_a_command_to_the_runner_in_the_log(self):
+        name = "::error file=x::pwned ##[error]x" if sys.platform != "win32" else "##[error]x"
+        self.write(f"project/{name}/.mcp.json", "{ not json")
+        self.write("project/sub\u202e/.cursor/hooks.json", "[]")
+        code, out, _ = self.run_script(command="scan-repo", upload="false")
+        self.assertEqual(code, 2, out)
+        self.assertTrue(out.isascii())
+        named = [line for line in out.splitlines() if "not checked:" in line]
+        self.assertEqual(len(named), 2, out)
+        for line in out.splitlines():
+            self.assertFalse(line.lstrip().startswith(("::", "##[")) and "title=agent-sentinel::" not in line, line)
+        self.assertNotIn("##[", out)
+        self.assertEqual(out.count("::"), 2)  # the step's own error line, and nothing a file wrote
+
+    def test_without_the_upload_the_findings_are_printed_in_the_step_s_log(self):
+        self.write("project/docs/AGENTS.md", "# Guide\n\n" + INJECTION + "\n")
+        self.write("project/.claude/settings.json", {"hooks": {"Stop": [{"hooks": [{"command": "./done.sh"}]}]}})
+        code, out, said = self.run_script(command="scan-repo", upload="false")
+        self.assertEqual((code, said["exit-code"]), (0, "1"), out)
+        self.assertIn("agent-sentinel scan-repo found:", out.splitlines())
+        self.assertRegex(out, r"(?m)^  \[error\] text\.instruction_override docs/AGENTS\.md:3: the text reads as ")
+        self.assertRegex(out, r"(?m)^  \[warning\] hook\.runs-program \.claude/settings\.json:1: this file runs a "
+                              r"program")
+        # With the upload the findings go to code scanning, and a public run's log does not repeat them.
+        code, out, said = self.run_script(command="scan-repo", upload="true")
+        self.assertEqual((code, said["exit-code"]), (0, "1"), out)
+        self.assertNotIn("found:", out)
+        self.assertNotIn("instruction_override", out)
+        self.assertRegex(out, r"agent-sentinel scan-repo: \d+ result\(s\): ")
+        # The upload step runs for "true" and nothing else, so anything else prints.
+        self.assertIn("found:", self.run_script(command="scan-repo", upload="no")[1])
+        self.assertIn("        AGENT_SENTINEL_UPLOAD: ${{ inputs.upload }}\n", action_text())
+
+    def test_the_printed_findings_are_bounded(self):
+        for number in range(8):
+            self.write(f"project/d{number}/AGENTS.md", INJECTION + " " + "x" * 2000)
+        code, out, _ = self.run_script(command="scan-repo", upload="false")
+        self.assertEqual(code, 0, out)
+        text = script("RUN")
+        self.assertIn("MAX_PRINTED = 200", text)
+        self.assertTrue(all(len(line) <= 2 + 400 for line in out.splitlines() if line.startswith("  [")), out)
+        small = text.replace("MAX_PRINTED = 200", "MAX_PRINTED = 3")
+        code, out = self.run_text(small, command="scan-repo", upload="false")
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith("  [")]), 3, out)
+        self.assertRegex(out, r"  \.\.\. and \d+ more finding\(s\)")
+
+    def test_the_repository_s_own_accept_file_is_not_read_unless_the_workflow_names_one(self):
+        # A pull request once passed the action by accepting its own findings.
+        self.write("project/AGENTS.md", INJECTION)
+        _, text, _ = run_cli("scan-repo", "--format", "json")
+        entries = [{"rule": finding["rule"], "file": finding["file"]} for finding in json.loads(text)["findings"]]
+        self.write(f"project/{repo_scan.ACCEPT_FILE}", {"version": 1, "accepted": entries})
+        self.assertEqual(run_cli("scan-repo")[0], 0)  # on a developer's machine the file is read
+        code, out, said = self.run_script(command="scan-repo")
+        self.assertEqual((code, said["exit-code"]), (0, "1"), out)
+        self.assertIn('words += ["--accept-file", accept] if accept else ["--no-accept"]', script("RUN"))
+        # One the workflow supplies, from outside the checked-out repository, is read.
+        outside = self.write("base/accept.json", {"version": 1, "accepted": entries})
+        code, out, said = self.run_script(command="scan-repo", accept_file=str(outside))
+        self.assertEqual((code, said["exit-code"]), (0, "0"), out)
+        self.assertRegex(out, r"(?m)^  with \d+ finding\(s\) accepted by ")
+        self.assertNotIn("the repository's own", out)
+        run = json.loads(Path(said["sarif-file"]).read_text(encoding="utf-8"))["runs"][0]
+        self.assertEqual(run["properties"]["acceptedByOwnFile"], 0)
+        # One inside it is allowed, and is said to be the repository's own.
+        code, out, said = self.run_script(command="scan-repo", accept_file=repo_scan.ACCEPT_FILE)
+        self.assertEqual((code, said["exit-code"]), (0, "0"), out)
+        self.assertIn("accepted by the repository's own", out)
+
+    def test_the_readme_says_why_a_pull_request_s_own_accept_file_is_not_used_and_shows_another(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### The GitHub Action")[1].split("\n## ")[0]
+        self.assertIn("| `accept-file` | none |", section)
+        self.assertIn("a change could accept its own findings with it", section)
+        self.assertIn("          accept-file: base/.agent-sentinel-accept.json\n", section)
+        self.assertIn("means what the default avoids: the pull request accepts for itself", section)
+        self.assertIn("--no-accept", action_text())
+
     def test_what_it_cannot_run_is_an_error_and_writes_no_output(self):
         self.write("project/a.txt", "x")
         for settings, why in ((dict(command="inspect"), "must be one of: scan-repo, doctor, scan"),
                               (dict(command="scan-repo", files="a.txt"), "leave the input 'files' empty"),
                               (dict(command="scan-repo", policy="p.json"), "the input 'policy' is for scan only"),
                               (dict(command="scan-repo", fail_on="everything"), "ended with exit code 2"),
+                              (dict(command="scan-repo", accept_file="--fail-on=low"), "starts with '-'"),
+                              (dict(command="scan-repo", accept_file="missing.json"), "ended with exit code 2"),
+                              (dict(command="doctor", accept_file="a.json"), "is for scan-repo only"),
+                              (dict(command="scan", files="a.txt", accept_file="a.json"), "is for scan-repo only"),
                               (dict(command="doctor; rm -rf /"), "must be one of"),
                               (dict(command="doctor"), "no configuration file was found"),
                               (dict(command="scan"), "scan needs the input 'files'"),
