@@ -77,9 +77,7 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # A name added to the table belongs in this list or in templates.AGENT_CONFIG_PATTERN.
         self.assertEqual(repo_scan.beyond_the_templates(), [
             ".windsurfrules", ".github/instructions/", "SKILL.md", ".agents/skills/", ".codex/skills/",
-            ".cursor/skills/", ".github/skills/", ".github/hooks/",
-            ".github/copilot/settings.json", ".github/copilot/settings.local.json", ".cursor/mcp.json",
-            ".vscode/mcp.json"])
+            ".cursor/skills/", ".github/skills/", ".cursor/mcp.json", ".vscode/mcp.json"])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".claude/settings.json",
                      ".claude/skills/x/SKILL.md", ".cursor/rules/a.mdc", ".github/copilot-instructions.md"):

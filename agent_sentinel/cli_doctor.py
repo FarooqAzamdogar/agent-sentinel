@@ -1749,6 +1749,8 @@ SARIF_RULES = {
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
     "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
     "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
+    "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",
+    "doctor.copilot-hooks": "An entry of agent-sentinel's Copilot hooks leaves a call unchecked, or cannot be read",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -1816,6 +1818,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.claude_code if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.codex-hooks-off" if line.level == "fail" else "doctor.codex-hooks"),
                line.level, line.text, None, None) for line in extras.codex if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.copilot-hooks-off" if line.level == "fail" else "doctor.copilot-hooks"),
+               line.level, line.text, None, None) for line in extras.copilot if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]

@@ -806,6 +806,14 @@ class EveryFindingOfDoctorHasARule(unittest.TestCase):
                          [("doctor.codex-hooks-off", "fail", "not trusted"),
                           ("doctor.codex-hooks", "warn", "cannot tell")])
 
+    def test_the_lines_of_the_copilot_section_get_the_copilot_rules(self):
+        line = cli_doctor.Line
+        extras = cli_doctor.Extras(copilot=[line("fail", "switched off"), line("warn", "cannot tell"),
+                                            line("info", "reads files only")])
+        self.assertEqual([finding[:3] for finding in cli_doctor.sarif_findings([], {}, [], extras)],
+                         [("doctor.copilot-hooks-off", "fail", "switched off"),
+                          ("doctor.copilot-hooks", "warn", "cannot tell")])
+
     def test_what_a_wrapped_entry_lets_through_is_a_finding_with_a_rule(self):
         # The lines for --allow-method and --allow-extension are a server's lines: a warning for what the
         # entry lets through, a failure for more names than the proxy takes.
