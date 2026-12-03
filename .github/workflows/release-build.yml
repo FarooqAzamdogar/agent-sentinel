@@ -162,8 +162,32 @@ jobs:
           python - <<'REPORT'
           import json
           import os
+          import subprocess
+          import sys
 
-          for step, result in json.loads(os.environ["OUTCOMES"]).items():
-              if result.get("outcome") == "failure":
-                  print(f"::error title=release build::the check '{step}' of release-build.yml failed")
+          failed = [step for step, result in json.loads(os.environ["OUTCOMES"]).items()
+                    if result.get("outcome") == "failure"]
+          for step in failed:
+              print(f"::error title=release build::the check '{step}' of release-build.yml failed")
+
+          # The tests print what failed only in the log. Run them again from the archive, and give each failure
+          # (at most 20) an annotation of its own, as tests.yml does for the checkout.
+          if "tests-from-the-archive" in failed:
+              ran = subprocess.run([sys.executable, "-m", "unittest", "discover", "tests", "-v"],
+                                   cwd=os.path.join(os.environ["RUNNER_TEMP"], "sdist"),
+                                   capture_output=True, text=True, errors="replace", timeout=2400)
+              blocks, block = [], None
+              for line in ran.stderr.splitlines():
+                  if line.startswith(("FAIL: ", "ERROR: ")):
+                      block = [line]
+                      blocks.append(block)
+                  elif line.startswith(("Ran ", "=" * 20)):
+                      block = None
+                  elif block is not None and line.strip() and not line.startswith("-" * 20):
+                      block.append(line.rstrip())
+              for head, *detail in blocks[:20]:
+                  text = "%0A".join(part.replace("%", "%25") for part in detail[-12:])[:3000]
+                  print(f"::error title={head[:200].replace('%', '%25')}::{text or '(no detail)'}")
+              summary = [line for line in ran.stderr.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))]
+              print(f"::error title=tests from the archive::{' / '.join(summary[-2:]) or 'no summary'}")
           REPORT
