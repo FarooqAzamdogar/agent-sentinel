@@ -552,8 +552,60 @@ class TheWorkflows(unittest.TestCase):
         self.assertEqual(re.findall(r"uses: ([\w./-]+)@", publish),
                          ["actions/download-artifact", "pypa/gh-action-pypi-publish"])
         self.assertNotIn("run:", publish)
-        self.assertIn("    needs: build\n", publish)
+        self.assertIn("    needs: [test, build]\n", publish)
         self.assertIn("    environment:\n      name: pypi\n", publish)
+
+    def release_test_job(self):
+        """The text of the release workflow's test job, which stands before its build job."""
+        text = (self.WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        jobs = text.split("\njobs:\n", 1)[1]
+        job = jobs.split("\n  build:\n", 1)[0]
+        # It is the only job there, whatever comment stands above it.
+        self.assertEqual(re.findall(r"^  (\w[\w-]*):$", job, re.MULTILINE), ["test"])
+        return job
+
+    @staticmethod
+    def matrix_of(job):
+        """A job's matrix as written: its systems and its Python versions."""
+        systems = re.search(r"^        os: \[(.*)\]$", job, re.MULTILINE).group(1)
+        pythons = re.search(r"^        python-version: \[(.*)\]$", job, re.MULTILINE).group(1)
+        return [name.strip() for name in systems.split(",")], re.findall(r'"(3\.\d+)"', pythons)
+
+    def test_a_release_waits_for_the_tests_on_every_system_and_python_that_tests_yml_runs(self):
+        # The build job tests the source archive on one system with one Python. Before 0.8.0 nothing tied a
+        # release to the other seven: the publish job now needs a job with the same matrix as tests.yml.
+        tests = (self.WORKFLOWS / "tests.yml").read_text(encoding="utf-8")
+        job = self.release_test_job()
+        systems, pythons = self.matrix_of(job)
+        self.assertEqual((systems, pythons), self.matrix_of(tests))
+        self.assertEqual((systems, len(pythons)), (["ubuntu-latest", "windows-latest"], 4))  # the search works
+        claimed = re.findall(r'"Programming Language :: Python :: (3\.\d+)"',
+                             (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(pythons), sorted(claimed))
+        for needed in ("    runs-on: ${{ matrix.os }}\n", "          python-version: ${{ matrix.python-version }}\n",
+                       "      fail-fast: false\n", "    timeout-minutes: 45\n",
+                       "          python -m unittest discover tests\n",
+                       "      - run: python -m pip install .\n", "      - run: agent-sentinel --version\n"):
+            with self.subTest(needed=needed):
+                self.assertEqual(job.count(needed), 1)
+        _, publish = self.release_jobs()
+        (needs,) = re.findall(r"^    needs: \[(.*)\]$", publish, re.MULTILINE)
+        self.assertEqual([name.strip() for name in needs.split(",")], ["test", "build"])
+
+    def test_the_releases_test_job_runs_the_actions_tests_yml_runs_and_holds_no_token_that_can_write(self):
+        job = self.release_test_job()
+        self.assertEqual(re.findall(r"uses: ([\w./-]+)@", job), ["actions/checkout", "actions/setup-python"])
+        self.assertIn("          persist-credentials: false\n", job)
+        # No permissions of its own: the workflow's "contents: read" is all it has, and no environment.
+        for word in ("permissions:", "id-token", "environment:", "secrets.", "needs:"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, job)
+        # The safeguards the workflow had stay where they were: the build job is not made to depend on
+        # anything that could skip it, and its checks are the ones the tests below hold.
+        build, publish = self.release_jobs()
+        self.assertNotIn("needs:", build)
+        self.assertNotIn("matrix", build + publish)
+        self.assertEqual(publish.count("needs:"), 1)
 
     def test_the_release_refuses_a_tag_that_is_not_the_version_or_whose_commit_is_not_on_main(self):
         build, _ = self.release_jobs()

@@ -12,7 +12,10 @@ and a line for an entry that starts the proxy with a package runner that
 fetches the name agent-sentinel, which on PyPI is another project's, or
 fetches agent-sentinel-mcp while the project is not published there
 (wrapping.runner_problem): such an entry looks wrapped and is counted as
-broken.
+broken. And a line for a wrapped entry that lets through methods outside
+the MCP method table or extensions the proxy does not implement (proxy
+--allow-method, --allow-extension; wrapping.lets_through), with their
+names: each one widens what passes.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from .cli_doctor import launch_lines
 from .clients import CLIENTS, Location
 from .config_file import ConfigError, read_config
 from .textutil import printable
-from .wrapping import command_line, read_proxy_command, runner_problem, status_of
+from .wrapping import command_line, lets_through, read_proxy_command, runner_problem, status_of
 
 HELP = "list the MCP client configurations on this machine and in this folder, and how many servers are protected"
 DESCRIPTION = (
@@ -112,6 +115,9 @@ def _print_location(location: Location) -> None:
         if unpublished:  # counted as broken above; this says why, since the entry looks wrapped
             print(f"  {'':24} {printable(name, limit=60)}: fail: the program that starts the proxy, "
                   f"{printable(proxy.launcher[0], limit=200)}, {unpublished}")
+        widened = lets_through(proxy) if proxy is not None else None
+        if widened:
+            print(f"  {'':24} {printable(name, limit=60)}: warn: {widened}")
         for line in launch_lines(proxy.server if proxy is not None else words or []):
             print(f"  {'':24} {printable(name, limit=60)}: {line.level}: {line.text}")
     if location.client == "claude-desktop":

@@ -302,6 +302,33 @@ class WhyAServerIsBroken(DoctorTest):
         status, text = self.reasons(self.wrapped("s", *extra))
         self.assertEqual(status, "protected", text)
 
+    def test_more_methods_or_extensions_than_the_proxy_takes_is_broken(self):
+        for option, name in (("--allow-method", "x/m{}"), ("--allow-extension", "io.x/e{}")):
+            with self.subTest(option=option):
+                extra = [word for number in range(33) for word in (option, name.format(number))]
+                status, text = self.reasons(self.wrapped("s", *extra))
+                self.assertEqual(status, "broken")
+                self.assertIn(f"{option} is given 33 times, and the proxy accepts at most 32, so it will not start",
+                              text)
+                status, text = self.reasons(self.wrapped("s", *extra[2:]))
+                self.assertEqual(status, "protected", text)
+
+    def test_an_entry_says_which_methods_and_extensions_it_lets_through(self):
+        entry = self.wrapped("s", "--allow-method", "skills/list", "--allow-extension",
+                             "io.modelcontextprotocol/skills")
+        _, servers, _ = self.statuses(self.config({"s": entry}))
+        self.assertEqual(servers["s"]["status"], "protected")
+        self.assertIn({"level": "warn", "text": (
+            "lets through 1 method(s) outside the MCP method table (--allow-method): skills/list; and leaves 1 "
+            "extension(s) the proxy does not implement in both sides' capabilities (--allow-extension): "
+            "io.modelcontextprotocol/skills. Each gets only the checks every message gets")}, servers["s"]["findings"])
+        _, servers, _ = self.statuses(self.config({"s": self.wrapped("s", "--allow-method=skills/get")}, "one.json"))
+        self.assertIn({"level": "warn", "text": (
+            "lets through 1 method(s) outside the MCP method table (--allow-method): skills/get. Each gets only the "
+            "checks every message gets")}, servers["s"]["findings"])
+        _, servers, _ = self.statuses(self.config({"s": self.wrapped("s")}, "none.json"))
+        self.assertNotIn("lets through", json.dumps(servers["s"]["findings"]))
+
     @unittest.skipUnless(sys.platform == "win32", "network paths of this form are a Windows matter")
     def test_an_approver_on_another_machine_is_never_looked_at(self):
         looked_at = []

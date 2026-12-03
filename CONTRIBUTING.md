@@ -101,7 +101,7 @@ The distribution is named `agent-sentinel-mcp` (`name` in `pyproject.toml`, and 
 A release that is not uploaded (0.7.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
-2. `tests.yml` passed for that very commit, on every system and Python. The release itself runs the tests on Ubuntu with Python 3.13 only.
+2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.
 
 Give the repository a tag ruleset (Settings, Rules, Rulesets; target: tags named `v*`) that limits who may create, move or delete such a tag.
 
@@ -260,7 +260,7 @@ A matcher is one way of judging an argument's value (`"pattern"`, `"one_of"`, `"
 
 `commands.py` reads a command line into simple commands and then looks at each one's program and words.
 
-1. Find the list the program belongs to: a wrapper that runs another command (`_WRAPPERS`, with the options of it that take a value), a program that talks to another machine (`_NETWORK_PROGRAMS`), a writer, an installer, a program that changes folder (`_CD_PROGRAMS`). The module's docstring says what each class means.
+1. Find the list the program belongs to: a wrapper that runs another command (`_WRAPPERS`, with the options of it that take a value), a program that talks to another machine (`_NETWORK_PROGRAMS`), a writer, an installer, a program that changes folder (`_CD_PROGRAMS`), an agent program whose own commands change what an agent loads (`_AGENT_PROGRAMS`: add only a form the program's own documentation shows, and write down where you read it and on which day; a test holds that). The module's docstring says what each class means.
 2. If the reader cannot be sure what a form of the command runs, make it unreadable (`Unreadable`), not "nothing found". The policy then asks or refuses.
 3. A word the shell may expand to a hidden protected file counts as that file ("Names the shell expands" in the module's docstring). If the program you add writes, reads or changes folder, say which of its words are paths, so that check applies to them.
 4. In `tests/test_commands.py`, add the command with the class it must get, a look-alike that must stay clean, and a hostile input with a time limit. Add an everyday use of the program to `ORDINARY_BASH` or `ORDINARY_POWERSHELL`: the `claude-code` template must deny none of those commands, and `claude-code-strict` must refuse exactly what `claude-code` asks about, apart from an unreadable command, Monitor and MCP tools.

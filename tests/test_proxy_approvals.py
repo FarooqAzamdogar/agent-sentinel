@@ -18,10 +18,11 @@ from pathlib import Path
 from unittest import mock
 
 from support import INJECTION, POLICY, audit_records, without_ref
+from test_approvers import write_program
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy
 from agent_sentinel import mcp_proxy, session_limits
-from agent_sentinel.approvers import APPROVAL_ID_PREFIX, Answer, DialogApprover, ElicitationApprover
+from agent_sentinel.approvers import APPROVAL_ID_PREFIX, Answer, CommandApprover, DialogApprover, ElicitationApprover
 from agent_sentinel.policy import NOT_PERMITTED
 
 EMAIL = {"to": "bob@example.com", "subject": "Lunch"}
@@ -1049,6 +1050,80 @@ class TheDigestOfTheCall(ApprovalTest):
         self.assertEqual((answered["action"], answered["approval"]), ("block", "unavailable"))
         self.assertIn("no digest", answered["reason"])
         self.assertNotIn("call_digest", answered)
+
+
+class HowLongTheAnswerTook(ApprovalTest):
+    """The dialog refuses an approval that comes sooner than a person can read the question. A command approver
+    is the operator's own program and may be an automated check, so it has no such floor: its answer stands, and
+    the record of the answer says how long it took (answer_seconds), for `report` to count the quick ones."""
+
+    def answer_record(self):
+        (answered,) = [r for r in read_audit(self.audit) if r["event"] == "approval"]
+        return answered
+
+    def test_an_approver_that_answers_at_once_still_approves_and_the_record_says_how_fast(self):
+        h = self.proxy(FakeApprover())
+        h.from_client(call(1, "send_email", EMAIL))
+        to_server, to_client = self.settled(h)
+        self.assertEqual((to_server, to_client), ([call(1, "send_email", EMAIL)], []))  # as before: no floor
+        answered = self.answer_record()
+        self.assertEqual(answered["action"], "allow")
+        self.assertIsInstance(answered["answer_seconds"], float)
+        self.assertGreaterEqual(answered["answer_seconds"], 0.0)
+        self.assertLess(answered["answer_seconds"], 5.0)  # a fake that answers at once, on a busy machine too
+
+    def test_the_time_runs_from_the_question_to_the_answer(self):
+        for approved in (True, False):
+            with self.subTest(approved=approved):
+                self.audit.unlink(missing_ok=True)
+                gate = self.gate()
+                approver = FakeApprover(approved=approved, gate=gate)
+                h = self.proxy(approver)
+                h.from_client(call(1, "send_email", EMAIL))
+                wait_until(lambda: approver.asked)
+                time.sleep(0.3)
+                gate.set()
+                self.settled(h)
+                self.assertGreaterEqual(self.answer_record()["answer_seconds"], 0.25)
+
+    def test_a_real_program_that_always_says_yes_approves_as_before_and_is_timed(self):
+        program = write_program(self.tmp.name, "print('approve')\n")
+        h = self.proxy(CommandApprover(program))
+        h.from_client(call(1, "send_email", EMAIL))
+        wait_until(lambda: h.proxy.waiting_for_approval() == 0, timeout=60.0)
+        self.assertEqual(h.sent_to_server(), [call(1, "send_email", EMAIL)])
+        answered = self.answer_record()
+        self.assertEqual((answered["action"], answered["approver"]), ("allow", "command"))
+        self.assertGreater(answered["answer_seconds"], 0.0)
+
+    def test_an_answer_through_the_client_is_timed_too(self):
+        h = self.proxy(ElicitationApprover())
+        open_session(h, {"elicitation": {"form": {}}})
+        h.from_client(call(2, "send_email", EMAIL))
+        h.from_client(accepted(client_question(h)["id"]))
+        self.settled(h)
+        self.assertGreaterEqual(self.answer_record()["answer_seconds"], 0.0)
+
+    def test_no_time_is_recorded_when_no_answer_came_or_nobody_was_asked(self):
+        gate = self.gate()
+        for name, approver, timeout in (("no answer in time", FakeApprover(gate=gate), 0.3),
+                                        ("nobody can ask", FakeApprover(unavailable="no display"), 10.0),
+                                        ("the approver failed", FakeApprover(error=RuntimeError("boom")), 10.0)):
+            with self.subTest(name):
+                self.audit.unlink(missing_ok=True)
+                h = self.proxy(approver, timeout=timeout)
+                h.from_client(call(1, "send_email", EMAIL))
+                self.settled(h)
+                self.assertNotIn("answer_seconds", self.answer_record())
+
+    def test_a_call_the_client_withdrew_has_no_time(self):
+        gate = self.gate()
+        h = self.proxy(FakeApprover(gate=gate))
+        h.from_client(call(1, "send_email", EMAIL))
+        h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        gate.set()
+        self.settled(h)
+        self.assertNotIn("answer_seconds", self.answer_record())
 
 
 # ---- what the operator reads ----------------------------------------------------------------------------

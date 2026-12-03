@@ -18,7 +18,11 @@ Wrapped, the same entry starts the proxy, which starts the program:
 The --session-group (the client's id unless wrap is told otherwise) is the
 same for every server of one client, so that their proxies share flow marks.
 With `wrap --approve-with`, each entry also gets the proxy's --approve-with,
-once for each way to ask a person, as wrap checked them (cli_wrap.py).
+once for each way to ask a person, as wrap checked them (cli_wrap.py). With
+`wrap --allow-method` and `wrap --allow-extension`, each entry gets the
+proxy's options of those names, for a server that needs an MCP extension;
+doctor and clients say which an entry has (lets_through), since each one
+widens what passes.
 
 Every other key of the entry, known or not, stays where it was. Unwrapping
 rebuilds "command" and "args" from what follows the "--", so no record of the
@@ -78,7 +82,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -755,6 +759,10 @@ class ProxySettings:
     # "command:" and a program's full path, each as the proxy's own check took it (cli_wrap). None by default:
     # a proxy without one refuses the calls the policy says "ask" for.
     approve_with: tuple[str, ...] = ()
+    # proxy --allow-method and --allow-extension for every entry, one for each value, each as the proxy's own
+    # check took it (cli_wrap). None by default: the proxy then keeps to the MCP method table.
+    allow_methods: tuple[str, ...] = ()
+    allow_extensions: tuple[str, ...] = ()
 
 
 def server_label(name: str, taken: set[str]) -> str:
@@ -819,6 +827,10 @@ def wrap_entry(entry: dict[str, Any], settings: ProxySettings, label: str, pins:
         proxy_args += ["--pass-env", name]
     for backend in settings.approve_with:
         proxy_args += ["--approve-with", backend]
+    for method in settings.allow_methods:
+        proxy_args += ["--allow-method", method]
+    for extension in settings.allow_extensions:
+        proxy_args += ["--allow-extension", extension]
     if settings.monitor:
         proxy_args.append("--monitor")
     if settings.contain:
@@ -837,6 +849,40 @@ def wrap_entry(entry: dict[str, Any], settings: ProxySettings, label: str, pins:
                         "protected. Take such variables out of \"env\" first (the proxy's --env-file can give them "
                         "to the server alone)")
     return new
+
+
+def lets_through(proxy: ProxyCommand) -> str | None:
+    """What a wrapped entry lets through beyond the MCP method table, in one line for doctor and clients; None
+    when it has no --allow-method and no --allow-extension. The names are shown as the entry gives them,
+    which need not be names the proxy takes: doctor checks that."""
+    return extras_text(proxy.values("--allow-method"), proxy.values("--allow-extension"))
+
+
+def extras_text(methods: Sequence[str], extensions: Sequence[str]) -> str | None:
+    """The line about methods outside the MCP method table (proxy --allow-method) and extensions the proxy does
+    not implement (--allow-extension) that are let through, or None when there are none.
+
+    Each of them widens what passes, so they are named: printable and cut,
+    and at most as many of each as the proxy accepts.
+    """
+    from .mcp_protocol import MAX_EXTRA_NAMES, MAX_METHOD_CHARS  # here: only doctor, clients and wrap need them
+
+    def named(values: Sequence[str]) -> str:
+        shown = ", ".join(printable(value, limit=MAX_METHOD_CHARS) for value in values[:MAX_EXTRA_NAMES])
+        more = len(values) - MAX_EXTRA_NAMES
+        return shown + (f" ... and {more} more" if more > 0 else "")
+
+    parts = []
+    if methods:
+        parts.append(f"lets through {len(methods)} method(s) outside the MCP method table (--allow-method): "
+                     f"{named(methods)}")
+    if extensions:
+        parts.append(f"leaves {len(extensions)} extension(s) the proxy does not implement in both sides' "
+                     f"capabilities (--allow-extension): {named(extensions)}")
+    if not parts:
+        return None
+    return "; and ".join(parts) + (". Each gets only the checks every message gets" if methods
+                                   else ". Its methods still need --allow-method")
 
 
 def add_session_group(entry: dict[str, Any], group: str, python: str) -> dict[str, Any]:

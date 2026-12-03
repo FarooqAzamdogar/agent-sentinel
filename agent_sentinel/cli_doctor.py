@@ -42,7 +42,10 @@ sandboxed, and is broken when that containment cannot be set up on this
 machine (containment.check), which includes a bwrap sandbox that would show
 the server the audit key file. --audit-key-file, --audit-required and
 --audit-max-bytes need --audit, as the proxy says; the key file is never
-read here.
+read here. An entry that lets through methods outside the MCP method table
+or extensions the proxy does not implement (--allow-method,
+--allow-extension) gets a warning that names them (wrapping.lets_through),
+and is broken with more of either than the proxy accepts.
 
 How each server is launched (launch_lines, with launch.py): a package of
 advisories.py that is malware fails, one with a known vulnerability warns
@@ -160,6 +163,7 @@ from .wrapping import (
     installed_version,
     kind_of,
     launcher_problem,
+    lets_through,
     mentions_proxy,
     python_letters,
     read_proxy_command,
@@ -1040,6 +1044,14 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
     for repeated in sorted({described for described in approvers if approvers.count(described) > 1}):
         lines.append(Line("fail", f"--approve-with {printable(repeated, limit=120)} is given twice, so the proxy "
                                   "will not start"))
+    for option in ("--allow-method", "--allow-extension"):
+        times = len(proxy.values(option))
+        if times > mcp_proxy.protocol.MAX_EXTRA_NAMES:
+            lines.append(Line("fail", f"{option} is given {times} times, and the proxy accepts at most "
+                                      f"{mcp_proxy.protocol.MAX_EXTRA_NAMES}, so it will not start"))
+    widened = lets_through(proxy)
+    if widened:  # not a failure: the operator's own choice, and one that widens what passes
+        lines.append(Line("warn", widened))
     given = sum(1 for option, _ in proxy.options if option == "--approve-with")
     asks_through = approvers if len(set(approvers)) == given else []
     if asks_through:

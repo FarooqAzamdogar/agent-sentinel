@@ -26,7 +26,12 @@ says which of these classes the command line falls into:
                   shell has expanded it (see "Names the shell expands" below). The same
                   for the code agent-sentinel runs from: its package in site-packages, and
                   the ".pth", ".start" and sitecustomize files Python runs at every start from there,
-                  which only a WRITE counts for (reading installed code is no secret)
+                  which only a WRITE counts for (reading installed code is no secret).
+                  And an agent program told to change what an agent loads: claude plugin
+                  install, claude plugin marketplace add, claude mcp add, claude --plugin-dir,
+                  codex mcp add, gemini extensions install ... (_AGENT_PROGRAMS has the list
+                  and where each form was read); the commands that only read (claude plugin
+                  list, claude mcp list, claude --version) take no class
     obfuscation   hides what runs: base64 -d piped to a shell, powershell -EncodedCommand,
                   eval, iex, bash -c with a $( ) in its command, text piped into a shell
                   or an interpreter that runs it (echo 'curl x' | bash), a command's
@@ -1975,8 +1980,63 @@ _RENAMERS = frozenset({"ren", "rename", "rename-item", "rni"})
 _MAX_RENAMED = 8  # words of one rename put together each way (a rename has two)
 # Programs that write the text they are given (from the command line or its pipe) to the files they name.
 _TEXT_WRITERS = frozenset({"tee", "tee-object", "set-content", "sc", "add-content", "ac", "out-file", "sponge"})
+
+
+class _AgentProgram(NamedTuple):
+    """An agent program, and the commands of it that change what an agent loads (_AGENT_PROGRAMS)."""
+
+    changing: frozenset[tuple[str, ...]]  # the subcommands, each as its words in lowercase: ("plugin", "install")
+    options: tuple[str, ...] = ()  # the options that load a plugin or MCP servers for the run they start
+    confirmed: str = ""  # where the forms were read, and on which day
+
+
+def _subcommands(groups: Iterable[str], names: str) -> frozenset[tuple[str, ...]]:
+    """Each group (a word, or words with blanks between them) with each of the names after it."""
+    return frozenset((*group.split(), name) for group in groups for name in names.split())
+
+
+# Agent programs whose own commands change what an agent loads, with no file in the line the reader
+# could tell it by: a plugin (hooks, skills, MCP servers, programs on the PATH of the shell tool), an
+# extension or a skill installed, enabled, switched off or removed; an MCP server added or removed; a
+# plugin or a set of MCP servers loaded for one run by an option. Each is config_write. Only what the
+# program's own documentation shows is listed, with where it was read and when; the subcommands that
+# only read (list, get, details, validate, --version) and those about a sign-in (login, logout) are
+# left out, and so is everything the pages did not show. Aliases are listed as the pages give them
+# ("claude plugins" for "claude plugin"; i, remove, rm, autoremove).
+# Not confirmed, so not listed: cursor-agent (its documentation address answered with a redirect to
+# another site on 2026-12-03) and "gh copilot" (gh is a network program whatever it is given).
+_AGENT_PROGRAMS = {
+    "claude": _AgentProgram(
+        _subcommands(("plugin", "plugins"),
+                     "install i uninstall remove rm enable disable update configure prune autoremove")
+        | _subcommands(("plugin marketplace", "plugins marketplace"), "add remove rm update")
+        | _subcommands(("mcp",), "add add-json add-from-claude-desktop remove"),
+        ("--plugin-dir", "--plugin-url", "--mcp-config"),
+        "https://code.claude.com/docs/en/plugins/cli-reference https://code.claude.com/docs/en/cli-reference "
+        "https://code.claude.com/docs/en/mcp (read 2026-12-03)",
+    ),
+    "codex": _AgentProgram(
+        _subcommands(("mcp",), "add remove"),
+        (),
+        "https://raw.githubusercontent.com/openai/codex/main/codex-rs/cli/src/mcp_cmd.rs the program's own "
+        "source: add writes ~/.codex/config.toml (read 2026-12-03)",
+    ),
+    "gemini": _AgentProgram(
+        _subcommands(("mcp",), "add remove enable disable")
+        | _subcommands(("extensions",), "install uninstall update enable disable link config")
+        | _subcommands(("skills",), "install link uninstall enable disable"),
+        (),
+        "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md and "
+        "docs/tools/mcp-server.md, docs/extensions/reference.md there (read 2026-12-03)",
+    ),
+}
+# Every start of one of those subcommands, so that a line is read once whatever it holds.
+_AGENT_SUBCOMMAND_STARTS = {
+    program: frozenset(path[:length] for path in entry.changing for length in range(1, len(path)))
+    for program, entry in _AGENT_PROGRAMS.items()
+}
 # Programs that change the folder later commands of the line run in.
-_CD_PROGRAMS = frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
+_CD_PROGRAMS =frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-location"})
 # Folders that hold an agent's or a tool's configuration, git's hooks and settings, or keys: a command
 # line that changes into one and then writes may write a file there by a plain relative name. The name
 # may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
@@ -3631,6 +3691,45 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
             if other.program == "find" and _find_may_reach_protected(other.words) or any(
                     _protected(word, other.shell, values) for word in other.words):
                 return f"program '{program}' with names from '{other.program}', which may be protected files"
+    return _changes_what_an_agent_loads(command)
+
+
+def _changes_what_an_agent_loads(command: _Command) -> str | None:
+    """What an agent program is told that changes what an agent loads (_AGENT_PROGRAMS): one of its
+    subcommands that installs, enables or removes a plugin, an extension, a skill or an MCP server, or
+    an option that loads one for the run. None for any other program and any other command of these.
+
+    The subcommand is the first words that are not options. Which of a program's options take a value
+    is not known here, so a word after an option may be that option's value or the subcommand: it is
+    read as the subcommand when it spells one and passed over when it does not ("claude --model opus
+    plugin install x", "claude --debug plugin install x"). A word that is neither ends the reading, so
+    a prompt that only talks about these commands is not one ("claude -p 'how do I ...'" is one word).
+    Words after a "--" belong to something else: the server command of "mcp add".
+    """
+    entry = _AGENT_PROGRAMS.get(command.program)
+    if entry is None:
+        return None
+    starts = _AGENT_SUBCOMMAND_STARTS[command.program]
+    path: tuple[str, ...] = ()
+    reading, after_option = True, False
+    for word in command.words:
+        lowered = word.lower()
+        if lowered == "--":
+            break
+        if lowered.startswith("-") and lowered != "-":
+            if lowered.partition("=")[0] in entry.options:
+                return f"'{command.program} {lowered.partition('=')[0]}', which changes what the agent loads"
+            after_option = "=" not in lowered
+            continue
+        if reading:
+            longer = (*path, lowered)
+            if longer in entry.changing:
+                return f"'{command.program} {' '.join(longer)}', which changes what the agent loads"
+            if longer in starts:
+                path = longer
+            elif not after_option:
+                reading = False  # the options are still looked at
+        after_option = False
     return None
 
 
