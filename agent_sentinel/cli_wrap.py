@@ -15,7 +15,10 @@ person is asked about the calls the policy says "ask" for; without it the
 proxy refuses them. The values are the proxy's (dialog, elicitation,
 command:PROGRAM) and are checked by the proxy's own function; a command's
 program is written as its full path, and is refused for a project's
-configuration when it lies inside the project. Remote
+configuration when it lies inside the project. With wrap --allow-method
+and --allow-extension, each gets the proxy's options of those names, for a
+server that needs an MCP extension: the values are the proxy's, checked by
+the proxy's own functions (never tasks, at most 32 of each). Remote
 servers, entries already wrapped, and Claude Desktop
 Extensions are listed and left alone: none of them can be wrapped. One
 thing is offered for an entry that is wrapped already: when it has no
@@ -77,6 +80,7 @@ from .wrapping import (
     add_session_group,
     check_python,
     command_line,
+    extras_text,
     kind_of,
     launcher_problem,
     pins_file,
@@ -105,10 +109,12 @@ examples:
 """
 USAGE = """agent-sentinel wrap --client NAME [--config FILE | --project] --policy POLICY [--audit FILE]
                            [--pins-dir DIR] [--server NAME ...] [--approve-with BACKEND ...] [--monitor]
-                           [--contain] [--session-group NAME | --no-session-group] [--apply]
+                           [--contain] [--session-group NAME | --no-session-group]
+                           [--allow-method METHOD ...] [--allow-extension ID ...] [--apply]
        agent-sentinel wrap --client NAME --policy POLICY --name NAME [--audit FILE] [--pins-dir DIR]
                            [--approve-with BACKEND ...] [--monitor] [--contain]
-                           [--session-group NAME | --no-session-group] -- SERVER_COMMAND ..."""
+                           [--session-group NAME | --no-session-group]
+                           [--allow-method METHOD ...] [--allow-extension ID ...] -- SERVER_COMMAND ..."""
 TAKES_SERVER_COMMAND = True
 HIDDEN = "<value not shown>"
 
@@ -138,6 +144,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                             "what each server of this client delivered (default: the client's name)")
     group.add_argument("--no-session-group", action="store_true",
                        help="give the proxies no session group: each server's flow marks stay its own")
+    parser.add_argument("--allow-method", type=mcp_proxy._extra_method, action="append", default=[], metavar="METHOD",
+                        help="start the proxies with --allow-method METHOD: let this method through although it is "
+                             "outside the MCP method table, such as an extension's skills/list (repeat it for more, "
+                             f"at most {mcp_proxy.protocol.MAX_EXTRA_NAMES}; never a method of tasks). It widens "
+                             "what passes: name the one server that needs it with --server")
+    parser.add_argument("--allow-extension", type=mcp_proxy._extra_extension, action="append", default=[],
+                        metavar="ID",
+                        help="start the proxies with --allow-extension ID: leave this extension, such as "
+                             "io.modelcontextprotocol/skills, in both sides' capabilities although the proxy does "
+                             f"not implement it (repeat it for more, at most {mcp_proxy.protocol.MAX_EXTRA_NAMES}; "
+                             "never tasks). Its methods need --allow-method")
     parser.add_argument("--name", metavar="NAME", help="with a server command after '--': the server's name")
     parser.add_argument("--apply", action="store_true",
                         help="write the change (after a backup); without it, only show it")
@@ -172,6 +189,7 @@ def run(args: argparse.Namespace) -> int:
     names = selected(servers, args.server)
     approvers = _approvers(args.approve_with)
     _keep_approvers_out_of_the_project(approvers, config)
+    _check_extras(args)
     loaded = _policy(args.policy)
     if loaded is None:
         return EXIT_ERROR
@@ -297,7 +315,17 @@ def _settings(args: argparse.Namespace, policy_path: str, python: PythonCheck) -
         contain=args.contain,
         session_group=None if args.no_session_group else (args.session_group or args.client),
         approve_with=tuple(args.approve_with),
+        allow_methods=tuple(args.allow_method),
+        allow_extensions=tuple(args.allow_extension),
     )
+
+
+def _check_extras(args: argparse.Namespace) -> None:
+    """Refuse more --allow-method or --allow-extension values than the proxy starts with, in the proxy's words."""
+    for option, given in (("--allow-method", args.allow_method), ("--allow-extension", args.allow_extension)):
+        if len(given) > mcp_proxy.protocol.MAX_EXTRA_NAMES:
+            raise CommandError(f"{option} is given {len(given)} times; at most {mcp_proxy.protocol.MAX_EXTRA_NAMES} "
+                               "are accepted")
 
 
 def _approvers(values: list[str]) -> list[ApprovalBackend]:
@@ -415,7 +443,7 @@ def _wrapped_already_step(name: str, entry: Any, settings: ProxySettings) -> Ste
     versions before 0.6 wrapped) is given this run's group: that one option is the whole change."""
     found = proxy_command_of(entry)
     group = found.value("--session-group")
-    asks = _asks_otherwise(found, settings)
+    asks = _asks_otherwise(found, settings) + _lets_through_otherwise(found, settings)
     if settings.session_group is None:
         return Step(name, entry, None, "skipped: already wrapped" + asks)
     if group is not None:
@@ -445,6 +473,21 @@ def _asks_otherwise(found: ProxyCommand, settings: ProxySettings) -> str:
                 "--approve-with")
     return (f"; it asks through {_ways_to_ask(has)}, not through {_ways_to_ask(wanted)}: to change that, unwrap "
             "it, then wrap again")
+
+
+def _lets_through_otherwise(found: ProxyCommand, settings: ProxySettings) -> str:
+    """What to add about an entry that is wrapped already, when this run was given --allow-method or
+    --allow-extension and the entry has others, or none. wrap leaves it as it is, so that is said, with what
+    to do; empty when the run names none or the entry has the same."""
+    wanted = (list(settings.allow_methods), list(settings.allow_extensions))
+    has = (found.values("--allow-method"), found.values("--allow-extension"))
+    if not any(wanted) or has == wanted:
+        return ""
+    if not any(has):
+        return ("; it has no --allow-method or --allow-extension, so it lets none of these through: unwrap it, "
+                "then wrap again with them")
+    return ("; it lets through other methods or extensions than this command names (--allow-method, "
+            "--allow-extension): to change that, unwrap it, then wrap again")
 
 
 def _ways_to_ask(values: list[str]) -> str:
@@ -485,6 +528,9 @@ def _print_header(config: ConfigFile, client: str, settings: ProxySettings, poli
         print(f"  Its {asks}")
     for warning in approver_warnings(approvers):
         print(warning)
+    widened = extras_text(settings.allow_methods, settings.allow_extensions)
+    if widened:
+        print(f"Each wrapped server {widened}.")
     print(f"Each wrapped server logs to {shown_path(settings.audit)}")
     print(f"and keeps its tool pins in its own file in {shown_path(settings.pins_folder)}")
     if settings.session_group is not None and shares:  # only when an entry is, or would be, in the group
@@ -602,6 +648,7 @@ def _print_snippet(args: argparse.Namespace) -> int:
     if not args.name:
         raise CommandError("give the server a name with --name, for example --name files")
     approvers = _approvers(args.approve_with)
+    _check_extras(args)
     loaded = _policy(args.policy)
     if loaded is None:
         return EXIT_ERROR
@@ -627,6 +674,9 @@ def _print_snippet(args: argparse.Namespace) -> int:
     asks = _ask_rules(loaded[1], settings, approvers)
     if asks:  # as for a configuration that is wrapped: an entry without an approver refuses every "ask"
         print(f"The policy's {asks}")
+    widened = extras_text(settings.allow_methods, settings.allow_extensions)
+    if widened:
+        print(f"The entry {widened}.")
     for warning in launch_warnings(command):
         print(warning[0].upper() + warning[1:])
     for warning in approver_warnings(approvers):
