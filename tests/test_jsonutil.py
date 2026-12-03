@@ -59,8 +59,13 @@ class Reading(unittest.TestCase):
         self.assertIn("appears twice", str(caught.exception))
 
 
+def loads_with_comments(text):
+    """What config_file and repo_scan do with a file that may have comments."""
+    return jsonutil.loads(jsonutil.without_comments(text))
+
+
 class JsonWithComments(unittest.TestCase):
-    """without_comments and loads_with_comments: JSONC as VS Code writes it, and nothing more."""
+    """without_comments, as config_file and repo_scan use it: JSONC as VS Code writes it, and nothing more."""
 
     def test_comments_and_trailing_commas_are_read_and_the_text_keeps_its_length_and_lines(self):
         text = '{\r\n  // one\n  "a": [1, 2, /* two\n lines */ ], // three\n  "b": {"c": null,},\n}\n'
@@ -69,7 +74,7 @@ class JsonWithComments(unittest.TestCase):
         self.assertEqual([at for at, char in enumerate(plain) if char in "\r\n"],
                          [at for at, char in enumerate(text) if char in "\r\n"])
         self.assertEqual(plain.index('"b"'), text.index('"b"'))
-        self.assertEqual(jsonutil.loads_with_comments(text), {"a": [1, 2], "b": {"c": None}})
+        self.assertEqual(loads_with_comments(text), {"a": [1, 2], "b": {"c": None}})
 
     def test_plain_json_is_left_as_it_is(self):
         for text in ('{"a": [1, 2.5, true, null, "x"]}', "[]", "", '"a // b /* c */ d,]"', '{"a\\"//": "\\\\"}'):
@@ -81,7 +86,7 @@ class JsonWithComments(unittest.TestCase):
                      "[1] # x", "[1] /* open", "[1] /", "/ / x\n[1]", '{"a": 1e999}', '["open]', "// only"):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
-                    jsonutil.loads_with_comments(text)
+                    loads_with_comments(text)
 
     def test_a_line_comment_with_a_doubtful_line_end_in_it_is_not_read(self):
         # Readers do not agree whether these end a line. One that ends the comment at U+2028 reads "b";
@@ -96,19 +101,19 @@ class JsonWithComments(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     jsonutil.without_comments(text)
                 with self.assertRaises(ValueError):
-                    jsonutil.loads_with_comments(text)
+                    loads_with_comments(text)
 
     def test_the_line_ends_every_reader_agrees_on_end_a_line_comment(self):
-        self.assertEqual(jsonutil.loads_with_comments('{"a": 1, // x\n"b": 2 // y\r\n} // z'), {"a": 1, "b": 2})
-        self.assertEqual(jsonutil.loads_with_comments('{"a": 1 // x\r\n}\r\n'), {"a": 1})
+        self.assertEqual(loads_with_comments('{"a": 1, // x\n"b": 2 // y\r\n} // z'), {"a": 1, "b": 2})
+        self.assertEqual(loads_with_comments('{"a": 1 // x\r\n}\r\n'), {"a": 1})
 
     def test_a_doubtful_line_end_elsewhere_is_what_it_was(self):
         # In a string and in a block comment nothing is in doubt; between values it is no white space of JSON.
-        self.assertEqual(jsonutil.loads_with_comments('{"a": "x\u2028y" /* a\u2028b\x0c\rc */}'), {"a": "x\u2028y"})
+        self.assertEqual(loads_with_comments('{"a": "x\u2028y" /* a\u2028b\x0c\rc */}'), {"a": "x\u2028y"})
         for text in ('{"a": 1,\u2028"b": 2}', '[1]\x0c', '[1,\x85 2]'):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
-                    jsonutil.loads_with_comments(text)
+                    loads_with_comments(text)
 
     def test_a_megabyte_of_doubtful_line_ends_is_refused_fast(self):
         import time
@@ -116,13 +121,13 @@ class JsonWithComments(unittest.TestCase):
         started = time.monotonic()
         for text in ("// " + "\u2028" * 1_000_000 + "\n{}", "[" + "//\r\n" * 250_000 + "1]"):
             try:
-                jsonutil.loads_with_comments(text)
+                loads_with_comments(text)
             except ValueError:
                 pass
         self.assertLess(time.monotonic() - started, 10)
 
     def test_a_comment_inside_a_string_is_text(self):
-        self.assertEqual(jsonutil.loads_with_comments('["a // b", "/* c */", "d\\\\", "e\\",]"] // f'),
+        self.assertEqual(loads_with_comments('["a // b", "/* c */", "d\\\\", "e\\",]"] // f'),
                          ["a // b", "/* c */", "d\\", 'e",]'])
 
 

@@ -1149,7 +1149,7 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
 # ---- MCP configurations ----------------------------------------------------------------------------------
 
 # The clients that write their configuration as JSON with comments (JSONC), by clients.py. Such a file is read
-# with jsonutil.loads_with_comments; every other file is strict JSON.
+# with jsonutil.without_comments first; every other file is strict JSON.
 CLIENTS_WITH_COMMENTS = frozenset(name for name, client in clients.CLIENTS.items() if client.comments)
 
 

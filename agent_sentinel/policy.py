@@ -1185,10 +1185,6 @@ class Policy:
                          if rule.command is not None and rule.command.labels_by_class and rule.matches(tool)
                          for label in rule.command.labels(args))
 
-    def call_labels(self, tool: str, args: Any) -> frozenset[str]:
-        """Every flow label the policy gives this call: the tool's labels and its command's (for explain, check)."""
-        return self.tool_labels(tool) | self.command_labels(tool, args)
-
     def schema_checks_for(self, tool: str) -> SchemaChecks:
         """The schema_checks that apply to `tool` (the proxy's checks against the server's schemas), every value set.
 

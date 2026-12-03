@@ -677,12 +677,6 @@ def era_of(version: str) -> str | None:
     return MODERN if version in MODERN_VERSIONS else None
 
 
-def methods_of(version: str) -> tuple[Method, ...]:
-    """The rows of the method table for one protocol revision (none for a revision the proxy does not know)."""
-    era = era_of(version)
-    return tuple(row for row in METHODS if era in row.eras)
-
-
 def in_method_table(method: str, sender: str, is_request: bool, era: str | None) -> bool:
     """Whether `sender` may send this request (or notification) as a message of its own in a session of `era`.
 

@@ -966,7 +966,7 @@ def _npm_highest(wanted: str) -> tuple[tuple[int, ...], bool] | None:
         return None
     highest = None
     for alternative in wanted.split("||"):
-        low, hyphen, high = alternative.partition(" - ")
+        _, hyphen, high = alternative.partition(" - ")
         text = "<=" + high.strip() if hyphen else alternative
         limit = None
         for operator, version in _COMPARATOR.findall(text):

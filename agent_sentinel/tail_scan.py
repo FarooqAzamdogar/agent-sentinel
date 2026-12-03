@@ -243,23 +243,6 @@ def compacted(text: str) -> str:
     return "".join(pieces)
 
 
-def start_of(text: str, kind: str = VIEW_KINDS[0]) -> str:
-    """The first HEAD_CHARS characters of the view of kind `kind` of `text`: what is read after a tail.
-
-    It starts with a space when the text starts with a blank in that kind of view.
-    """
-    return _Ends(text).start(kind)
-
-
-def end_of(text: str, kind: str = VIEW_KINDS[0]) -> str:
-    """The last TAIL_CHARS characters of the view of kind `kind` of `text`: what is kept as its tail.
-
-    It ends with a space when the text ends with a blank in that kind of
-    view (and starts with one when the whole text is kept and starts with one).
-    """
-    return _Ends(text).end(kind)[0]
-
-
 _Views = dict[str, tuple[str, str]]  # kind -> (the compacted piece of its source, the view of that piece)
 
 

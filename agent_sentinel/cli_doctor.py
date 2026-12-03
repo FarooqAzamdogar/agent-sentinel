@@ -147,7 +147,6 @@ from .clients import CLIENTS
 from .config_file import ConfigError, read_config
 from .control_plane import ControlFile
 from .firewall import SERVER_NAME
-from .launch import unpinned_package  # noqa: F401  (doctor's own check, kept under its old name too)
 from .leaks import find_secrets
 from .pins import pending_path
 from .policy import Policy, PolicyError

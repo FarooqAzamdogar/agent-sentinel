@@ -10,7 +10,6 @@ import json
 import os
 import threading
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import support

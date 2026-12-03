@@ -132,7 +132,6 @@ PRIVATE = "private"
 SINK = "sink"  # describes a tool, never content: it is never a mark
 BUILTIN_LABELS = (UNTRUSTED, PRIVATE, SINK)
 
-MAX_LABEL_CHARS = 40
 # A label is a short lowercase word: it is written in policies and in audit reasons.
 _LABEL = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 

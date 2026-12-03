@@ -858,11 +858,6 @@ class ToolPins:
         """The pins file, or None when pins are kept in memory only."""
         return self._path
 
-    @staticmethod
-    def fingerprint(tool: dict[str, Any]) -> str:
-        """The fingerprint of a tool definition (its PINNED_FIELDS["tools"] members)."""
-        return fingerprint(definition_of("tools", tool))
-
     def check(self, name: str, tool: dict[str, Any]) -> str:
         """check_item for a tool."""
         return self.check_item("tools", name, tool)

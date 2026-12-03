@@ -45,7 +45,7 @@ from pathlib import Path
 from .cli_common import CommandError
 # Owner-only folders (see "Permissions" above). They live in filelock, which the session and hook-state stores
 # import too (this module cannot be: it imports what imports them).
-from .filelock import MAX_FOLDERS_CREATED, PRIVATE_FOLDER_MODE, make_private_folder  # noqa: F401
+from .filelock import make_private_folder  # noqa: F401
 
 ENV_VAR = "AGENT_SENTINEL_HOME"
 FOLDER_NAME = ".agent-sentinel"

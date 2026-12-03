@@ -148,9 +148,8 @@ class TheMethodTable(unittest.TestCase):
             with self.subTest(version=version):
                 era = mcp_protocol.era_of(version)
                 self.assertIn(era, mcp_protocol.ERAS)
-                self.assertEqual({row.name for row in mcp_protocol.methods_of(version)}, names(era))
+                self.assertEqual({row.name for row in mcp_protocol.METHODS if era in row.eras}, names(era))
         self.assertIsNone(mcp_protocol.era_of("2099-01-01"))
-        self.assertEqual(mcp_protocol.methods_of("2099-01-01"), ())
 
     def test_no_row_is_there_twice_and_each_is_complete(self):
         keys = [(row.name, row.sender, row.kind) for row in mcp_protocol.METHODS]

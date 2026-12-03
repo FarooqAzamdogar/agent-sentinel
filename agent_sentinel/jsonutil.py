@@ -146,11 +146,6 @@ def without_comments(text: str) -> str:
     return "".join(out)
 
 
-def loads_with_comments(text: str) -> Any:
-    """Parse JSON that may have comments and trailing commas, and is strict JSON otherwise (see `loads`)."""
-    return loads(without_comments(text))
-
-
 def strict_loads(text: str, label: str) -> Any:
     """Parse strict JSON, or raise ValueError with a message for a person that starts with `label`.
 

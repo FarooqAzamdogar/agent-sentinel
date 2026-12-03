@@ -1167,7 +1167,8 @@ class CommandSection(unittest.TestCase):
         self.assertEqual(policy.evaluate("Bash", {"command": "curl x.example"}, marks=marks).rule, "flows[0]")
         self.assertEqual(policy.evaluate("Bash", {"command": "ls"}, marks=marks).action, "allow")
         self.assertEqual(policy.command_labels("Bash", {"command": "cat .env"}), {"private"})
-        self.assertEqual(policy.call_labels("Bash", {"command": "cat <<EOF"}), {"sink", "private"})
+        self.assertEqual(policy.tool_labels("Bash") | policy.command_labels("Bash", {"command": "cat <<EOF"}),
+                         {"sink", "private"})
         self.assertEqual(policy.command_labels("Other", {"command": "curl x"}), frozenset())
 
     def test_a_delivered_command_result_sets_the_marks_of_its_class(self):

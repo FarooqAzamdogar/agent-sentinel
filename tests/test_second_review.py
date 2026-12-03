@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, audit_records, without_ref
-from test_proxy import Harness, call, reply, request, text_result
+from test_proxy import Harness, call, reply, request
 from agent_sentinel import BlockedError, Firewall, Policy, mcp_proxy, scan
 from agent_sentinel.detector import scan_views
 from agent_sentinel.mcp_proxy import ToolPins

@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
-from agent_sentinel import __version__, cli_doctor, clients, templates, wrapping
+from agent_sentinel import __version__, cli_doctor, clients, launch, templates, wrapping
 from agent_sentinel.approvers import DialogApprover, ElicitationApprover
 
 TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
@@ -862,13 +862,13 @@ class PackagesAndSecrets(DoctorTest):
         }
         for words, package in cases.items():
             with self.subTest(words=words):
-                self.assertEqual(cli_doctor.unpinned_package(list(words))[0], package)
+                self.assertEqual(launch.unpinned_package(list(words))[0], package)
         for words in (("npx", "-y", "@scope/pkg@1.2.3"), ("npx", "pkg@1.2.3-beta.1"), ("uvx", "pkg==1.2.3"),
                       ("uvx", "pkg@1.2.3"), ("uvx", "--from", "pkg==0.6.2", "pkg"), ("npx", "./local/server"),
                       ("npx", "github:user/repo"), ("uvx", "git+https://x/y"), ("node", "server.js"),
                       ("npx",), ("npx", "-y"), ("uvx", "--from")):
             with self.subTest(words=words):
-                self.assertIsNone(cli_doctor.unpinned_package(list(words)))
+                self.assertIsNone(launch.unpinned_package(list(words)))
 
     def test_an_unpinned_package_is_a_warning_with_the_fix(self):
         code, out, _ = self.doctor(self.config({"s": self.wrapped("s", server=["npx", "-y", "some-mcp"])}))

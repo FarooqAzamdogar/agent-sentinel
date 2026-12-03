@@ -258,7 +258,6 @@ MAX_FIRST_CHECK_SECONDS = 20.0
 # regular expression, as Claude Code reads a matcher with characters other than
 # letters, digits, "_", "-", spaces, "," and "|".
 RESULTS_MATCHER = "WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*"
-_RESULTS_MATCHER = re.compile(RESULTS_MATCHER)
 # The built-in tools that hand Claude a subagent's report: Agent, and SubagentHandback in auto mode.
 # A flagged report stops the whole agent (a built-in tool's output cannot be reliably replaced).
 SUBAGENT_REPORT_TOOLS = ("Agent", "SubagentHandback")
@@ -1117,11 +1116,6 @@ def _marked_before_the_call(firewall: Firewall, tool: str, decision: Decision, a
         return firewall.refuse(tool, reason, public_reason=_UNCHECKED_CALL, rule=RULE_SESSION,
                                call_id=decision.call_id)
     return decision
-
-
-def covered_by_results_hooks(tool: str) -> bool:
-    """Whether the PostToolUse hooks run for `tool` as `hook install` sets them up by default (RESULTS_MATCHER)."""
-    return _RESULTS_MATCHER.fullmatch(tool) is not None
 
 
 def _argument_names(event: dict[str, Any]) -> list[str]:

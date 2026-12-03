@@ -116,7 +116,6 @@ EXIT_BLOCK = 2
 # Codex's names for its own tools in a hook's input (hooks guide, "Tool coverage").
 SHELL_TOOL = "Bash"
 PATCH_TOOL = "apply_patch"
-MCP_PREFIX = "mcp__"
 # The one key of the shell tool's and the patch tool's input, and what PermissionRequest may add to it.
 COMMAND_KEY = "command"
 DESCRIPTION_KEY = "description"

@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Sequence
 
-from .auditlog import CHAIN_START, PROTOCOL, SESSION_END, SESSION_START, iter_lines, parse_record  # noqa: F401
+from .auditlog import CHAIN_START, PROTOCOL, SESSION_END, SESSION_START, parse_record  # noqa: F401
 from .auditlog import file_head, iter_whole_file, read_again_if_changed
 from .filelock import lock_file, unlock_file
 from .jsonutil import loads as strict_json

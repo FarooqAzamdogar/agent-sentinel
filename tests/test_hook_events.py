@@ -13,6 +13,7 @@ temporary folder: no test reads the real ~/.claude.
 
 import json
 import os
+import re
 import time
 import unittest
 from unittest import mock
@@ -38,9 +39,9 @@ def with_tools(**tools):
 class ResultsMatcher(HookTest):
     def test_the_default_matcher_covers_mcp_resources_but_not_subagent_reports_or_monitor(self):
         for tool in ("WebFetch", "WebSearch", "mcp__docs__get_page", "ReadMcpResourceTool", "ListMcpResourcesTool"):
-            self.assertTrue(claude_hooks.covered_by_results_hooks(tool), tool)
+            self.assertTrue(re.fullmatch(claude_hooks.RESULTS_MATCHER, tool), tool)
         for tool in ("Agent", "SubagentHandback", "Monitor", "Read", "Bash", "Grep"):
-            self.assertFalse(claude_hooks.covered_by_results_hooks(tool), tool)
+            self.assertFalse(re.fullmatch(claude_hooks.RESULTS_MATCHER, tool), tool)
         # Hooks installed by 0.5 never ran for the MCP resource tools: only the 0.5 set waits for the output.
         self.assertTrue(claude_hooks.marks_wait_for_the_output("mcp__docs__get_page"))
         self.assertFalse(claude_hooks.marks_wait_for_the_output("ReadMcpResourceTool"))

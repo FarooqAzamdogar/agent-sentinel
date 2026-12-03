@@ -44,6 +44,11 @@ ICON = {"src": "https://icons.example.com/a.png", "mimeType": "image/png"}
 WIDEST = "\U0001F600"
 
 
+def tool_fingerprint(tool):
+    """The fingerprint the pins file keeps for a tool definition."""
+    return pins_module.fingerprint(pins_module.definition_of("tools", tool))
+
+
 def read_audit(path):
     return audit_records(Path(path))
 
@@ -109,8 +114,8 @@ class ThePinsFile(WithATemporaryFolder):
         self.assertEqual(pins_module.definition_of("tools", dict(pinned, _meta={"counter": 1})), pinned)
 
     def test_a_tool_without_the_new_members_keeps_the_fingerprint_version_1_gave_it(self):
-        self.assertEqual(ToolPins.fingerprint(TOOL), v1_fingerprint(TOOL))
-        self.assertNotEqual(ToolPins.fingerprint(dict(TOOL, icons=[ICON])), v1_fingerprint(dict(TOOL, icons=[ICON])))
+        self.assertEqual(tool_fingerprint(TOOL), v1_fingerprint(TOOL))
+        self.assertNotEqual(tool_fingerprint(dict(TOOL, icons=[ICON])), v1_fingerprint(dict(TOOL, icons=[ICON])))
 
     def test_a_written_file_reads_back_the_same(self):
         pins = ToolPins(self.pins_file)
@@ -745,7 +750,7 @@ class UpgradingAVersion1File(WithATemporaryFolder):
         self.assertEqual(pins.check("search_web", tool), "same")
         pins.save()
         entry = json.loads(self.pins_file.read_text(encoding="utf-8"))["tools"]["search_web"]
-        self.assertEqual(entry["sha256"], ToolPins.fingerprint(tool))
+        self.assertEqual(entry["sha256"], tool_fingerprint(tool))
         self.assertEqual(entry["definition"], tool)
         self.assertEqual(ToolPins(self.pins_file).check("search_web", dict(TOOL, icons=[])), "changed")
 

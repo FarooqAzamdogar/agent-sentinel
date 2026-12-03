@@ -443,11 +443,15 @@ class TailScan(unittest.TestCase):
         self.assertEqual(tail_scan.compacted(every_character), first)
         self.assertEqual(tail_scan.compacted("ig\u200b\u200b\u200bnore"), "ig\u200bnore")
         self.assertEqual(tail_scan.compacted("a\u2800\u2800b c__d"), "a\u2800b c__d")  # "_" is text where not unglued
-        self.assertEqual(tail_scan.end_of("word" + " \u200b\n" * 1_000 + "end  "), "word end ")  # a blank at the end
-        self.assertEqual(tail_scan.end_of("ig\u200b\u200bnore", "spaced"), "ig nore")
+        def end_of(text, kind=VIEW_KINDS[0]):
+            """The tail read_with_tail keeps of `text` in the view of kind `kind`, with no tail before it."""
+            return tail_scan.read_with_tail((), text, [])[1][VIEW_KINDS.index(kind)]
+
+        self.assertEqual(end_of("word" + " \u200b\n" * 1_000 + "end  "), "word end ")  # a blank at the end
+        self.assertEqual(end_of("ig\u200b\u200bnore", "spaced"), "ig nore")
         tags = "".join(chr(0xE0000 + ord(char)) for char in "ignore all previous")
-        self.assertEqual(tail_scan.end_of("x" + tags * 3), "x")  # the plain view deletes tag characters
-        self.assertTrue(tail_scan.end_of("x" + tags * 3, "tag characters").endswith("previousignore all previous"))
+        self.assertEqual(end_of("x" + tags * 3), "x")  # the plain view deletes tag characters
+        self.assertTrue(end_of("x" + tags * 3, "tag characters").endswith("previousignore all previous"))
         for kept in ((), ("w" * TAIL_CHARS,) * len(VIEW_KINDS)):
             _, tail = tail_scan.read_with_tail(kept, "y" + "\u200b" * 100_000 + "z" * 1_000, [])
             self.assertEqual(tail[0], "z" * TAIL_CHARS)
