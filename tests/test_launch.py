@@ -849,7 +849,7 @@ class TheVersionsAnEntryCounts(unittest.TestCase):
 
 
 class TheListAsItStands(unittest.TestCase):
-    """The entries of advisories.py on the list's date (2026-12-02): each package just below and at its fixed
+    """The entries of advisories.py on the list's date (2026-12-04): each package just below and at its fixed
     version, and both release lines of the packages that have two. An updated entry changes its test here."""
 
     def said(self, *words):
@@ -942,6 +942,20 @@ class TheListAsItStands(unittest.TestCase):
                 self.assertEqual(self.said("npx", "-y", f"mcp-remote@{version}"), [])
         self.assertEqual(self.said("npx", "-y", "mcp-remote@<0.0.5"), [])
         self.assertEqual(len(self.said("npx", "-y", "mcp-remote@<=0.0.5")), 1)
+
+    def test_mcp_remote_is_warned_about_from_0_8_0_up_to_0_16_6_for_its_device_code_sign_in(self):
+        for version in ("0.8.0", "0.10.2", "0.14.3", "0.16.5", "0.16.6-rc.1"):
+            with self.subTest(version=version):
+                text = self.warned(("npx", "-y"), f"mcp-remote@{version}", "0.16.6")
+                self.assertIn("(CVE-2026-108716, GHSA-jrvg-vw6c-rp59; "
+                              "https://github.com/advisories/GHSA-jrvg-vw6c-rp59)", text)
+                self.assertIn("the advisory names 0.8.0 through 0.14.3, and the fix shipped in 0.16.6", text)
+        for version in ("0.1.16", "0.7.9", "0.8.0-rc.1", "0.16.6", "0.16.7", "0.17.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.said("npx", "-y", f"mcp-remote@{version}"), [])
+        (text,) = self.said("npx", "-y", "mcp-remote@<0.16.6")
+        self.assertIn("can only fetch versions before 0.16.6, and those from 0.8.0 on have a known", text)
+        self.assertEqual(self.said("npx", "-y", "mcp-remote@<0.8.0"), [])
 
     def test_the_inspector_has_a_fix_in_each_of_its_two_lines(self):
         name = "@modelcontextprotocol/inspector"

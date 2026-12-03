@@ -59,7 +59,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-02"
+LAST_UPDATED = "2026-12-04"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -93,6 +93,12 @@ VULNERABLE: tuple[Advisory, ...] = (
     Advisory(NPM, "mcp-remote", None, "0.1.16", "CVE-2025-6514",
              "OS command injection through the authorization endpoint a malicious remote server names",
              "https://github.com/advisories/GHSA-6xpm-ggf7-wc3p", introduced="0.0.5"),
+    # GitHub's database lists this one as unreviewed, with no package range: the advisory's text names 0.8.0 to
+    # 0.14.3, and mcp-remote's release note names 0.16.6 as the fix, so the entry counts 0.8.0 up to 0.16.6.
+    Advisory(NPM, "mcp-remote", None, "0.16.6", "CVE-2026-108716, GHSA-jrvg-vw6c-rp59",
+             "its device-code sign-in sends the client's secret and receives tokens without requiring HTTPS "
+             "endpoints, so someone on the network can read them; the advisory names 0.8.0 through 0.14.3, and the "
+             "fix shipped in 0.16.6", "https://github.com/advisories/GHSA-jrvg-vw6c-rp59", introduced="0.8.0"),
     # The Inspector has two release lines, each with fixes of its own: 0.x and 1.0 (npm's tag v1-latest), and 2.x.
     Advisory(NPM, "@modelcontextprotocol/inspector", None, "1.0.7", "GHSA-v2gx-m79c-pvxj",
              "the guard of its OAuth requests against internal addresses takes a NAT64 address (64:ff9b::/96) for a "

@@ -10,7 +10,7 @@ npx; wrap then puts the proxy in front of that entry as of any other. This:
 becomes, before the proxy is put in front of it:
 
     "web": {"type": "stdio", "command": "npx",
-            "args": ["-y", "mcp-remote@0.17.4", "https://mcp.example.com/mcp", "--transport", "http-only",
+            "args": ["-y", "mcp-remote@0.17.1", "https://mcp.example.com/mcp", "--transport", "http-only",
                      "--header", "Authorization:${AGENT_SENTINEL_BRIDGE_HEADER_AUTHORIZATION}"],
             "env": {"AGENT_SENTINEL_BRIDGE": "type=http url headers",
                     "AGENT_SENTINEL_BRIDGE_HEADER_AUTHORIZATION": "Bearer xyz"}}
@@ -22,20 +22,29 @@ adds is its checks of every message between the client and the bridge.
 What the bridge is, and what it is given, is read from mcp-remote's own
 pages, on 2026-12-04:
 
-    https://registry.npmjs.org/mcp-remote             0.17.4, published 2026-12-03, is the newest release
-    https://github.com/geelen/mcp-remote/blob/v0.17.4/README.md
-        "npx mcp-remote https://remote.mcp.server/sse" (the address follows the package);
+    https://registry.npmjs.org/mcp-remote             0.17.1, published 2026-11-26 from GitHub Actions
+                                                       with npm provenance; one maintainer (punkpeye).
+                                                       0.17.2 (2026-11-28), 0.17.3 and 0.17.4 (2026-12-03)
+                                                       were less than seven days old (see VERSION)
+    https://raw.githubusercontent.com/punkpeye/mcp-remote/v0.17.1/README.md
+        "npx mcp-remote https://example.remote/server --transport sse-only" (the address follows the
+        package);
         "Specify the transport strategy with the `--transport` flag": http-first ("(default): Tries HTTP
         transport first, falls back to SSE if HTTP fails with a 404 error"), sse-first, http-only, sse-only;
         "To allow HTTP connections in trusted private networks, add the `--allow-http` flag";
-        "--header", "Authorization:${AUTH_HEADER}" with "AUTH_HEADER" in "env", the form it gives for
-        "Cursor, Codex-Cli and Claude Desktop (Windows)";
+        "--header", "Authorization:${AUTH_HEADER}" with "AUTH_HEADER" in "env", the form it gives because
+        "Cursor, Codex-Cli and Claude Desktop (Windows) have a bug where spaces inside `args` aren't
+        escaped";
         "`mcp-remote` stores all the credential information inside `~/.mcp-auth`"
-    https://github.com/geelen/mcp-remote/releases       0.16.7: "expand header environment variables
+    https://github.com/punkpeye/mcp-remote/releases     0.16.7: "expand header environment variables
                                                        before computing serverUrlHash" (mcp-remote itself
                                                        fills in ${NAME} in a --header value)
     https://github.com/advisories/GHSA-6xpm-ggf7-wc3p   CVE-2025-6514, ">= 0.0.5, < 0.1.16" (advisories.py)
-    https://github.com/geelen/mcp-remote/security/advisories   "There aren't any published security advisories"
+    https://github.com/advisories/GHSA-jrvg-vw6c-rp59   CVE-2026-108716, 0.8.0 to 0.14.3, fixed in 0.16.6
+                                                       (advisories.py)
+    The repository moved from github.com/geelen/mcp-remote, which now leads
+    to github.com/punkpeye/mcp-remote; its README names Glen Maddern
+    (geelen) as the original author.
 
 What is read with certainty, and so bridged (bridged); anything else is
 left alone with a line that says why, never bridged by a guess:
@@ -87,10 +96,12 @@ from .server_env import looks_secret
 from .textutil import printable
 from .wrapping import REMOTE_KEYS, WrapError, command_line
 
-# The bridge: the npm package, its exact version, and how it is started. The version is the newest release on
-# 2026-12-04 that no entry of advisories.py counts (tests/test_bridge.py holds it against them).
+# The bridge: the npm package, its exact version, and how it is started. The rule for the version: the newest
+# release that is at least seven days old on the day it is set and that no entry of advisories.py counts, so that
+# a bad or hijacked release has time to be noticed before it is pinned (tests/test_bridge.py holds it against the
+# advisories). Set on 2026-12-04: 0.17.1, published 2026-11-26.
 PACKAGE = "mcp-remote"
-VERSION = "0.17.4"
+VERSION = "0.17.1"
 SPEC = f"{PACKAGE}@{VERSION}"
 RUNNER = ("npx", "-y")
 # mcp-remote's options (its README at VERSION).
@@ -130,7 +141,7 @@ _CMD_READS = frozenset("&%!")
 class BridgeCommand:
     """The bridge's command line, read back: what wrap --bridge wrote, with the version as it is now."""
 
-    spec: str  # "mcp-remote@0.17.4" as written
+    spec: str  # "mcp-remote@0.17.1" as written
     address: str
     transport: str
     allow_http: bool

@@ -73,6 +73,18 @@ class ThePin(unittest.TestCase):
         self.assertEqual(bridge.SPEC, f"{bridge.PACKAGE}@{bridge.VERSION}")
         self.assertRegex(bridge.VERSION, r"[0-9]+\.[0-9]+\.[0-9]+")
 
+    def test_the_readme_and_security_name_the_pinned_version_and_no_other(self):
+        for name in ("README.md", "SECURITY.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            with self.subTest(file=name):
+                named = set(re.findall(r"mcp-remote[@ ]v?(\d+\.\d+\.\d+)", text)) | set(
+                    re.findall(r"mcp-remote[^.\n]{0,80}?\((\d+\.\d+\.\d+)\)", text))
+                self.assertIn(bridge.VERSION, named)
+                # the versions an advisory names (0.1.10 is the README's sample of doctor's warning) are not the pin
+                self.assertLessEqual(named - {bridge.VERSION}, {"0.1.10"})
+                self.assertIn("seven days old", text)
+                self.assertIn("https://github.com/punkpeye/mcp-remote", text)
+
 
 class TheCommandLine(unittest.TestCase):
     def test_the_words_are_the_same_on_every_system_and_need_no_quoting(self):
