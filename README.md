@@ -35,6 +35,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [Asking a person (approval)](#asking-a-person-approval)
 - [Sessions shared across servers](#sessions-shared-across-servers)
 - [Contain or sandbox the server](#contain-or-sandbox-the-server)
+- [Remote servers through a bridge](#remote-servers-through-a-bridge)
 - [Checking how a server is started](#checking-how-a-server-is-started)
 - [Checking a repository's agent files](#checking-a-repositorys-agent-files)
 - [In CI: SARIF and a GitHub Action](#in-ci-sarif-and-a-github-action)
@@ -241,7 +242,7 @@ What `wrap` does and does not do:
 
   A line that starts `WARNING (doctor fails this)` names a package known to be malware. See [Checking how a server is started](#checking-how-a-server-is-started).
 - It warns when the policy would let the agent write the configuration file it is editing, because the agent could then take the proxy out again.
-- Remote servers (`url`, http, sse) and Claude Desktop Extensions cannot be wrapped. They are listed as **NOT protected**.
+- Remote servers (`url`, http, sse) and Claude Desktop Extensions are not wrapped. They are listed as **NOT protected**. With `--bridge`, a remote server whose entry it reads with certainty is put behind the proxy through a stdio bridge; see [Remote servers through a bridge](#remote-servers-through-a-bridge).
 - The backup goes beside the file, or into `backups/` in the home folder when the file is inside a git (or hg, svn, jj) project. That folder gets a `.gitignore` that ignores everything in it, so git and jj never commit a backup, even when your home folder is itself a repository. If the home folder is inside a Mercurial or Subversion working copy, which reads no `.gitignore`, `wrap` stops without changing anything: set `AGENT_SENTINEL_HOME` to a folder outside it.
 - To undo: `agent-sentinel unwrap --client claude-desktop --apply`, or copy the backup back.
 
@@ -257,7 +258,7 @@ Quit the client completely and start it again (Claude Desktop: also quit it from
 agent-sentinel doctor
 ```
 
-`doctor` reads every client configuration and says for each server: **protected**, **NOT protected**, **remote** (cannot be protected) or **broken** (the proxy would not start, or the entry could start something else in its place). It also checks that the policies load and that the logs and pins can be written. It changes nothing and starts no server. Exit code 0 means every stdio server is protected.
+`doctor` reads every client configuration and says for each server: **protected**, **NOT protected**, **protected through the bridge** (a remote server that `wrap --bridge` put behind the proxy), **remote** (not protected) or **broken** (the proxy would not start, or the entry could start something else in its place). It also checks that the policies load and that the logs and pins can be written. It changes nothing and starts no server. Exit code 0 means every stdio server is protected.
 
 It also looks at things around the servers. Each of these is a `[warn]` line unless it says otherwise:
 
@@ -1538,7 +1539,7 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `init` | Write a first policy from a template (`starter`, `strict`, `readonly`, `monitor`, `claude-code`, `claude-code-strict`, `codex`, `copilot`), or draft one from a server's tools. Never overwrites a file. | `agent-sentinel init --template starter` |
 | `inspect` | Start a server, list its tools, and show what the proxy (and a policy) would do with each. Calls no tool. Warns about a risky launch, and refuses to start a package known to be malware. `--format json` prints the same as JSON. | `agent-sentinel inspect --policy policy.json -- python my_server.py` |
 | `clients` | List the MCP client configurations on this machine and how many servers are protected, with a line for each server whose launch looks risky. | `agent-sentinel clients` |
-| `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME`, `--no-session-group`, `--allow-method METHOD` and `--allow-extension ID` choose what the entries get, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
+| `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME`, `--no-session-group`, `--allow-method METHOD` and `--allow-extension ID` choose what the entries get, `--bridge` (with `--bridge-allow-http` for an `http://` address) puts remote servers behind it through a stdio bridge, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
 | `unwrap` | Give each wrapped server its own command back. | `agent-sentinel unwrap --client cursor --apply` |
 | `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, who can reach agent-sentinel's own files and the installation it runs from, and what can switch its Claude Code hooks off. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. `--claude-code-version VERSION` tells it which Claude Code to judge the hooks by; `--codex-version` and `--copilot-version` do the same for the Codex CLI and GitHub Copilot hooks. | `agent-sentinel doctor --format json` |
 | `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. `--managed --out FILE` writes them as a managed-settings file for an administrator to put in place. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
@@ -1841,6 +1842,38 @@ Both sandboxes hide these places under your home folder: `.ssh`, `.aws`, `.azure
 - **sandbox-exec:** it is a deny list on top of "allow everything". The rest of your home folder stays readable and writable. Apple has deprecated the tool, though it still ships. A sandboxed server cannot open a browser to sign in.
 - **Memory and CPU limits are per process**, not for the whole tree. On Windows they are applied just after the server starts.
 - `doctor` shows `contained` or `sandboxed (bwrap)` for each such entry, and fails an entry whose containment cannot work on this machine.
+
+## Remote servers through a bridge
+
+The proxy speaks stdio. A remote server (an entry with `url`, or `serverUrl` for Windsurf) is reached by the client over HTTP, so the proxy is not in front of it, and `doctor` calls it **remote** (not protected). `wrap --bridge` puts it there. The entry is changed to start the proxy, and the proxy starts [mcp-remote](https://github.com/geelen/mcp-remote), a stdio-to-HTTP bridge, which connects to the address:
+
+```bash
+agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --bridge
+```
+
+After the proxy's `--`, the entry starts `npx -y mcp-remote@0.17.4 https://mcp.example.com/mcp --transport http-first`. Without `--bridge`, `wrap` leaves remote entries alone, as before.
+
+What the bridge adds: every message between the client and the remote server goes through the proxy, as for a local server. The policy, the injection checks, the pins and the audit log apply to it.
+
+What it does not add, and what it costs:
+
+- **The connection is the bridge's.** TLS, the sign-in (OAuth) and the tokens are mcp-remote's work, not agent-sentinel's. mcp-remote keeps its tokens in its own folder, `~/.mcp-auth` (or where `MCP_REMOTE_CONFIG_DIR` points). agent-sentinel neither reads nor guards that folder: keep the agent's tools out of it as you would of any folder of keys.
+- **You trust more.** `npx` downloads the bridge from the npm registry when the entry first starts. The set of things you trust grows by Node.js, npx, the npm registry and the mcp-remote package. The version is pinned exactly, and `doctor` fails a bridged entry whose bridge is not pinned or is at a version with a known advisory.
+- **The bridge has had a serious flaw.** mcp-remote before 0.1.16 let a malicious server run a command on your machine through the sign-in flow (CVE-2025-6514, command injection). The pinned version is past it. A flaw found later in the bridge is out of the proxy's sight: the proxy checks the MCP messages on stdio, not what the bridge does with the server's HTTP answers.
+- **It has not been run.** The project's tests check the entry `wrap` writes, the command line, the way back and what `doctor` and `clients` say. They never start the bridge or connect to a server.
+
+What is bridged. Anything else is skipped, with a line that says why, and stays NOT protected:
+
+- An entry with only the keys `type`, `url` (or `serverUrl`) and `headers`. Another key, such as `disabled` or `oauth`, is not known to mean the same for the stdio entry.
+- `type` `http`, `streamable-http` or `streamablehttp` gives `--transport http-only`; `sse` gives `sse-only`; no `type` gives mcp-remote's own default, `http-first`, written out. WebSocket is not bridged. If the entry had a `type`, the bridged one has `"type": "stdio"`.
+- An `https://` address. An `http://` one only with `--bridge-allow-http`, which also gives mcp-remote its `--allow-http`.
+- Never an address with a user name, password or token in it (a query parameter whose name looks like a secret): the address is on the bridge's command line, which other programs of yours can read.
+- On Windows, never an address with `&`, `%` or `!`. `npx` is a batch file there, cmd.exe reads those characters, and the proxy refuses to pass them to a batch file.
+- Headers, for Claude Desktop and Cursor only. Each value moves into the entry's `"env"` as `AGENT_SENTINEL_BRIDGE_HEADER_<NAME>`, and the bridge gets `--header Name:${AGENT_SENTINEL_BRIDGE_HEADER_<NAME>}`, the form mcp-remote's README gives for those clients; mcp-remote fills in the value itself. The secret is never on the command line. Claude Code fills in `${...}` in `args` from its own environment, and for VS Code and Windsurf it is not known, so there an entry with headers is skipped.
+
+`AGENT_SENTINEL_BRIDGE` in the entry's `"env"` marks it as written by `wrap --bridge`. `unwrap` reads it and gives back the remote entry exactly as it was. If the bridged entry was changed since, `unwrap` gives back its command, the bridge's, as it does for any wrapped entry, and says so; the backup `wrap` made holds the original. An entry that starts mcp-remote behind the proxy without the mark (written by hand) is judged as any wrapped server.
+
+`doctor` and `clients` say **protected, through the bridge mcp-remote 0.17.4** with the address, any credential in it removed. `doctor --format json` gives such a server the status `bridged` and a `bridge` key (package, spec, version, address, protected), and its summary a `bridged` count. A bridge that is not pinned or has an advisory is a `[fail]` with the rule `doctor.server-bridge`.
 
 ## Checking how a server is started
 

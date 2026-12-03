@@ -13,7 +13,7 @@ from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
 from test_approvers import write_program
-from agent_sentinel import __version__, clients, templates, wrapping
+from agent_sentinel import __version__, bridge, clients, templates, wrapping
 from agent_sentinel.cli_common import shown_path
 from agent_sentinel.wrapping import PythonCheck
 
@@ -616,7 +616,7 @@ class ListingClients(WrapTest):
         self.assertRegex(out, r"vscode \(project\).*\n.*1 server\(s\): 1 NOT protected")
         self.assertEqual(out.count("cannot be read:"), 1)
         self.assertIn(shown_path(self.config), out)
-        self.assertIn("4 server(s): 2 NOT protected, 1 remote (cannot be protected), 1 broken", out)
+        self.assertIn("4 server(s): 2 NOT protected, 1 remote (NOT protected), 1 broken", out)
         self.assertIn("1 Desktop Extension(s), which cannot be wrapped: ant.dir.filesystem", out)
         self.assertIn("claude-code (project)", out)
         self.assertIn("cannot be read:", out)
@@ -624,7 +624,7 @@ class ListingClients(WrapTest):
         self.assertEqual(self.backups(), [])
         self.assertEqual(self.wrap("--apply")[0], 0)
         _, out, _ = run_cli("clients")
-        self.assertIn("4 server(s): 2 protected, 1 remote (cannot be protected), 1 broken", out)
+        self.assertIn("4 server(s): 2 protected, 1 remote (NOT protected), 1 broken", out)
 
     def test_monitor_mode_and_doubtful_entries_are_not_counted_as_protected(self):
         self.place({"mcpServers": {"plain": {"command": "npx", "args": ["x"]}}})
@@ -1281,6 +1281,193 @@ class EntriesWrappedBeforeSessionGroups(WrapTest):
         code, out, err = self.wrap()
         self.assertRegex(out, r"files\s+skipped: already wrapped, in session group 'other' \(not 'claude-desktop'")
         self.assertNotIn("share their flow marks", out)
+
+
+class RemoteServersThroughTheBridge(WrapTest):
+    """wrap --bridge (bridge.py): a remote entry behind the proxy through mcp-remote, and back with unwrap."""
+
+    SECRET = "Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+    REMOTE = {
+        "mcpServers": {
+            "files": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.0", "/work"]},
+            "web": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": SECRET}},
+            "plain-http": {"url": "http://10.0.0.5:8080/mcp"},
+            "with-a-key": {"url": "https://mcp.example.com/mcp", "disabled": True},
+        },
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.program_on_path("npx")  # looked up only, never started
+
+    def servers(self, path=None):
+        return json.loads((path or self.config).read_text(encoding="utf-8"))["mcpServers"]
+
+    def doctor(self, path=None):
+        with mock.patch("agent_sentinel.cli_doctor.installed_version", return_value=__version__):
+            code, out, err = run_cli("doctor", "--config", path or self.config, "--format", "json")
+        servers = {server["name"]: server for config in json.loads(out)["configs"] for server in config["servers"]}
+        return code, servers, json.loads(out)
+
+    def test_without_the_option_wrap_leaves_every_remote_entry_as_before(self):
+        self.place(self.REMOTE)
+        code, out, err = self.wrap("--apply")
+        self.assertEqual(code, 0, err)
+        for name in ("web", "plain-http", "with-a-key"):
+            self.assertRegex(out, name + r"\s+skipped: a remote server; the proxy speaks stdio only, so it stays NOT "
+                                         r"protected\n")
+            self.assertEqual(self.servers()[name], self.REMOTE["mcpServers"][name])
+        self.assertNotIn("bridge", out)
+
+    def test_bridge_shows_then_writes_what_it_reads_with_certainty_and_says_why_it_leaves_the_rest(self):
+        original = self.place(self.REMOTE).read_bytes()
+        code, out, err = self.wrap("--bridge")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, rf"web\s+will be bridged \({bridge.SPEC}\) and wrapped, as --name web: "
+                              r"https://mcp.example.com/mcp")
+        self.assertRegex(out, r"plain-http\s+skipped: a remote server, not bridged: its address is http://, not "
+                              r"https://.*--bridge-allow-http.*; it stays NOT protected")
+        self.assertRegex(out, r"with-a-key\s+skipped: a remote server, not bridged: it has the key 'disabled'")
+        self.assertIn("+++ web (bridged and wrapped)", out)
+        self.assertIn(f"Remote servers are bridged with npx -y {bridge.SPEC}", out)
+        self.assertIn("~/.mcp-auth", out)
+        self.assertNotIn("ghp_", out + err)  # the header's value is never shown
+        self.assertEqual(self.config.read_bytes(), original)
+        code, out, err = self.wrap("--bridge", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("2 server(s) wrapped (1 of them remote, through the bridge).", out)
+        web = self.servers()["web"]
+        self.assertEqual(list(web), ["command", "args", "env"])
+        args = web["args"]
+        self.assertEqual(args[args.index("--") + 1:], [
+            "npx", "-y", bridge.SPEC, "https://mcp.example.com/mcp", "--transport", "http-first",
+            "--header", "Authorization:${AGENT_SENTINEL_BRIDGE_HEADER_AUTHORIZATION}"])
+        self.assertEqual(web["env"], {bridge.MARKER: "url headers",
+                                      "AGENT_SENTINEL_BRIDGE_HEADER_AUTHORIZATION": self.SECRET})
+        self.assertNotIn(self.SECRET, json.dumps(args))
+        self.assertEqual(self.servers()["plain-http"], self.REMOTE["mcpServers"]["plain-http"])
+        self.assertEqual(wrapping.status_of(web), "bridged")
+
+    def test_unwrap_gives_back_the_remote_entry_exactly(self):
+        original = self.place(self.REMOTE).read_bytes()
+        self.assertEqual(self.wrap("--bridge", "--bridge-allow-http", "--apply")[0], 0)
+        self.assertIn("--allow-http", self.servers()["plain-http"]["args"])
+        code, out, err = run_cli("unwrap", "--client", "claude-desktop")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"web\s+will be the remote server https://mcp.example.com/mcp again, without the "
+                              r"bridge: NOT protected")
+        self.assertNotIn("ghp_", out + err)
+        code, out, err = run_cli("unwrap", "--client", "claude-desktop", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.config.read_bytes(), original)  # the very same text
+        self.assertIn("3 server(s) unwrapped", out)
+
+    def test_every_editable_clients_remote_entry_is_bridged_or_left_alone_and_given_back(self):
+        token = {"Authorization": self.SECRET}
+        cases = (  # (client, the servers' key, the entry, bridged)
+            ("cursor", "mcpServers", {"url": "https://a.example/mcp", "headers": token}, True),
+            ("vscode", "servers", {"type": "http", "url": "https://a.example/mcp"}, True),
+            ("vscode", "servers", {"type": "sse", "url": "https://a.example/sse", "headers": token}, False),
+            ("claude-code", "mcpServers", {"type": "http", "url": "https://a.example/mcp"}, True),
+            ("claude-code", "mcpServers", {"type": "http", "url": "https://a.example/mcp", "headers": token}, False),
+            ("windsurf", "mcpServers", {"serverUrl": "https://a.example/mcp"}, True),
+            ("windsurf", "mcpServers", {"serverUrl": "https://a.example/mcp", "headers": token}, False),
+            ("claude-desktop", "mcpServers", {"type": "streamable-http", "url": "https://a.example/mcp"}, True),
+        )
+        for client, key, entry, expected in cases:
+            with self.subTest(client=client, entry=entry):
+                path = self.folder / f"{client}.json"
+                path.write_text(json.dumps({key: {"remote": entry}}, indent=2), encoding="utf-8")
+                original = path.read_bytes()
+                extra = ["--config", str(path)]
+                code, out, err = run_cli("wrap", "--client", client, *extra, "--policy", self.policy, "--bridge",
+                                         "--apply")
+                self.assertEqual(code, 0, err)
+                written = json.loads(path.read_text(encoding="utf-8"))[key]["remote"]
+                if not expected:
+                    self.assertRegex(out, r"remote\s+skipped: a remote server, not bridged: it has \"headers\"")
+                    self.assertEqual(path.read_bytes(), original)
+                    continue
+                self.assertEqual(wrapping.status_of(written), "bridged")
+                self.assertEqual(written.get("type"), "stdio" if "type" in entry else None)
+                self.assertEqual(run_cli("unwrap", "--client", client, *extra, "--apply")[0], 0)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_doctor_and_clients_say_protected_through_the_bridge_with_its_version_and_address(self):
+        self.place(self.REMOTE)
+        self.assertEqual(self.wrap("--bridge", "--apply")[0], 0)
+        code, servers, report = self.doctor()
+        self.assertEqual(servers["web"]["status"], "bridged")
+        self.assertEqual(servers["web"]["bridge"], {"package": bridge.PACKAGE, "spec": bridge.SPEC,
+                                                    "version": bridge.VERSION,
+                                                    "address": "https://mcp.example.com/mcp", "protected": True})
+        texts = [finding["text"] for finding in servers["web"]["findings"]]
+        self.assertTrue(texts[0].startswith(f"protected, through the bridge {bridge.PACKAGE} {bridge.VERSION}: "
+                                            "https://mcp.example.com/mcp"), texts)
+        self.assertEqual(report["summary"]["bridged"], 1)
+        self.assertEqual(report["summary"]["remote"], 2)
+        self.assertIsNone(servers["files"]["bridge"])
+        _, out, _ = run_cli("clients")
+        self.assertIn("4 server(s): 1 protected, 1 protected through the bridge, 2 remote (NOT protected)", out)
+        self.assertIn(f"web: ok: protected, through the bridge {bridge.PACKAGE} {bridge.VERSION}: "
+                      "https://mcp.example.com/mcp", out)
+        self.assertNotIn("ghp_", out)
+
+    def test_a_bridge_changed_to_an_unpinned_or_vulnerable_version_is_not_protected_anywhere(self):
+        self.place({"mcpServers": {"web": {"url": "https://mcp.example.com/mcp"}}})
+        self.assertEqual(self.wrap("--bridge", "--apply")[0], 0)
+        for spec, why in ((bridge.PACKAGE, "not pinned to an exact version"), (f"{bridge.PACKAGE}@0.1.15",
+                                                                              "CVE-2025-6514")):
+            with self.subTest(spec=spec):
+                text = self.config.read_text(encoding="utf-8").replace(bridge.SPEC, spec)
+                self.config.write_text(text, encoding="utf-8")
+                code, servers, _ = self.doctor()
+                self.assertEqual(code, 1)
+                self.assertEqual(servers["web"]["status"], "broken")
+                self.assertFalse(servers["web"]["bridge"]["protected"])
+                self.assertIn(why, servers["web"]["findings"][0]["text"])
+                self.assertTrue(servers["web"]["findings"][0]["text"].startswith("NOT protected: "))
+                _, out, _ = run_cli("clients")
+                self.assertIn("1 server(s): 1 broken", out)
+                self.assertIn("web: fail: NOT protected:", out)
+                self.config.write_text(text.replace(spec, bridge.SPEC), encoding="utf-8")
+
+    def test_an_entry_changed_since_is_unwrapped_to_its_command_as_any_wrapped_entry_is(self):
+        self.place({"mcpServers": {"web": {"url": "https://mcp.example.com/mcp"}}})
+        self.assertEqual(self.wrap("--bridge", "--apply")[0], 0)
+        text = self.config.read_text(encoding="utf-8").replace('"http-first"', '"http-first",\n "--debug"')
+        self.config.write_text(text, encoding="utf-8")
+        code, out, err = run_cli("unwrap", "--client", "claude-desktop", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"web\s+will start npx -y mcp-remote@\S+ https://mcp.example.com/mcp --transport "
+                              r"http-first --debug directly again: NOT protected \(it was bridged by wrap --bridge, "
+                              r"but its server command has '--debug'")
+        entry = self.servers()["web"]
+        self.assertEqual(entry["command"], "npx")
+        self.assertEqual(entry["env"], {bridge.MARKER: "url"})
+
+    def test_a_bridged_entry_is_wrapped_already_and_the_options_need_their_place(self):
+        self.place({"mcpServers": {"web": {"url": "https://mcp.example.com/mcp"}}})
+        self.assertEqual(self.wrap("--bridge", "--apply")[0], 0)
+        wrapped = self.config.read_bytes()
+        code, out, _ = self.wrap("--bridge", "--apply")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"web\s+skipped: already wrapped")
+        self.assertEqual(self.config.read_bytes(), wrapped)
+        code, _, err = self.wrap("--bridge-allow-http")
+        self.assertEqual(code, 2)
+        self.assertIn("--bridge-allow-http goes with --bridge", err)
+        code, _, err = run_cli("wrap", "--client", "codex", "--policy", self.policy, "--name", "w", "--bridge", "--",
+                               "npx", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("--bridge is for editing a configuration", err)
+
+    def test_the_options_take_no_shortening_that_was_there_before(self):
+        self.place({"mcpServers": {"web": {"url": "https://mcp.example.com/mcp"}}})
+        code, _, err = self.wrap("--br")
+        self.assertEqual(code, 2)
+        self.assertIn("ambiguous", err)
+        self.assertEqual(self.wrap("--bridge")[0], 0)
 
 
 if __name__ == "__main__":

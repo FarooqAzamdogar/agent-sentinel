@@ -1,8 +1,9 @@
 """`agent-sentinel clients`: list the MCP client configurations found on this machine and in this folder.
 
 Read-only. For each configuration file that exists: the client, the path,
-and how many of its servers are protected (wrapped), not protected, remote
-(which the proxy cannot protect) or broken (wrapping.status_of; for a
+and how many of its servers are protected (wrapped), protected through the
+bridge (a remote server that wrap --bridge put behind the proxy), not
+protected, remote (not behind the proxy) or broken (wrapping.status_of; for a
 project's configuration, with its project folder). For Claude Desktop, the Desktop
 Extensions beside it, which cannot be wrapped, and a warning when there are
 two configuration files and it is not clear which one the app reads. And for
@@ -15,7 +16,9 @@ fetches agent-sentinel-mcp while the project is not published there
 broken. And a line for a wrapped entry that lets through methods outside
 the MCP method table or extensions the proxy does not implement (proxy
 --allow-method, --allow-extension; wrapping.lets_through), with their
-names: each one widens what passes.
+names: each one widens what passes. And for an entry that wrap --bridge
+wrote, a line with the bridge's version and the remote address (any
+credential masked), or why it is not protected (bridge.state_of).
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from . import clients
+from . import bridge, clients
 from .cli_common import EXIT_OK, shown_path
 from .cli_doctor import launch_lines
 from .clients import CLIENTS, Location
@@ -45,7 +48,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def server_counts(servers: Any, project: Path | None = None) -> Counter:
-    """How many entries are protected, unprotected (monitor mode included), remote and broken (wrapping.status_of).
+    """How many entries are protected, bridged, unprotected (monitor mode included), remote and broken
+    (wrapping.status_of).
 
     `project` is the project folder of a project's configuration, None for a user's own.
     """
@@ -55,8 +59,8 @@ def server_counts(servers: Any, project: Path | None = None) -> Counter:
 def describe_counts(counts: Counter) -> str:
     total = sum(counts.values())
     parts = [f"{counts[kind]} {words}" for kind, words in (
-        ("protected", "protected"), ("unprotected", "NOT protected"), ("remote", "remote (cannot be protected)"),
-        ("broken", "broken"),
+        ("protected", "protected"), ("bridged", "protected through the bridge"), ("unprotected", "NOT protected"),
+        ("remote", "remote (NOT protected)"), ("broken", "broken"),
     ) if counts[kind]]
     return f"{total} server(s)" + (": " + ", ".join(parts) if parts else "")
 
@@ -115,6 +119,11 @@ def _print_location(location: Location) -> None:
         if unpublished:  # counted as broken above; this says why, since the entry looks wrapped
             print(f"  {'':24} {printable(name, limit=60)}: fail: the program that starts the proxy, "
                   f"{printable(proxy.launcher[0], limit=200)}, {unpublished}")
+        bridged = bridge.state_of(entry, proxy.server) if proxy is not None else None
+        if bridged is not None:
+            level, text = ("fail", f"NOT protected: {bridged.problem}") if bridged.problem else (
+                "ok", bridged.protected_text())
+            print(f"  {'':24} {printable(name, limit=60)}: {level}: {text}")
         widened = lets_through(proxy) if proxy is not None else None
         if widened:
             print(f"  {'':24} {printable(name, limit=60)}: warn: {widened}")

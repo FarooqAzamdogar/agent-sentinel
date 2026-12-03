@@ -4,7 +4,10 @@
     agent-sentinel unwrap --client claude-desktop --apply    change it (after a backup)
 
 Each wrapped entry gets back the command written after the proxy's "--"
-(wrapping.unwrap_entry); every other key stays as it is. Like wrap, it shows
+(wrapping.unwrap_entry); every other key stays as it is. An entry that
+`wrap --bridge` wrote gets back the remote entry it was, exactly
+(bridge.unbridged); one that was changed since gets back its command, the
+bridge's, as any wrapped entry does, and the line says why. Like wrap, it shows
 a diff by default and writes only with --apply, after a timestamped backup.
 The policy, the audit log and the pins files are left where they are.
 """
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 
+from . import bridge
 from .cli_common import EXIT_OK, shown_command, shown_path
 from .cli_wrap import (
     Step,
@@ -26,6 +30,8 @@ from .cli_wrap import (
 )
 from .clients import CLIENTS
 from .config_file import ConfigFile
+from .launch import without_address_credentials
+from .textutil import printable
 from .wrapping import WrapError, proxy_command_of, unwrap_entry
 
 HELP = "take the proxy out of a client's configuration again (shows a diff; writes with --apply)"
@@ -81,7 +87,17 @@ def _unwrap_step(name: str, entry: object, explicit: bool) -> Step | None:
     except WrapError as exc:
         return Step(name, entry, None, f"skipped: {exc}")
     command = shown_command([new["command"], *new.get("args", [])], limit=120)
-    return Step(name, entry, new, f"will start {command} directly again: NOT protected")
+    if not bridge.marked(new):
+        return Step(name, entry, new, f"will start {command} directly again: NOT protected")
+    try:
+        remote = bridge.unbridged(new)
+    except WrapError as exc:  # changed since wrap --bridge wrote it: given back as any wrapped entry is
+        return Step(name, entry, new, f"will start {command} directly again: NOT protected (it was bridged by wrap "
+                                      f"--bridge, but {exc}, so it is not given back as the remote entry it was; "
+                                      "the backup wrap made holds that)")
+    address = next(value for key, value in remote.items() if key in ("url", "serverUrl"))
+    shown = printable(without_address_credentials(address), limit=200)
+    return Step(name, entry, remote, f"will be the remote server {shown} again, without the bridge: NOT protected")
 
 
 def _apply(config: ConfigFile, client: str, changes: dict) -> int:

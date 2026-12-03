@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
-from agent_sentinel import __version__, cli_doctor, clients, launch, templates, wrapping
+from agent_sentinel import __version__, bridge, cli_doctor, clients, launch, templates, wrapping
 from agent_sentinel.approvers import DialogApprover, ElicitationApprover
 
 TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
@@ -113,7 +113,7 @@ class Classification(DoctorTest):
             "good": "protected", "plain": "unprotected", "remote": "remote", "nothing": "broken",
             "relative": "broken", "watching": "unprotected",
         })
-        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 2, "remote": 1, "broken": 2})
+        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 2, "remote": 1, "broken": 2, "bridged": 0})
         self.assertEqual(report["exit_code"], 1)
 
     def test_all_protected_exits_0(self):
@@ -121,7 +121,7 @@ class Classification(DoctorTest):
         self.assertEqual(code, 0, out + err)
         self.assertRegex(out, r"\[ok\]\s+good\s+protected:")
         self.assertRegex(out, r"\[warn\]\s+remote\s+NOT protected: a remote server")
-        self.assertIn("Summary: 1 protected, 0 NOT protected, 1 remote (cannot be protected), 0 broken.", out)
+        self.assertIn("Summary: 1 protected, 0 NOT protected, 1 remote (not protected), 0 broken.", out)
 
     def test_an_unprotected_server_gets_the_fix(self):
         path = self.write("project/.mcp.json", {"mcpServers": {"plain": {"command": "npx", "args": ["x@1.0.0"]}}})
@@ -135,6 +135,59 @@ class Classification(DoctorTest):
         code, out, _ = self.doctor(self.config({"watching": self.wrapped("watching", "--monitor")}))
         self.assertEqual(code, 1)
         self.assertIn("NOT protected: monitor mode (--monitor)", out)
+
+
+class RemoteServersThroughTheBridge(DoctorTest):
+    """A remote server that `wrap --bridge` put behind the proxy through mcp-remote (bridge.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.program_on_path("npx")  # looked up only, never started
+
+    def bridged(self, name, spec=bridge.SPEC, address="https://mcp.example.com/mcp", marker="url"):
+        entry = self.wrapped(name, server=["npx", "-y", spec, address, "--transport", "http-first"])
+        entry["env"] = {bridge.MARKER: marker}
+        return entry
+
+    def test_a_bridged_entry_is_protected_through_the_bridge_and_says_by_which_and_to_where(self):
+        path = self.config({"web": self.bridged("web"), "good": self.wrapped("good")})
+        code, out, err = self.doctor(path)
+        self.assertEqual(code, 0, out + err)
+        self.assertRegex(out, rf"\[ok\]\s+web\s+protected, through the bridge {bridge.PACKAGE} {bridge.VERSION}: "
+                              r"https://mcp.example.com/mcp")
+        self.assertIn("Summary: 1 protected, 1 protected through the bridge, 0 NOT protected, 0 remote (not "
+                      "protected), 0 broken.", out)
+        code, servers, report = self.statuses(path)
+        self.assertEqual(servers["web"]["status"], "bridged")
+        self.assertEqual(servers["web"]["bridge"]["version"], bridge.VERSION)
+        self.assertTrue(servers["web"]["bridge"]["protected"])
+        self.assertIsNone(servers["good"]["bridge"])
+        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 0, "remote": 0, "broken": 0, "bridged": 1})
+
+    def test_an_address_with_a_credential_is_shown_without_it(self):
+        # wrap --bridge never writes one; an entry changed by hand could hold one.
+        path = self.config({"web": self.bridged("web", address="https://user:hunter2@mcp.example/mcp")})
+        code, out, _ = self.doctor(path)
+        _, _, report = self.statuses(path)
+        self.assertNotIn("hunter2", out + json.dumps(report))
+
+    def test_an_unpinned_or_vulnerable_bridge_is_broken_and_says_why(self):
+        for spec, why in ((bridge.PACKAGE, "not pinned to an exact version"),
+                          (f"{bridge.PACKAGE}@latest", "not pinned to an exact version"),
+                          (f"{bridge.PACKAGE}@0.1.15", "CVE-2025-6514")):
+            with self.subTest(spec=spec):
+                code, out, _ = self.doctor(self.config({"web": self.bridged("web", spec=spec)}))
+                self.assertEqual(code, 1)
+                self.assertRegex(out, r"\[fail\]\s+web\s+NOT protected: ")
+                self.assertIn(why, out)
+                self.assertIn(", 1 broken.", out)
+
+    def test_an_entry_without_the_mark_of_wrap_bridge_is_judged_as_before(self):
+        entry = self.bridged("web")
+        del entry["env"]
+        _, servers, _ = self.statuses(self.config({"web": entry}))
+        self.assertEqual(servers["web"]["status"], "protected")
+        self.assertIsNone(servers["web"]["bridge"])
 
 
 class WhyAServerIsBroken(DoctorTest):
@@ -699,7 +752,7 @@ class PackageRunnersAndPyPI(DoctorTest):
         self.assertEqual(code, 1)
         self.assertEqual({name: server["status"] for name, server in found.items()},
                          {**{name: "broken" for name in servers}, "good": "protected"})
-        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 0, "remote": 0, "broken": 5})
+        self.assertEqual(report["summary"], {"protected": 1, "unprotected": 0, "remote": 0, "broken": 5, "bridged": 0})
         for name, entry in servers.items():
             with self.subTest(server=name):
                 findings = [(finding["level"], finding["text"]) for finding in found[name]["findings"]]
@@ -710,7 +763,7 @@ class PackageRunnersAndPyPI(DoctorTest):
         self.assertRegex(out, r"\[fail\]\s+uvx\s+the program that starts the proxy, uvx, is a package runner, and "
                               r"agent-sentinel-mcp is not published on PyPI")
         self.assertRegex(out, r"\[ok\]\s+good\s+protected:")
-        self.assertIn("Summary: 1 protected, 0 NOT protected, 0 remote (cannot be protected), 5 broken.", out)
+        self.assertIn("Summary: 1 protected, 0 NOT protected, 0 remote (not protected), 5 broken.", out)
         self.assertIn("Exit code 1: see the [fail] lines.", out)
 
     def test_an_entry_that_fetches_the_name_agent_sentinel_is_broken_published_or_not(self):

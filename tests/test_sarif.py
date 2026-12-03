@@ -27,7 +27,7 @@ from unittest import mock
 from cli_support import FAKE_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
 from support import INJECTION, ROOT
 from test_cli_doctor import DoctorTest
-from agent_sentinel import __version__, cli_doctor, cli_inspect, cli_scan_repo, repo_scan, sarif
+from agent_sentinel import __version__, bridge, cli_doctor, cli_inspect, cli_scan_repo, repo_scan, sarif
 from agent_sentinel.server_probe import ListedTool, ProbeResult
 from agent_sentinel.textutil import printable
 
@@ -614,6 +614,27 @@ class DoctorAsSarif(DoctorTest):
         self.assertEqual({result["message"]["text"].split(":")[0] for result in run["results"]} & set(at), set(at))
         self.assertEqual(run["properties"]["summary"], {"unprotected": 1, "remote": 1})
         self.assertEqual(run["invocations"][0]["exitCode"], 1)
+
+    def test_a_bridge_that_is_not_pinned_is_a_result_of_its_own_rule_and_a_pinned_one_is_none(self):
+        self.program_on_path("npx")  # looked up only, never started
+
+        def bridged(name, spec):
+            entry = self.wrapped(name, server=["npx", "-y", spec, "https://mcp.example/mcp", "--transport", "sse-only"])
+            entry["env"] = {bridge.MARKER: "type=sse url"}
+            return entry
+
+        path, _ = self.project_config({"good": bridged("good", bridge.SPEC), "loose": bridged("loose", "mcp-remote")})
+        code, run, _ = self.sarif(path)
+        self.assertEqual(code, 1)
+        found = {(result["message"]["text"].split(":")[0], result["ruleId"], result["level"])
+                 for result in run["results"]}
+        self.assertIn(("loose", "doctor.server-bridge", "error"), found)
+        self.assertLessEqual({"doctor.server-bridge", "launch.unpinned-package"},
+                             {rule for name, rule, _ in found if name == "loose"})
+        self.assertNotIn("doctor.server-bridge", {rule for name, rule, _ in found if name == "good"})
+        self.assertEqual(run["properties"]["summary"], {"bridged": 1, "broken": 1})
+        self.assertIn("doctor.server-bridge", {rule["id"] for rule in run["tool"]["driver"]["rules"]})
+        self.assertEqual(cli_doctor.server_rule("bridged", cli_doctor.Line("warn", "x")), "doctor.server-warning")
 
     def test_the_results_are_the_fail_and_warn_lines_of_the_json_output(self):
         path, _ = self.project_config({

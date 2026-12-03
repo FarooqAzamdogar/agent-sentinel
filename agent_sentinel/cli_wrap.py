@@ -20,7 +20,13 @@ and --allow-extension, each gets the proxy's options of those names, for a
 server that needs an MCP extension: the values are the proxy's, checked by
 the proxy's own functions (never tasks, at most 32 of each). Remote
 servers, entries already wrapped, and Claude Desktop
-Extensions are listed and left alone: none of them can be wrapped. One
+Extensions are listed and left alone: none of them can be wrapped. With
+wrap --bridge, each remote server that is read with certainty is first
+turned into a stdio entry that starts the bridge (bridge.py: mcp-remote at
+one exact version, with npx), and that entry is wrapped; any other is
+listed with the reason. --bridge-allow-http lets an http:// address be
+bridged too (mcp-remote's --allow-http). Before it writes, wrap checks that
+unwrap gives the remote entry back exactly. One
 thing is offered for an entry that is wrapped already: when it has no
 --session-group (0.5.0 wrote none), wrap shows the option as a change to
 that entry, and --apply adds it (wrapping.add_session_group). In a
@@ -53,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import __version__, clients, control_plane, home, mcp_proxy
+from . import __version__, bridge, clients, control_plane, home, mcp_proxy
 from .approvers import COMMAND_PREFIX, ApprovalBackend, CommandApprover
 from .cli_common import (
     EXIT_ERROR,
@@ -87,6 +93,7 @@ from .wrapping import (
     proxy_command_of,
     runner_problem,
     server_label,
+    unwrap_entry,
     wrap_entry,
 )
 
@@ -105,18 +112,27 @@ examples:
   agent-sentinel wrap --client claude-desktop --policy C:/Users/me/.agent-sentinel/policy.json
   agent-sentinel wrap --client claude-desktop --policy C:/Users/me/.agent-sentinel/policy.json --apply
   agent-sentinel wrap --client claude-desktop --policy POLICY --approve-with dialog --apply
+  agent-sentinel wrap --client cursor --policy POLICY --bridge --apply      remote servers too, through mcp-remote
   agent-sentinel wrap --client codex --policy policy.json --name files -- npx -y some-mcp-server@1.2.3
 """
 USAGE = """agent-sentinel wrap --client NAME [--config FILE | --project] --policy POLICY [--audit FILE]
                            [--pins-dir DIR] [--server NAME ...] [--approve-with BACKEND ...] [--monitor]
                            [--contain] [--session-group NAME | --no-session-group]
-                           [--allow-method METHOD ...] [--allow-extension ID ...] [--apply]
+                           [--allow-method METHOD ...] [--allow-extension ID ...]
+                           [--bridge [--bridge-allow-http]] [--apply]
        agent-sentinel wrap --client NAME --policy POLICY --name NAME [--audit FILE] [--pins-dir DIR]
                            [--approve-with BACKEND ...] [--monitor] [--contain]
                            [--session-group NAME | --no-session-group]
                            [--allow-method METHOD ...] [--allow-extension ID ...] -- SERVER_COMMAND ..."""
 TAKES_SERVER_COMMAND = True
 HIDDEN = "<value not shown>"
+BRIDGED = "bridged and wrapped"  # what the diff calls a remote entry wrap --bridge changes (Step.done)
+BRIDGE_NOTE = (
+    f"Remote servers are bridged with npx -y {bridge.SPEC}: the proxy checks every message between the client and "
+    "the remote server. TLS and sign-in are the bridge's, which keeps its tokens in its own folder (~/.mcp-auth). "
+    "npx downloads the bridge from the npm registry at its first start, so node, npx, the registry and "
+    f"{bridge.PACKAGE} are trusted too. Header values are moved into the entry's env, never into its arguments."
+)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -155,6 +171,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "io.modelcontextprotocol/skills, in both sides' capabilities although the proxy does "
                              f"not implement it (repeat it for more, at most {mcp_proxy.protocol.MAX_EXTRA_NAMES}; "
                              "never tasks). Its methods need --allow-method")
+    parser.add_argument("--bridge", action="store_true",
+                        help=f"put each remote server (url) behind the proxy too, through the stdio bridge "
+                             f"{bridge.SPEC}, which npx downloads from the npm registry at its first start; an entry "
+                             "that is not read with certainty is left alone, with the reason")
+    parser.add_argument("--bridge-allow-http", action="store_true",
+                        help="with --bridge: bridge an http:// address too (mcp-remote's --allow-http). Its traffic, "
+                             "sign-in tokens included, is not encrypted: only for a network nobody else can read")
     parser.add_argument("--name", metavar="NAME", help="with a server command after '--': the server's name")
     parser.add_argument("--apply", action="store_true",
                         help="write the change (after a backup); without it, only show it")
@@ -190,14 +213,19 @@ def run(args: argparse.Namespace) -> int:
     approvers = _approvers(args.approve_with)
     _keep_approvers_out_of_the_project(approvers, config)
     _check_extras(args)
+    if args.bridge_allow_http and not args.bridge:
+        raise CommandError("--bridge-allow-http goes with --bridge")
     loaded = _policy(args.policy)
     if loaded is None:
         return EXIT_ERROR
     python = this_python()
     settings = _settings(args, loaded[0], python)
-    plan = plan_wrap(config, args.client, servers, names, settings)
+    plan = plan_wrap(config, args.client, servers, names, settings, bridging=args.bridge,
+                     allow_http=args.bridge_allow_http)
     _print_header(config, args.client, settings, *loaded, shares=_shares_the_group(plan, settings),
                   approvers=approvers)
+    if any(step.done == BRIDGED for step in plan):
+        print(BRIDGE_NOTE)
     exposed = control_plane.writable_warning(loaded[1], config.path, "this configuration file")
     if exposed:
         print(f"Warning: {exposed}")
@@ -217,8 +245,10 @@ def run(args: argparse.Namespace) -> int:
         print(f"Created the folder {shown_path(folder)}")
     backup = apply_changes(config, args.client, changes)
     print(f"\nBackup of the original: {shown_path(backup)}")
-    grouped = sum(1 for step in plan if step.new is not None and step.done is not None)
+    grouped = sum(1 for step in plan if step.new is not None and step.done not in (None, BRIDGED))
+    bridged = sum(1 for step in plan if step.new is not None and step.done == BRIDGED)
     print(f"Wrote {shown_path(config.path)}: {len(changes) - grouped} server(s) wrapped"
+          + (f" ({bridged} of them remote, through the bridge)" if bridged else "")
           + (f", {grouped} given the session group" if grouped else "") + ".")
     print(f"Next: {CLIENTS[args.client].restart}")
     print("Check the result: agent-sentinel doctor"
@@ -386,8 +416,11 @@ def make_folders(settings: ProxySettings) -> list[Path]:
 
 
 def plan_wrap(config: ConfigFile, client: str, servers: dict[str, Any], names: set[str],
-              settings: ProxySettings) -> list[Step]:
-    """Decide, entry by entry, what wrap does. Nothing is changed here."""
+              settings: ProxySettings, bridging: bool = False, allow_http: bool = False) -> list[Step]:
+    """Decide, entry by entry, what wrap does. Nothing is changed here.
+
+    `bridging`: wrap --bridge (remote entries are bridged when they can be); `allow_http`: --bridge-allow-http.
+    """
     taken: set[str] = set()
     for entry in servers.values():  # the names wrapped entries already use
         found = proxy_command_of(entry)
@@ -398,16 +431,18 @@ def plan_wrap(config: ConfigFile, client: str, servers: dict[str, Any], names: s
     plan = []
     for name, entry in servers.items():
         if name in names:
-            plan.append(_wrap_step(config, client, name, entry, settings, taken, project))
+            plan.append(_wrap_step(config, client, name, entry, settings, taken, project, bridging, allow_http))
     return plan
 
 
 def _wrap_step(config: ConfigFile, client: str, name: str, entry: Any, settings: ProxySettings,
-               taken: set[str], project: Path | None = None) -> Step:
+               taken: set[str], project: Path | None = None, bridging: bool = False, allow_http: bool = False) -> Step:
     kind = kind_of(entry)
-    if kind == "remote":
+    if kind == "remote" and not bridging:
         return Step(name, entry, None,
                     "skipped: a remote server; the proxy speaks stdio only, so it stays NOT protected")
+    if kind == "remote":
+        return _bridge_step(config, client, name, entry, settings, taken, project, allow_http)
     if kind == "broken":
         return Step(name, entry, None, "skipped: the entry has no usable \"command\" and \"args\"")
     found = proxy_command_of(entry)
@@ -444,6 +479,30 @@ def _wrap_step(config: ConfigFile, client: str, name: str, entry: Any, settings:
                  "for it on the PATH the client gives it, never in the current folder)")
     says += "".join(f"\n      {line}" for line in launch_warnings(words))
     return Step(name, entry, new, says)
+
+
+def _bridge_step(config: ConfigFile, client: str, name: str, entry: Any, settings: ProxySettings,
+                 taken: set[str], project: Path | None, allow_http: bool) -> Step:
+    """A remote entry, with wrap --bridge: turned into a stdio entry that starts the bridge, which is then wrapped
+    as any stdio entry is. Left alone, with the reason, when it is not read with certainty (bridge.bridged), and
+    when unwrap would not give it back exactly."""
+    try:
+        stdio = bridge.bridged(entry, client, allow_http=allow_http)
+    except WrapError as exc:
+        return Step(name, entry, None, f"skipped: a remote server, not bridged: {exc}; it stays NOT protected")
+    step = _wrap_step(config, client, name, stdio, settings, taken, project)
+    if step.new is None:
+        return Step(name, entry, None, step.says.replace("skipped: ", "skipped: a remote server, not bridged: ", 1))
+    try:
+        back = bridge.unbridged(unwrap_entry(step.new))
+    except WrapError:
+        back = None
+    if back is None or list(back.items()) != list(entry.items()):
+        return Step(name, entry, None, "skipped: a remote server, not bridged: unwrap could not give it back exactly")
+    address = printable(without_address_credentials(entry.get("url", entry.get("serverUrl", ""))), limit=200)
+    says = step.says.replace("will be wrapped,", f"will be bridged ({bridge.SPEC}) and wrapped,", 1)
+    says = says.replace(": " + shown_command(command_line(stdio) or [], limit=120), f": {address}", 1)
+    return Step(name, entry, step.new, says, done=BRIDGED)
 
 
 def _wrapped_already_step(name: str, entry: Any, settings: ProxySettings) -> Step:
@@ -649,7 +708,8 @@ def _print_snippet(args: argparse.Namespace) -> int:
     if not command:
         raise CommandError("give the server command after '--'")
     for option, given in (("--config", args.config), ("--project", args.project), ("--apply", args.apply),
-                          ("--server", args.server)):
+                          ("--server", args.server), ("--bridge", args.bridge),
+                          ("--bridge-allow-http", args.bridge_allow_http)):
         if given:
             raise CommandError(f"{option} is for editing a configuration; with a server command after '--', wrap "
                                "only prints an entry to paste")

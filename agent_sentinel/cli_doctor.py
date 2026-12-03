@@ -7,8 +7,11 @@ For each configuration file (those `clients` finds, or the ones given with
 --config), each server is one of:
 
     protected     the proxy is in front of it, and it would start
+    bridged       a remote server that wrap --bridge put behind the proxy through the stdio bridge
+                  (bridge.py), pinned to an exact version with no known advisory: protected too
     unprotected   it starts the server directly, or the proxy runs in monitor mode (which blocks nothing)
-    remote        a URL: the proxy speaks stdio only, so it cannot be protected
+    remote        a URL: the proxy speaks stdio only, so it is not in front of it (wrap --bridge can put
+                  it there)
     broken        wrapped, but the proxy would not start or would not find what it needs:
                   no policy, a relative or missing policy, a policy that does not load,
                   an unreadable pins file, an env file it cannot use, a command that is
@@ -24,7 +27,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   UV_INDEX_URL for uvx, USERPROFILE for any: wrapping.env_redirects);
                   in a project's configuration, also a Python started without -I,
                   and on Windows a launcher written without a folder when the project
-                  folder holds a program of that name
+                  folder holds a program of that name; or bridged, but the bridge is not
+                  pinned to an exact version, has a known advisory, or is not the
+                  command wrap --bridge wrote (bridge.state_of)
 
 A project's configuration is one kept in a project and shared through its
 repository: .mcp.json, .vscode/mcp.json, a project's .cursor/mcp.json, and
@@ -139,7 +144,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import __version__, advisories, clients, config_file, containment, control_plane, doctor_baseline
+from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shell_line, shown_command, shown_path
@@ -197,7 +202,7 @@ examples:
   agent-sentinel doctor --save-baseline ~/.agent-sentinel/baseline.json      later: --baseline FILE
 """
 
-STATUSES = ("protected", "unprotected", "remote", "broken")
+STATUSES = ("protected", "bridged", "unprotected", "remote", "broken")
 MAX_POLICY_WARNINGS_SHOWN = 20
 # The largest policy or pins file doctor reads (both are small; a configuration could name anything).
 MAX_CHECKED_FILE_BYTES = 16 * 1024 * 1024
@@ -241,6 +246,7 @@ class ServerReport:
     approvers: list[str] = field(default_factory=list)
     audit_key: str | None = None
     line: int | None = None  # where the entry begins in the configuration file, when that is certain
+    bridge: bridge.Bridge | None = None  # for an entry that wrap --bridge wrote (bridge.state_of)
 
 
 @dataclass
@@ -702,8 +708,11 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
     shown_name = printable(name, limit=60)
     kind = kind_of(entry)
     if kind == "remote":
+        fix = (f"agent-sentinel wrap --client {client} --policy POLICY --bridge" if client
+               else "agent-sentinel wrap --bridge")
         report = ServerReport(shown_name, "remote", [Line(
-            "warn", "NOT protected: a remote server (a URL); the proxy speaks stdio only, so it cannot be protected")])
+            "warn", "NOT protected: a remote server (a URL); the proxy speaks stdio only, so it is not in front of it. "
+                    f"To put it there through a stdio bridge: {fix}")])
         report.lines += _secret_lines(entry)
         return report
     if kind == "broken":
@@ -728,6 +737,9 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
     report = ServerReport(shown_name, "protected", command=proxy.server)
     _check_wrapped(report, proxy, entry, project)
     report.lines += launch_lines(proxy.server) + _secret_lines(entry)
+    report.bridge = bridge.state_of(entry, proxy.server)
+    if report.bridge is not None and report.bridge.problem:
+        report.lines.insert(0, Line("fail", f"NOT protected: {report.bridge.problem}", "doctor.server-bridge"))
     if any(line.level == "fail" for line in report.lines):
         report.status = "broken"
     elif proxy.has("--monitor"):
@@ -735,6 +747,9 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
         report.lines.insert(0, Line("fail", f"NOT protected: monitor mode (--monitor) logs what the proxy would block "
                                             f"and blocks nothing: {_shown(proxy.server)}. Unwrap, then wrap again "
                                             "without --monitor"))
+    elif report.bridge is not None:
+        report.status = "bridged"
+        report.lines.insert(0, Line("ok", report.bridge.protected_text()))
     else:
         report.lines.insert(0, Line("ok", f"protected: {_shown(proxy.server)}"))
     return report
@@ -1451,7 +1466,7 @@ def _add_policy_result(server: ServerReport, policies: dict[str, PolicyReport]) 
         server.status = "broken"
         server.lines = [line for line in server.lines if line.level != "ok"]
     elif (loaded is not None and loaded.policy is not None and loaded.policy.may_ask()
-          and server.status == "protected" and not server.asks_through):
+          and server.status in ("protected", "bridged") and not server.asks_through):
         # Not for an entry in monitor mode (nothing is asked there) or a broken one (it has its own lines).
         server.lines.append(Line("warn", "the policy says \"ask\" for some calls, and the entry has no --approve-with, "
                                          "so the proxy refuses them instead of asking a person. To have it ask: "
@@ -1624,8 +1639,10 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         _print_extras(extras)
     found = counts(reports)
     extensions = sum(len(report.extensions) for report in reports)
-    print(f"\nSummary: {found['protected']} protected, {found['unprotected']} NOT protected, {found['remote']} remote "
-          f"(cannot be protected), {found['broken']} broken"
+    print(f"\nSummary: {found['protected']} protected"
+          + (f", {found['bridged']} protected through the bridge" if found["bridged"] else "")
+          + f", {found['unprotected']} NOT protected, {found['remote']} remote (not protected), "
+            f"{found['broken']} broken"
           + (f"; {extensions} Desktop Extension(s), which cannot be wrapped" if extensions else "") + ".")
     if code:
         print("Exit code 1: see the [fail] lines.")
@@ -1705,6 +1722,9 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
                 "pins": printable(server.pins, limit=500) if server.pins else None,
                 "audit": printable(server.audit, limit=500) if server.audit else None,
                 "containment": server.containment,
+                "bridge": None if server.bridge is None else {
+                    "package": bridge.PACKAGE, "spec": server.bridge.spec, "version": server.bridge.version,
+                    "address": server.bridge.address, "protected": server.bridge.problem is None},
                 "findings": [{"level": line.level, "text": line.text} for line in server.lines],
             } for server in report.servers],
             "findings": [{"level": line.level, "text": line.text} for line in report.lines],
@@ -1738,7 +1758,9 @@ SARIF_RULES = {
     "doctor.config-unreadable": "A client configuration cannot be read, so its servers were not checked",
     "doctor.server-unprotected": "A server is started without the proxy, or behind a proxy in monitor mode",
     "doctor.server-broken": "A wrapped server's proxy would not start, or something else may start in its place",
-    "doctor.server-remote": "A remote server (a URL): the proxy speaks stdio only and cannot protect it",
+    "doctor.server-remote": "A remote server (a URL) that is not behind the proxy (wrap --bridge can put it there)",
+    "doctor.server-bridge": "A remote server's stdio bridge is not pinned, has a known advisory, or is not as wrap "
+                            "--bridge wrote it",
     "doctor.server-warning": "A wrapped server's entry leaves a protection out (pins, audit log, a name, an approver)",
     "doctor.secret-in-config": "A configuration holds a secret in plain text (names are shown, never values)",
     "doctor.session-group": "The wrapped servers of one client do not share one session group",
