@@ -126,7 +126,8 @@ SANDBOX_PROBE_PROGRAMS = ("/bin/true", "/usr/bin/true")
 CREDENTIAL_PATHS = (
     ".ssh", ".aws", ".azure", ".docker", ".gnupg", ".kube", ".netrc", ".npmrc", ".pypirc", ".pgpass",
     ".git-credentials", ".env", ".config/gh", ".config/gcloud", ".config/github-copilot", ".claude", ".claude.json",
-    ".cursor", ".codeium", ".codex", ".vscode", "Library/Keychains", "Library/Application Support/Claude",
+    ".cursor", ".codeium", ".codex", ".copilot", ".vscode", "Library/Keychains",
+    "Library/Application Support/Claude",
     "Library/Application Support/Code/User", "Library/Application Support/Cursor/User",
 )
 

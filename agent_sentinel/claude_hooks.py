@@ -224,6 +224,11 @@ TOOL_EVENTS = (PRE_TOOL_USE, POST_TOOL_USE, POST_TOOL_USE_FAILURE)
 # The events that carry a call which has not been made yet: its tool_input is judged.
 CALL_EVENTS = (PRE_TOOL_USE, PRE_SKILL_SHELL_COMMAND)
 ELICITATION_EVENTS = (ELICITATION, ELICITATION_RESULT)
+# The same names as another host writes them ("preToolUse"): an event named so is not one of Claude Code's that
+# this hook leaves alone, it is a call of a host this command does not answer (checked_event).
+_HANDLED_IN_LOWER_CASE = frozenset(name.lower() for name in HANDLED_EVENTS)
+# Fields Cursor sends with every hook event and Claude Code with none (_other_host).
+_CURSOR_FIELDS = ("cursor_version", "conversation_id", "generation_id")
 
 # The exit codes Claude Code reads: 0 applies the JSON answer; 2 blocks. Any
 # other code is a "non-blocking error" that lets the call through, so the
@@ -491,7 +496,17 @@ def checked_event(event: Any, *, needs_session: bool = True) -> dict[str, Any]:
     name = event.get("hook_event_name")
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")
+    other = _other_host(event)
+    if other is not None:
+        # Before anything is judged: the tool names and arguments of that host are not Claude Code's, so a rule
+        # written for Claude Code would not see what it looks for, and the answer would be in a form the host may
+        # not read. The name goes with a handled event, so that a call is refused in the event's own form.
+        raise MalformedEvent(f"the event is {other}'s, not Claude Code's: this command answers Claude Code only",
+                             name if name in HANDLED_EVENTS else None)
     if name not in HANDLED_EVENTS:
+        if name.lower() in _HANDLED_IN_LOWER_CASE:
+            raise MalformedEvent(f"the event is named {printable(name, limit=60)}, an event this hook checks in "
+                                 "another casing: Claude Code does not write it so, and nothing says what sent it")
         return event
     session = event.get("session_id")
     if (needs_session or session is not None) and not _text(session, MAX_SESSION_ID_CHARS):
@@ -561,6 +576,25 @@ def _checked_prompt_expansion(event: dict[str, Any]) -> dict[str, Any]:
         raise MalformedEvent(f"command_name must be text of 1 to {MAX_TOOL_NAME_CHARS} characters",
                              USER_PROMPT_EXPANSION)
     return event
+
+
+def _other_host(event: dict[str, Any]) -> str | None:
+    """Which other host an event comes from, when it carries that host's own fields; None for Claude Code's.
+
+    GitHub Copilot loads a repository's .claude/settings.json and Cursor loads
+    the user's, so either can start `hook claude-code` with its own payload
+    (their hooks references, read 2026-12-03). Told by the fields those pages
+    give and Claude Code's reference does not: Cursor sends its version and
+    the ids of the conversation with every hook; Copilot sends a `timestamp`
+    and, unlike Claude Code, no `transcript_path`. A payload of either host
+    without those fields cannot be told from Claude Code's and is judged as
+    one (SECURITY.md, "Another host starting the Claude Code hook").
+    """
+    if any(key in event for key in _CURSOR_FIELDS):
+        return "Cursor"
+    if "timestamp" in event and "transcript_path" not in event:
+        return "GitHub Copilot (which `agent-sentinel hook copilot` answers)"
+    return None
 
 
 def _text(value: Any, longest: int) -> bool:

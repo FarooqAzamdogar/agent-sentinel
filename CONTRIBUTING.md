@@ -70,6 +70,8 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `hosts.py` | The table of hosts, and what their hook adapters share: the order an event is answered in, the judgement of a call and of a result (Claude Code's, called from here), the refusals, the command line of a hook. Names each host's modules and loads them only for that host. | audit_chain, auditlog, claude_hooks, firewall, hook_state, jsonutil, policy, session, textutil, wrapping |
 | `codex_hooks.py` | Codex CLI's hook contract: its events read in (a patch read into the files it writes), its answers written out. | firewall, hosts, policy, textutil |
 | `codex_config.py` | Codex CLI's hook files: what `hook install codex` writes and `hook uninstall` takes out, the strict TOML reader, and what `doctor` reads about approval and switches. | audit_chain, cli_common, cli_hook, clients, codex_hooks, config_file, control_plane, home, hosts, launch, leaks, textutil |
+| `copilot_hooks.py` | GitHub Copilot's hook contract: the one of its two payloads it reads (and the event its entry names), a shell call's one recorded shape, its answers written out. | firewall, hosts, jsonutil, policy, textutil |
+| `copilot_config.py` | GitHub Copilot's hook files: what `hook install copilot` writes (a line for bash and one for PowerShell) and `hook uninstall` takes out, and what `doctor` reads about the switches that turn hooks off. | audit_chain, cli_common, cli_hook, clients, config_file, control_plane, copilot_hooks, home, hosts, launch, leaks, textutil |
 
 ### The command line
 
@@ -144,6 +146,7 @@ Tests are in `tests/`, one file (or a few) per module. From the project folder, 
 | MCP protocol | `test_protocol.py`, `test_protocol_elicitation.py`, `test_protocol_coverage.py` |
 | Claude Code | `test_claude_hooks.py` and `test_hook_events.py` (with events in the shape Claude Code sends them, in `claude_code_events/`), `test_hook_state.py`, `test_cli_hook.py`, `test_recipes.py` |
 | Codex CLI | `test_codex_hooks.py` (events in the shape Codex's documentation gives, the patch reader, the table of hosts), `test_codex_config.py` (install and uninstall, the TOML reader, `doctor`, the `codex` template) |
+| GitHub Copilot | `test_copilot_hooks.py` (events in the shape GitHub's reference gives, both payloads, every refusal), `test_copilot_config.py` (install and uninstall, the two command lines, `doctor`, the `copilot` template, Copilot's files as agent configuration); `EventsOfAnotherHost` in `test_hook_events.py` (Copilot's and Cursor's events sent to the Claude Code hook) |
 | Commands | `test_cli.py`, `test_cli_commands.py`, `test_cli_cases.py`, and `test_cli_<command>.py` for each command (`audit verify` is tested in `test_audit_chain.py`); `test_auditlog.py`, `test_fix_hints.py`, `test_home.py`, `test_clients.py`, `test_config_file.py`, `test_wrapping.py`, `test_launch.py` (the launch check, advisories, what a server pin holds), `test_doctor_checks.py` (doctor's launch lines, control plane, permissions, baseline, and what can switch the Claude Code hooks off), `test_shortened_options.py` (every shortening 0.5.0 took, against today's parsers), `test_repo_scan.py` (the agent files of a repository; the command and the pre-commit entry are in `test_cli_scan_repo.py`) |
 | Several parts together | `test_json_arguments_meet_the_rules.py`, `test_checks_meet_the_session.py`, `test_hook_session_features.py`, `test_server_pin_and_flows.py`, `test_startup_audit_and_sandbox.py`, `test_shared_marks_and_one_trail.py` |
 | What is published | `test_packaging.py` (`MANIFEST.in` against the files git tracks; the README's links, which must work on the PyPI page); the workflows are checked in `test_integration.py` |
@@ -341,7 +344,7 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 
 ## How to add a host
 
-A host is a program that runs an agent and calls a hook command: Claude Code, Codex CLI. `hosts.py` holds what every host shares (the order of the checks, the judgement, the refusals, the audit records); a host's two modules hold its contract and nothing else. `codex_hooks.py` and `codex_config.py` are the pattern to copy.
+A host is a program that runs an agent and calls a hook command: Claude Code, Codex CLI, GitHub Copilot. `hosts.py` holds what every host shares (the order of the checks, the judgement, the refusals, the audit records); a host's two modules hold its contract and nothing else. `codex_hooks.py` and `codex_config.py` are the pattern to copy.
 
 1. **Write down the contract first**, with where each fact comes from: the events, every field of the input, the exact output the host accepts, what an exit code means, what happens when the hook fails, and which calls never reach a hook. Build only on what the host's documentation or source says. Where they are silent, refuse, and write the gap into SECURITY.md.
 2. **Add a row to `hosts.HOSTS`**: the name on the command line (it is also the `"server"` of the host's audit records), the title, and the names of the two modules. Add the name to `cli_hook.OTHER_HOSTS`; `hook NAME`, `hook install NAME` and `hook uninstall NAME` then exist.
@@ -354,7 +357,7 @@ A host is a program that runs an agent and calls a hook command: Claude Code, Co
 9. **Tests**: `tests/test_<host>_hooks.py` with events in the host's documented shape (every event, every refusal, an unreadable input, the output held to the host's schema key by key) and `tests/test_<host>_config.py` (install, a second install, another program's entries, a damaged file, uninstall, `doctor` against a temporary home). `IsolatedHomeTest` only; clear the host's own environment variables in `tests/support.py`. Never start the host.
 10. **Documents**: a section in the README whose first lines say whether the adapter has run against the host, a subsection in SECURITY.md under "Known limits" and a line under "What has not been run on a real system", the module map in `__init__.py`, and the tables in this file.
 
-A call for one host must not load another host's modules: `hosts.py` names them and imports them when asked, and `TheCommandCodexRuns` in `tests/test_codex_hooks.py` holds this for Codex. Claude Code's adapter is older than the table and is not built on `Adapter`; do not copy it.
+A call for one host must not load another host's modules: `hosts.py` names them and imports them when asked, and `TheCommandCodexRuns` in `tests/test_codex_hooks.py` holds this for Codex, as `TheCommandCopilotRuns` in `tests/test_copilot_hooks.py` does for Copilot. A host whose input does not name its event gives its adapter a `read_named_event` and its entries an `--event NAME` (`copilot_hooks.py`). Claude Code's adapter is older than the table and is not built on `Adapter`; do not copy it.
 
 ## Keeping a hook call fast
 

@@ -810,7 +810,8 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
                 entries = rule.get("deny_args", []) if isinstance(rule, dict) else []
                 names_it = any(entry.get("pattern") == templates.OWN_INSTALL_PATTERN for entry in entries)
                 writes = (tool in templates.FILE_WRITE_TOOLS or tool in templates.CLAUDE_CODE_WRITE_TOOLS
-                          or (name == "codex" and tool == templates.CODEX_WRITE_TOOL))
+                          or (name == "codex" and tool == templates.CODEX_WRITE_TOOL)
+                          or (name == "copilot" and tool in templates.COPILOT_WRITE_TOOLS))
                 with self.subTest(template=name, tool=tool):
                     self.assertEqual(names_it, writes)
             self.assertNotIn(templates.OWN_INSTALL_PATTERN,
