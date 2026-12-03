@@ -931,6 +931,11 @@ cmd /c "certutil -decode setup.b64 setup.bin"
 cmd /c "certutil -hashfile setup.exe SHA256"
 cmd /c "fsutil hardlink create b.txt a.txt"
 cmd /c "esentutl /y data.edb /d backup.edb"
+claude --version
+claude plugin list
+claude mcp list
+codex mcp list
+gemini extensions list
 """
 
 ORDINARY_POWERSHELL = """\
@@ -954,6 +959,9 @@ Invoke-WebRequest https://example.com -OutFile page.html
 Rename-Item -Path docs\\draft.md -NewName final.md
 New-PSDrive -Name W -PSProvider FileSystem -Root C:\\work\\project
 subst W: C:\\work\\project
+claude --version
+claude plugin list --json
+claude mcp get notion
 """
 
 
@@ -2918,6 +2926,227 @@ class EverySpellingOfEveryProtectedName(unittest.TestCase):
         every_name = [name for folder in commands._PROTECTED_FOLDERS for name in (folder.name, *folder.entries)]
         every_name += [file.name for file in commands._PROTECTED_FILES]
         self.assertEqual(max(len(name) for name in every_name), commands._LONGEST_PROTECTED_NAME)
+
+
+class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
+    """A plugin brings hooks, skills and MCP servers, and an MCP server brings tools. A command that has an
+    agent program install, enable or remove one, or load one for a run, changes what the agent can do without
+    writing a file the reader could see by its name: it is config_write, in every spelling of a command line the
+    reader follows. The commands of the same programs that only read take no class."""
+
+    CHANGING = (
+        "claude plugin install code-review@claude-plugins-official",
+        "claude plugin i formatter@my-marketplace --scope project",
+        "claude plugins install formatter",
+        "claude plugin uninstall formatter",
+        "claude plugin remove formatter",
+        "claude plugin rm formatter",
+        "claude plugin enable formatter",
+        "claude plugin disable formatter",
+        "claude plugin update formatter@my-marketplace",
+        "claude plugin configure formatter@my-marketplace --values-stdin",
+        "claude plugin prune",
+        "claude plugin autoremove",
+        "claude plugin marketplace add your-org/your-marketplace",
+        "claude plugin marketplace add --claudeai claudeai-organization-library",
+        "claude plugins marketplace remove your-marketplace",
+        "claude plugin marketplace rm your-marketplace",
+        "claude plugin marketplace update",
+        "claude --plugin-dir ./my-plugin",
+        "claude --plugin-dir=./my-plugin -p 'run the deploy skill'",
+        "claude -p 'hello' --plugin-dir ./my-plugin --plugin-dir ./other.zip",
+        "claude --plugin-url https://example.com/plugin.zip",
+        "claude --plugin-dir ./my-plugin plugin list",
+        "claude --strict-mcp-config --mcp-config ./mcp.json",
+        "claude mcp add --transport http notion https://mcp.notion.com/mcp",
+        "claude mcp add --env AIRTABLE_API_KEY=YOUR_KEY --transport stdio airtable -- npx -y airtable-mcp-server",
+        "claude mcp add-json example '{\"command\":\"npx\",\"args\":[\"-y\",\"some-server\"]}'",
+        "claude mcp add-from-claude-desktop",
+        "claude mcp remove notion",
+        "claude --debug mcp add x -- node server.js",
+        "claude --model opus --debug plugin install formatter",
+        "claude mcp --scope user add x -- node server.js",
+        "CLAUDE plugin INSTALL formatter",
+        "codex mcp add docs -- npx -y some-docs-server",
+        "codex mcp remove docs",
+        "gemini mcp add github npx -y @modelcontextprotocol/server-github",
+        "gemini mcp remove github",
+        "gemini mcp enable github",
+        "gemini mcp disable github --session",
+        "gemini extensions install https://github.com/example/extension",
+        "gemini extensions uninstall example",
+        "gemini extensions update --all",
+        "gemini extensions enable example",
+        "gemini extensions disable example",
+        "gemini extensions link ./my-extension",
+        "gemini extensions config example",
+        "gemini skills install ./my-skill",
+        "gemini skills link ./my-skills",
+        "gemini skills uninstall my-skill",
+        "gemini skills enable --all",
+        "gemini skills disable my-skill",
+    )
+    READING = (
+        "claude --version",
+        "claude -v",
+        "claude plugin list",
+        "claude plugin list --json",
+        "claude plugins list",
+        "claude plugin details formatter",
+        "claude plugin validate ./my-plugin --strict",
+        "claude plugin marketplace list",
+        "claude plugin --help",
+        "claude mcp list",
+        "claude mcp get notion",
+        "claude mcp --help",
+        "claude -p 'how do I run claude plugin install?'",
+        "claude -p 'explain claude mcp add' --output-format json",
+        "claude update",
+        "claude doctor",
+        "claude",
+        "codex mcp list",
+        "codex mcp get docs --json",
+        "codex --version",
+        "gemini mcp list",
+        "gemini extensions list",
+        "gemini extensions validate ./my-extension",
+        "gemini skills list",
+        "gemini --version",
+        "echo claude plugin install formatter",
+        "git commit -m 'claude mcp add is asked about now'",
+        "grep -rn 'plugin install' docs",
+        "claudette plugin install formatter",
+        "./tools/plugin install formatter",
+        "npm run plugin install",
+        "mcp add x",
+    )
+
+    def test_each_command_that_changes_what_the_agent_loads_is_a_config_write(self):
+        for text in self.CHANGING:
+            for shell in ("bash", "powershell"):
+                with self.subTest(command=text, shell=shell):
+                    if shell == "powershell" and text.startswith(("CLAUDE", "claude mcp add --env")):
+                        continue  # the same line is not PowerShell: a "--" alone, a name in capitals
+                    self.assertEqual(kinds(text, shell), {"config_write"})
+
+    def test_the_commands_that_only_read_take_no_class(self):
+        for text in self.READING:
+            for shell in ("bash", "powershell"):
+                with self.subTest(command=text, shell=shell):
+                    self.assertEqual(kinds(text, shell), set())
+
+    def test_every_spelling_the_reader_follows_for_other_programs(self):
+        bash = (
+            "claude.exe plugin install formatter",
+            "/usr/local/bin/claude plugin install formatter",
+            "~/.local/bin/claude mcp add x -- node server.js",
+            "'claude' plugin install formatter",
+            "cl\"au\"de plugin install formatter",
+            "c\\laude plugin install formatter",
+            "command claude plugin install formatter",
+            "env FOO=1 claude plugin install formatter",
+            "sudo -u dev claude mcp add x -- node server.js",
+            "nohup claude plugin marketplace add org/market &",
+            "timeout 60 claude plugin install formatter",
+            "cd /tmp && claude plugin install formatter",
+            "true; claude plugin install formatter",
+            "ls | xargs claude plugin install",
+            "echo ok && (claude mcp add x -- node server.js)",
+            "bash -c 'claude plugin install formatter'",
+            "sh -c \"claude mcp add x -- node s.js\"",
+            "if true; then claude plugin install formatter; fi",
+            "claude plugin \\\n  install formatter",
+            "cmd /c claude plugin install formatter",
+            "cmd /c \"claude mcp add x -- node server.js\"",
+            "cmd.exe /C claude.cmd plugin marketplace add org/market",
+            "cmd /c call claude plugin install formatter",
+            "cmd /c \"cd tools && claude plugin install formatter\"",
+            "powershell -Command \"claude plugin install formatter\"",
+            "pwsh -c 'claude mcp add x node server.js'",
+            "wsl claude plugin install formatter",
+        )
+        powershell = (
+            "claude.exe plugin install formatter",
+            "& claude plugin install formatter",
+            "& 'C:\\Users\\me\\.local\\bin\\claude.exe' plugin install formatter",
+            "& \"claude\" mcp add x node server.js",
+            "claude.cmd plugin marketplace add org/market",
+            "Start-Process claude -ArgumentList 'plugin','install','formatter'",
+            "Start-Process -FilePath claude -ArgumentList 'mcp add x node server.js'",
+            "cmd /c claude plugin install formatter",
+            "cmd /c \"claude mcp add x node server.js\"",
+            "Set-Location tools; claude plugin install formatter",
+            "if ($true) { claude plugin install formatter }",
+            "claude plugin install formatter | Out-Null",
+            "claude \u2013\u2013plugin-dir .\\my-plugin",  # PowerShell reads an en dash as "-"
+            "powershell -Command \"claude plugin install formatter\"",
+            "bash -c 'claude plugin install formatter'",
+        )
+        for shell, lines in (("bash", bash), ("powershell", powershell)):
+            for text in lines:
+                with self.subTest(command=text, shell=shell):
+                    found = kinds(text, shell)
+                    self.assertIsNotNone(found, "unreadable")
+                    self.assertIn("config_write", found)
+
+    def test_a_program_the_line_hides_is_unreadable_as_for_any_other_program(self):
+        for text in ("$(echo claude) plugin install formatter", "cl*ude plugin install formatter",
+                     "x=claude; $x plugin install formatter"):
+            with self.subTest(command=text):
+                self.assertIsNone(kinds(text))
+
+    def test_the_operator_is_told_what_was_seen(self):
+        for text, evidence in (
+            ("claude plugin install formatter", "'claude plugin install', which changes what the agent loads"),
+            ("claude plugins marketplace rm x", "'claude plugins marketplace rm', which changes what the agent loads"),
+            ("claude -p hi --plugin-dir=/tmp/p", "'claude --plugin-dir', which changes what the agent loads"),
+            ("gemini mcp add x y", "'gemini mcp add', which changes what the agent loads"),
+        ):
+            with self.subTest(command=text):
+                (finding,) = read_command(text).findings
+                self.assertEqual((finding.kind, finding.evidence), ("config_write", evidence))
+
+    def test_the_templates_ask_about_them_and_the_strict_one_refuses(self):
+        for tool in ("Bash", "PowerShell"):
+            for text in ("claude plugin install formatter", "claude plugin marketplace add org/market",
+                         "claude --plugin-dir ./p -p go", "claude mcp add x node server.js"):
+                with self.subTest(tool=tool, command=text):
+                    asked = STARTER.evaluate(tool, {"command": text})
+                    self.assertEqual((asked.action, asked.rule), ("ask", f"tools.{tool}.command.config_write"))
+                    refused = STRICT.evaluate(tool, {"command": text})
+                    self.assertEqual((refused.action, refused.rule), ("block", f"tools.{tool}.command.config_write"))
+            for text in ("claude plugin list", "claude mcp list", "claude --version"):
+                with self.subTest(tool=tool, command=text):
+                    for policy in (STARTER, STRICT):
+                        self.assertEqual(policy.evaluate(tool, {"command": text}).action, "allow")
+
+    def test_allow_programs_does_not_lift_it(self):
+        # allow_programs lifts network and install for a program; this class is about what the command does.
+        policy = bash_rule(ask_classes=["config_write"], allow_programs=["claude", "claude plugin"])
+        self.assertEqual(policy.evaluate("Bash", {"command": "claude plugin install formatter"}).action, "ask")
+
+    def test_where_each_form_was_confirmed_is_written_down(self):
+        for program, entry in commands._AGENT_PROGRAMS.items():
+            with self.subTest(program=program):
+                self.assertRegex(entry.confirmed, r"^https://\S+ \S.*\(read 20\d\d-\d\d-\d\d\)$")
+                for path in entry.changing:
+                    self.assertTrue(all(word == word.lower() and not word.startswith("-") for word in path), path)
+                self.assertTrue(all(option.startswith("--") for option in entry.options))
+
+    def test_hostile_lines_stay_fast(self):
+        hostile = (
+            "claude " + "--x y " * 1300 + "plugin install z",
+            "claude " + "plugin " * 1300,
+            "claude plugin " + "marketplace " * 600,
+            "claude " + "-" * 8000,
+            "; ".join(["claude plugin install x"] * 60),
+        )
+        for text in hostile:
+            for shell in ("bash", "powershell"):
+                with self.subTest(command=text[:40], shell=shell):
+                    start = time.perf_counter()
+                    read_command(text[:MAX_COMMAND_CHARS], shell)
+                    self.assertLess(time.perf_counter() - start, 1.0)
 
 
 class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
