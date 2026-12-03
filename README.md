@@ -2322,7 +2322,7 @@ See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/mai
 python -m unittest discover tests -v
 ```
 
-There are about 3,650 tests. They need nothing but Python and take about ten minutes on a current machine, longer on a hosted runner. The tests for the Linux and macOS sandboxes and for file permissions skip themselves on other systems.
+There are about 4,000 tests. They need nothing but Python and take about ten minutes on a current machine, longer on a hosted runner. The tests for the Linux and macOS sandboxes and for file permissions skip themselves on other systems.
 
 ## Ideas for what to build next
 

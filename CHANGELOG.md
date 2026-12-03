@@ -70,6 +70,10 @@ This release closes three gaps and adds two helps for the operator. The proxy fo
 - `explain` prints new lines (`matched:`, `in the file:`), and `demo` prints `matched:`. A script that reads their output should be checked.
 - A policy that `init` wrote earlier keeps its old patterns, so it does not protect the `agent_sentinel_mcp-*.dist-info` folder. Write the template again and compare, as for 0.6.1.
 
+### Tests
+
+About 4,000 tests. Before the release they were run on Windows with Python 3.10 and 3.13; CI runs them on Linux and Windows with Python 3.10 to 3.13.
+
 ### Not verified
 
 - Nothing in this release ran against a live Claude Code session, a real managed-settings location, the registry or macOS. The shape of a `Skill` call for a server's skill, the spelling of MCP prompt names and the version that added UserPromptExpansion are taken from documentation or inferred.
