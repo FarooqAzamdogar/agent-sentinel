@@ -80,7 +80,7 @@ from .policy_errors import (
     unicode_error_message,
     unknown_keys_message,
 )
-from .session import BUILTIN_LABELS, PRIVATE, SINK, UNTRUSTED, SessionMarks, is_label
+from .session import BUILTIN_LABELS, PRIVATE, SINK, UNTRUSTED, Provenance, SessionMarks, argument_values, is_label
 from .session import MAX_COUNTERS as SESSION_MAX_COUNTERS
 from .session import MAX_DISTINCT_VALUES as SESSION_MAX_VALUES
 from .textutil import folded_text, printable, texts_in
@@ -219,6 +219,9 @@ DEFAULT_MAX_REFUSALS_PER_TOOL = 3
 MAX_REFUSAL_WINDOW_SECONDS = 86_400
 MAX_REFUSALS_SETTING = 1_000
 MAX_SERVER_LABEL_RULES = 1_000
+# A flow's args_from_marked (0.10): the most argument names, and how many a description shows.
+MAX_ARGS_FROM_MARKED = 32
+MAX_NAMES_SHOWN = 8
 
 # Higher is stricter. When several wildcard rules match, the strictest verdict wins.
 _STRICTNESS = {"allow": 0, "ask": 1, "block": 2}
@@ -511,18 +514,30 @@ class FlowRule:
     # to be named by an entry. Without unless_args, the flow applies to every such call.
     unless_args: tuple[ArgRule, ...] = ()
     other_args: str = "block"
+    # Argument provenance (0.10): the flow applies only to a call one of these arguments of which holds a
+    # value (an address, URL, host or account-like word) that content with one of the `after` marks held
+    # in this session (see session.py, "Where values came from"). Empty: to every call, as before.
+    args_from_marked: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.after, list):  # a list written in code; a text stays as it is and is refused
             object.__setattr__(self, "after", tuple(self.after))
         if isinstance(self.unless_args, list):
             object.__setattr__(self, "unless_args", tuple(self.unless_args))
+        if isinstance(self.args_from_marked, list):
+            object.__setattr__(self, "args_from_marked", tuple(self.args_from_marked))
 
     def describe(self) -> str:
         """What this rule does, for the operator."""
         does = "refused" if self.action == "block" else "sent to a human for approval"
         read = " and ".join(f"'{label}'" for label in self.after)
         text = f"after {read} content reached the agent, a call to a tool labelled '{self.then}' is {does}"
+        if self.args_from_marked:
+            names = " or ".join(quoted(name, limit=80) for name in self.args_from_marked[:MAX_NAMES_SHOWN])
+            more = f" (or {len(self.args_from_marked) - MAX_NAMES_SHOWN} more)" \
+                if len(self.args_from_marked) > MAX_NAMES_SHOWN else ""
+            text += (f" when its argument {names}{more} holds an address, URL, host or account-like value that "
+                     "such content held (args_from_marked)")
         if not self.unless_args:
             return text
         exception = "; ".join(entry.describe() for entry in self.unless_args)
@@ -953,6 +968,7 @@ class Policy:
         marks: SessionMarks | Iterable[str] | None = None,
         extra_labels: Iterable[str] = (),
         source: str | None = None,
+        provenance: Provenance | None = None,
     ) -> Verdict:
         """Decide what should happen to a call of `tool` with `args`.
 
@@ -980,13 +996,15 @@ class Policy:
                       and a Claude Code older than v2.1.274. Only a rule with
                       "sources" reads it, and such a rule refuses a call whose
                       source it does not list, None among them.
+        provenance:   where the values of the session's marked content came
+                      from (see flow_verdict), for the flows with args_from_marked.
         """
         verdict = self._verdict_without_flows(tool, args, source)
         if marks is None or verdict.action == "block":
             return verdict
         flow = self.flow_verdict(
             tool, marks, frozenset(extra_labels) | self.command_labels(tool, args),
-            args=args if args is not None else {},
+            args=args if args is not None else {}, provenance=provenance,
         )
         # A flow that is at least as strict wins a tie: its reason says more (what was read, and where from).
         if flow is not None and _STRICTNESS[flow.action] >= _STRICTNESS[verdict.action]:
@@ -1214,43 +1232,54 @@ class Policy:
 
     def flow_verdict(
         self, tool: str, marks: SessionMarks | Iterable[str], extra_labels: Iterable[str] = (),
-        args: dict[str, Any] | None = None,
+        args: dict[str, Any] | None = None, provenance: Provenance | None = None,
     ) -> Verdict | None:
         """The verdict of the flow rules for a call of `tool` in a session with these marks, or None.
 
         A flow rule applies when the tool has the rule's `then` label (from the
         policy, or in `extra_labels`) and the session has every mark in its
         `after`, unless the rule has unless_args and the call's `args` meet
-        them (read as allow_args are; with the rule's other_args). Of the rules
-        that apply, the strictest wins, and the first in the file among equals;
-        its id is "flows[<index>]", or "flows[<index>].unless_args[<j>]" (or
-        ".other_args") for the part of the exception the call did not meet,
-        with that argument as matched_arg. Without `args`, no exception holds.
-        None when no rule applies. The agent is told NOT_PERMITTED, as for any
-        rule; the reason, for the audit log, says what was read and which tool
-        delivered it.
+        them (read as allow_args are; with the rule's other_args). A rule with
+        args_from_marked applies only when one of those arguments holds a value
+        that content with one of its `after` marks held (`provenance`, see
+        session.py), or that may have: when `provenance` is None (not known),
+        when the session state cannot be trusted, or when a mark's provenance
+        is unknown. Of the rules that apply, the strictest wins, and the first
+        in the file among equals; its id is "flows[<index>]", or
+        "flows[<index>].unless_args[<j>]" (or ".other_args") for the part of
+        the exception the call did not meet, with that argument as
+        matched_arg. Without `args`, no exception holds. None when no rule
+        applies. The agent is told NOT_PERMITTED, as for any rule; the reason,
+        for the audit log, says what was read and which tool delivered it.
         """
         if not self.flows or not isinstance(tool, str):
             return None
         if not isinstance(marks, SessionMarks):
             marks = SessionMarks.of(marks)
         labels = self.tool_labels(tool) | frozenset(extra_labels)
-        chosen: tuple[int, FlowRule, Verdict | None] | None = None
+        chosen: tuple[int, FlowRule, Verdict | None, str] | None = None
         for index, flow in enumerate(self.flows):
             if flow.then in labels and marks.has_all(flow.after):
                 unmet = _unmet_exception(index, flow, args)
                 if flow.unless_args and unmet is None:
                     continue  # the call meets the exception: this flow does not apply
+                why = _value_from_marked(flow, args, marks, provenance) if flow.args_from_marked else ""
+                if why is None:
+                    continue  # no argument it names holds a value from such content
                 if chosen is None or _STRICTNESS[flow.action] > _STRICTNESS[chosen[1].action]:
-                    chosen = (index, flow, unmet)
+                    chosen = (index, flow, unmet, why)
         if chosen is None:
             return None
-        index, flow, unmet = chosen
-        reason = _flow_reason(index, flow, tool, marks)
+        index, flow, unmet, why = chosen
+        reason = _flow_reason(index, flow, tool, marks) + (f"; {why}" if why else "")
         if unmet is None:
             return Verdict(flow.action, reason, NOT_PERMITTED, f"flows[{index}]")
         reason += f"; the call does not meet the flow's exception ({unmet.reason})"
         return Verdict(flow.action, reason, NOT_PERMITTED, unmet.rule, unmet.matched_arg)
+
+    def provenance_labels(self) -> frozenset[str]:
+        """The marks whose content's values the session keeps: the `after` of every flow with args_from_marked."""
+        return frozenset(label for flow in self.flows if flow.args_from_marked for label in flow.after)
 
     def server_marks(self, server: str | None) -> frozenset[str]:
         """The marks server_labels gives everything the server of this name delivers (proxy --name; None: no name)."""
@@ -1264,13 +1293,17 @@ class Policy:
         through a tool labelled "sink". So the first "block" flow whose
         "then" is "sink" and whose "after" marks the session holds refuses
         it, as it would refuse such a call. An "ask" flow does not apply:
-        a sampling request is not a call anyone is asked about.
+        a sampling request is not a call anyone is asked about. Nor does one
+        with args_from_marked: a sampling request has no arguments, so none
+        holds a value that marked content held.
         """
         if not self.flows:
             return None
         if not isinstance(marks, SessionMarks):
             marks = SessionMarks.of(marks)
         for index, flow in enumerate(self.flows):
+            if flow.args_from_marked:
+                continue
             if flow.action == "block" and flow.then == SINK and marks.has_all(flow.after):
                 reason = _flow_reason(index, flow, SAMPLING_CREATE, marks)
                 return Verdict("block", f"{reason} (a sampling request is judged as a call to a sink)", NOT_PERMITTED,
@@ -1510,6 +1543,45 @@ def _flow_reason(index: int, flow: FlowRule, tool: str, marks: SessionMarks) -> 
         f"flow rule flows[{index}]: {seen}, and '{printable(tool, limit=80)}' is labelled "
         f"'{flow.then}', so the call {outcome}"
     )
+
+
+def _value_from_marked(
+    flow: FlowRule, args: dict[str, Any] | None, marks: SessionMarks, provenance: Provenance | None
+) -> str | None:
+    """Why a flow with args_from_marked applies to this call (for its audit reason; "" says nothing more), or
+    None when it does not: no argument it names holds a value that content with one of its marks held.
+
+    Fail closed: when the session state cannot be trusted, when nothing is
+    known of where values came from (`provenance` None), when a mark's
+    provenance is unknown, and for an argument too long to read, any value
+    of an argument counts as from such content. A value none of whose words
+    has the shape of an address, URL, host or account-like word never does
+    (session.argument_values). Argument names are matched exactly.
+    """
+    if marks.everything:
+        return ""  # the reason already says that the session state cannot be trusted
+    for name in flow.args_from_marked:
+        if not isinstance(args, dict) or name not in args:
+            continue
+        shown = quoted(name, limit=80)
+        values = argument_values(args[name])
+        if values is None:
+            return f"its argument {shown} is too long to compare with what was read, so it counts as holding a " \
+                   "value from it"
+        if not values:
+            continue
+        if provenance is None:
+            return f"where the values of what was read came from is not known, so its argument {shown} counts as " \
+                   "holding one"
+        found = provenance.source(flow.after, values)
+        if found is None:
+            continue
+        label, certain = found
+        if certain:
+            return f"its argument {shown} holds a value that '{label}' content held"
+        return (f"the values of the '{label}' content were not all kept, so its argument {shown} counts as holding "
+                "one of them")
+    return None
 
 
 def _strictness(verdict: Verdict) -> int:
@@ -2088,7 +2160,9 @@ def _rule_of_two_warnings(policy: Policy) -> list[str]:
     once injection.mark_at is set (neither is ever 'sink'). A flow covers the
     combination when its "after" holds only 'untrusted' and 'private' and its
     "then" is 'sink'; one with unless_args covers it too: the calls that meet
-    its exception are the ones its author chose to let through.
+    its exception are the ones its author chose to let through. One with
+    args_from_marked does not: private data sent to an address the agent
+    chose is not a value that untrusted content held.
     """
     reachable: dict[str, list[str]] = {UNTRUSTED: [], PRIVATE: [], SINK: []}
     rules = _RuleIndex(policy.tools)
@@ -2112,7 +2186,8 @@ def _rule_of_two_warnings(policy: Policy) -> list[str]:
             reachable[label].append("any server tool its MCP annotations mark")
     if not reachable[UNTRUSTED] or not reachable[SINK]:
         return []
-    if any(flow.then == SINK and set(flow.after) <= {UNTRUSTED, PRIVATE} for flow in policy.flows):
+    if any(flow.then == SINK and set(flow.after) <= {UNTRUSTED, PRIVATE} and not flow.args_from_marked
+           for flow in policy.flows):
         return []
     return [
         f"one session can reach untrusted content ({_some_names(reachable[UNTRUSTED])}), private data "
@@ -2154,8 +2229,8 @@ def _flow_warnings(policy: Policy) -> list[str]:
                     + (f"; did you mean '{hint}'?" if hint else "")
                 )
         for index, flow in enumerate(policy.flows):
-            if flow.unless_args:
-                continue  # the calls that meet its exception still go through
+            if flow.unless_args or flow.args_from_marked:
+                continue  # the calls that meet its exception, or that carry no value read, still go through
             if flow.action == "block" and flow.then in rule.labels and set(flow.after) <= set(rule.labels):
                 labels = ", ".join(f"'{label}'" for label in (*flow.after, flow.then))
                 found.append(
@@ -2434,7 +2509,8 @@ def _flow_rules(specs: Any) -> tuple[FlowRule, ...]:
     flows = []
     for index, spec in enumerate(specs):
         where = f"flows[{index}]"
-        _expect_object(spec, where, allowed_keys=("after", "then", "action", "unless_args", "other_args"))
+        _expect_object(spec, where, allowed_keys=("after", "then", "action", "unless_args", "other_args",
+                                                  "args_from_marked"))
         if "after" not in spec or "action" not in spec:
             # No default action, as for tool rules; and a flow with nothing in "after" would be a plain block.
             raise PolicyError(f"{where} needs 'after' (a list of labels) and 'action' ('ask' or 'block')")
@@ -2454,8 +2530,28 @@ def _flow_rules(specs: Any) -> tuple[FlowRule, ...]:
             raise PolicyError(f"{where}.other_args is read with unless_args only: add unless_args, or remove it")
         other_args = spec.get("other_args", "block")
         _expect_choice(other_args, f"{where}.other_args", ("allow", "block"))
-        flows.append(FlowRule(after, then, action, unless_args, other_args))
+        names = spec.get("args_from_marked", [])
+        if not isinstance(names, list):
+            raise PolicyError(f"{where}.args_from_marked must be a list of argument names ([ ... ]), got "
+                              f"{type_name(names)}")
+        if "args_from_marked" in spec and not names:
+            raise PolicyError(f"{where}.args_from_marked must name at least one argument, or be left out")
+        _expect_argument_names(names, f"{where}.args_from_marked")
+        flows.append(FlowRule(after, then, action, unless_args, other_args, tuple(names)))
     return tuple(flows)
+
+
+def _expect_argument_names(names: Sequence[Any], where: str) -> None:
+    """Check a flow's args_from_marked: at most MAX_ARGS_FROM_MARKED exact argument names, none twice."""
+    if len(names) > MAX_ARGS_FROM_MARKED:
+        raise PolicyError(f"{where} names {len(names)} arguments; at most {MAX_ARGS_FROM_MARKED} are read")
+    for index, name in enumerate(names):
+        _expect_name(name, f"{where}[{index}]: argument name")
+        if "*" in name:
+            raise PolicyError(f"{where}[{index}]: argument name {quoted(name)} holds a '*'. These names are exact; "
+                              "name each argument")
+        if name in names[:index]:
+            raise PolicyError(f"{where}[{index}]: the argument {quoted(name)} is listed twice")
 
 
 def _check_flow(flow: FlowRule, where: str) -> None:
@@ -2476,6 +2572,9 @@ def _check_flow(flow: FlowRule, where: str) -> None:
     _expect_choice(flow.other_args, f"{where}.other_args", ("allow", "block"))
     if flow.other_args != "block" and not flow.unless_args:
         raise PolicyError(f"{where}.other_args is read with unless_args only")
+    if not isinstance(flow.args_from_marked, tuple):
+        raise PolicyError(f"{where}.args_from_marked must be a tuple of argument names")
+    _expect_argument_names(flow.args_from_marked, f"{where}.args_from_marked")
 
 
 def _server_label_rules(specs: Any) -> tuple[ServerLabelRule, ...]:

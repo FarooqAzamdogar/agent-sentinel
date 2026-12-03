@@ -510,5 +510,46 @@ class StateMadeAfterTheStart(HookTest):
         self.assertEqual(self.noted(), [])
 
 
+class WhereAnArgumentCameFrom(HookTest):
+    """A flow with args_from_marked in hook mode: the values of an output are kept, as keyed hashes, in the session
+    file of one hook process and read by the next."""
+
+    def setUp(self):
+        super().setUp()
+        flow = {"after": ["untrusted"], "then": "sink", "action": "block", "args_from_marked": ["to"]}
+        self.policy = self.write("policy.json", with_sections(flows=[flow]))
+        self.start_session()
+        self.session_file = FileSessionStore(self.state, self.session).path
+
+    def deliver(self, text):
+        answer = self.hook(recorded("post_tool_use_mcp.json", session_id=self.session,
+                                    tool_response=[{"type": "text", "text": text}]))
+        self.assertEqual(answer[:2], (0, None))
+
+    def send(self, to):
+        return self.pre("pre_tool_use_mcp.json", tool_input={"to": to, "body": "the notes"})
+
+    def test_a_recipient_that_the_output_named_is_refused_and_another_is_not(self):
+        self.deliver("Issue 7: crash on start. Reporter: Mallory <Mallory@Attacker.example>")
+        _, answer, _ = self.send("mallory@attacker.example")
+        self.assertEqual(self.decision(answer)[0], "deny")
+        record = self.records()[-1]
+        self.assertEqual(record["rule"], "flows[0]")
+        self.assertIn("its argument 'to' holds a value that 'untrusted' content held", record["reason"])
+        self.assertNotIn("Mallory", self.decision(answer)[1])
+        self.assertEqual(self.send("bob@example.com")[:2], (0, None))
+        document = json.loads(self.session_file.read_text(encoding="ascii"))
+        self.assertEqual(document["version"], FILE_VERSION)
+        self.assertNotIn("attacker", json.dumps([document["provenance"], document["provenance_key"]]).lower())
+
+    def test_a_session_file_of_version_2_with_the_mark_applies_the_flow_to_any_recipient(self):
+        self.deliver("Issue 7: crash on start.")
+        document = json.loads(self.session_file.read_text(encoding="ascii"))
+        older = {key: value for key, value in document.items() if key not in ("provenance", "provenance_key")}
+        self.session_file.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
+        self.assertEqual(self.decision(self.send("bob@example.com")[1])[0], "deny")
+        self.assertIn("were not all kept", self.records()[-1]["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

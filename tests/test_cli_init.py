@@ -9,7 +9,7 @@ from unittest import mock
 
 from cli_support import FAKE_SERVER, TESTS, IsolatedHomeTest, run_cli
 from support import EXAMPLE_POLICY_PATH
-from agent_sentinel import Policy, cli_init, detector, templates
+from agent_sentinel import Policy, cli_init, detector, session, templates
 from agent_sentinel.cli_common import shown_path
 from agent_sentinel.server_probe import ListedTool
 
@@ -117,7 +117,18 @@ class TheTemplates(unittest.TestCase):
 
     def test_the_starter_stops_sending_out_once_web_and_private_content_were_read(self):
         policy = Policy.from_dict(templates.template("starter"))
-        self.assertEqual(policy.evaluate("fetch", {"url": "https://example.com/"}, marks={"untrusted"}).action, "allow")
+        # Since 0.10, a fetch of an address that web content named is asked about (flows[1]). Without knowing
+        # what the content held, any address counts as named.
+        verdict = policy.evaluate("fetch", {"url": "https://example.com/"}, marks={"untrusted"})
+        self.assertEqual((verdict.action, verdict.rule), ("ask", "flows[1]"))
+        store = session.MemorySessionStore()
+        store.add_marks([session.Mark("untrusted", "fetch", "t")],
+                        values={"untrusted": session.content_values(["See https://docs.python.org/3/"])})
+        known = session.Provenance.of(store.read_state())
+        self.assertEqual(policy.evaluate("fetch", {"url": "https://example.com/"}, marks=store.read(),
+                                         provenance=known).action, "allow")
+        self.assertEqual(policy.evaluate("fetch", {"url": "https://docs.python.org/3/library/"}, marks=store.read(),
+                                         provenance=known).action, "ask")
         verdict = policy.evaluate("fetch", {"url": "https://example.com/"}, marks={"untrusted", "private"})
         self.assertEqual((verdict.action, verdict.rule), ("block", "flows[0]"))
 

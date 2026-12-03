@@ -103,6 +103,27 @@ tail, the counts of the session limits, approval memory) stays with each
 proxy, in memory, as for a proxy without a group: a tail is the end of what
 one server delivered, and each proxy counts its own calls. So in a group
 the session limits and approval memory are per proxy, not per client run.
+
+Where values came from (0.10)
+-----------------------------
+A flow rule with "args_from_marked" applies only when one of the named
+arguments of a call holds a value that appeared in content which set one of
+the rule's marks (see policy.py). For that, a store that keeps provenance
+(`keeps_provenance`: the memory and the file store) keeps, for each such
+label, keyed hashes of the candidate values of every content delivered with
+it (`content_values`), never the text: e-mail addresses, URLs and their
+hosts, host names, and account-like words (6 to 128 letters, digits and
+"._:+/-" with a digit among them). Words are cut at white space, quotes,
+brackets and ",;=|\\^", their ends stripped of punctuation, and compared
+folded (NFKC, case-folded, percent-decoded once). The key is random, made by
+the session, and kept in its state. The hashes of a label are recorded in
+the same step as its mark, so a mark that was set without them (by content
+whose values were not taken, an older file, a store of another kind) leaves
+the label's provenance unknown for the rest of the session, and the rule
+then applies as an ordinary flow rule: never laxer for not knowing. So does
+a session past MAX_PROVENANCE_VALUES hashes, for the label that went over.
+A session group keeps no provenance: there each proxy holds its own state,
+and content another proxy delivered sets marks it has no values for.
 """
 
 from __future__ import annotations
@@ -122,10 +143,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from secrets import token_hex
 from types import MappingProxyType
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, TypeVar
+from urllib.parse import unquote
 
 from . import jsonutil
 from .filelock import NotARegularFile, locked, make_private_folder, read_regular_file, replace_file
+from .textutil import LazyPattern, UnscannableError, folded_text, texts_in
 
 UNTRUSTED = "untrusted"
 PRIVATE = "private"
@@ -158,14 +181,28 @@ MAX_IDENTICAL_KEYS = 2_000  # different calls counted for max_identical_calls
 MAX_REFUSALS = 1_000  # refused asks remembered
 _LATEST_TIME = sys.float_info.max  # the latest time a refusal may have: what a clock, which gives a float, can say
 _HASH = re.compile(r"[0-9a-f]{32}")
+_VALUE_HASH = re.compile(r"[0-9a-f]{16}")
 
 # A tail as Decision.tail and add_marks pass it: (channel, the texts kept for it).
 ChannelTail = tuple[str, Sequence[str]]
 
+# Where values came from ("Where values came from"). Hashes kept per session, over all labels: past it, the
+# label whose content would go over has an unknown provenance for the rest of the session.
+MAX_PROVENANCE_VALUES = 8_192
+PROVENANCE_HASH_CHARS = 16  # a keyed BLAKE2b digest of 8 bytes, in hex
+PROVENANCE_KEY_CHARS = 32  # the session's random key, in hex
+# The most characters of one content's text views read for values: longer content leaves the provenance of its
+# labels unknown. And of one argument's text: a longer argument counts as holding a value from marked content.
+MAX_PROVENANCE_TEXT_CHARS = 4_000_000
+MAX_PROVENANCE_ARGUMENT_CHARS = 256 * 1024
+MAX_WORD_CHARS = 2_048  # a longer run of word characters is read as words of this length
+
 FILE_FORMAT = "agent-sentinel-session"
-FILE_VERSION = 2
-# Version 1 (0.5) has marks only. It is still read; it is written as version 2 the next time.
-READABLE_FILE_VERSIONS = (1, 2)
+FILE_VERSION = 3
+# Version 1 (0.5) has marks only; version 2 (0.6 to 0.9) adds the rest of the session state but provenance.
+# Both are still read, with no provenance (every marked label's is unknown); they are written as version 3
+# the next time.
+READABLE_FILE_VERSIONS = (1, 2, 3)
 LOCK_FILE_NAME = "sessions.lock"
 
 # Session groups (GroupSessionStore).
@@ -389,6 +426,10 @@ class SessionState:
                the least recently made first.
     refusals:  [hash of the tool, hash of the call, when (seconds since 1970)] of each
                ask a person refused, oldest first.
+    provenance: label -> the keyed hashes of the values of the content delivered with it
+               ("Where values came from"), for each label whose provenance is known; a
+               label that is marked and not here has an unknown provenance.
+    provenance_key: the key of those hashes ("" until the first is kept).
     """
 
     tails: dict[str, list[str]] = field(default_factory=dict)
@@ -396,12 +437,15 @@ class SessionState:
     distinct: dict[str, list[str]] = field(default_factory=dict)
     identical: dict[str, int] = field(default_factory=dict)
     refusals: list[list[Any]] = field(default_factory=list)
+    provenance: dict[str, list[str]] = field(default_factory=dict)
+    provenance_key: str = ""
 
     def copy(self) -> "SessionState":
         return SessionState(
             {channel: list(texts) for channel, texts in self.tails.items()}, dict(self.counts),
             {key: list(values) for key, values in self.distinct.items()}, dict(self.identical),
             [list(entry) for entry in self.refusals],
+            {label: list(values) for label, values in self.provenance.items()}, self.provenance_key,
         )
 
     def as_json(self) -> dict[str, Any]:
@@ -410,13 +454,18 @@ class SessionState:
             "tails": {channel: list(texts) for channel, texts in self.tails.items()}, "counts": dict(self.counts),
             "distinct": dict(self.distinct), "identical": dict(self.identical),
             "refusals": [list(entry) for entry in self.refusals],
+            "provenance": {label: list(values) for label, values in self.provenance.items()},
+            "provenance_key": self.provenance_key,
         }
 
     @classmethod
     def from_json(cls, document: Mapping[str, Any]) -> tuple[str | None, "SessionState"]:
-        """Read the state from the session file's members. Returns (what is wrong, or None; the state)."""
+        """Read the state from the session file's members. Returns (what is wrong, or None; the state).
+
+        A file of version 2 has no provenance members: its state has none.
+        """
         state = cls(document["tails"], document["counts"], document["distinct"], document["identical"],
-                    document["refusals"])
+                    document["refusals"], document.get("provenance", {}), document.get("provenance_key", ""))
         problem = state.problem()
         return problem, (cls() if problem else state.copy())
 
@@ -425,6 +474,9 @@ class SessionState:
         tails, counts, distinct, identical, refusals = (
             self.tails, self.counts, self.distinct, self.identical, self.refusals
         )
+        provenance = _provenance_problem(self.provenance, self.provenance_key)
+        if provenance is not None:
+            return provenance
         if not isinstance(tails, dict) or not all(
             channel in TAIL_CHANNELS and _valid_tail(texts) for channel, texts in tails.items()
         ):
@@ -453,6 +505,28 @@ class SessionState:
 
 def _is_hash(value: Any) -> bool:
     return isinstance(value, str) and _HASH.fullmatch(value) is not None
+
+
+def _provenance_problem(provenance: Any, key: Any) -> str | None:
+    """What is wrong with the provenance of a session state, or None (see SessionState)."""
+    if not isinstance(key, str) or (key and not _is_hash(key)):  # PROVENANCE_KEY_CHARS hex characters
+        return "the provenance key is malformed"
+    if not isinstance(provenance, dict) or len(provenance) > MAX_MARKS:
+        return "the provenance is malformed"
+    total = 0
+    for label, values in provenance.items():
+        if not is_label(label) or label == SINK or not isinstance(values, list):
+            return "the provenance is malformed"
+        if not all(isinstance(value, str) and _VALUE_HASH.fullmatch(value) for value in values):
+            return "the provenance is malformed"
+        if len(set(values)) != len(values):
+            return "the provenance repeats a value"
+        total += len(values)
+    if total > MAX_PROVENANCE_VALUES:
+        return "the provenance holds too many values"
+    if provenance and not key:
+        return "the provenance has no key"
+    return None
 
 
 def _valid_tail(texts: Any) -> bool:
@@ -488,6 +562,201 @@ def _is_time(value: Any) -> bool:
     are no times either.
     """
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= _LATEST_TIME
+
+
+# ---- where values came from -----------------------------------------------------------
+
+# A word: a run of characters that are not white space, quotes, brackets or one of ",;=|\^". No shorter
+# word than four characters is a candidate value. A longer run than MAX_WORD_CHARS is read in pieces.
+_WORD = LazyPattern(
+    r"[^\s\"'`<>()\[\]{}|\\^,;=“”‘’«»]{4,%d}" % MAX_WORD_CHARS
+)
+_WORD_EDGES = ".,:;!?*_~+-/@#%&$"  # stripped from both ends of a word ("evil.example." is "evil.example")
+_CANDIDATE_CHARACTERS = frozenset(".@:/%0123456789")  # a word with none of these is no candidate
+# The shapes of candidate values, in folded text (lower case). Each pattern is used whole (fullmatch), on
+# one word, except _URL, which only reads the scheme and the authority at the start.
+_URL = LazyPattern(r"[a-z][a-z0-9+.-]{0,30}://([^/?#]*)")
+_EMAIL = LazyPattern(r"[a-z0-9!#$%&*+/?^_{}~.-]{1,64}@(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}")
+_HOST = LazyPattern(r"((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|[0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]{1,5})?(?:[/?#].*)?",
+                    re.DOTALL)
+_ACCOUNT = LazyPattern(r"(?=[^0-9]{0,127}[0-9])[a-z0-9][a-z0-9._:+/-]{5,127}")
+
+
+def content_values(texts: Iterable[str]) -> frozenset[str] | None:
+    """The candidate values in delivered content: in each of `texts` (its text views), the e-mail addresses,
+    URLs and their hosts, host names and account-like words ("Where values came from"), folded.
+
+    None when they cannot all be taken: the texts hold more than
+    MAX_PROVENANCE_TEXT_CHARS characters together, or more than
+    MAX_PROVENANCE_VALUES values. The provenance of the content's labels is
+    then unknown.
+    """
+    return _values(texts, MAX_PROVENANCE_TEXT_CHARS)
+
+
+def argument_values(value: Any) -> frozenset[str] | None:
+    """The candidate values in one argument of a call, as content_values finds them in content: in its
+    strings, keys and numbers, at any depth. None when its text is longer than MAX_PROVENANCE_ARGUMENT_CHARS
+    (it then counts as holding a value from marked content)."""
+    try:
+        texts = texts_in(value, scalars=True)
+    except UnscannableError:  # more parts than can be walked
+        return None
+    return _values(texts, MAX_PROVENANCE_ARGUMENT_CHARS)
+
+
+def _values(texts: Iterable[str], most_characters: int) -> frozenset[str] | None:
+    found: set[str] = set()
+    read = 0
+    for text in texts:
+        read += len(text)
+        if read > most_characters:
+            return None
+        # One look at each word, however often it appears: a hostile text repeats one.
+        for word in set(_WORD.findall(folded_text(text).casefold())):
+            if not _CANDIDATE_CHARACTERS.isdisjoint(word):
+                _add_word_values(word, found)
+                if len(found) > MAX_PROVENANCE_VALUES:
+                    return None
+    return frozenset(found)
+
+
+def _add_word_values(word: str, found: set[str]) -> None:
+    """Add the candidate values of one word of folded text to `found`."""
+    word = word.strip(_WORD_EDGES)
+    if "%" in word:
+        word = unquote(word).strip(_WORD_EDGES)  # once: "evil%40x.example" is "evil@x.example"
+    if len(word) < 4:
+        return
+    url = _URL.match(word)
+    if url is not None:
+        found.add(word)
+        host = _url_host(url.group(1))
+        if host:
+            found.add(host)
+        return
+    if "@" in word:
+        address = word.rpartition(":")[2]  # "mailto:a@b.example", "to:a@b.example"
+        if _EMAIL.fullmatch(address):
+            found.add(address)
+        return
+    host = _HOST.fullmatch(word)
+    if host is not None:
+        found.add(host.group(1))
+    if _ACCOUNT.fullmatch(word):
+        found.add(word)
+
+
+def _url_host(authority: str) -> str:
+    """The host of a URL's authority ("user@host:port"), without its user, port and a dot at the end."""
+    host = authority.rpartition("@")[2]
+    host = host[1:].partition("]")[0] if host.startswith("[") else host.partition(":")[0]
+    return host.rstrip(".")
+
+
+def _value_hash(key: bytes, value: str) -> str:
+    return hashlib.blake2b(value.encode("utf-8", errors="surrogatepass"), key=key,
+                           digest_size=PROVENANCE_HASH_CHARS // 2).hexdigest()
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """Where the values of a session's marked content came from, at one moment (SessionState.provenance).
+
+    known: label -> the keyed hashes of the values of the content delivered
+           with it, for each label whose provenance is known. A label that
+           is not here may have been delivered with any value.
+    """
+
+    key: str
+    known: Mapping[str, frozenset[str]]
+
+    @classmethod
+    def of(cls, state: SessionState) -> "Provenance":
+        return cls(state.provenance_key, MappingProxyType(
+            {label: frozenset(values) for label, values in state.provenance.items()}))
+
+    def source(self, labels: Iterable[str], values: frozenset[str]) -> tuple[str, bool] | None:
+        """The first of `labels` whose content may have held one of `values` (argument_values), or None.
+
+        (label, True): content with that label held one of them. (label,
+        False): its provenance is unknown, so it may have. No value, no source.
+        """
+        if not values:
+            return None
+        hashed: set[str] | None = None
+        for label in labels:
+            seen = self.known.get(label)
+            if seen is None:
+                return label, False
+            if hashed is None:
+                key = bytes.fromhex(self.key) if self.key else b""
+                hashed = {_value_hash(key, value) for value in values} if key else set()
+            if not hashed.isdisjoint(seen):
+                return label, True
+        return None
+
+
+def keeps_provenance(store: Any) -> bool:
+    """Whether `store` keeps where values came from (add_marks with `values`): a MemorySessionStore or
+    FileSessionStore whose operations are this module's own. A subclass that records marks or reads the
+    session its own way keeps none, nor does any other store."""
+    for native in (MemorySessionStore, FileSessionStore):
+        if isinstance(store, native):
+            kind = type(store)
+            return all(getattr(kind, name, None) is getattr(native, name)
+                       for name in ("read", "add", "add_marks", "read_state", "update_state"))
+    return False
+
+
+# What add_marks is given as `values`: label -> the values of the content delivered with it (content_values),
+# or None for content whose values were not taken.
+ProvenanceValues = Mapping[str, Optional[frozenset]]
+
+
+def _checked_values(values: ProvenanceValues | None) -> dict[str, frozenset[str] | None] | None:
+    """`values` as add_marks keeps them; ValueError for anything else."""
+    if values is None:
+        return None
+    if not isinstance(values, Mapping):
+        raise ValueError("values must map labels to sets of values (or None)")
+    checked: dict[str, frozenset[str] | None] = {}
+    for label, found in values.items():
+        if not is_label(label):
+            raise ValueError(f"not a valid label: {label!r}")
+        if found is not None and (not isinstance(found, (set, frozenset))
+                                  or not all(isinstance(value, str) for value in found)):
+            raise ValueError("the values of a label must be a set of texts, or None")
+        checked[label] = None if found is None or len(found) > MAX_PROVENANCE_VALUES else frozenset(found)
+    return checked
+
+
+def _record_provenance(state: SessionState, marked: Iterable[str], labels: Iterable[str],
+                       values: dict[str, frozenset[str] | None] | None) -> None:
+    """Keep in `state` the values of content that is delivered with these labels (in `values`, by label).
+
+    `marked`: the labels the session had before. A label whose values are not
+    given, or that was marked before without a provenance, has an unknown
+    provenance from now on; so has one whose values would take the session
+    past MAX_PROVENANCE_VALUES. Called under the store's lock.
+    """
+    before = frozenset(marked)
+    for label in dict.fromkeys(labels):
+        delivered = values.get(label) if values is not None else None
+        kept = state.provenance.get(label)
+        if delivered is None or (kept is None and label in before):
+            state.provenance.pop(label, None)
+            continue
+        if not state.provenance_key:
+            state.provenance_key = token_hex(PROVENANCE_KEY_CHARS // 2)
+        key = bytes.fromhex(state.provenance_key)
+        hashes = dict.fromkeys(kept or ())
+        hashes.update(dict.fromkeys(_value_hash(key, value) for value in sorted(delivered)))
+        others = sum(len(hashed) for other, hashed in state.provenance.items() if other != label)
+        if others + len(hashes) > MAX_PROVENANCE_VALUES:
+            state.provenance.pop(label, None)
+        else:
+            state.provenance[label] = list(hashes)
 
 
 # ---- stores -----------------------------------------------------------------------
@@ -641,13 +910,18 @@ class MemorySessionStore(SessionStore):
         marks = [Mark(label, tool, _now(), server, channel) for label in _checked_labels(labels)]
         return self._record(_checked_marks(marks), None)
 
-    def add_marks(self, marks: Iterable[Mark], tail: ChannelTail | None = None) -> SessionMarks:
-        wanted, kept = _checked_marks(marks), _checked_tail(tail)
+    def add_marks(
+        self, marks: Iterable[Mark], tail: ChannelTail | None = None, values: ProvenanceValues | None = None
+    ) -> SessionMarks:
+        """Record marks with their causes, a tail, and `values`: by label, the values of the content (see
+        "Where values came from"; a label left out, or all of them when None, gets an unknown provenance)."""
+        wanted, kept, checked = _checked_marks(marks), _checked_tail(tail), _checked_values(values)
         if _add_replaced(self, MemorySessionStore):
             # A subclass (or a test double) that records marks its own way keeps doing so; the tail is kept here.
+            # It keeps no provenance (keeps_provenance), so the values are not kept either.
             current = super().add_marks(wanted)
             return self._record([], kept) if kept is not None else current
-        return self._record(wanted, kept)
+        return self._record(wanted, kept, checked)
 
     def read_state(self) -> SessionState:
         with self._lock:
@@ -658,8 +932,11 @@ class MemorySessionStore(SessionStore):
             answer, self._state = _changed_state(self._state, change)
             return answer
 
-    def _record(self, marks: list[Mark], tail: tuple[str, list[str]] | None) -> SessionMarks:
+    def _record(self, marks: list[Mark], tail: tuple[str, list[str]] | None,
+                values: dict[str, frozenset[str] | None] | None = None) -> SessionMarks:
         with self._lock:
+            if marks and not self._overflowed:
+                _record_provenance(self._state, self._marks, [mark.label for mark in marks], values)
             for mark in marks:
                 if mark.label in self._marks:
                     continue
@@ -683,7 +960,8 @@ class FileSessionStore(SessionStore):
     The file is `<directory>/session-<hash of the id>.json`; every process
     takes the lock file `<directory>/sessions.lock` before it reads or writes.
     Files of version 1 (marks only, written by 0.5) are read as a session with
-    no other state, and written as version 2 the next time.
+    no other state, and files of version 2 (0.6 to 0.9) as one with no
+    provenance; both are written as version 3 the next time.
 
     Call `begin()` once, when the session really starts (for Claude Code: the
     SessionStart hook with source "startup" or "clear"; not "resume" or
@@ -747,12 +1025,15 @@ class FileSessionStore(SessionStore):
         marks = [Mark(label, tool, _now(), server, channel) for label in _checked_labels(labels)]
         return self._record(_checked_marks(marks), None)
 
-    def add_marks(self, marks: Iterable[Mark], tail: ChannelTail | None = None) -> SessionMarks:
-        wanted, kept = _checked_marks(marks), _checked_tail(tail)
+    def add_marks(
+        self, marks: Iterable[Mark], tail: ChannelTail | None = None, values: ProvenanceValues | None = None
+    ) -> SessionMarks:
+        """As MemorySessionStore.add_marks: the marks, the tail and the values are written in one step."""
+        wanted, kept, checked = _checked_marks(marks), _checked_tail(tail), _checked_values(values)
         if _add_replaced(self, FileSessionStore):
             current = super().add_marks(wanted)
             return self._record([], kept) if kept is not None else current
-        return self._record(wanted, kept)
+        return self._record(wanted, kept, checked)
 
     def read_state(self) -> SessionState:
         try:
@@ -774,7 +1055,8 @@ class FileSessionStore(SessionStore):
 
     # ---- internals --------------------------------------------------------------
 
-    def _record(self, wanted: list[Mark], tail: tuple[str, list[str]] | None) -> SessionMarks:
+    def _record(self, wanted: list[Mark], tail: tuple[str, list[str]] | None,
+                values: dict[str, frozenset[str] | None] | None = None) -> SessionMarks:
         try:
             with self._exclusive():
                 current, state = self._load_unlocked()
@@ -782,7 +1064,10 @@ class FileSessionStore(SessionStore):
                     return current  # a broken file is never repaired
                 new = [mark for mark in wanted if mark.label not in current.marks]
                 keeps_tail = tail is None or state.tails.get(tail[0]) == tail[1]
-                if not new and keeps_tail:
+                provenance = (dict(state.provenance), state.provenance_key)
+                _record_provenance(state, current.marks, [mark.label for mark in wanted], values)
+                same_provenance = (state.provenance, state.provenance_key) == provenance
+                if not new and keeps_tail and same_provenance:
                     return current  # nothing to add
                 marks = dict(current.marks)
                 for mark in new:
@@ -901,6 +1186,8 @@ def _add_replaced(store: SessionStore, native: type) -> bool:
 _FILE_KEYS = {
     1: {"format", "version", "session", "started", "marks"},
     2: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals"},
+    3: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
+        "provenance", "provenance_key"},
 }
 # The members of a mark's cause: version 1 has the tool and the time; version 2 also the server and the channel.
 _CAUSE_KEYS = ({"tool", "time"}, {"tool", "time", "server", "channel"})

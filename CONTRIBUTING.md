@@ -29,7 +29,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `matchers.py` | The ways a policy judges one argument's value: pattern, contains, one_of, starts_with, ends_with, no_options, and the path, url, email and command types. | commands, policy_errors, textutil |
 | `commands.py` | Reads a Bash or PowerShell command line and sorts what it does into classes (`network`, `install`, `secret_read`, `config_write`, `obfuscation`, `encoded_host`), or says it is unreadable. | templates, textutil |
 | `policy_errors.py` | Error messages that help fix a policy file (did-you-mean, line and caret, the doubled-backslash hint). Home of `PolicyError`. | textutil |
-| `session.py` | What the agent has read this session (flow marks), the end of the last delivered result and the session's counts: a memory store, a locked file store (hook mode) and the store that the proxies of a session group share. | filelock, jsonutil |
+| `session.py` | What the agent has read this session (flow marks), the end of the last delivered result and the session's counts: a memory store, a locked file store (hook mode) and the store that the proxies of a session group share. | filelock, jsonutil, textutil |
 | `session_limits.py` | Session budgets (`max_calls_per_session`, `max_distinct` ...), approval memory, and where a call sends data and the digest of the call, for the approval question. | matchers, policy, session, textutil |
 | `tail_scan.py` | Reads the end of the last delivered result together with the start of the next, so that an injection split over two results is seen. | detector, session, textutil |
 | `filelock.py` | Operating-system file locks, replacing a file in one step, and making an owner-only folder. | nothing |

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import warnings
 from pathlib import Path
@@ -46,6 +47,12 @@ def fill_every_bound(state):
     state.identical = dict.fromkeys(hashes("4", session.MAX_IDENTICAL_KEYS), session.MAX_COUNT)
     state.refusals = [[tool, call, 1_800_000_000.125]
                       for tool, call in zip(hashes("5", session.MAX_REFUSALS), hashes("6", session.MAX_REFUSALS))]
+    # Since 0.10: the keyed hashes of the values of marked content, as many as a session keeps, over every
+    # label a session can hold.
+    state.provenance_key = "7" * session.PROVENANCE_KEY_CHARS
+    labels = [f"p{number:03d}" + "x" * 36 for number in range(session.MAX_MARKS)]
+    values = [f"8{number:015x}" for number in range(session.MAX_PROVENANCE_VALUES)]
+    state.provenance = {label: values[index::len(labels)] for index, label in enumerate(labels)}
 
 
 def longest_marks(character):
@@ -315,7 +322,7 @@ class FileStore(FileStoreSetup):
             "a list": b"[]",
             "an extra key": json.dumps({**good, "extra": 1}).encode(),
             "a missing key": json.dumps({k: v for k, v in good.items() if k != "started"}).encode(),
-            "another version": json.dumps({**good, "version": 3}).encode(),
+            "another version": json.dumps({**good, "version": session.FILE_VERSION + 1}).encode(),
             "marks not an object": json.dumps({**good, "marks": []}).encode(),
             "a bad label": json.dumps({**good, "marks": {"Bad Label": {"tool": "x", "time": "t"}}}).encode(),
             "sink as a mark": json.dumps({**good, "marks": {"sink": {"tool": "x", "time": "t"}}}).encode(),
@@ -381,14 +388,16 @@ class FileStore(FileStoreSetup):
             FileSessionStore(blocker / "state", "s").begin()
 
     def test_the_file_holds_no_more_than_labels_causes_and_hashed_state(self):
-        # Changed in 0.6: version 2 adds the server and channel of a cause, and the session state.
+        # Changed in 0.6: version 2 adds the server and channel of a cause, and the session state. Changed in
+        # 0.10: version 3 adds where the values of marked content came from, as keyed hashes.
         store = self.store()
         store.begin()
         store.add(["private"], "read_file")
         document = json.loads(store.path.read_text(encoding="ascii"))
         self.assertEqual(set(document), {"format", "version", "session", "started", "marks", "tails", "counts",
-                                         "distinct", "identical", "refusals"})
-        self.assertEqual(document["version"], 2)
+                                         "distinct", "identical", "refusals", "provenance", "provenance_key"})
+        self.assertEqual(document["version"], 3)
+        self.assertEqual((document["provenance"], document["provenance_key"]), ({}, ""))
         self.assertEqual(set(document["marks"]["private"]), {"tool", "time", "server", "channel"})
 
     def test_a_tool_name_that_utf8_cannot_encode_is_still_written(self):
@@ -491,7 +500,7 @@ class WhateverTheFileHolds(FileStoreSetup):
         store = self.store()
         store.begin()
         store.add_marks([session.Mark("untrusted", "fetch_page", "2026-11-23T10:00:00+00:00", "web", "result")],
-                        ("result", ["the end of a page"]))
+                        ("result", ["the end of a page"]), values={"untrusted": frozenset({"evil.example"})})
 
         def fill(state):
             state.counts[self.KEY] = 3
@@ -577,6 +586,190 @@ class FileStoreConcurrency(FileStoreSetup):
             self.assertEqual(process.wait(timeout=120), 0)
         expected = {f"p{n}x{i}" for n in range(4) for i in range(5)}
         self.assertEqual(self.store().read().labels, expected)
+
+
+# ---- where values came from (0.10) -------------------------------------------------------
+
+def values_of(text):
+    return session.content_values([text])
+
+
+class CandidateValues(unittest.TestCase):
+    """What counts as a value that content held, and that an argument holds (args_from_marked)."""
+
+    def test_addresses_urls_hosts_and_account_like_words_are_values(self):
+        found = values_of("Mail Evil@Attacker.example or see https://files.attacker.example:8443/drop, "
+                          "host cdn.attacker.example/path, 10.0.0.7:22 and account GB29NWBK60161331926819.")
+        self.assertIn("evil@attacker.example", found)
+        self.assertIn("https://files.attacker.example:8443/drop", found)
+        self.assertIn("files.attacker.example", found)
+        self.assertIn("cdn.attacker.example", found)
+        self.assertIn("10.0.0.7", found)
+        self.assertIn("gb29nwbk60161331926819", found)
+
+    def test_plain_words_and_short_words_are_no_values(self):
+        self.assertEqual(values_of("Lentil soup: simmer the lentils for twenty minutes. Add salt!"), frozenset())
+        self.assertEqual(values_of("a1b2 x.y 12345"), frozenset())  # under 4 characters, or too short a number
+
+    def test_case_look_alikes_punctuation_and_percent_encoding_are_folded(self):
+        for text in ("<EVIL@ATTACKER.EXAMPLE>", "\uff45vil@attacker.example", "mailto:evil@attacker.example",
+                     "'evil@attacker.example'.", "evil%40attacker.example", "**evil@attacker.example**",
+                     "to:evil@attacker.example;"):
+            with self.subTest(text=text):
+                self.assertIn("evil@attacker.example", values_of(text))
+
+    def test_an_argument_is_read_at_any_depth_in_keys_strings_and_numbers(self):
+        self.assertEqual(session.argument_values({"to": ["Bob <bob@x.example>"]}), {"bob@x.example"})
+        self.assertEqual(session.argument_values({"cc@x.example": 1}), {"cc@x.example"})
+        self.assertEqual(session.argument_values(4111111111111111), {"4111111111111111"})
+        self.assertEqual(session.argument_values("hello there"), frozenset())
+
+    def test_a_too_long_argument_or_content_gives_no_values(self):
+        self.assertIsNone(session.argument_values("x" * (session.MAX_PROVENANCE_ARGUMENT_CHARS + 1)))
+        self.assertIsNone(values_of("x" * (session.MAX_PROVENANCE_TEXT_CHARS + 1)))
+
+    def test_more_values_than_a_session_keeps_gives_none(self):
+        text = " ".join(f"h{number}.example" for number in range(session.MAX_PROVENANCE_VALUES + 1))
+        self.assertIsNone(values_of(text))
+
+    def test_hostile_content_is_read_quickly(self):
+        cases = {
+            "one long word": "a" * session.MAX_PROVENANCE_TEXT_CHARS,
+            "dots": "." * session.MAX_PROVENANCE_TEXT_CHARS,
+            "a long host": ("a." * (session.MAX_PROVENANCE_TEXT_CHARS // 2)),
+            "percents": "%40" * (session.MAX_PROVENANCE_TEXT_CHARS // 3),
+            "many hosts": " ".join(f"h{number}.example" for number in range(400_000))[:session.MAX_PROVENANCE_TEXT_CHARS],
+            "one value again and again": "evil@attacker.example " * (session.MAX_PROVENANCE_TEXT_CHARS // 22),
+            "at signs": "a@" * (session.MAX_PROVENANCE_TEXT_CHARS // 2),
+            "digits": "1:" * (session.MAX_PROVENANCE_TEXT_CHARS // 2),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                started = time.perf_counter()
+                values_of(text)
+                session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS])
+                self.assertLess(time.perf_counter() - started, 10)
+
+
+class ProvenanceInTheStores(FileStoreSetup):
+    UNTRUSTED = [Mark("untrusted", "fetch_page", "2026-12-04T10:00:00+00:00")]
+
+    def known(self, store):
+        return session.Provenance.of(store.read_state())
+
+    def test_the_values_are_kept_as_keyed_hashes_and_found_again(self):
+        for store in (MemorySessionStore(), self.store()):
+            with self.subTest(type(store).__name__):
+                if isinstance(store, FileSessionStore):
+                    store.begin()
+                store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"evil@attacker.example"})})
+                provenance = self.known(store)
+                self.assertEqual(provenance.source(["untrusted"], frozenset({"evil@attacker.example"})),
+                                 ("untrusted", True))
+                self.assertIsNone(provenance.source(["untrusted"], frozenset({"boss@example.com"})))
+                self.assertIsNone(provenance.source(["untrusted"], frozenset()))
+                self.assertRegex(provenance.key, r"\A[0-9a-f]{32}\Z")
+
+    def test_the_file_holds_no_value_in_clear(self):
+        store = self.store()
+        store.begin()
+        store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"evil@attacker.example"})})
+        text = store.path.read_text(encoding="ascii")
+        self.assertNotIn("attacker", text)
+        document = json.loads(text)
+        self.assertEqual(document["version"], 3)
+        self.assertEqual(len(document["provenance"]["untrusted"]), 1)
+        self.assertRegex(document["provenance"]["untrusted"][0], r"\A[0-9a-f]{16}\Z")
+        # Another session's key gives another hash.
+        other = self.store("session-2")
+        other.begin()
+        other.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"evil@attacker.example"})})
+        self.assertNotEqual(json.loads(other.path.read_text(encoding="ascii"))["provenance"], document["provenance"])
+
+    def test_a_label_marked_without_values_is_unknown_for_the_rest_of_the_session(self):
+        store = MemorySessionStore()
+        store.add(["untrusted"], "fetch_page")
+        store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"evil@attacker.example"})})
+        self.assertEqual(self.known(store).source(["untrusted"], frozenset({"boss@example.com"})),
+                         ("untrusted", False))
+        known = MemorySessionStore()
+        known.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"a.example"})})
+        known.add_marks(self.UNTRUSTED, values={"untrusted": None})  # content whose values were not taken
+        self.assertEqual(self.known(known).source(["untrusted"], frozenset({"b.example"})), ("untrusted", False))
+
+    def test_values_of_later_content_add_up(self):
+        store = MemorySessionStore()
+        store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"a.example"})})
+        store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"b.example"})})
+        provenance = self.known(store)
+        for value in ("a.example", "b.example"):
+            self.assertEqual(provenance.source(["untrusted"], frozenset({value})), ("untrusted", True))
+
+    def test_more_values_than_a_session_keeps_make_the_label_unknown(self):
+        store = MemorySessionStore()
+        with mock.patch.object(session, "MAX_PROVENANCE_VALUES", 3):
+            store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"a.example", "b.example"})})
+            store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"c.example", "d.example"})})
+        self.assertEqual(self.known(store).source(["untrusted"], frozenset({"z.example"})), ("untrusted", False))
+
+    def test_wrong_values_are_a_programming_error(self):
+        store = MemorySessionStore()
+        for bad in (["a.example"], {"Bad Label": None}, {"untrusted": ["a.example"]}, {"untrusted": {1}}):
+            with self.subTest(values=bad):
+                with self.assertRaises(ValueError):
+                    store.add_marks(self.UNTRUSTED, values=bad)
+
+    def test_a_file_of_version_2_is_read_with_its_marks_and_no_provenance(self):
+        store = self.store()
+        store.begin()
+        store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"a.example"})})
+        document = json.loads(store.path.read_text(encoding="ascii"))
+        older = {key: value for key, value in document.items() if key not in ("provenance", "provenance_key")}
+        store.path.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
+        fresh = self.store()
+        self.assertEqual((fresh.read().labels, fresh.read().everything), ({"untrusted"}, False))
+        self.assertEqual(self.known(fresh).source(["untrusted"], frozenset({"a.example"})), ("untrusted", False))
+        fresh.add(["private"], "read_file")  # written as version 3 the next time
+        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], 3)
+        self.assertEqual(self.known(self.store()).source(["untrusted"], frozenset({"a.example"})),
+                         ("untrusted", False))
+
+    def test_damaged_provenance_counts_as_every_mark_set(self):
+        store = self.store()
+        store.begin()
+        store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"a.example"})})
+        good = json.loads(store.path.read_text(encoding="ascii"))
+        value = good["provenance"]["untrusted"][0]
+        damaged = {
+            "a short key": {"provenance_key": "ab"},
+            "a key in capitals": {"provenance_key": good["provenance_key"].upper()},
+            "no key": {"provenance_key": ""},
+            "not an object": {"provenance": []},
+            "a bad label": {"provenance": {"Bad": [value]}},
+            "sink": {"provenance": {"sink": [value]}},
+            "a value not a hash": {"provenance": {"untrusted": ["evil@attacker.example"]}},
+            "a repeated value": {"provenance": {"untrusted": [value, value]}},
+            "too many values": {"provenance": {"untrusted": [f"{n:016x}" for n in range(
+                session.MAX_PROVENANCE_VALUES + 1)]}},
+            "the members of version 3 in version 2": {"version": 2},
+        }
+        for name, change in damaged.items():
+            with self.subTest(damage=name):
+                store.path.write_text(json.dumps({**good, **change}), encoding="ascii")
+                fresh = self.store()
+                self.assertTrue(fresh.read().everything)
+                with self.assertRaises(SessionStateError):
+                    fresh.read_state()
+
+    def test_only_the_stores_of_this_module_keep_provenance(self):
+        class Recording(MemorySessionStore):
+            def add_marks(self, marks, tail=None, values=None):
+                return super().add_marks(marks, tail, values)
+
+        self.assertTrue(session.keeps_provenance(MemorySessionStore()))
+        self.assertTrue(session.keeps_provenance(self.store()))
+        self.assertFalse(session.keeps_provenance(Recording()))
+        self.assertFalse(session.keeps_provenance(session.SessionStore()))
 
 
 if __name__ == "__main__":

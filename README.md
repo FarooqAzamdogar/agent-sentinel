@@ -144,7 +144,7 @@ There are six templates. Pick one with `--template NAME`. Four are for the proxy
 
 | Template | What it allows |
 |---|---|
-| `starter` | Reading files, git history and web pages (never the local network). Writing tools need a person's approval, and the question says so when the write would change an agent's settings or instruction files. For that the proxy needs a way to ask you: give `wrap` an `--approve-with` in step 3, or every such call is refused. Once the agent has read both web content and private files, nothing more may be sent out (a flow rule). Secrets in results are replaced. A result with a medium injection finding reaches the agent with a notice to treat it as data. Arguments and results that do not match the tool's own schema are reported. |
+| `starter` | Reading files, git history and web pages (never the local network). Writing tools need a person's approval, and the question says so when the write would change an agent's settings or instruction files. For that the proxy needs a way to ask you: give `wrap` an `--approve-with` in step 3, or every such call is refused. A fetch of an address that web content named needs approval too (see [Where an argument came from](#where-an-argument-came-from)). Once the agent has read both web content and private files, nothing more may be sent out (a flow rule). Secrets in results are replaced. A result with a medium injection finding reaches the agent with a notice to treat it as data. Arguments and results that do not match the tool's own schema are reported. |
 | `strict` | Reading and (after approval) writing only inside the folders you give with `--root DIR`; writes to an agent's settings and instruction files are refused even there. Refuses every request from the server, checks prompts like tool calls, withholds results that hold a secret, and blocks medium injection findings. Refuses a call whose arguments do not match the tool's schema or that the schema does not declare, a result that does not match it, and a tool whose schema refers to an address outside itself. Once untrusted content has reached the agent, the writing tools are refused. |
 | `readonly` | Reading files, git history and the memory graph only. Everything else is blocked and hidden from the agent. |
 | `monitor` | No tool is allowed yet. Use it with `wrap --monitor`: the proxy logs what it would block and blocks nothing. Then let `suggest` draft the rules. |
@@ -153,7 +153,7 @@ Two are for the [Claude Code hooks](#claude-code-hooks) and use Claude Code's to
 
 | Template | What it allows |
 |---|---|
-| `claude-code` | Claude Code's own tools. Credential folders stay out of reach. A write to an agent's settings or instruction files is asked about. So is a Bash or PowerShell command that reaches the network, installs packages, writes agent settings or hides what it runs. MCP tools are asked about. Once the agent has read both web content and private files, nothing more may be sent out. |
+| `claude-code` | Claude Code's own tools. Credential folders stay out of reach. A write to an agent's settings or instruction files is asked about. So is a Bash or PowerShell command that reaches the network, installs packages, writes agent settings or hides what it runs. MCP tools are asked about, and so is a WebFetch of an address that web content named. Once the agent has read both web content and private files, nothing more may be sent out. |
 | `claude-code-strict` | Like `claude-code`, but it refuses what that template asks about, and also any command that names a credential file or a host that looks like it carries data. WebFetch URLs must be short. After untrusted content, a person is asked before anything is sent out. Medium injection findings are blocked, and results that hold a secret are withheld. |
 
 Three more are for the hooks of other hosts and use those hosts' tool names. Their adapters were written from documentation and have not been run against their host:
@@ -642,7 +642,10 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
   "injection": { "block_severity": "high", "warn_severity": "medium" },
   "secrets": { "in_arguments": "block", "in_results": "redact" },
   "limits": { "max_calls_per_minute": 120 },
-  "flows": [{ "after": ["untrusted", "private"], "then": "sink", "action": "block" }]
+  "flows": [
+    { "after": ["untrusted", "private"], "then": "sink", "action": "block" },
+    { "after": ["untrusted"], "then": "sink", "action": "ask", "args_from_marked": ["url"] }
+  ]
 }
 ```
 
@@ -655,6 +658,7 @@ What this policy does, in plain words:
 - `Bash` and `PowerShell` may run. A command that reaches the network, installs a package, writes agent settings or agent-sentinel's installed code, or hides what it runs is asked about. So is a command the reader cannot read with certainty, such as one with a heredoc.
 - **A shell reads private files, and a network command brings in untrusted content.** `Bash` and `PowerShell` are labelled `private`, because a command can read anything you can, as `Read`, `Grep`, `Glob`, `Skill`, `BashOutput`, `TaskOutput` and `ToolSearch` are. A `network` or `install` command gives the call the labels `untrusted` and `sink`. So one `curl` sets both marks of the flow rule below by itself, and the session's sinks are then closed.
 - `WebFetch`, `WebSearch` and MCP tools bring in untrusted content and are sinks. Once the session has read untrusted **and** private content, every call labelled `sink` is refused, including a Bash command that reaches the network.
+- Before that, a `WebFetch` whose `url` is an address, or on a host, that untrusted content named is asked about (the second flow rule; see [Where an argument came from](#where-an-argument-came-from)).
 - `"labels": []` on a tool means "this tool has no flow label, on purpose". It keeps `validate` from warning about it.
 
 Save it as `hook-policy.json` in the home folder, check it with `agent-sentinel validate`, then install the hooks:
@@ -1445,6 +1449,40 @@ With this rule, after untrusted and private content was read, `send_email` to `b
 | `other_args` | Only with `unless_args`. `"block"` (the default here, unlike in a tool rule): a call with an argument that no `unless_args` entry names is not exempt. `"allow"`: other arguments do not matter. |
 
 The rule ids are `flows[0].unless_args[0]` and `flows[0].other_args`. An argument name in another case (`To`) does not meet an exception. A sampling request from the server never meets one.
+
+#### Where an argument came from
+
+A flow rule with `args_from_marked` applies only when one of the arguments it names holds a value that content with the rule's `after` marks held, in this session. It catches untrusted text that chooses where something goes: a page that tells the agent to mail `evil@attacker.example`, or to fetch a URL on the attacker's host.
+
+```json
+"flows": [
+  { "after": ["untrusted", "private"], "then": "sink", "action": "block" },
+  { "after": ["untrusted"], "then": "sink", "action": "ask", "args_from_marked": ["to", "url", "account"] }
+]
+```
+
+The second rule asks before a sink is called with a recipient, URL or account that untrusted content named, even before anything private was read; the first still refuses every sink once both marks are set. A rule with `args_from_marked` adds to the coarse flow rules, it does not replace them: keep a rule without it. The templates that send data out (`starter`, `claude-code`) hold such a rule for `url`, with `ask`. A link in a page, and any address on a host the page names, counts as named, so following links is asked about (in the proxy, refused without an approver).
+
+| Key | Meaning |
+|---|---|
+| `args_from_marked` | A list of 1 to 32 argument names, exact (no `*`, no repeats). The flow applies only to a call in which one of them holds a value that content with one of the `after` labels held. An argument the call does not pass, or one with no candidate value in it, does not make it apply. |
+
+What counts as a value, in delivered content and in an argument alike (strings, object keys and numbers, at any depth):
+
+- The text is folded as the detector folds it (NFKC, look-alike characters, letter case), and split into words at white space, quotes, brackets and `, ; = | \ ^`. A word shorter than 4 characters is not a value. Each word loses `. , : ; ! ? * _ ~ + - / @ # % & $` at both ends, and is percent-decoded once (`evil%40x.example`).
+- An e-mail address (also after `mailto:`), a URL with a scheme and also its host, a host name or IPv4 address (with a port or a path after it, the host alone), and an account-like word: 6 to 128 characters of letters, digits and `. _ : + / -` with at least one digit.
+- Only keyed hashes of the values are kept (8 bytes each, with a key made for the session), not the values, in the same write as the marks: in memory, or in the hook's session file (version 3; files of 0.9 and older still read).
+
+When it cannot be told, the flow applies as an ordinary flow rule:
+
+- the values of content with that label were not all kept: more than 4,000,000 characters in one result, or more than 8,192 values in the session;
+- the label was set by something other than content whose values were taken: `server_labels` at the handshake, a Claude Code tool whose marks the hook sets before the call (as it does for tools outside the default PostToolUse matcher, such as Bash, unless the hook was installed with `--scan-all-results`), a mark set before the session kept values (a session file of 0.9 or older);
+- the session's file cannot be read with certainty, or the marks are shared through `--session-group` or kept by a store of your own, which keep no values;
+- the argument's text is longer than 256 KiB.
+
+What it does not catch: a value the model rewrites before it uses it. A host given in two parts ("example dot com"), an address assembled from pieces of two results, or a recipient described rather than written passes it. The papers that tried such a check report that it falls short on its own: [IntentFlow](https://arxiv.org/abs/2611.30745) reports, on 200 synthetic attacks, that "attack success falls from 50.5% with provenance alone to 12.0%" with the rest of its design, and that "every remaining success alters a content or payload field"; [AGATE](https://arxiv.org/html/2609.30830) (section 6.4) found that "rewriting can break a registered content match while preserving the intended operation". So use `ask` for these rules unless you have tried them on your own work, and keep the coarse rule.
+
+The rule id is the flow's own (`flows[1]` here), and the reason in the log adds which argument held a value from which content (never the value). `check --marks` sets marks without content, so there such a rule applies to any argument with a candidate value in it; `check --history` takes the values of the results in the history, and a mark that `--proxy` sets for `server_labels` counts as unknown there. A sampling request from the server is never judged by such a rule.
 
 ### Prompts and client requests
 
