@@ -526,15 +526,19 @@ class TheWorkflows(unittest.TestCase):
             for line in workflow.read_text(encoding="utf-8").splitlines():
                 if "uses:" in line:
                     with self.subTest(workflow=workflow.name, line=line.strip()):
+                        if line == "      - uses: ./" and workflow.name == "action-runs.yml":
+                            continue  # this repository's own action, from the checkout of the commit pushed
                         self.assertRegex(line, r"uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+(\.\d+)*$")
 
     def test_the_workflows_pin_the_same_commit_of_an_action_they_share(self):
-        pinned = {}
+        pinned, read = {}, set()
         for workflow in self.WORKFLOWS.glob("*.yml"):
             for action, commit, version in re.findall(r"uses: ([\w./-]+)@([0-9a-f]{40}) # (v[\d.]+)$",
                                                       workflow.read_text(encoding="utf-8"), re.MULTILINE):
                 pinned.setdefault(action, set()).add((commit, version))
+                read.add(workflow.name)
         self.assertGreaterEqual(len(pinned), 5)  # the search works
+        self.assertEqual(read, {"tests.yml", "release.yml", "action-runs.yml", "release-build.yml"})
         self.assertEqual({action: sorted(pins) for action, pins in pinned.items() if len(pins) > 1}, {})
 
     def release_jobs(self):
@@ -675,6 +679,162 @@ class TheWorkflows(unittest.TestCase):
                 self.assertLess(build.index(step), build.index("uses: actions/upload-artifact@"))
         # The installed command and what it says keep the name agent-sentinel.
         self.assertIn('if [ "$installed" != "agent-sentinel ${TAG#v}" ]; then', build)
+
+    # ---- release-build.yml: the build job's checks on every push ----
+
+    # The steps of release.yml's build job that only a release has: the tag, and its commit on main.
+    RELEASE_ONLY = ("the tag must be the version in agent_sentinel/__init__.py", "the tagged commit must be on main")
+    # The two steps of release-build.yml that release.yml has not: the first gives TAG the value the tag would
+    # have, and the last, after a failure, names the step that failed.
+    BUILD_OWN = "give TAG the version in agent_sentinel/__init__.py, as its tag would name it"
+    BUILD_REPORT = "say which check failed"
+
+    @staticmethod
+    def named_steps(job):
+        """The steps of a job that have a name, in order, as (name, the text of its `run`, or None)."""
+        steps, current, lines = [], None, job.splitlines()
+        for number, line in enumerate(lines):
+            if line.startswith("      - "):
+                named = re.fullmatch(r"      - name: (.+)", line)
+                current = [named.group(1), None] if named else None
+                if current:
+                    steps.append(current)
+            ran = re.fullmatch(r"        run: (.*)", line)
+            if ran and current is not None:
+                if ran.group(1) != "|":
+                    current[1] = ran.group(1)
+                    continue
+                block = []
+                for following in lines[number + 1:]:
+                    if following.strip() and not following.startswith(" " * 10):
+                        break
+                    block.append(following[10:])
+                current[1] = "\n".join(block).rstrip("\n")
+        return [tuple(step) for step in steps]
+
+    def release_build(self):
+        """The text of release-build.yml, and of its one job."""
+        text = (self.WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
+        jobs = text.split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"^  (\w[\w-]*):$", jobs, re.MULTILINE), ["build"])
+        return text, jobs
+
+    def test_the_release_build_runs_on_every_push_and_the_release_keeps_its_trigger(self):
+        text, _ = self.release_build()
+        settings = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        start = settings.index("on:")
+        self.assertEqual(settings[start:start + 3], ["on:", "  push:", "permissions:"])  # no branch, tag or path
+        self.assertIn("\npermissions:\n  contents: read\n", text)
+        # release.yml is still started by a version tag and by nothing else: the test above holds that.
+
+    def test_each_step_the_release_build_shares_with_the_release_runs_the_same_text(self):
+        # Drift is the danger: a check changed in release.yml and not here would pass every push and fail the
+        # release, or the other way round. Every named step but its first and its last is a step of the build job.
+        build, _ = self.release_jobs()
+        release = dict(self.named_steps(build))
+        _, job = self.release_build()
+        steps = self.named_steps(job)
+        self.assertEqual((steps[0][0], steps[-1][0]), (self.BUILD_OWN, self.BUILD_REPORT))
+        self.assertGreaterEqual(len(steps), 10)  # the search works
+        shared = steps[1:-1]
+        for name, run in shared:
+            with self.subTest(step=name):
+                self.assertIn(name, release)
+                self.assertIsNotNone(run)
+                self.assertEqual(run, release[name])
+        # And every check of the build job is there, in its order, but the two that only a release has.
+        self.assertEqual([name for name, _ in shared], [name for name in release if name not in self.RELEASE_ONLY])
+        self.assertEqual(sorted(set(release) - {name for name, _ in steps}), sorted(self.RELEASE_ONLY))
+        self.assertEqual(len(release), 10)  # the search works
+        for needed in ("python -m build --no-isolation", 'diff "$RUNNER_TEMP/tracked.txt" "$RUNNER_TEMP/packed.txt"',
+                       'cd "$RUNNER_TEMP/sdist"\n          python -m unittest discover tests\n',
+                       '-m pip install --no-index dist/*.whl', '"$RUNNER_TEMP/smoke/bin/agent-sentinel" demo\n',
+                       'echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"', "      shell: bash\n"):
+            with self.subTest(needed=needed):
+                self.assertEqual(job.count(needed), 1)
+
+    def test_the_release_build_takes_the_version_from_the_package_and_publishes_nothing(self):
+        text, job = self.release_build()
+        own = dict(self.named_steps(job))[self.BUILD_OWN]
+        self.assertIn("version=\"$(python -c 'import agent_sentinel; print(agent_sentinel.__version__)')\"", own)
+        self.assertIn('echo "TAG=v$version" >> "$GITHUB_ENV"', own)
+        # TAG is that and nothing else: no step takes it from the reference that was pushed.
+        self.assertEqual(text.count("TAG="), 1)
+        self.assertNotIn("github.ref", text)
+        self.assertEqual(job.count("env:"), 1)
+        # The last step runs only after a failure, is given the steps' outcomes and nothing else, and names each
+        # step that failed in an annotation. Every other named step has an id, by which it is named.
+        report = job.split(f"      - name: {self.BUILD_REPORT}\n", 1)[1]
+        self.assertTrue(report.startswith("        if: failure()\n        env:\n"
+                                          "          OUTCOMES: ${{ toJSON(steps) }}\n        run: |\n"), report)
+        self.assertIn("""print(f"::error title=release build::the check '{step}' of release-build.yml failed")""",
+                      report)
+        self.assertEqual(job.count("        id: "), len(self.named_steps(job)) - 1)
+        self.assertEqual(re.findall(r"uses: ([\w./-]+)@", job), ["actions/checkout", "actions/setup-python"])
+        self.assertIn("          persist-credentials: false\n", job)
+        for word in ("id-token", "environment:", "secrets.", "upload-artifact", "pypi-publish", "needs:",
+                     "contents: write", "security-events", "fetch-depth"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, text)
+
+    # ---- action-runs.yml: the GitHub Action on every push, and its upload on request ----
+
+    def action_runs(self):
+        """The text of action-runs.yml, and of its two jobs."""
+        text = (self.WORKFLOWS / "action-runs.yml").read_text(encoding="utf-8")
+        jobs = text.split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"^  (\w[\w-]*):$", jobs, re.MULTILINE), ["run", "upload"])
+        run, upload = jobs.split("\n  upload:\n", 1)
+        return text, run, upload
+
+    def test_the_action_runs_on_every_push_and_uploads_only_when_started_by_hand(self):
+        text, run, upload = self.action_runs()
+        settings = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        start = settings.index("on:")
+        self.assertEqual(settings[start:start + 4], ["on:", "  push:", "  workflow_dispatch:", "permissions:"])
+        self.assertIn("\npermissions:\n  contents: read\n", text)
+        # A push: the action from the checkout, without the upload, with no permission of its own.
+        self.assertEqual(run.count("      - uses: ./\n        id: action\n        continue-on-error: true\n"), 1)
+        self.assertIn("          upload: false\n", run)
+        for word in ("permissions:", "security-events", "upload: true", "if:", "token"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, run)
+        # By hand: one job, which the event of a push never starts, holds the one permission to write.
+        self.assertIn("    if: github.event_name == 'workflow_dispatch'\n", upload)
+        self.assertIn("    permissions:\n      contents: read\n      security-events: write\n", upload)
+        self.assertIn("      - uses: ./\n        id: action\n        with:\n          command: scan-repo\n"
+                      "          upload: true\n", upload)
+        self.assertEqual(text.count("security-events: write"), 1)
+        self.assertEqual(text.count("upload: true"), 1)
+        for word in ("id-token", "secrets.", "contents: write", "upload-artifact", "pull_request"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, text)
+        # Every checkout gives the job no credentials to keep.
+        self.assertEqual(text.count("uses: actions/checkout@"), 2)
+        self.assertEqual(text.count("        with:\n          persist-credentials: false\n"), 2)
+
+    def test_the_action_runs_on_linux_and_windows_for_each_command_on_each_fixture(self):
+        _, run, upload = self.action_runs()
+        self.assertIn("        os: [ubuntu-latest, windows-latest]\n", run)
+        self.assertIn("    runs-on: ${{ matrix.os }}\n", run)
+        self.assertIn("      fail-fast: false\n", run)
+        lines = re.findall(r"^          - \{command: ([\w-]+), fixture: (\w+), files: \"([^\"]*)\", "
+                           r"fail-on-findings: \"(true|false)\"\}$", run, re.MULTILINE)
+        self.assertEqual(len(lines), run.count("{command:"))
+        self.assertEqual({(command, fixture) for command, fixture, _, _ in lines},
+                         {(command, fixture) for command in ("scan-repo", "doctor", "scan")
+                          for fixture in ("clean", "planted")})
+        self.assertEqual({fail for _, _, _, fail in lines}, {"true", "false"})
+        # The fixture is put at the top of the checkout before the action runs, and checked after it.
+        for job in (run, upload):
+            with self.subTest(job=job.split("\n", 1)[0]):
+                order = [job.index(step) for step in ("- name: put the fixture at the top of the checkout",
+                                                       "- uses: ./", "- name: check what the action gave")]
+                self.assertEqual(order, sorted(order))
+                self.assertIn('          cp -R "tests/action_fixtures/$FIXTURE/." .\n'
+                              "          rm -rf tests/action_fixtures\n", job)
+                self.assertIn("        run: python -I tests/action_check.py\n", job)
+                self.assertIn("          ACTION_OUTCOME: ${{ steps.action.outcome }}\n", job)
 
 
 if __name__ == "__main__":

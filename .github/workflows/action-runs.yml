@@ -1,0 +1,121 @@
+name: action
+
+# Runs this repository's GitHub Action (action.yml), from the checkout, on every push of any branch: on
+# Linux and Windows, for each command it offers (scan-repo, doctor and scan), on the two folders of
+# tests/action_fixtures. "clean" has nothing to find; "planted" has a finding of each kind. Each run copies
+# its folder to the top of the checkout, runs the action there with `upload: false`, and then
+# tests/action_check.py checks what the action gave: its outputs, the SARIF log, the rule id and file of
+# every result, and whether the action's step failed as its inputs say it should. That file holds the
+# expectations, and tests/test_sarif.py runs the same runs against the same table.
+#
+# A push runs nothing that needs a secret and writes nothing: not to the repository, not to its Security
+# tab. The upload to code scanning is a job of its own, which runs only when it is started by hand (the
+# "Run workflow" button of this workflow, on the Actions tab; see CONTRIBUTING.md).
+
+on:
+  push:
+  workflow_dispatch:
+
+# Nothing here writes to the repository. Only the upload job, started by hand, gets more.
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: ${{ matrix.run.command }} on ${{ matrix.run.fixture }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # One line each, as tests/test_sarif.py reads them: the command, the fixture, the input `files`, and
+        # the input `fail-on-findings`. Every (command, fixture) has its line in tests/action_check.py.
+        run:
+          - {command: scan-repo, fixture: clean, files: "", fail-on-findings: "true"}
+          - {command: scan-repo, fixture: planted, files: "", fail-on-findings: "true"}
+          - {command: scan-repo, fixture: planted, files: "", fail-on-findings: "false"}
+          - {command: doctor, fixture: clean, files: "", fail-on-findings: "true"}
+          - {command: doctor, fixture: planted, files: "", fail-on-findings: "true"}
+          - {command: scan, fixture: clean, files: "AGENTS.md", fail-on-findings: "true"}
+          - {command: scan, fixture: planted, files: "AGENTS.md", fail-on-findings: "true"}
+    steps:
+      # Actions are pinned to exact commits so that a moved tag cannot change what runs here.
+      # The other workflows and action.yml pin the same commit of each action; a test holds them equal.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # For this file's own check below. The action sets up its own Python as well.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # scan-repo checks the whole checkout, and doctor finds .mcp.json at its top: the fixture goes there,
+      # and the two fixture folders leave it, so that the run sees the one and not the other.
+      - name: put the fixture at the top of the checkout
+        shell: bash
+        env:
+          FIXTURE: ${{ matrix.run.fixture }}
+        run: |
+          cp -R "tests/action_fixtures/$FIXTURE/." .
+          rm -rf tests/action_fixtures
+      # Its step may fail (that is what a finding does with fail-on-findings "true"): the check below reads
+      # the step's outcome and says whether that was the expected one.
+      - uses: ./
+        id: action
+        continue-on-error: true
+        with:
+          command: ${{ matrix.run.command }}
+          files: ${{ matrix.run.files }}
+          fail-on-findings: ${{ matrix.run.fail-on-findings }}
+          upload: false
+      - name: check what the action gave
+        shell: bash
+        env:
+          ACTION_COMMAND: ${{ matrix.run.command }}
+          ACTION_FIXTURE: ${{ matrix.run.fixture }}
+          ACTION_FAIL_ON_FINDINGS: ${{ matrix.run.fail-on-findings }}
+          ACTION_OUTCOME: ${{ steps.action.outcome }}
+          ACTION_EXIT_CODE: ${{ steps.action.outputs.exit-code }}
+          ACTION_SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
+        run: python -I tests/action_check.py
+
+  # The upload, on request only: scan-repo on the clean fixture, with the upload. Never on a push. GitHub
+  # offers the "Run workflow" button only for a workflow on the default branch, and the log is then sent for
+  # the branch it is started on.
+  upload:
+    name: upload scan-repo's log of the clean fixture to code scanning
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: put the fixture at the top of the checkout
+        shell: bash
+        env:
+          FIXTURE: clean
+        run: |
+          cp -R "tests/action_fixtures/$FIXTURE/." .
+          rm -rf tests/action_fixtures
+      - uses: ./
+        id: action
+        with:
+          command: scan-repo
+          upload: true
+      - name: check what the action gave
+        shell: bash
+        env:
+          ACTION_COMMAND: scan-repo
+          ACTION_FIXTURE: clean
+          ACTION_FAIL_ON_FINDINGS: "true"
+          ACTION_OUTCOME: ${{ steps.action.outcome }}
+          ACTION_EXIT_CODE: ${{ steps.action.outputs.exit-code }}
+          ACTION_SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
+        run: python -I tests/action_check.py
