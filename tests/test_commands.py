@@ -1061,6 +1061,53 @@ class Attacks(unittest.TestCase):
 
 # ---- the command section of a policy ---------------------------------------------------------------
 
+class PatternsCompiledWhenACommandFirstNeedsThem(unittest.TestCase):
+    """The command reader's patterns are compiled at their first use (textutil.LazyPattern). These three are
+    the longest of them, and the ones that say what is protected."""
+
+    NAMES = ("_SECRET_WORD", "_PROTECTED_TARGET", "_INSTALLED_CODE")
+
+    def test_each_of_them_compiles_with_the_flags_it_always_had(self):
+        """Loading the module no longer proves that they compile, so this does (and, for every pattern of
+        the package, a test in test_textutil.py)."""
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                pattern = getattr(commands, name)
+                self.assertEqual((pattern.compiled.pattern, pattern.flags),
+                                 (pattern.pattern, re.compile(pattern.pattern, re.IGNORECASE).flags))
+                self.assertEqual(pattern.flags, re.IGNORECASE | re.UNICODE)
+        self.assertEqual(commands._INSTALLED_CODE.pattern, templates.OWN_INSTALL_PATTERN)
+        for part in (templates.CREDENTIAL_PATTERN, templates.AGENT_CONFIG_PATTERN,
+                     templates.AGENT_SENTINEL_HOME_PATTERN):
+            self.assertIn(part, commands._SECRET_WORD.pattern)
+            self.assertIn(part, commands._PROTECTED_TARGET.pattern)
+        self.assertIn(templates.OWN_INSTALL_PATTERN, commands._PROTECTED_TARGET.pattern)
+        self.assertNotIn(templates.OWN_INSTALL_PATTERN, commands._SECRET_WORD.pattern)
+
+    def test_loading_the_reader_and_a_policy_compiles_none_of_them(self):
+        code = ("from agent_sentinel import Policy, commands, templates\n"
+                "policy = Policy.from_dict(templates.template('claude-code'))\n"
+                "verdict = policy.evaluate('Read', {'file_path': 'notes.txt'})\n"
+                f"print(verdict.action, ['compiled' in vars(getattr(commands, name)) for name in {self.NAMES!r}])\n")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertEqual(done.stdout.strip(), "allow [False, False, False]", done.stderr)
+
+    def test_one_that_cannot_be_compiled_makes_the_command_unreadable_and_never_allowed(self):
+        from unittest import mock
+
+        from agent_sentinel.textutil import LazyPattern
+
+        self.assertEqual(STARTER.evaluate("Bash", {"command": "cat notes.txt > out.txt"}).action, "allow")
+        for name in self.NAMES:
+            # A command of its own for each: the reader remembers what it made of a command it has read.
+            command = {"command": f"cat notes.txt > out{name.lower()}.txt && find site-packages -name x -delete"}
+            with self.subTest(name=name), mock.patch.object(commands, name, LazyPattern("(unclosed")):
+                verdict = STARTER.evaluate("Bash", command)
+                self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.Bash.command.unreadable"))
+                self.assertFalse(Firewall(STARTER).check_call("Bash", command).allowed)
+
+
 class CommandSection(unittest.TestCase):
     def test_deny_ask_and_their_rule_ids(self):
         policy = bash_rule(deny_classes=["obfuscation"], ask_classes=["network"])
@@ -2117,6 +2164,8 @@ def protected_paths():
                 paths.append(([folder.name, entry + ".py"], named))
         for ending in folder.endings:  # any name directly inside the folder that ends this way
             paths.append(([folder.name, "x" + ending], named))
+        for distribution in folder.metadata:  # its metadata folder, which is named for a version
+            paths.append(([folder.name, distribution + "-0.7.0.dist-info"], named))
         if folder.whole:  # every entry of the folder counts, named here or not
             paths.append(([folder.name, "x.json"], folder.whole))
     for file in commands._PROTECTED_FILES:
@@ -3339,12 +3388,23 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
         for text in (f"cp evil {site}/sitecustom?ze/__init__.py", f"cp evil {site}/usercustomiz?.pyc",
                      f"cp evil {site}/sitecustomize.cpython-31?-x86_64-linux-gnu.so",
                      f"cp evil {site}/agent_sentinel-0.6.?.dist-info/RECORD",
+                     # The metadata folder under the distribution's name, which it has from 0.7 on.
+                     f"cp evil {site}/agent_sentinel_mcp-0.7.?.dist-info/RECORD",
+                     f"cp evil {site}/agent_sentinel_mc?-0.7.0.dist-info/entry_points.txt",
+                     f"cp evil {site}/agent_sentinel_mcp-*/RECORD", f"cp evil {site}/agent_sentinel_m*/RECORD",
+                     f"cp evil {site}/agent_sentinel_mcp-0.7.0.dist-info/RECORD",
+                     f"rm -rf {site}/agent_sentinel_mcp-0.7.0.dist-info",
+                     f"echo x >> {site}/agent_sentinel_mcp-0.7.0.dist-info/entry_points.txt",
                      f"cp evil {site}/sitecustomize/__init__.py", f"cp evil {site}/usercustomize.pyc"):
             with self.subTest(text=text):
                 self.refused(text)
         # A name that only begins like one is another module, spelled out or not.
         for text in (f"cp evil {site}/sitecustomizer?/x.py", f"cp evil {site}/agent_sentinel_extra?/x.py",
-                     f"cp evil {site}/sitecustomizer/x.py"):
+                     f"cp evil {site}/sitecustomizer/x.py", f"cp evil {site}/agent_sentinel_mcpx?/x.py",
+                     f"cp evil {site}/agent_sentinel_mcpx-1.0.dist-info/RECORD",
+                     f"cp evil {site}/requests-2.3?.0.dist-info/RECORD",
+                     f"cat {site}/agent_sentinel_mcp-0.7.0.dist-info/RECORD",
+                     "cp evil build/agent_sentinel_mcp-0.7.0.dist-info/RECORD"):
             with self.subTest(text=text):
                 self.ordinary(text)
 

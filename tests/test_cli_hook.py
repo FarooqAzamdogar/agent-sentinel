@@ -8,6 +8,7 @@ person running the tests is never read or changed.
 import json
 import os
 import sys
+import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
@@ -58,7 +59,7 @@ class PrintingTheSnippet(InstallTest):
         snippet = json.loads(out[out.index("{"):out.index("\nWhich file:")])
         hooks = snippet["hooks"]
         self.assertEqual(set(hooks), {"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-                                      "Elicitation", "ElicitationResult", "ConfigChange"})
+                                      "Elicitation", "ElicitationResult", "ConfigChange", "PreSkillShellCommand"})
         self.assertEqual(hooks["PreToolUse"][0]["matcher"], "*")
         self.assertEqual(hooks["PostToolUse"][0]["matcher"],
                          "WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*")
@@ -141,7 +142,8 @@ class PrintingTheSnippet(InstallTest):
         self.policy = self.write("policy.json", {"default": "block", "tools": {"Read": "allow"},
                                                  "injection": {"warn_severity": "medium"},
                                                  "server_labels": {"web": ["untrusted"]},
-                                                 "flows": [{"after": ["untrusted"], "then": "sink", "action": "block"}]})
+                                                 "flows": [{"after": ["untrusted"], "then": "sink",
+                                                            "action": "block"}]})
         _, out, _ = self.install()
         self.assertIn("at or above medium (injection.warn_severity) reaches Claude with a notice", out)
         self.assertIn("server_labels apply in the proxy only", out)
@@ -237,7 +239,7 @@ class ChangingASettingsFile(InstallTest):
         hooks = document["hooks"]
         self.assertEqual(hooks["Stop"], EXISTING["hooks"]["Stop"])
         self.assertEqual(hooks["PreToolUse"][0], EXISTING["hooks"]["PreToolUse"][0], "the user's own hook stays first")
-        self.assertEqual(len(self.our_handlers(document)), 7)
+        self.assertEqual(len(self.our_handlers(document)), 8)
         self.assertTrue((self.home / "hook-state").is_dir())
         self.assertIn("Backup of the original", out)
 
@@ -252,7 +254,7 @@ class ChangingASettingsFile(InstallTest):
         other = self.write("other-policy.json", POLICY)
         run_cli("hook", "install", "claude-code", "--policy", other, "--settings", self.settings, "--apply")
         handlers = self.our_handlers(json.loads(self.settings.read_text(encoding="utf-8")))
-        self.assertEqual(len(handlers), 7)
+        self.assertEqual(len(handlers), 8)
         self.assertTrue(all(str(other) in handler["args"] for handler in handlers))
 
     def test_a_missing_settings_file_is_created_only_with_apply(self):
@@ -327,6 +329,9 @@ class RecognisingOurEntries(InstallTest):
             {"type": "command", "command": "uvx agent-sentinel@0.5.0 hook claude-code --policy p"},
             {"type": "command", "command": "uvx", "args": ["agent-sentinel==0.5.0", "hook", "claude-code"]},
             {"type": "command", "command": "pipx run agent-sentinel hook claude-code"},
+            # By the name of this project's distribution too, so that uninstall takes such an entry out.
+            {"type": "command", "command": "uvx --from agent-sentinel-mcp==0.7.0 agent-sentinel hook claude-code"},
+            {"type": "command", "command": "uvx", "args": ["agent-sentinel-mcp@0.7.0", "hook", "claude-code"]},
             {"type": "command", "command": "python -m agent_sentinel.__main__ hook claude-code"},
         )
         others = (
@@ -340,6 +345,72 @@ class RecognisingOurEntries(InstallTest):
             self.assertTrue(cli_hook.is_our_handler(handler), handler)
         for handler in others:
             self.assertFalse(cli_hook.is_our_handler(handler), handler)
+
+    # Entries of someone else whose command merely holds the words. Each was taken for agent-sentinel's.
+    LOOK_ALIKES = (
+        {"type": "command", "command": "echo agent-sentinel hook claude-code is installed"},
+        {"type": "command", "command": "echo", "args": ["agent-sentinel", "hook", "claude-code"]},
+        {"type": "command", "command": "my-logger.sh && agent-sentinel-lookalike hook claude-code"},
+        {"type": "command", "command": "/opt/agent_sentinel.tools/notify.sh hook claude-code"},
+        {"type": "command", "command": "notify --title agent-sentinel hook claude-code"},
+        {"type": "command", "command": "/usr/bin/logger", "args": ["agent_sentinel", "hook", "claude-code"]},
+        {"type": "command", "command": "python", "args": ["report.py", "agent-sentinel", "hook", "claude-code"]},
+        {"type": "command", "command": "python -c pass agent_sentinel hook claude-code"},
+        {"type": "command", "command": "python -m other agent_sentinel hook claude-code"},
+        {"type": "command", "command": "node agent-sentinel hook claude-code"},
+        {"type": "command", "command": "uvx other-tool agent-sentinel hook claude-code"},
+        {"type": "command", "command": "uvx --from git+https://example.com/x agent-sentinel hook claude-code"},
+        {"type": "command", "command": "agent-sentinel report hook claude-code"},
+        {"type": "command", "command": "agent-sentinel", "args": ["hook", "install", "claude-code"]},
+        {"type": "command", "command": "agent-sentinel hook"},
+        {"type": "command", "command": ""},
+        {"type": "command", "command": "agent-sentinel", "args": [5, None, "hook", "claude-code"]},
+    )
+
+    def test_an_entry_that_only_holds_the_words_is_not_ours(self):
+        for handler in self.LOOK_ALIKES:
+            with self.subTest(handler=handler):
+                self.assertFalse(cli_hook.is_our_handler(handler))
+
+    def test_every_form_an_install_has_written_is_ours(self):
+        """Every version wrote the same form: this Python, -I or not, -m agent_sentinel, then the options of
+        that version. The options changed; the words that start the hook did not."""
+        from agent_sentinel.wrapping import ISOLATED_MODULE, PLAIN_MODULE
+
+        self.assertEqual((ISOLATED_MODULE, PLAIN_MODULE), (["-I", "-m", "agent_sentinel"], ["-m", "agent_sentinel"]))
+        pythons = (sys.executable, "C:\\Program Files\\Python 3.13\\python.exe", "/usr/bin/python3",
+                   "/home/me/.venv/bin/python3.12", "C:\\Users\\me\\miniconda3\\pythonw.exe")
+        options = ([], ["--no-log-args"], ["--audit-key-file", "k.key", "--audit-required"],
+                   ["--audit-max-bytes", "1000000"])
+        for python in pythons:
+            for isolated in (True, False):
+                for more in options:
+                    written = cli_hook.hook_handler(python, isolated, "p.json", "a.jsonl", "state")
+                    written["args"] += more
+                    by_0_5 = {"type": "command", "command": python, "timeout": 60, "onFailure": "block",
+                              "args": [*(ISOLATED_MODULE if isolated else PLAIN_MODULE), "hook", "claude-code",
+                                       "--policy", "p.json", "--audit", "a.jsonl", "--state-dir", "state", *more]}
+                    with self.subTest(python=python, isolated=isolated, more=more):
+                        self.assertEqual(written, by_0_5)
+                        self.assertTrue(cli_hook.is_our_handler(written))
+        # Written by hand as one command line, with a Python whose path has a space in it.
+        for command in ('"C:\\Program Files\\Python313\\python.exe" -I -m agent_sentinel hook claude-code --policy p',
+                        "'/opt/my python/bin/python3' -I -m agent_sentinel hook claude-code",
+                        "py -3.12 -m agent_sentinel hook claude-code", "python3 -B -X utf8 -m agent_sentinel hook "
+                        "claude-code"):
+            with self.subTest(command=command):
+                self.assertTrue(cli_hook.is_our_handler({"type": "command", "command": command}))
+
+    def test_installing_again_keeps_an_entry_that_only_holds_the_words(self):
+        mine = [{"matcher": "*", "hooks": [handler]} for handler in self.LOOK_ALIKES]
+        self.place({"hooks": {"PreToolUse": list(mine), "Stop": list(mine)}})
+        for _ in range(2):
+            code, _, err = self.install("--settings", self.settings, "--apply")
+            self.assertEqual(code, 0, err)
+            hooks = json.loads(self.settings.read_text(encoding="utf-8"))["hooks"]
+            self.assertEqual(hooks["Stop"], mine)
+            self.assertEqual(hooks["PreToolUse"][:-1], mine)
+            self.assertEqual(len(self.our_handlers({"hooks": {"PreToolUse": hooks["PreToolUse"]}})), 1)
 
     def test_a_group_shared_with_another_hook_keeps_the_other_hook(self):
         ours = {"type": "command", "command": "python -m agent_sentinel hook claude-code"}
@@ -459,6 +530,32 @@ class TheCommandClaudeCodeRuns(InstallTest):
                        "clients", "config_file", "wrapping", "pins", "server_probe"):
             self.assertNotIn(module, loaded)
 
+    # What answering one plain PreToolUse event loads, of the package: the budget. A module added here is
+    # loaded, and where there is no bytecode compiled, at every call Claude Code makes: add one only when the
+    # answer to every event needs it, and import it inside the function that needs it otherwise.
+    LOADED_FOR_A_PLAIN_CALL = frozenset({
+        "__main__", "audit_chain", "auditlog", "claude_hooks", "cli_common", "cli_hook", "commands", "detector",
+        "filelock", "firewall", "home", "hook_state", "jsonutil", "leaks", "matchers", "policy", "policy_errors",
+        "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates", "textutil"})
+    # Standard-library modules that are slow to load and that no plain call needs.
+    NEVER_FOR_A_PLAIN_CALL = ("asyncio", "concurrent", "difflib", "email", "getpass", "http", "logging",
+                              "multiprocessing", "selectors", "socket", "ssl", "subprocess", "unittest")
+
+    def test_a_plain_call_loads_the_modules_of_the_budget_and_no_others(self):
+        code = ("import sys\n"
+                "from agent_sentinel.__main__ import main\n"
+                "status = main(sys.argv[1:])\n"
+                "print(' '.join(sorted(sys.modules)), file=sys.stderr)\n"
+                "sys.exit(status)\n")
+        for event in (self.EVENT, {**self.EVENT, "tool_use_id": "t2", "tool_input": {"file_path": "other.txt"}}):
+            status, out, err = self.run_event(code=code, event=event)  # the first call of a session, and the next
+            self.assertEqual((status, out), (0, ""), err)
+            loaded = set(err.split())
+            ours = {name.split(".", 1)[1] for name in loaded if name.startswith("agent_sentinel.")}
+            self.assertEqual(sorted(ours - self.LOADED_FOR_A_PLAIN_CALL), [], "loaded, and not in the budget")
+            self.assertEqual(sorted(self.LOADED_FOR_A_PLAIN_CALL - ours), [], "in the budget, and no longer loaded")
+            self.assertEqual(sorted(name for name in self.NEVER_FOR_A_PLAIN_CALL if name in loaded), [])
+
     def test_it_answers_as_through_the_whole_command_line(self):
         denied = {**self.EVENT, "tool_name": "Write"}
         status, out, err = self.run_event(event=denied)
@@ -471,3 +568,276 @@ class TheCommandClaudeCodeRuns(InstallTest):
         self.assertEqual(code, 0)
         self.assertIn("usage: agent-sentinel hook claude-code", out)
         self.assertIn("--audit-required", out)
+
+
+class AManagedInstall(InstallTest):
+    """`hook install --managed --out FILE`: the hooks as a managed-settings file, for an administrator to place."""
+
+    def managed(self, *args, out=None):
+        out = self.folder / "handover" / "managed-settings.json" if out is None else out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        return (*self.install("--managed", "--out", out, *args), out)
+
+    def test_it_writes_the_hooks_and_nothing_else_to_the_file_it_is_given(self):
+        code, out, err, path = self.managed()
+        self.assertEqual(code, 0, err)
+        document = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(list(document), ["hooks"])
+        handler = cli_hook.hook_handler(
+            os.path.abspath(sys.executable), True, str(self.policy), str(self.home / "audit.jsonl"),
+            str(self.home / "hook-state"))
+        self.assertEqual(document["hooks"], cli_hook.hook_groups(handler))
+        self.assertEqual(len(self.our_handlers(document)), len(document["hooks"]))
+        self.assertIn(f"Wrote {path}", out.replace('"', ""))
+        # Nothing of Claude Code's own is created or changed, and no folder of agent-sentinel's is made.
+        self.assertFalse((self.user / ".claude").exists())
+        self.assertFalse(self.home.exists())
+
+    def test_it_writes_the_events_a_settings_install_writes_for_the_same_policy(self):
+        """One definition (hook_groups, built once by install_claude_code) for the snippet, a settings file and
+        the managed file: the skill command hook always, the prompt hook for a policy that judges prompts."""
+        for policy, events in ((POLICY, 8), ({**POLICY, "hook": {"mcp_prompts": {"*": "block"}}}, 9)):
+            self.policy = self.write("policy.json", policy)
+            code, out, err, path = self.managed(out=self.folder / f"handover{events}" / "managed-settings.json")
+            self.assertEqual(code, 0, err)
+            managed = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+            self.assertEqual(len(managed), events)
+            self.assertIn("PreSkillShellCommand", managed)
+            self.assertEqual("UserPromptExpansion" in managed, events == 9)
+            self.assertIn("PreSkillShellCommand (shell commands that run while a skill or a command loads) needs "
+                          "v2.1.332 or later", out)
+            code, out, err = self.install()
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out[out.index("{"):out.index("\nWhich file:")])["hooks"], managed)
+            settings = self.folder / f"settings{events}.json"
+            code, _, err = self.install("--settings", settings, "--apply")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["hooks"], managed)
+
+    def test_the_versions_install_prints_are_the_ones_doctor_judges_by(self):
+        from agent_sentinel import claude_hooks, control_plane
+
+        self.assertEqual(control_plane.EVENT_SINCE, {claude_hooks.PRE_SKILL_SHELL_COMMAND: (2, 1, 332)})
+        self.assertEqual(set(control_plane.EVENT_UNCHECKED), set(control_plane.EVENT_SINCE))
+        self.assertEqual(control_plane.MCP_SERVER_SINCE, (2, 1, 274))
+        handler = cli_hook.hook_handler("python", True, "p", "a", "s")
+        self.assertLessEqual(set(control_plane.EVENT_SINCE), set(cli_hook.hook_groups(handler)))
+
+    def test_it_takes_the_options_that_shape_the_hook_entries(self):
+        code, _, err, path = self.managed("--scan-all-results", "--no-log-args", "--audit-required",
+                                          "--audit", self.folder / "logs" / "audit.jsonl")
+        self.assertEqual(code, 0, err)
+        hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual(hooks["PostToolUse"][0]["matcher"], "*")
+        words = hooks["PreToolUse"][0]["hooks"][0]["args"]
+        self.assertIn("--no-log-args", words)
+        self.assertIn("--audit-required", words)
+        self.assertEqual(hooks["PreToolUse"][0]["hooks"][0]["onFailure"], "block")
+
+    def test_it_says_where_an_administrator_must_put_the_file_on_each_system_and_why(self):
+        code, out, _, _ = self.managed()
+        self.assertEqual(code, 0)
+        for place in ("C:\\Program Files\\ClaudeCode\\managed-settings.json",
+                      "/Library/Application Support/ClaudeCode/managed-settings.json",
+                      "/etc/claude-code/managed-settings.json"):
+            self.assertIn(place, out)
+        for words in ("An administrator must put it", "before every mod", "disableAllHooks", "built-in guard",
+                      "merge the \"hooks\"", "valid JSON", "allowManagedModsOnly", "agent-sentinel doctor",
+                      "HKLM\\SOFTWARE\\Policies\\ClaudeCode", "does nothing where it is"):
+            self.assertIn(words, out)
+
+    def test_it_never_overwrites_a_file(self):
+        target = self.write("handover/managed-settings.json", '{"theirs": true}')
+        code, out, err, _ = self.managed(out=target)
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", err)
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"theirs": true}')
+        self.assertNotIn("Wrote", out)
+
+    def test_it_refuses_to_write_into_a_place_claude_code_reads_managed_settings_from(self):
+        from agent_sentinel import control_plane
+
+        # The folder of this very system, spelled as that system spells paths. The refusal comes from the
+        # text of the path: the folder is not looked at, and nothing is created.
+        system = control_plane.managed_platform()
+        separator = "\\" if system == "win32" else "/"
+        folder = control_plane.MANAGED_FOLDERS[system]
+        no_look = AssertionError("nothing may be looked at")
+        no_write = AssertionError("nothing may be written")
+        with mock.patch("agent_sentinel.cli_hook._write_managed", side_effect=no_write), \
+                mock.patch("agent_sentinel.cli_hook.load_policy", side_effect=AssertionError("refused before that")), \
+                mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
+            for name in ("managed-settings.json", "agent-sentinel.json",
+                         "managed-settings.d" + separator + "agent-sentinel.json"):
+                code, out, err = self.install("--managed", "--out", folder + separator + name)
+                self.assertEqual(code, 2, name)
+                self.assertIn("is where Claude Code reads managed settings", err)
+                self.assertIn("--out", err)
+                self.assertNotIn("Wrote", out)
+
+    def test_it_refuses_the_folder_under_another_systems_spelling_of_it(self):
+        """WSL names the Windows folder /mnt/c/..., macOS has its own under /System/Volumes/Data as well, and
+        Windows opens a name with a space after it, or a device prefix before the path, as the same folder."""
+        from test_doctor_checks import WhereClaudeCodeReadsManagedSettings
+
+        no_look = AssertionError("nothing may be looked at")
+        no_write = AssertionError("nothing may be written")
+        with mock.patch("agent_sentinel.cli_hook._write_managed", side_effect=no_write), \
+                mock.patch("agent_sentinel.cli_hook.load_policy", side_effect=AssertionError("refused before that")), \
+                mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
+            for path in WhereClaudeCodeReadsManagedSettings.OTHER_SPELLINGS:
+                with self.subTest(path=path):
+                    code, out, err = self.install("--managed", "--out", path)
+                    self.assertEqual(code, 2)
+                    # (On Windows itself a device prefix is refused as such, before the folder is asked about.)
+                    self.assertTrue("is where Claude Code reads managed settings" in err
+                                    or "is a network or device path" in err, err)
+                    self.assertNotIn("Wrote", out)
+
+    @unittest.skipUnless(sys.platform == "win32", "network and device paths are a Windows matter")
+    def test_on_windows_a_network_or_device_path_is_refused_without_a_look(self):
+        """Either can be another spelling of the managed folder, and looking at one signs in to that machine."""
+        no_look = AssertionError("nothing may be looked at")
+        with mock.patch("agent_sentinel.cli_hook._resolved", side_effect=no_look):
+            for path in ("\\\\?\\C:\\Program Files\\ClaudeCode\\managed-settings.json",
+                         "\\\\.\\C:\\Program Files\\ClaudeCode\\managed-settings.json",
+                         "\\\\localhost\\C$\\Program Files\\ClaudeCode\\managed-settings.json",
+                         "//server.example/share/managed-settings.json"):
+                code, out, err = self.install("--managed", "--out", path)
+                self.assertEqual(code, 2, path)
+                self.assertIn("is a network or device path", err)
+                self.assertNotIn("Wrote", out)
+
+    def test_a_link_that_leads_into_such_a_place_is_refused_too(self):
+        from agent_sentinel import control_plane
+
+        system = control_plane.managed_platform()
+        inside = control_plane.MANAGED_FOLDERS[system] + ("\\" if system == "win32" else "/") + "managed-settings.json"
+        with mock.patch("agent_sentinel.cli_hook._resolved", return_value=inside):
+            code, _, err, path = self.managed()
+        self.assertEqual(code, 2)
+        self.assertIn("is where Claude Code reads managed settings", err)
+        self.assertFalse(path.exists())
+
+    def test_managed_and_out_go_together_and_not_with_a_settings_file(self):
+        out = self.folder / "managed-settings.json"
+        for words, said in ((("--managed",), "--managed needs --out FILE"),
+                            (("--out", out), "--out is the file of --managed"),
+                            (("--managed", "--out", out, "--settings", self.settings), "--settings"),
+                            (("--managed", "--out", out, "--settings", self.settings, "--apply"), "--settings"),
+                            (("--managed", "--out", ""), "--managed needs --out FILE")):
+            code, printed, err = self.install(*words)
+            self.assertEqual(code, 2, words)
+            self.assertIn(said, err)
+            self.assertNotIn("Wrote", printed)
+        self.assertFalse(out.exists())
+        self.assertFalse(self.settings.exists())
+
+    def test_the_folder_of_the_file_must_be_there(self):
+        code, _, err = self.install("--managed", "--out", self.folder / "missing" / "managed-settings.json")
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+        self.assertFalse((self.folder / "missing").exists())
+
+    def test_a_policy_that_does_not_load_writes_nothing(self):
+        self.write("policy.json", "{not json")
+        code, _, _, path = self.managed()
+        self.assertEqual(code, 2)
+        self.assertFalse(path.exists())
+
+    def test_it_warns_when_the_python_the_hooks_run_can_be_changed_by_this_account(self):
+        code, out, _, _ = self.managed()
+        self.assertNotIn("this account can change", out)  # the stand-in installation: nothing of it is there
+        IsolatedHomeTest.install(self)  # the installation now exists, in this account's own folder
+        code, out, _, _ = self.managed(out=self.folder / "second" / "managed-settings.json")
+        self.assertEqual(code, 0)
+        self.assertIn("Warning: this account can change the installation the hooks run", out)
+        self.assertIn("A hardened install", out)
+
+    def test_doctor_reads_what_it_wrote_as_hooks_in_managed_settings(self):
+        """The file is in the form doctor looks for: put where the stand-in for the system's folder is, the
+        hooks are found there."""
+        _, _, _, path = self.managed(out=self.managed_folder / "managed-settings.json")
+        (self.user / ".claude").mkdir()
+        code, out, err = run_cli("doctor", "--format", "json")
+        self.assertEqual(code, 0, err)
+        lines = [line["text"] for line in json.loads(out)["claude_code"] if line["level"] == "ok"]
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"agent-sentinel's hooks are in managed settings (the managed settings file {path})", lines[0])
+
+
+class TheEventsAddedIn07(InstallTest):
+    def hooks(self, policy=None):
+        if policy is not None:
+            self.policy = self.write("policy.json", policy)
+        code, out, err = self.install()
+        self.assertEqual(code, 0, err)
+        return json.loads(out[out.index("{"):out.index("\nWhich file:")])["hooks"], out
+
+    def test_the_skill_command_hook_is_installed_for_both_shells_and_blocks_when_it_fails(self):
+        hooks, out = self.hooks()
+        (group,) = hooks["PreSkillShellCommand"]
+        self.assertEqual(group["matcher"], "Bash|PowerShell")
+        # The same handler as every other event: a command hook that blocks when it cannot run.
+        self.assertEqual(group["hooks"], hooks["PreToolUse"][0]["hooks"])
+        self.assertEqual((group["hooks"][0]["type"], group["hooks"][0]["onFailure"]), ("command", "block"))
+        self.assertIn("PreSkillShellCommand (shell commands that run while a skill or a command loads) needs "
+                      "v2.1.332 or later", out)
+
+    def test_prompt_expansions_are_installed_only_for_a_policy_that_judges_them(self):
+        hooks, out = self.hooks()
+        self.assertNotIn("UserPromptExpansion", hooks)
+        self.assertNotIn("UserPromptExpansion", out)
+        hooks, out = self.hooks({**POLICY, "hook": {"mcp_prompts": {"*": "block"}}})
+        self.assertEqual(hooks["UserPromptExpansion"], [{"matcher": "*", "hooks": hooks["PreToolUse"][0]["hooks"]}])
+        self.assertIn("UserPromptExpansion is installed because the policy has hook.mcp_prompts", out)
+        self.assertIn("Its text is not seen by the hook", out)
+
+    def test_every_event_installed_is_one_the_hook_answers(self):
+        from agent_sentinel import claude_hooks
+
+        handler = cli_hook.hook_handler("python", True, "p", "a", "s")
+        groups = cli_hook.hook_groups(handler, prompt_expansions=True)
+        self.assertEqual(set(groups), set(claude_hooks.HANDLED_EVENTS))
+        self.assertEqual(set(cli_hook.hook_groups(handler)),
+                         set(claude_hooks.HANDLED_EVENTS) - {"UserPromptExpansion"})
+
+    def test_applying_adds_them_and_installing_again_changes_nothing(self):
+        self.policy = self.write("policy.json", {**POLICY, "hook": {"mcp_prompts": {"*": "block"}}})
+        self.place()
+        code, _, err = self.install("--settings", self.settings, "--apply")
+        self.assertEqual(code, 0, err)
+        written = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(self.our_handlers(written)), 9)
+        self.assertEqual(written["hooks"]["Stop"], EXISTING["hooks"]["Stop"])
+        self.assertIn("PreSkillShellCommand", written["hooks"])
+        self.assertIn("UserPromptExpansion", written["hooks"])
+        code, out, _ = self.install("--settings", self.settings, "--apply")
+        self.assertIn("Nothing to change", out)
+        # A policy that no longer judges prompts: installing again takes the entry out with the old ones.
+        self.policy = self.write("policy.json", POLICY)
+        self.install("--settings", self.settings, "--apply")
+        written = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(self.our_handlers(written)), 8)
+        self.assertNotIn("UserPromptExpansion", written["hooks"])
+        self.assertEqual(written["hooks"]["Stop"], EXISTING["hooks"]["Stop"])
+
+    def test_an_entry_of_ours_under_an_event_no_longer_installed_is_taken_out_and_others_are_kept(self):
+        handler = cli_hook.hook_handler("python", True, "p", "a", "s")
+        theirs = {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/my-check"}]}
+        existing = {
+            "UserPromptExpansion": [{"matcher": "*", "hooks": [handler]}, theirs],
+            "Stop": [{"hooks": [handler]}],
+            "Notification": "not a list, and not ours to read",
+        }
+        merged = cli_hook.merged_hooks(existing, cli_hook.hook_groups(handler))
+        self.assertEqual(merged["UserPromptExpansion"], [theirs])
+        self.assertNotIn("Stop", merged)  # nothing else was under it
+        self.assertEqual(merged["Notification"], existing["Notification"])
+
+    def test_a_policy_with_sources_is_told_which_claude_code_it_needs(self):
+        _, out = self.hooks()
+        self.assertNotIn('Rules with "sources"', out)
+        _, out = self.hooks({"default": "block", "tools": {"mcp__github__*": {"action": "allow",
+                                                                             "sources": ["user"]}}})
+        self.assertIn('Rules with "sources" need v2.1.274 or later', out)

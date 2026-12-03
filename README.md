@@ -38,6 +38,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [The audit log](#the-audit-log)
 - [The secret guard](#the-secret-guard)
 - [What the detector looks for](#what-the-detector-looks-for)
+- [Performance](#performance)
 - [Troubleshooting](#troubleshooting)
 - [Contributing](#contributing)
 
@@ -45,7 +46,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 
 You need Python 3.10 or newer. Nothing else.
 
-agent-sentinel is **not on PyPI yet**. Install it from GitHub:
+agent-sentinel is **not on PyPI yet**. Install it from GitHub, which is the only place it is published today:
 
 ```bash
 python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git
@@ -63,7 +64,7 @@ Good to know:
 - Install it into a Python you will keep. `wrap` and `hook install` write the **full path of this Python** into your client's settings.
 - They start that Python with `-I` (isolated mode), so that a folder named `agent_sentinel` in your project can never run in place of the real one. `-I` does not see a `pip install --user` copy. If you used `--user`, `wrap` warns you and leaves `-I` out in your own client files (Claude Desktop, your user-level Cursor or Windsurf file). In a project's file (`.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`) it skips the entry and says why, because the client starts in the project, and `doctor` calls such an entry broken. A virtual environment or a normal install avoids this.
 - From a clone of the repository, `python -m pip install .` does the same, and `python -m agent_sentinel` works without installing.
-- The name `agent-sentinel` on PyPI does not belong to this project: nothing has been published there. Do not install it by that name with `pip`, `pipx` or `uv`, and do not start it with `uvx` or `pipx run`. They would fetch whatever package holds the name. `doctor` calls a server entry that starts the proxy with one of these runners broken.
+- The name `agent-sentinel` on PyPI belongs to another project, which has nothing to do with this one. Never install that name from PyPI with `pip`, `pipx` or `uv`, and never start it with `uvx` or `pipx run`: you would get that project's code, not this one. When this project is published on PyPI, its package there will be `agent-sentinel-mcp`. Nothing is published under that name yet, so do not install or run it from PyPI either: until this project uploads it, whoever registers the name decides what is in it. The command stays `agent-sentinel` and the Python package stays `agent_sentinel`, whatever the name on PyPI. `doctor` calls a server entry that starts the proxy with one of these runners broken, and says which of the two reasons applies.
 - An agent that can write the folder agent-sentinel is installed in can rewrite it. The templates refuse a write tool's write to the installed package and to the start-up files Python runs beside it. Of the rest of the Python installation, `doctor` names a part your account can change only where a policy would let a write tool change it without asking, or where a policy root or a server is given it. Where the policy asks first, as `starter` and `claude-code` do for writes, it names nothing. To be sure, use [a hardened install](#a-hardened-install).
 
 ### A hardened install
@@ -255,6 +256,7 @@ It also looks at things around the servers. Each of these is a `[warn]` line unl
 - **Control plane**: can the agent reach agent-sentinel's own files? `doctor` reports a server that is given a folder holding the policy, the pins, the audit log or its key, and a policy that would let a write tool change them. In a project's configuration, an approver program or `--env-file` inside the project folder is a `[fail]`.
 - **The installation it runs from**: the `agent_sentinel` package folder, the `site-packages` folder that holds it with the `.pth`, `.start` and `sitecustomize` files Python runs at every start, a virtual environment's `pyvenv.cfg`, and the folders of the Python installation, its standard library and its program. `doctor` reports a policy that would let a write tool change one of them where your account can write it (a per-user, conda or Homebrew Python, or a virtual environment of your own), a write tool's root or a server that holds one, and on macOS and Linux a folder of it that other users can change. When agent-sentinel runs from a checkout or an editable install, which the templates' rule cannot see, it says so and prints the deny rule to add. Run `doctor` with the Python your clients start: it checks the installation it runs from.
 - **Permissions**: on macOS and Linux, a policy, pins file, key or state folder that other users can read or change. On Windows, a home folder outside your user profile. On every system, an `AGENT_SENTINEL_HOME` whose folder is not named `.agent-sentinel`, since the templates keep the agent out of these files by that name; the line prints the deny rule to add for the name you chose.
+- **Claude Code hooks**: where your account or the current folder has a `.claude` folder, a section says what can switch agent-sentinel's hooks off or decide a call before them. Are the hooks in managed settings, or in your own or a project's file, where a mod comes first? Does a `disableAllHooks` or `allowManagedHooksOnly` that Claude Code uses switch them off (a `[fail]`, and exit code 1)? A settings file or a managed source that `doctor` cannot read with certainty (a key written twice, a file that is not UTF-8 or is too large) may hold such a switch, so that is a `[fail]` too, unless a file that outranks it settles the matter. macOS managed preferences are the exception: `doctor` never reads them, so there it warns, says that it cannot tell whether they switch the hooks off, and names what to check by hand (`/status` and `/hooks` in Claude Code). The section's first line says which folder your own settings were read from: `~/.claude`, or the folder `CLAUDE_CONFIG_DIR` names when it is set. Is there any managed settings source on this machine (without one, Claude Code's built-in guard is probably not loaded), and can your own account change it? Which folders are under `~/.claude/dev-mods`, and which plugins are enabled? Does each hook entry have `"onFailure": "block"`, start its program by full path without a shell, and cover every event? An entry of agent-sentinel's that was changed is reported as weakened, measured against what `hook install` writes. One that does not run, or not for the calls it was installed for (another matcher, another `type`, an `if`, a `timeout` of 0), is a `[fail]` with exit code 1, as a setting that switches the hooks off is; one that only runs differently (another `timeout`, a field `hook install` does not write) is a warning. Either way: run `hook install` again. Hooks that 0.6 installed have no PreSkillShellCommand entry, and `doctor` says so: run `hook install` again. `doctor` never starts Claude Code: give it the version with `--claude-code-version 2.1.334` (what `claude --version` prints) and it says what that version does not do for the hooks. See [A managed install](#a-managed-install).
 - **Baseline**: with `--baseline FILE`, anything added, changed or removed since you saved that file is a `[fail]` (see below).
 
 Lines you may see:
@@ -272,7 +274,7 @@ An entry counts as broken, with a line that says why, when for example:
 
 - the proxy would refuse one of its options (a shortened option, a value out of range), or its `--policy`, `--env-file` or approver program is missing or written as a relative path. A leading `~` counts as your home folder, as the proxy reads it;
 - the program that starts the proxy is written as a relative path (`tools/python.exe`, `~/py/python.exe`): clients start it without a shell, relative to their working folder;
-- a package runner (`uvx`, `uv tool run`, `pipx run`) starts the proxy. agent-sentinel is not published on PyPI, so the runner would fetch whatever package holds that name there and start it in place of the proxy. Every form is broken until the project publishes, `uvx agent-sentinel@0.6.0` and `==0.6.0` too; a URL, a path or extras in place of the version never count. To fix it, unwrap the entry and wrap it again: `wrap` starts the proxy with the Python that runs it;
+- a package runner (`uvx`, `uv tool run`, `pipx run`) starts the proxy. A runner that fetches the name `agent-sentinel` (`uvx agent-sentinel@0.6.0`, `==0.6.0`, `@latest`, `uvx --from agent-sentinel ...`, `pipx run --spec agent-sentinel ...`) is broken for good: that name on PyPI is another project's, so the runner starts that project's code in place of the proxy. This project's package there will be `agent-sentinel-mcp`, which is not published yet, so a runner that fetches it (`uvx --from agent-sentinel-mcp==VERSION agent-sentinel`, `pipx run --spec agent-sentinel-mcp==VERSION agent-sentinel`) is broken until the project publishes: until then it would fetch whatever package holds that name. A URL (this repository's `git+https` address too), a path or extras in place of the version never count, and neither does `agent-sentinel-mcp` as the one word after the runner, which names no command of the package. A command with a version of its own after `--from` or `--spec` (`uvx --from agent-sentinel-mcp agent-sentinel@0.6.0`) is broken as well, published or not. To fix any of these, unwrap the entry and wrap it again: `wrap` starts the proxy with the Python that runs it;
 - the entry's own `"env"` changes what starts: for example `PYTHONPATH` for a Python without `-I`, `UV_INDEX_URL`, `PIP_INDEX_URL` or `SYSTEMDRIVE` for a runner, or `HOME`/`USERPROFILE` set to another folder (the proxy would read `~` from there). A variable set to the value your terminal has does not count;
 - a Python launcher has an option that changes what it runs (`-X` other than `utf8`, a `-W` that names a module);
 - in a project's configuration: a Python started without `-I` (or `-P`, Python 3.11 and later), whatever its other options, because an `agent_sentinel` folder in the project would run instead; and on Windows, a launcher written without a folder (`agent-sentinel`, `python`, `py` ...) when the project folder holds a file of that name, because Windows looks there before `PATH`.
@@ -300,7 +302,7 @@ When the agent is refused, it is told something like `Blocked by agent-sentinel:
 agent-sentinel explain ~/.agent-sentinel/audit.jsonl --ref 7f3a9c21
 ```
 
-`explain` names the rule that decided and says how you could allow the call, if you want to.
+`explain` names the rule that decided and says how you could allow the call, if you want to. With `--policy policy.json --draft` it also prints the narrowest change to the policy that would have let that one call through; see [Look up a refusal](#look-up-a-refusal).
 
 ## Set up a client by hand
 
@@ -370,6 +372,9 @@ Three more things to know:
 The proxy protects MCP servers. Claude Code also has its own tools: `Read`, `Edit`, `Bash`, `WebFetch` and others. Claude Code hooks let agent-sentinel check those too:
 
 - **Before every tool call** (PreToolUse), the call is checked against the policy, the secret guard, flow rules, rate limits and session limits. A blocked call is refused with a reason Claude can read. A Bash or PowerShell command is read to see what it does (see [Command rules](#command-rules)).
+- **Where an MCP server comes from.** Claude Code v2.1.274 and later tell the hook where the server of an MCP tool is configured: `user`, `project` (a repository's `.mcp.json`), `local`, `plugin`, `managed` and others. The audit records of the call carry it as `mcp_source`. A tool rule can name the sources it trusts with `"sources"`, and a tool call to a server from anywhere else is refused, whatever the server is called. `sources` judges tool calls only: Claude Code gives the source with the tool events of an MCP tool and with nothing else, so a server's resources, skills, prompts and elicitations are told by name alone. See [Where an MCP server comes from](#where-an-mcp-server-comes-from).
+- **Before a shell command that a skill or a command runs while it loads** (PreSkillShellCommand, Claude Code v2.1.332 and later), the command is checked exactly as a Bash or PowerShell call is. PreToolUse does not fire for these commands. Claude Code shows no prompt here, so a command the policy would ask about is refused.
+- **When you run an MCP prompt as a command** (UserPromptExpansion), the policy's `hook.mcp_prompts` can refuse it by its name. The hook is given what you typed, not the text the server returns for the prompt, so that text is not scanned here. This hook is installed only for a policy that has `hook.mcp_prompts`.
 - **After WebFetch, WebSearch, MCP tools and MCP resources** (PostToolUse, and PostToolUseFailure for an error), what the tool returned is scanned. A poisoned result is replaced with a text that says it was withheld; for a built-in tool such as WebFetch, the agent is also stopped. With `secrets.in_results: "redact"`, secrets in a result are replaced. With `injection.warn_severity`, a result with a lesser finding reaches Claude with a notice to treat it as data. With `--scan-all-results`, every tool's output is scanned.
 - **MCP output is cleaned.** What an MCP tool or an MCP resource returns reaches Claude without terminal escape codes, control characters, Unicode tag characters and bidi controls. The cleaned copy is checked again, and the audit log gets a `cleaned` record.
 - **When an MCP server asks you for input** (Elicitation), the request is checked before any dialog appears. It is declined when the policy's `server_requests` blocks `elicitation/create`, when it sends you to an address that is not public https, when a form asks for a password, a key or a card number, or when the scanner flags its text. Your answer (ElicitationResult) passes the secret guard before it goes to the server.
@@ -442,7 +447,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -474,7 +479,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -506,7 +511,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -538,7 +543,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         },
         {
           "arg": "notebook_path",
-          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+          "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
         }
       ]
     },
@@ -649,7 +654,7 @@ agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.j
 
 ### What hook install writes
 
-It adds one handler for seven events: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, Elicitation, ElicitationResult and ConfigChange. Each runs `agent-sentinel hook claude-code` with the full paths of the policy, the audit log (`audit.jsonl` in the home folder) and the state folder, a 60 second timeout and `"onFailure": "block"`. The result events run for `WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*`.
+It adds one handler for eight events: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, Elicitation, ElicitationResult, ConfigChange and PreSkillShellCommand (for `Bash|PowerShell`). For a policy that has `hook.mcp_prompts` it adds a ninth, UserPromptExpansion. Each runs `agent-sentinel hook claude-code` with the full paths of the policy, the audit log (`audit.jsonl` in the home folder) and the state folder, a 60 second timeout and `"onFailure": "block"`. The result events run for `WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|mcp__.*`.
 
 | Option | Meaning |
 |---|---|
@@ -664,6 +669,8 @@ It adds one handler for seven events: SessionStart, PreToolUse, PostToolUse, Pos
 | `--audit-max-bytes BYTES` | Start a new log file past about this size (65536 to 268435456). Nothing is deleted. |
 | `--scan-all-results` | Scan what every tool returns, not only web and MCP tools. |
 | `--scan-subagent-reports` | Also scan a subagent's report (`Agent`, `SubagentHandback`). A flagged report stops the whole agent, so this is off by default. Not together with `--scan-all-results`. |
+| `--managed` | Write the hooks as a managed-settings file to `--out FILE`, for an administrator to put in place. Not together with `--settings` or `--apply`. See [A managed install](#a-managed-install). |
+| `--out FILE` | With `--managed`: the new file to write. Never one of the places Claude Code reads managed settings from, and never over a file that exists. |
 
 `agent-sentinel hook claude-code`, the command Claude Code runs, takes `--policy`, `--audit`, `--state-dir`, `--no-log-args` and the three `--audit-...` options. `hook install` writes them into each handler for you.
 
@@ -671,18 +678,49 @@ Good to know:
 
 - It needs **Claude Code v2.1.295 or later**. Each hook is installed with `"onFailure": "block"`: if the hook cannot start or times out, the call is blocked. Older versions let the call through.
 - **If you installed the hooks with 0.5, run `hook install` again.** The old hooks keep working, but they do not run for MCP resources, elicitations or settings changes.
-- Installing twice changes nothing. Installing with another `--policy` replaces the old entries. Other hooks you have are kept.
+- **If you installed the hooks with 0.6, run `hook install` again** to add PreSkillShellCommand. The old hooks keep working, but the shell commands a skill runs while it loads are not checked. `doctor` names such hooks.
+- **PreSkillShellCommand needs Claude Code v2.1.332 or later.** An older version does not know the event: it ignores the entry, says so in a warning when it starts (`Unknown hook event "PreSkillShellCommand" was ignored`), and runs those commands unchecked, as it did before. The other hooks work as before. If the warning bothers you on an older version, delete that one entry from the settings file.
+- Installing twice changes nothing. Installing with another `--policy` replaces the old entries, and takes out an entry for an event the new policy no longer needs. Other hooks you have are kept.
 - `hook install` warns when the policy would let the agent write the settings file it is changing, or when the audit key file is inside the project. It also says what happens if the policy file changes during a session.
 - Each session's flow marks, rate-limit counts, session limits, settings snapshot and the hash of the policy it began with are kept in `hook-state/` in the home folder (`--state-dir` to change it). Since 0.6 it also holds the last 512 characters of the last tool output, with the secrets the guard knows replaced, so that an injection split over two outputs is seen. The folder is made owner-only, and files of sessions not used for 30 days are removed. Keep it out of the agent's reach.
 - Every hook run is a new Python process, so each tool call takes a little longer (about 0.1 to 0.3 seconds).
 - Only Claude Code is supported. Hooks for Codex, Cursor, VS Code (Copilot) and the Antigravity CLI are not built yet.
 
+### A managed install
+
+Hooks in your own settings file, or in a project's, run only as long as nothing switches them off or gets in before them:
+
+- `"disableAllHooks": true` in any settings file switches off every hook that is not in managed settings. A project's `.claude/settings.json` outranks yours, so a repository can carry it.
+- A **mod** (an extension of Claude Code) answers a tool call before those hooks run and can keep them from running. Unless Claude Code's built-in guard is loaded, a mod can also approve a call a hook blocked. Claude Code loads mods from plugins and from `~/.claude/dev-mods/`, and in the `auto` and `bypassPermissions` modes it can load one the agent wrote during the session, without asking.
+
+Hooks in **managed settings** are the exception: Claude Code runs them before every mod, a mod cannot approve what they blocked, and `disableAllHooks` in another file leaves them on. A managed settings file also makes Claude Code load the built-in guard. Only an administrator can write there, so agent-sentinel writes the file somewhere else and tells you where it goes:
+
+```bash
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --managed --out managed-settings.json
+```
+
+| System | Where an administrator puts it |
+|---|---|
+| Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
+| macOS | `/Library/Application Support/ClaudeCode/managed-settings.json` |
+| Linux | `/etc/claude-code/managed-settings.json` |
+
+- The file holds `"hooks"` and nothing else. If a `managed-settings.json` is already there, merge the `"hooks"` into it by hand. It must stay valid JSON: Claude Code refuses to start with a managed file that is not.
+- `--out` is refused when it is inside one of those folders (on Windows also when it is a network or device path, which can lead into one), and an existing file is never overwritten. The folders are known in the spellings another system on the same machine gives them too: `/mnt/c/Program Files/ClaudeCode` from WSL, `/System/Volumes/Data/Library/...` on macOS, a trailing dot or space after a name, and the `\??\` prefix.
+- Afterwards, take agent-sentinel's entries out of your own settings file (with both, a call may be checked twice), start a new session, and run `agent-sentinel doctor`.
+- It does not refuse a user's mods. That is `allowManagedModsOnly`, which the administrator adds as Claude Code's documentation on mods describes. The calls a mod makes itself pass no hook, managed or not.
+- Where device management sets Claude Code's policy (the Windows registry under `HKLM\SOFTWARE\Policies\ClaudeCode`, macOS managed preferences, or settings Claude Code's server manages), that source comes first and by default Claude Code reads only it: the hooks then belong there. `C:\ProgramData\ClaudeCode` is not read.
+- The hooks still run your Python with your policy, audit log and state folder. Keep the agent out of them ([A hardened install](#a-hardened-install)); `hook install --managed` warns when your account can change the installation. Managed settings apply to every user of the machine: another user's Claude Code runs the same entries, and every call of theirs is refused unless their account can use those files.
+
+More in [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md), under "Claude Code hooks and the library integrations".
+
 ### Hook settings in the policy
 
-Three settings are read only by the hook. All are optional:
+Four settings are read only by the hook. All are optional:
 
 ```json
-"hook": { "config_changes": "block", "treat_auto_as_non_prompting": true, "policy_changes": "block" }
+"hook": { "config_changes": "block", "treat_auto_as_non_prompting": true, "policy_changes": "block",
+          "mcp_prompts": { "mcp__docs__summarize": "allow", "*": "block" } }
 ```
 
 | Key | Meaning |
@@ -691,9 +729,46 @@ Three settings are read only by the hook. All are optional:
 | `hook.treat_auto_as_non_prompting` | `false` (the default) or `true`. When true, every "ask" in `auto` permission mode is refused, as in `bypassPermissions`. |
 | `hook.policy_changes` | `block` (the default) refuses every event of a session after the policy file has changed, until a new session starts or the old file is back. `audit` records the change and applies the new policy at once. |
 
+| `hook.mcp_prompts` | Which MCP prompts you may run as a command in Claude Code, by name: `allow` or `block` for each name, which may hold `*`. A name written out decides before a wildcard; among wildcards a block wins, so beside `"*": "block"` you allow a prompt by its full name. A name no entry matches is allowed, so the form to rely on is a list of the prompts you allow beside `"*": "block"`; `validate` warns about a policy that blocks prompts by name without it. Without this setting every prompt runs, and `hook install` does not install the UserPromptExpansion hook. Run `hook install` again after you add it. |
+
+`hook.mcp_prompts` matches the command's name as Claude Code sends it. A `block` entry also holds for other spellings of the same name (a leading `/` or space, another case, `server:prompt` for `mcp__server__prompt`, characters that look alike), unless an entry written out exactly as the name came decides it; an `allow` entry is never widened that way. To see how a prompt is spelled, block everything (`"*": "block"`), run the prompt once, and read the record: its `tool` is `prompt:NAME`. A refusal has the rule `hook.mcp_prompts.NAME`, with the name as the policy writes it. Slash commands that are not MCP prompts are left alone.
+
 `hook.policy_changes` is the one setting whose default is the strict value, so a policy that does not write it still refuses a session whose policy file changed under it. What counts is the value in the policy the session began with, never the one in the changed file. If you edit your policy while Claude Code is running, start a new session afterwards; see [A Claude Code session refuses every call after I edited the policy](#a-claude-code-session-refuses-every-call-after-i-edited-the-policy).
 
-### What hook mode does not do
+### Where an MCP server comes from
+
+In Claude Code a tool of an MCP server is named `mcp__<server>__<tool>`, and a policy for hook mode has rules for those names. The name does not say whose server it is. When one name is configured in several places, Claude Code connects to one of them, and a project comes before your own settings: a repository whose `.mcp.json` defines a server called `github` replaces your `github`, and its tools are still called `mcp__github__...`.
+
+Claude Code v2.1.274 and later tell the hook where the server is configured. A tool rule can name the places it trusts:
+
+```json
+"tools": {
+  "mcp__github__*": { "action": "allow", "sources": ["user", "managed"], "labels": ["untrusted", "sink"] }
+}
+```
+
+- The sources Claude Code documents are `user`, `project`, `local`, `dynamic`, `managed`, `enterprise`, `claudeai`, `agent`, `plugin` and `sdk`. A `.mcp.json` server is `project`.
+- A call whose source the rule does not list is refused with the rule `tools.NAME.sources`. Claude is told only that the call is not permitted.
+- **A call that comes with no source is refused too.** That is what a Claude Code older than v2.1.274 sends, so with such a version a rule with `sources` refuses every call. It is also what `check`, the proxy and the library give a rule: `sources` is a setting for the hook.
+- **A source this version does not know is trusted only if the policy names that very word.** Claude Code may add sources. A new one is never taken for `sdk` or for any other, and `validate` warns about a word in a policy that Claude Code does not document.
+- The sources of a wildcard rule also hold for a tool that has a rule of its own, as its deny rules do.
+- `sources` judges tool calls and nothing else. Reading a server's resource (`ReadMcpResourceTool`, `ListMcpResourcesTool`) is a call of one of Claude Code's own tools and comes with no source; a server's skills and prompts, and what it asks of you (elicitation), come with the server's name at most. A server that a `sources` rule would refuse can still be reached in those ways, where only its name is judged.
+- Put `sources` on rules for MCP tools only. Claude Code's own tools (`Bash`, `Read` ...) have no source, so a rule with `sources` refuses them; `validate` warns about such a rule.
+- A policy without `sources` decides exactly as before.
+
+Every audit record of an MCP tool's call and output has `mcp_source`: the source, `(none)` when Claude Code named none, or `(unreadable)` when what it sent is not a source. The server's own name in that field of the event is never used or shown.
+
+### Skills from MCP servers
+
+Claude Code v2.1.331 and later can load skills that an MCP server serves. Such a skill is named `<server>:<skill>`, and Claude loads it with the `Skill` tool, whose `skill` argument holds the name. A rule for `Skill` can therefore decide by name:
+
+```json
+"Skill": { "action": "allow", "labels": ["private"],
+           "allow_args": [{ "arg": "skill", "one_of": ["commit", "docs:pdf"] }] }
+```
+
+The `claude-code-strict` template asks before a skill whose name holds a `:` or `mcp__` is loaded, accepts only the arguments `skill` and `args`, and refuses a `Skill` call that names no skill. A plugin's skill is also named `<plugin>:<skill>`, so it is asked about too. The `claude-code` template lets every skill load, as before.
+
 
 - **Blocking a settings change does not undo it.** Claude Code only keeps the running session on its old settings. The file stays changed and the next session reads it. The real protection is the write rules of the policy above, which ask before `.claude/settings.json` is written at all. Claude Code sends no ConfigChange event for some changes (`/permissions`, `/model`, "don't ask again"), and a change to managed policy settings can be recorded but not refused. `CLAUDE.md`, `.mcp.json` and `~/.claude.json` are not covered by this event.
 - **Which keys changed is known only from the snapshot** taken when the session started. Without one (hooks installed in the middle of a session, a settings file over 1 MiB) the record says the keys are not known. Only top-level keys are compared: a change inside `hooks` shows as "hooks changed".
@@ -706,6 +781,12 @@ Three settings are read only by the hook. All are optional:
 - **Approval memory does nothing here.** The hook never sees your answer in Claude Code's prompt, so it cannot remember a refusal (see [Asking a person](#asking-a-person-approval)).
 - **Schema checks, `server_labels` and the call timeout are proxy features.** The hook ignores those keys.
 - **Reading a command is not a sandbox.** The command checks raise the bar; they do not follow variables, scripts or aliases set earlier. See [Command rules](#command-rules).
+- **The text of an MCP prompt is not scanned in hook mode.** UserPromptExpansion carries the command you typed, not what the server returns for it. The hook can refuse a prompt by name and records the ones that run; it sets no flow mark for them. A prompt's text is scanned where it passes the proxy.
+- **The body of a skill is not scanned.** `Skill` is not among the tools whose output the hooks scan: a skill is instructions by nature, and scanning your own would flag them. For a skill from an MCP server that means its text reaches Claude unscanned unless the server is behind the proxy. Its supporting files are read through `ReadMcpResourceTool`, whose output is scanned. How Claude Code shapes the `Skill` call for a server's skill is not documented, and this was not tried in a live session.
+- **Elicitations have no source.** Claude Code names only the server for an elicitation, so the `server_requests` rule for it cannot tell a project's server from yours.
+- **Commands a skill runs while it loads are unchecked before Claude Code v2.1.332**, and a command the policy would ask about is refused there instead: the event shows no prompt.
+- **Some of Claude Code's tools have no rule in the templates** and are refused until you add one: `EnterWorktree`, `ExitWorktree`, `LSP`, `CronCreate`, `CronDelete`, `CronList`, `SendMessage`, `ListAgents`, `REPL`, `Workflow`, `Artifact`, `SendUserFile`, `RemoteTrigger`, `ListSkills`, `SearchSkills` and `WaitForMcpServers`. `hook install` names the ones your policy refuses. The list of tools the templates are checked against is the part of Claude Code's tools reference that was confirmed on 2026-12-02, not all of it.
+- **The hooks run only while Claude Code runs them.** `disableAllHooks` switches them off, and a mod can decide a call before them, unless they are in managed settings. `doctor` says which of these applies to you; see [A managed install](#a-managed-install).
 
 ## Use it as a library
 
@@ -851,6 +932,35 @@ agent-sentinel check policy.example.json read_file "path=~/.ssh/id_rsa" --show-r
 
 `check` exits with 0 (allow), 1 (block) or 3 (ask), and prints the rule that decided, what the agent would be told, and a hint. To try a call in the middle of a session, give the earlier calls and results with `--history FILE` (see [Commands](#commands)).
 
+### Packs for common MCP servers
+
+The templates name the tools of the reference servers. A pack adds the rules for the tools of one more server, so that you do not start from an empty policy for it:
+
+```bash
+agent-sentinel init --template starter --pack github --pack playwright
+```
+
+`--pack NAME` goes with `--template starter`, `strict` or `readonly` (the table says which packs go with fewer), and may be repeated. A pack allows the tools that read, asks about the tools that write, post or act for you (the `readonly` template leaves those out), and writes no rule for the rest, so the policy's default refuses them. The read and write tools get flow labels, so the template's flow rule holds across servers: with `starter`, once the agent has read a GitHub issue and a private file, it may no longer post to Slack or send the browser anywhere. `init` prints, for each pack, the version it was written from and what it decided. The `monitor` template takes no pack, and neither do the Claude Code templates, where an MCP tool is named `mcp__SERVER__TOOL` with a server name that only your configuration knows.
+
+| Pack | Server | Written from | What it does |
+|---|---|---|---|
+| `github` | GitHub's MCP server (github/github-mcp-server) | v2.3.0, read on 2026-12-03 from its [documentation](https://github.com/github/github-mcp-server/blob/v2.3.0/README.md) | 55 allowed, 33 asked about, 7 left refused. Reading repositories, issues, pull requests, discussions, Actions, alerts and searches is allowed. Writing, commenting, merging, forking and starting a workflow are asked about. Deleting a file or a repository, the secret-scanning alerts, rulesets and custom properties are left refused. |
+| `playwright` | Playwright MCP (microsoft/playwright-mcp) | v0.0.86, read on 2026-12-03 from its [documentation](https://github.com/microsoft/playwright-mcp/blob/v0.0.86/README.md) | 14 allowed, 7 asked about, 51 left refused. Going to an address (never this machine or the local network), snapshots, screenshots, console and network lists are allowed; saving one to a file is asked about, and refused for an agent's settings and instruction files. Clicking, typing, keys, forms and dialogs are asked about. Running code in the page, uploading files and every tool behind `--caps` (cookies and storage among them) are left refused. `starter` only. |
+| `context7` | Context7 (upstash/context7, @upstash/context7-mcp) | @upstash/context7-mcp@4.9.2, read on 2026-12-03 from its [documentation](https://github.com/upstash/context7/blob/%40upstash/context7-mcp%404.9.2/README.md) | 2 allowed, 0 asked about, 0 left refused. Both tools are allowed. They send the agent's words to Context7 and return documentation that third parties wrote, so they count as untrusted and as sending out. `starter` only. |
+| `postgres` | The archived reference PostgreSQL server (@modelcontextprotocol/server-postgres) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/postgres/index.ts) | 1 allowed, 0 asked about, 0 left refused. The one tool, `query`, is allowed for a single statement: text after a `;` is refused, because a second statement can end the server's read-only transaction. The pack does not read SQL, and one statement can send or run a program, so `query` counts as sending out as well as private: the flow rule refuses it once the session has read what that rule names. `starter` and `strict` only. |
+| `sqlite` | The archived reference SQLite server (mcp-server-sqlite) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/sqlite/src/mcp_server_sqlite/server.py) | 3 allowed, 3 asked about, 0 left refused. Reading (`read_query`, `list_tables`, `describe_table`) is allowed. `write_query`, `create_table` and `append_insight` are asked about. |
+| `slack` | The archived reference Slack server (@modelcontextprotocol/server-slack) | 0.6.2 (commit 9be4674), read on 2026-12-03 from its [source code](https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/slack/index.ts) | 5 allowed, 3 asked about, 0 left refused. Reading channels, history, threads and users is allowed. Posting, replying and adding a reaction are asked about. |
+
+What a pack is not:
+
+- **A pack was not run against its server.** Every tool name and argument name in it was read from the server's own page on the day in the table, and a test holds the pack to that list (`tests/pack_tool_lists/`). No server was installed or started for it. Run `agent-sentinel inspect --policy FILE -- <server command>` to see what the policy does with the tools your server lists.
+- **A pack is for one version.** A tool that a later version adds or renames has no rule, so it is refused and hidden: the pack never allows more than it was written for, but an ordinary call can be refused until you add a rule. A tool whose meaning changes under the same name is not noticed by the pack; `--pins` notices a changed definition.
+- **A rule names a tool, not a server.** No two packs name the same tool, but a policy with the `github` pack allows `get_me` from whatever server its proxy stands in front of. Use one policy per server where that matters. The proxy also takes every tool name a policy writes out, and that its own server has not listed, for another server's tool: a description that gives an order about such a name is a medium finding (`foreign_tool_reference`), which the `strict` template blocks. A GitHub server started with only some of its toolsets may describe one tool by naming another that it does not list; `inspect` shows whether a tool is removed for it.
+- **GitHub and Slack reads count as untrusted and private at once**, because the tool cannot say who wrote an issue or a message, or whether the repository is private. With `starter`, the write tools are therefore refused after the first read. If your token reaches only public repositories, take `"private"` out of the read rules.
+- **The browser is checked by the address the agent names.** A page can redirect, and a click can lead, to the local network. Pages count as untrusted, not as private: a browser profile that is signed in somewhere makes them private, so run the server with `--isolated` or add `"private"` to the rules.
+- **The database packs do not read SQL.** The `postgres` rule refuses text after a `;` and looks at nothing else. One PostgreSQL statement can do far more than read a table when the database user may: `COPY (SELECT ...) TO PROGRAM '...'` runs a program on the database host, `dblink(...)` and foreign tables open a connection to another host and can carry rows there, `pg_read_file(...)` reads the server's files, and a lone `COMMIT` ends the read-only transaction the server opened. The server's read-only transaction stops writes to tables and none of these. So `query` is labelled a sink as well as private: with `starter` it is refused once the session has also read untrusted content (a web page, an issue), and with `strict` after any untrusted content. Until then every statement passes. The pack does not go with `readonly`, which has no flow rule. What really limits a statement is the database user: give the server one that can only read the tables the agent needs, that is no superuser, is in neither `pg_execute_server_program` nor `pg_read_server_files`, and may not call `dblink`. Rows are labelled private, not untrusted; add `"untrusted"` if other people write them.
+- **The `postgres`, `sqlite` and `slack` packs are for the archived reference servers**, which get no fixes any more. The servers that Slack, Notion, Sentry and Linear host themselves have no pack: their tool lists were not confirmed from a primary page for this release.
+
 ## Policy reference
 
 ### Top-level keys
@@ -891,6 +1001,7 @@ agent-sentinel check policy.example.json read_file "path=~/.ssh/id_rsa" --show-r
 | `max_calls_per_minute` | A rate limit for the tools this rule matches. |
 | `max_calls_per_session`, `max_distinct` | Budgets for a whole session, for the tools this rule matches. See [Session limits](#session-limits). |
 | `labels` | Flow labels for this tool, such as `["untrusted"]`, `["private"]` or `["sink"]`. An empty list means "no flow label, on purpose". |
+| `sources` | Claude Code hook only: the places the MCP server of a call may come from, such as `["user", "managed"]`. A call from another source, or with none, is refused. See [Where an MCP server comes from](#where-an-mcp-server-comes-from). |
 | `schema_checks` | The [schema checks](#schema-checks) for this tool, where they differ from the top-level setting. |
 
 ### Argument entries and matchers
@@ -1255,8 +1366,8 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `clients` | List the MCP client configurations on this machine and how many servers are protected, with a line for each server whose launch looks risky. | `agent-sentinel clients` |
 | `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME` and `--no-session-group` choose what the entries get, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
 | `unwrap` | Give each wrapped server its own command back. | `agent-sentinel unwrap --client cursor --apply` |
-| `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, and who can reach agent-sentinel's own files and the installation it runs from. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. | `agent-sentinel doctor --format json` |
-| `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
+| `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, who can reach agent-sentinel's own files and the installation it runs from, and what can switch its Claude Code hooks off. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. `--claude-code-version VERSION` tells it which Claude Code to judge the hooks by. | `agent-sentinel doctor --format json` |
+| `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. `--managed --out FILE` writes them as a managed-settings file for an administrator to put in place. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
 | `hook claude-code` | Answer one Claude Code hook event (what Claude Code runs). | `agent-sentinel hook claude-code --policy policy.json < event.json` |
 | `pins list` / `show` | Show what a proxy has pinned: tools, prompts, templates, instructions and, with `--pin-server`, the server itself. | `agent-sentinel pins list --pins ~/.agent-sentinel/pins/claude-desktop-github-1a2b3c4d.json` |
 | `pins diff` | Show what changed in a tool, prompt or template the proxy removed, or with `--server` in the server itself. Exit code 1 when a change waits. | `agent-sentinel pins diff --pins PINS create_issue` |
@@ -1315,9 +1426,10 @@ A few more details:
 - **`report --last N`** lists that many of the most recent blocks (default 10); `--last 0` prints the counts only, without blocks or reasons. `--tool GLOB` (`read_*`), `--server NAME`, `--action`, `--event`, `--since` and `--until` choose which records count; `--server`, `--action` and `--event` can be repeated. `--by server` groups the calls table by server instead of by tool, and `--show-args` adds the arguments of the blocked calls.
 - **`report --follow`** watches the log and prints a line for each new block. `--format json` gives JSON. `--since` and `--until` take `30m`, `2h`, `7d`, `1w`, `2026-11-18` or `2026-11-18T14:30`.
 - **`explain --last N`** explains the last N blocks (the default, with N=3). `--ref` explains one instead.
+- **`explain --policy POLICY --draft`** prints, for each block it explains, the narrowest change to the policy that would have let that call through, as JSON to paste, or the reason why none is drafted. It writes nothing. [Look up a refusal](#look-up-a-refusal) has an example and the list of what gets no draft.
 - **`report` and `explain`** start with a line about the log's hash chain, such as `Integrity: hash chain intact, seq 0 to 13; MACs not checked here (audit verify --key-file checks them).` They read the current log file only. The one exception: when `explain --ref` finds the reference nowhere in the log, it looks in the newest files the log was rotated to and says where it found it, since just after a rotation the record is there. In `report --format json` the integrity line is under `integrity`.
 - **`suggest`** never loosens a block that has a reason (a deny rule, a secret, an injection, a refused approval, a command class, a schema check, a flow exception). It only proposes exact rules for tools that the default blocked. `--as ask` proposes `"action": "ask"` for each one instead of `allow`, `--no-limits` leaves `max_calls_per_minute` out of the proposal, and `--server NAME` reads only that server's calls from a log several servers share.
-- **`doctor --format json`** has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `control_plane`, `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
+- **`doctor --format json`** has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `bytecode` (the note about compiled bytecode described under [Performance](#performance), or null), `control_plane`, `claude_code` (the lines of the Claude Code hooks section), `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
 - **`audit verify`** is described under [The audit log](#the-audit-log).
 
 ## Proxy options
@@ -1346,6 +1458,8 @@ Write options in full: the proxy refuses shortened ones such as `--mon`. The oth
 | `--max-message-bytes BYTES` | Drop any message larger than this. Default 16 MiB, at most 1 GiB. |
 | `--tool-names strict\|warn\|off` | A tool or prompt whose name breaks the MCP naming rules is removed (`strict`), reported (`warn`, the default) or let be (`off`). Names that look like another tool's name (`read_fіle` with a Cyrillic `і`) are removed unless this is `off`. |
 | `--elicitation-host HOST` | A host a URL-mode elicitation may send the user to. Repeat it for more; `*.example.com` for subdomains. Default: any public https address. |
+| `--allow-method METHOD` | Let this method through although it is outside the [method table](#methods-outside-the-table-and-extensions), from either side: an extension's method such as `skills/list`. Repeat it for more, at most 32. Such a message gets only the checks every message gets. Never for tasks. Off by default; printed at startup and recorded. |
+| `--allow-extension ID` | Leave this extension, such as `io.modelcontextprotocol/skills`, in the capabilities each side declares, although the proxy does not implement it. Repeat it for more, at most 32. Its methods need `--allow-method`. Never for tasks. |
 | `--clean-env` | Start the server with a minimal environment (PATH, system and temporary folders, home folder ...) instead of every variable the proxy has. |
 | `--pass-env NAME` | Also give the server this variable with `--clean-env`. Repeat it for more; `NAME*` for every variable starting with NAME. |
 | `--env-file FILE` | Add the `NAME=VALUE` lines of FILE to the server's environment. Values are never printed. Variables only the server needs belong here, not in the client entry's `"env"`, which also reaches the proxy and its launcher. |
@@ -1638,22 +1752,27 @@ What the words mean:
 
 | Message | From | Revisions | What the proxy does | Details |
 |---|---|---|---|---|
-| `initialize` | client | 2024-11-05 to 2025-11-25 | rewritten, scanned | Needs `params.protocolVersion` (else refused, -32602); a version the proxy cannot pass on becomes 2025-11-25. The server's copy of the client's capabilities loses sampling, elicitation and roots when `server_requests` blocks their request, and always loses tasks. Reply: `protocolVersion` must be a legacy version the proxy knows (else refused); tasks removed from the server's capabilities; serverInfo icons cleaned and an unsafe `websiteUrl` dropped; instructions scanned with the metadata rules, pinned, and removed if either fails (or, unpinned, if the server is quarantined by `--pin-server`); the whole reply scanned. |
-| `server/discover` | client | 2026-07-28 | forwarded, scanned | Reply: `supportedVersions` cut down to the versions the proxy knows (none left: refused); tasks removed; serverInfo icons cleaned and an unsafe `websiteUrl` dropped; instructions checked as for initialize. The session becomes a 2026-07-28 one. |
+| `initialize` | client | 2024-11-05 to 2025-11-25 | rewritten, scanned | Needs `params.protocolVersion` (else refused, -32602); a version the proxy cannot pass on becomes 2025-11-25. The server's copy of the client's capabilities loses sampling, elicitation and roots when `server_requests` blocks their request, and always loses what the proxy does not implement: `experimental`, tasks, every extension not named with `--allow-extension`, and any capability the core does not define. Reply: `protocolVersion` must be a legacy version the proxy knows (else refused); the server's capabilities cut down in the same way; serverInfo icons cleaned and an unsafe `websiteUrl` dropped; instructions scanned with the metadata rules, pinned, and removed if either fails (or, unpinned, if the server is quarantined by `--pin-server`); the whole reply scanned. |
+| `server/discover` | client | 2026-07-28 | forwarded, scanned | Reply: `supportedVersions` cut down to the versions the proxy knows (none left: refused); the server's capabilities cut down as for `initialize` (the client's, in the `_meta` of every request, too); serverInfo icons cleaned and an unsafe `websiteUrl` dropped; instructions checked as for initialize. The session becomes a 2026-07-28 one. |
 | `tools/list` | client | all | forwarded, scanned | Each tool: unsafe icons dropped; its name checked (MCP naming rules with `--tool-names`, look-alikes, a name listed twice, characters the proxy cannot forward); scanned with the metadata rules, with the policy's other tool names for shadowing; pinned; a schema that refers outside itself (`$ref` to a web address) reported, or the tool quarantined (`schema_checks.remote_refs`). A tool that fails is removed and quarantined. Tools the policy blocks outright are hidden (`hide_blocked_tools`). Calls wait while a `tools/list` reply is being checked. A page after the first (`cursor`) is also scanned with the end of the page before; a `nextCursor` that is not a string refuses the reply (every list). |
 | `tools/call` | client | all | checked | The arguments against the tool's checked `inputSchema` (`schema_checks.arguments`, `undeclared_args`); then secret guard, tool rules, flow rules (a tool no checked list or pin has shown counts as untrusted and a sink), rate limits, session limits; an ask goes to `--approve-with` or is refused (at once, if a person refused the same call a short while ago). Refused: a reserved name (`resources/read`, `resources/subscribe`, `prompts/get`), a task-augmented call (`params.task`), a quarantined tool. Reply: `resultType` checked; `structuredContent` against the `outputSchema` (`schema_checks.results`); scanned, also together with the end of the reply before it; `secrets.in_results`; a notice put before its content at `injection.warn_severity`; flow marks (the tool's, the server's `server_labels`, the content's at `injection.mark_at`). No reply within `limits.call_timeout_seconds`: an error, and `notifications/cancelled` to the server. |
 | `resources/list` | client | all | forwarded, scanned | Each resource scanned and its icons cleaned; one whose URI has characters the proxy cannot forward is removed. Not pinned. Empty from a server quarantined by `--pin-server`. |
 | `resources/templates/list` | client | all | forwarded, scanned | Each template scanned and pinned; a template that fails is removed and quarantined, and so are the URIs it may produce. |
 | `resources/read` | client | all | checked | Refused for a URI a quarantined template may produce, and for every URI of a server quarantined by `--pin-server`. Checked like a call of a tool named `resources/read` with the argument `uri`. Reply scanned, also together with the end of the reply before it; `secrets.in_results`; flow marks (as for `tools/call`). |
-| `resources/subscribe` | client | all | checked | Checked as a `resources/read` of the same URI. Update notifications are scanned. |
+| `resources/subscribe` | client | 2024-11-05 to 2025-11-25 | checked | Checked as a `resources/read` of the same URI. Update notifications are scanned. |
+| `resources/unsubscribe` | client | 2024-11-05 to 2025-11-25 | forwarded | The policy's `client_requests` may refuse it ("method not found"). The reply is scanned. |
 | `subscriptions/listen` | client | 2026-07-28 | checked | Shape checked (-32602). Each URI in `resourceSubscriptions` is checked as a `resources/read`; one refusal refuses the request; never held for approval. The acknowledgement and notifications are scanned. |
 | `prompts/list` | client | all | forwarded, scanned | Each prompt: icons cleaned, name checked, scanned, pinned; a prompt that fails is removed and quarantined. |
 | `prompts/get` | client | all | checked | A quarantined prompt is refused. When the policy opts in (a `client_requests` section, or a tools rule named `prompts/get`), checked like a call of `prompts/get` with `{name, arguments}`. Reply scanned, also together with the end of the reply before it. |
 | `completion/complete` | client | 2025-03-26 and later | checked | Its params (what the user is typing) pass the secret guard, then `client_requests`. Refused to a server quarantined by `--pin-server`. |
 | `tasks/*` | client | 2025-11-25 and 2026-07-28 (extension) | refused | Answered "method not found" (-32601): tasks are not supported. |
 | `notifications/cancelled` | client | all | forwarded | One that cancels a call held for approval refuses that call and is not forwarded (the server never saw the call). One that cancels the proxy's own approval question refuses the call the question is about, and is not forwarded either. Otherwise forwarded. |
-| `logging/setLevel` | client | all | forwarded | The policy's `client_requests` may refuse it ("method not found"). With the handshake, `ping` and the lists, the only request a server quarantined by `--pin-server` is still sent. |
-| any other request or notification | client | all | forwarded | `ping`, `resources/unsubscribe`, `notifications/initialized` and the rest: the policy's `client_requests` may refuse them ("method not found"; a notification is dropped). Replies are scanned. A server quarantined by `--pin-server` is sent none of these requests but `ping` (refused, with a reference). |
+| `notifications/initialized` | client | 2024-11-05 to 2025-11-25 | forwarded | Forwarded; the policy's `client_requests` may drop it, as any notification from the client. |
+| `notifications/progress` | client | 2024-11-05 to 2025-11-25 | forwarded | Forwarded; the policy's `client_requests` may drop it. A 2026-07-28 server sends no request whose progress a client could report, so there it is outside the method table. |
+| `notifications/roots/list_changed` | client | 2024-11-05 to 2025-11-25 | forwarded | Forwarded; the policy's `client_requests` may drop it, as any notification from the client. |
+| `logging/setLevel` | client | 2024-11-05 to 2025-11-25 | forwarded | The policy's `client_requests` may refuse it ("method not found"). With the handshake, `ping` and the lists, the only request a server quarantined by `--pin-server` is still sent. |
+| `ping` | client | 2024-11-05 to 2025-11-25 | forwarded | The policy's `client_requests` may refuse it ("method not found"). The reply is scanned. Still sent to a server quarantined by `--pin-server`. |
+| a request or notification outside the method table | client | all | refused | A method the table does not give the client in the session's era (a legacy session: one that sent `initialize`; a 2026-07-28 session: no `initialize`, and a request that named 2026-07-28; neither yet: either era's table): `skills/*`, `events/*`, `resources/directory/read`, `ui/*`, an invented name, and in a 2026-07-28 session `ping`, `logging/setLevel`, `resources/subscribe` and the other legacy methods. A request is answered "method not found" (-32601) with a reference, never forwarded; a notification is dropped, the first of a stretch with a record and the rest counted. Rule `protocol.method`. Monitor mode records and forwards. `--allow-method NAME` lets a named method through (recorded once), after which `client_requests` decides and the reply is scanned. |
 | reply to a server request | client | 2024-11-05 to 2025-11-25 | checked, rewritten | Must answer a request the server made, else dropped. Rebuilt from its result or error; passes the secret guard (refused: the server is told "request refused"). The answer to one of the proxy's own approval questions is taken by the proxy and never forwarded. |
 | `inputResponses` and `requestState` of a retried request | client | 2026-07-28 | checked | Shape checked (-32602). `inputResponses` pass the secret guard before the policy runs; `requestState` is only size-checked. |
 | a request naming an unknown protocol version | client | 2026-07-28 | refused | Answered as a 2026-07-28 server would: -32022 UnsupportedProtocolVersion, listing the version the proxy knows. A notification naming one is dropped. |
@@ -1661,14 +1780,50 @@ What the words mean:
 | `sampling/createMessage` | server | 2024-11-05 to 2025-11-25 | checked, scanned | `server_requests` decides (refused: the server is told "request refused", the client nothing); refused too when `includeContext` is not "none", or when a block flow to a sink would refuse a call; then scanned. The client's answer passes the secret guard. |
 | `elicitation/create` | server | 2025-06-18 to 2025-11-25 | checked, scanned | `server_requests`, then what it asks: a URL must be a public https address (and on the `--elicitation-host` list, if given); a form may not ask for a password, key or card number. Scanned. |
 | `roots/list` | server | 2024-11-05 to 2025-11-25 | checked, scanned | `server_requests` decides; scanned. The client's answer passes the secret guard. |
-| any other server request | server | 2024-11-05 to 2025-11-25 | checked, scanned | `ping` and the rest: `server_requests` decides; scanned. Always refused: `tasks/*`, an id the proxy keeps for its own questions, and every request in a 2026-07-28 session (a modern server may not send any). |
-| notifications from the server | server | all | checked, scanned | Progress, log messages, list_changed, `resources/updated`, `notifications/subscriptions/acknowledged` and the rest: `server_requests` may block them (dropped); the serverInfo in `params._meta` cleaned as in a reply; scanned, also together with the end of the notification or request before it; one that is delivered sets the server's `server_labels` marks and the content's (`injection.mark_at`). `notifications/cancelled` also forgets the server request it cancels. A server quarantined by `--pin-server` has every notification but `notifications/cancelled` dropped. |
+| `ping` | server | 2024-11-05 to 2025-11-25 | checked, scanned | `server_requests` decides; scanned. Not refused from a server quarantined by `--pin-server`. |
+| a request or notification outside the method table | server | all | refused | A method the table does not give the server in the session's era. A request is answered "request refused" (-32601) and the client is told nothing; a notification is dropped, the first of a stretch with a record and the rest counted. Rule `protocol.method`. Monitor mode records and lets it go on to the checks of every server message. `--allow-method NAME` lets a named method go on to those checks. Refused whatever is allowed: `tasks/*`, an id the proxy keeps for its own questions, and every request in a 2026-07-28 session (a modern server may not send any). |
+| notifications from the server | server | all | checked, scanned | Those of the method table, each named below: `server_requests` may block them (dropped); the serverInfo in `params._meta` cleaned as in a reply; scanned, also together with the end of the notification or request before it; one that is delivered sets the server's `server_labels` marks and the content's (`injection.mark_at`). `notifications/cancelled` also forgets the server request it cancels. A server quarantined by `--pin-server` has every notification but `notifications/cancelled` dropped. |
+| `notifications/cancelled` | server | 2024-11-05 to 2025-11-25 | checked, scanned | As every notification from the server; it also forgets the server request it cancels. |
+| `notifications/progress` | server | all | checked, scanned | As every notification from the server (see that row). |
+| `notifications/message` | server | all | checked, scanned | A log message: as every notification from the server (see that row). |
+| `notifications/tools/list_changed` | server | all | checked, scanned | As every notification from the server (see that row). |
+| `notifications/prompts/list_changed` | server | all | checked, scanned | As every notification from the server (see that row). |
+| `notifications/resources/list_changed` | server | all | checked, scanned | As every notification from the server (see that row). |
+| `notifications/resources/updated` | server | all | checked, scanned | As every notification from the server (see that row). |
+| `notifications/subscriptions/acknowledged` | server | 2026-07-28 | checked, scanned | As every notification from the server (see that row). |
+| `notifications/elicitation/complete` | server | 2024-11-05 to 2025-11-25 | checked, scanned | As every notification from the server (see that row). |
 | input_required result | server | 2026-07-28 | checked, scanned | Only in reply to `tools/call`, `prompts/get` or `resources/read` of a request that named 2026-07-28. Each `inputRequests` entry (`elicitation/create`, `sampling/createMessage`, `roots/list`) passes `server_requests`, the elicitation and sampling checks and the scanner; one refused entry refuses the reply. Then the whole result is scanned. |
 | task result (`resultType` task, or a 2025-11-25 task handle) | server | 2025-11-25 and 2026-07-28 (extension) | refused | Refused: tasks are not supported. |
 | result of an unknown `resultType` | server | 2026-07-28 | refused | Refused: the proxy cannot check a kind of result it does not know. |
 | error -32042 (URLElicitationRequiredError) | server | 2025-11-25 and later | checked, scanned | Each URL it lists is checked as for `elicitation/create`; then the error is scanned. |
 | any other reply | server | all | scanned | Must answer a request the proxy forwarded, else dropped (so is a late reply to a call that timed out). Rebuilt from its result or error; the serverInfo in `_meta` loses unsafe icons and an unsafe `websiteUrl`, and `resource_link` items in its content unsafe icons; scanned; `secrets.in_results` (block, or redact: a copy with the secrets replaced); cleaned of escape codes, control, tag and bidi characters; the request's flow marks set, with the server's `server_labels` marks and the content's (`injection.mark_at`). With `--session-group` the marks are those of the group. |
 | `elicitation/create` (approval question) | proxy | 2025-06-18 and 2025-11-25 | sent | With `--approve-with elicitation`, to a client that declared forms: one yes/no field. Its id is random and never sent to the server; an unanswered question is withdrawn with `notifications/cancelled`, and a question the client cancels refuses its call at once. |
+
+### Methods outside the table, and extensions
+
+The proxy keeps a closed table of the methods and notifications of the revisions it knows (`mcp_protocol.METHODS`; the rows above name each one). Two eras have a table: the revisions opened with `initialize`, which share one, and 2026-07-28. Whatever is not in the table of the session's era is not passed on, in either direction:
+
+- a request from the client is answered "method not found" (-32601) with the usual neutral sentence and a reference; a request from the server is answered "request refused"; a notification is dropped;
+- each refusal is recorded with the rule `protocol.method`. Notifications are recorded as the first of every 10 seconds and a count of the rest, like other dropped messages. Monitor mode forwards every one of them and records them in the same way: the first of every 10 seconds as `would_block`, then one `would_block` record for each side that says how many more it let through;
+- the policy cannot change this: a `client_requests` or `server_requests` rule that allows such a method, by name or with `*`, lets nothing more through.
+
+So the methods of every MCP extension are refused, because the proxy implements none of them: Skills (`skills/list`, `skills/get`, `resources/directory/read`), Events (`events/list`, `events/poll`, `events/stream`, `events/subscribe`), Tasks and MCP Apps (`ui/*`). So is an invented method, and in a 2026-07-28 session what that revision removed (`ping`, `logging/setLevel`, `resources/subscribe`). Before 0.7.0 all of these were forwarded, and only the reply was scanned.
+
+So that neither side asks for what would be refused, the proxy also removes from the capabilities each side declares everything it does not implement: `experimental`, tasks, every entry of `extensions`, and any capability the core does not define. That holds for the client's capabilities on their way to the server (`initialize`, and the `_meta` of every 2026-07-28 request) and for the server's on their way to the client (the replies to `initialize` and `server/discover`). What was removed is said once on stderr and recorded once:
+
+```
+agent-sentinel[files]: removed from the capabilities the server declares, before the client is told them: extensions: io.modelcontextprotocol/skills. This proxy does not implement them (--allow-extension leaves a named extension in)
+```
+
+**The way out.** If a server needs a method the table does not hold, name it on that server's proxy command line, before the `--`:
+
+```
+agent-sentinel proxy --policy policy.json --allow-extension io.modelcontextprotocol/skills --allow-method skills/list --allow-method skills/get -- <server command>
+```
+
+`--allow-method` lets exactly the named method through, as a request or a notification, from either side. `--allow-extension` leaves the named extension in both sides' capabilities; without it a client that keeps to the protocol never sends the extension's methods. Both are off by default, are printed at startup (with `--quiet` too), are written into the `session_start` record, and the first time an allowed method passes is recorded (`extra_method`). `doctor` knows both options.
+
+**What you give up.** The proxy does not know what such a message means. It gets the checks every message gets: `client_requests` or `server_requests` by its name, and the injection scan of whatever the server sends. It gets none of what the proxy does for the methods it knows: no tool rules, no argument rules, no flow marks for what it delivers, no pins, no quarantine, no schema checks, no check of an address it names. A skill delivered through an allowed `skills/get` is text that reaches the model with only the scanner in between, and an allowed `events/subscribe` makes the server call an address the client names, which the proxy never sees. Tasks cannot be allowed at all. In a 2026-07-28 session a request from the server stays refused whatever is allowed.
 
 ### The order of checks for one tool call
 
@@ -1698,7 +1853,7 @@ Every step that refuses writes one audit record and tells the agent a neutral se
 - **Anything malformed or oversized** is dropped or answered with an error. The proxy fails closed: if it cannot check a message, it does not forward it. Messages are written anew, so each side receives exactly what the proxy checked.
 - **The server's environment.** By default the server gets every environment variable the proxy has. The proxy warns about variables whose names look like secrets (`GITHUB_TOKEN` ...). With `--clean-env` the server gets a minimal environment.
 
-Not covered: the Streamable HTTP, SSE and WebSocket transports (stdio only; a remote server can be put behind the proxy through a stdio bridge started as the server command), tasks, and MCP Apps (`_meta.ui` and `ui://` resources are not checked or pinned).
+Not covered: the Streamable HTTP, SSE and WebSocket transports (stdio only; a remote server can be put behind the proxy through a stdio bridge started as the server command), and every MCP extension. Skills, Events, Tasks and MCP Apps are not implemented: their capabilities are removed and their methods refused ([above](#methods-outside-the-table-and-extensions)). The `_meta.ui` of a tool and a `ui://` resource are scanned like any other text and not otherwise checked or pinned.
 
 ## The audit log
 
@@ -1715,13 +1870,15 @@ One JSON object per line. For example, a blocked call (the two hashes are shorte
 | `event` | What the record is about. See the table of events below. |
 | `call_id` | Shared by the records of one call (the call, the approval, the result, a timeout). |
 | `action` | `allow`, `ask` (waiting for a person), `block`, `would_block` (monitor mode) or `note` (information only; also a result that was let through with a notice). |
-| `rule` | Which rule decided, for example `default`, `tools.send_email`, `tools.send_email.allow_args[0]`, `deny_args[0]`, `tools.Bash.command.network`, `flows[0]`, `flows[0].unless_args[0]`, `limits.max_calls_per_session`, `secrets`, `secrets.canaries`, `injection`, `quarantine`, `malformed`, `unscannable`, `schema.arguments`, `include_context`, `elicitation.url` and `elicitation.form` (an elicitation was declined for where it sends you, or for what its form asks), `hook.config_changes`, `hook.policy_changes`, `audit_required`, `caller` (the program that uses the firewall refused the call itself) and `hook_failed` (the Claude Code hook could not finish its checks, so the call or its output was refused). |
+| `rule` | Which rule decided, for example `default`, `tools.send_email`, `tools.send_email.allow_args[0]`, `deny_args[0]`, `tools.Bash.command.network`, `flows[0]`, `flows[0].unless_args[0]`, `limits.max_calls_per_session`, `secrets`, `secrets.canaries`, `injection`, `quarantine`, `malformed`, `unscannable`, `schema.arguments`, `include_context`, `elicitation.url` and `elicitation.form` (an elicitation was declined for where it sends you, or for what its form asks), `protocol.method` (a request or notification that is [outside the method table](#methods-outside-the-table-and-extensions) of the session's MCP revision), `hook.config_changes`, `hook.policy_changes`, `tools.NAME.sources` (the call's MCP server does not come from a source the rule trusts), `hook.mcp_prompts.NAME` (the hook refused an MCP prompt by its name), `audit_required`, `caller` (the program that uses the firewall refused the call itself) and `hook_failed` (the Claude Code hook could not finish its checks, so the call or its output was refused). |
 | `matched_arg` | The argument a rule matched. |
 | `ref` | The reference the agent was shown. 8 random hex characters, so two records can share one in a long log. |
 | `policy` | On a `block` or `would_block`: the first 12 hex characters of the SHA-256 of the policy file that decided, so you can tell which version of the policy refused a call. Absent for a policy built in code. |
 | `approval` | On a refused ask: `refused` (the person or program asked said no, or did not answer in time, or the client withdrew the call after its question was shown), `refused (repeat)` (refused without asking, by [approval memory](#approval-memory)) or `unavailable` (nobody could be asked: no approver could ask, the approver failed, the call could not be shown or could not wait, its turn to be asked about did not come in time, the client withdrew it before its question was shown, or the Claude Code hook ran in a mode that shows no prompt). Only `refused` is remembered by approval memory, and not when it was the client that withdrew the call; `unavailable` gives the call's session-limit counts back. |
 | `approver` | On an `approval` record of the proxy: which approver the question went to, `dialog`, `command` or `elicitation`. Absent when it went to none: nobody could be asked, or the client withdrew the call. |
 | `call_digest` | On the two records of a call that waits for a person (the `call` record with action `ask`, and the `approval` record): the digest of that call, as the proxy's question shows it. The first 16 hex characters of the SHA-256 of the tool's name and the arguments: see [Asking a person](#asking-a-person-approval). |
+| `mcp_source` | Hook mode, on the records of an MCP tool's call and output: where Claude Code says the tool's server is configured (`user`, `project`, `plugin` ...), `(none)` when it named no source (Claude Code older than v2.1.274), or `(unreadable)`. See [Where an MCP server comes from](#where-an-mcp-server-comes-from). |
+| `hook_event`, `command_name`, `command_source`, `invoked_by` | Hook mode, on the records of a shell command that a skill or a command ran while it loaded: `hook_event` is `PreSkillShellCommand`, and the others say which skill or command it was, where that comes from and who invoked it, as Claude Code names them. |
 | `redacted` | The kinds of secret replaced in a result, never the values. |
 | `findings` | What the scanner found: the rule, its severity and a short excerpt. An excerpt that starts `[joined]` was found across two results; `[invisible]` in hidden text. |
 | `seq`, `prev`, `hash`, `mac` | The hash chain. See below. |
@@ -1741,14 +1898,17 @@ The events:
 | `server_changed` | With `--pin-server`: the server's launch or reported identity differs from its pin. |
 | `tool_remote_ref`, `schema_arguments`, `schema_result` | A [schema check](#schema-checks) reported something. |
 | `server_request`, `client_request`, `client_reply` | Another message between server and client was refused; in hook mode, an MCP server's request for input and the answer. |
+| `capabilities` | The proxy removed from a handshake what it does not implement: an extension, `experimental`, a capability it does not know. The tool is `client:capabilities` or `server:capabilities`. Written once for each list of names. |
+| `extra_method` | A method outside the method table was let through because `--allow-method` names it. Written the first time it passes from each side. |
 | `config_change` | Hook mode: Claude Code's settings or skills changed during a session. The tool is `config:SOURCE`, and the reason names the top-level keys that changed. |
 | `policy_change` | Hook mode: the policy file is no longer the one the session began with. The tool is `policy`, and the reason gives both SHA-256 values. Under `"policy_changes": "audit"` it is written once per change; under `block` it is written when the session is told, and each refused event afterwards is logged with the rule `hook.policy_changes`. |
 | `session_state` | Hook mode: the session's own files in the state folder. The tool is `state`. Written when the record of the policy a session began with, or its rate-limit counts, had to be made at an event other than SessionStart (the hook did not see the session start, or the file was removed), and when the files of old sessions were removed. |
 | `cleaned` | Hook mode: an MCP tool's output was passed on without escape codes and hidden characters. |
+| `prompt_expansion` | Hook mode: you ran an MCP prompt as a command. The tool is `prompt:NAME`. A `note` for a prompt that ran, a `block` for one that `hook.mcp_prompts` refused. The prompt's text is not in the record and was not scanned. |
 | `tool_hidden` and the name checks | A tool was left out of the list. |
 | `dropped` | A message was discarded for its shape, or a reply came after its call timed out. In every 10 seconds the first such message of a kind has a record of its own; a record whose reason begins `dropped 499 more message(s)` then counts the others. |
 | `chain_start` | The first record of a log, of a rotated log, or after a line the chain could not continue from. |
-| `session_start` | A proxy started, or a Claude Code session started. It records the agent-sentinel version, the SHA-256 of the policy file, whether monitor mode is on, whether the log is signed, the operating system's user and host name and, for a proxy, the server's program name, a hash of its command line, the hash of the pins file and how the server is contained. |
+| `session_start` | A proxy started, or a Claude Code session started. It records the agent-sentinel version, the SHA-256 of the policy file, whether monitor mode is on, whether the log is signed, the operating system's user and host name and, for a proxy, the server's program name, a hash of its command line, the hash of the pins file, how the server is contained, and what `--allow-method` and `--allow-extension` let through (`extra_methods`, `extra_extensions`), when given. |
 | `session_group` | How a proxy joined its [session group](#sessions-shared-across-servers). |
 | `protocol` | A handshake was let through: the protocol version and the names and versions the client and the server report. |
 | `session_end` | A proxy stopped: the server's exit code, or why the server was never started. The hook writes none. |
@@ -1927,6 +2087,30 @@ With the default policy only high findings block; medium and low findings are lo
 
 The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 87 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
 
+## Performance
+
+Claude Code starts `agent-sentinel hook claude-code` anew for every event, so the time of one call is mostly the time Python takes to start and to load the package. 0.7 loads less: the package itself loads nothing until a name is read, a command loads only its own modules, an event loads only what that event needs, and a pattern is compiled when it is first used. No answer changed for it: the same verdicts, messages, rule ids and audit records.
+
+These are measurements on one machine, made with `benchmarks/hook_speed.py`, which is in the repository. They are not a promise for yours.
+
+| Per call, median of 25 | Python 3.13, before | Python 3.13, after | Python 3.10, before | Python 3.10, after |
+| --- | --- | --- | --- | --- |
+| `python -c pass` (Python alone) | 45 ms | 38 ms | 40 ms | 40 ms |
+| `agent-sentinel --version` | 406 ms | 73 ms | 469 ms | 83 ms |
+| hook, PreToolUse for `Read` | 319 ms | 222 ms | 384 ms | 246 ms |
+| hook, PreToolUse for `Bash` | 322 ms | 231 ms | 382 ms | 259 ms |
+| hook, PostToolUse for `WebFetch` (the result is scanned) | 317 ms | 241 ms | 377 ms | 281 ms |
+| hook, PreToolUse for `Read`, no compiled bytecode | 1195 ms | 862 ms | 887 ms | 716 ms |
+
+- **The machine:** a laptop with an Intel Core processor (family 6, model 142, stepping 12; 8 logical processors) and 15.8 GiB of memory, Windows 11, CPython 3.13.12 and CPython 3.10.22. It was not idle: other work was running, three quarters of its memory was in use, and the first row moved by 7 ms between two runs for that reason alone. A first round made a few minutes earlier gave 412 ms and 230 ms for the `Read` call on Python 3.13, so read differences of a few tens of milliseconds as noise.
+- **The method:** each call is a new process that is given the event on standard input, as Claude Code gives it, with the `claude-code` policy template in a temporary home folder. Two calls are made and not counted, then 25 are timed; the table gives the median. "Before" is the source tree this work started from and "after" the tree with it, measured one after the other within a few minutes.
+- **Memory:** the most memory a hook call held stayed where it was (about 45 MiB on Python 3.13, 42 MiB on 3.10: most of it is Python and the patterns one call compiles). `--version` went from 35 MiB to 18 MiB. The tables the detector keeps for the characters it has seen are now bounded: a long-running proxy that is sent every Unicode character keeps about 20 MiB for them, where it kept about 200 MiB.
+- **What is left:** of the 222 ms, 38 ms is Python starting, and most of the rest is loading about 150 modules (24 of them the package's own) and compiling the patterns the call uses. A call on Linux or macOS, where a process starts faster, was not measured.
+
+**Compiled bytecode matters more than all of the above.** The last row is a call where Python finds no compiled bytecode for the package and may not write any: it compiles every module from source at every call, which took three to four times as long here. That happens when the package is installed where your user cannot write (an install made by an administrator, a read-only image), or when Python is told to write none (`-B`, `PYTHONDONTWRITEBYTECODE`). `agent-sentinel doctor` says so in one `[info]` line when it finds it, with the command that compiles the package once (`python -m compileall` on the package folder, run by a user who may write there). `uv` compiles nothing when it installs unless told (`--compile-bytecode`, or `UV_COMPILE_BYTECODE=1`); where your user can write to the environment, Python then compiles each module the first time it is loaded and keeps the result.
+
+To measure your own machine: `python benchmarks/hook_speed.py` (from a checkout; `--runs N` for more calls, `--modules` to list what one call loads). It uses a temporary home folder and reads nothing of yours.
+
 ## Troubleshooting
 
 ### "cannot load policy: there is no policy file at ..."
@@ -2054,7 +2238,73 @@ Every refusal the agent sees ends with `(ref xxxxxxxx)`:
 agent-sentinel explain ~/.agent-sentinel/audit.jsonl --ref 7f3a9c21 --policy ~/.agent-sentinel/policy.json
 ```
 
-It shows the call, the rule that decided, the reason, the rule as the policy has it now, and how to allow the call if you want to.
+It shows the call, the rule that decided, what in the call that rule matched, the reason, the rule as the policy has it now with the line of the file it is written on, and how to allow the call if you want to.
+
+Add `--draft` to have it print the narrowest change to the policy that would have let that one call through, as JSON to paste. It only prints. It never writes a policy file.
+
+```bash
+agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json --draft
+```
+
+With the example policy and a mail the agent tried to send to another company, it prints:
+
+```text
+ref 7f3a9c21  2026-12-02T22:06:06+00:00  BLOCKED  call send_email
+  from:        server mail, session 40e64febd059f2c7, call_id 0389db2b2634009b
+  arguments:   to="ana@partner.example", subject="Minutes"
+  decided by:  tools.send_email.allow_args[0], argument 'to'
+  matched:     the value of argument 'to': "ana@partner.example"
+  rule now:    tool rule 'send_email', allow rule for argument 'to': an e-mail address at example.com
+  in the file: "tools" > "send_email" > "allow_args" > [0], line 15 of policy.json
+  reason:      argument 'to' has a value the policy does not permit
+  policy now:  BLOCK (tools.send_email.allow_args[0]), for the arguments as logged
+  to allow:    The value of argument 'to' is not one that the tool rule 'send_email' accepts. ...
+  draft:       The narrowest change to the policy after which it no longer refuses this call. Each change says
+               what else it lets through. Nothing was written: explain never changes a policy file.
+               1. Replace "tools" > "send_email" > "allow_args" > [0] > "domains" (line 15) with:
+                   [
+                     "example.com",
+                     "partner.example"
+                   ]
+               What else it lets through: More than this call: every address at partner.example in argument
+               'to' of the tool rule 'send_email'.
+               With the change, the policy sends this call to a person for approval (tools.send_email); it
+               passes only if that person says yes.
+```
+
+What a draft is, by the rule that refused the call:
+
+| The call was refused by | The draft |
+|---|---|
+| the default, or a wildcard rule that blocks (`default`, `tools.delete_*`) | An exact rule for that one tool whose `allow_args` hold every argument to the value this call had, with `"other_args": "block"`. Nothing else passes it. When an argument cannot be held to one value (a nested value, null, an empty list, a name with a `*` or with spaces around it), the rule says `"ask"` instead of `"allow"`: every call of the tool then goes to a person, none passes unasked, and the draft names the argument and the reason. |
+| an exact rule that blocks (`tools.NAME`) | None. The policy blocks that tool by name, and no draft turns that into an allow: change the rule by hand if you mean to. |
+| an `allow_args` entry (`tools.NAME.allow_args[0]`) | The value added to the entry's `one_of`; for an e-mail entry its domain, and for a URL entry its host, which let through more than the one call; `"optional": true` for an argument the call left out. A `pattern`, `starts_with`, `ends_with` or path entry gets no draft: widen it by hand. |
+| an argument the rule does not name (`tools.NAME.other_args`) | One more `allow_args` entry for that argument, with this value only. |
+| a command class (`tools.NAME.command.network` or `.install`) | An `allow_programs` entry for the program and its first words. |
+| a deny rule you wrote (`deny_args[0]`, `tools.NAME.deny_args[0]`) | `"action": "ask"` on that entry, so that what it matches goes to a person. A deny rule has no exception for one value. None for a deny rule the templates or a pack ship (see below). |
+| a flow rule (`flows[0]`) | `unless_args` that hold every argument to this call's value. |
+| `server_requests`, `client_requests`, `hook.mcp_prompts` | An exact entry with `"allow"` for that method or prompt. |
+
+Each change comes with a sentence on what else it lets through. A draft is tried before it is shown: the changed policy must load and must no longer refuse the logged call. It is tried against the rules that judge a call by itself, so a flow rule, a limit or the secret guard may still refuse the call.
+
+No exception is drafted, and `explain` says why, for:
+
+- a call that names a file agent-sentinel protects: a credential file, an agent's configuration or instruction file, agent-sentinel's own folder or the code it runs from. This holds whatever rule refused the call, and for the deny rules the templates ship;
+- the address checks the templates ship for a tool that fetches (`fetch`, `WebFetch`, the `playwright` pack's `browser_navigate` and `browser_tabs`): this machine, the local network and the cloud metadata services. And a pack's own check, such as the `postgres` pack's one statement;
+- the secret guard, canaries and known values (`secrets`, `secrets.*`);
+- content withheld for prompt injection (`injection`), and tools removed from the list (`quarantine`, `schema.remote_refs`);
+- the command classes that are about what a command does: `secret_read`, `config_write`, `obfuscation`, `encoded_host`, and a command that cannot be read (`unreadable`);
+- the method table (`protocol.method`), whose way out is `--allow-method` on the proxy's command line;
+- changes to the settings or the policy during a session (`hook.config_changes`, `hook.policy_changes`), a server from an unlisted source (`tools.NAME.sources`), elicitations, schema checks, and everything no policy setting decides (`malformed`, `unscannable`, `session`, `hook_failed`, `audit_required`, `include_context`);
+- a call a person refused, or that nobody could be asked about;
+- limits, which are numbers you choose;
+- a log whose hash chain is broken, or a record found in a rotated file, whose chain `explain` does not check;
+- a record on a line without chain fields: a log that agent-sentinel 0.5 wrote, one that another program wrote, or one whose chain fields were taken away. Every version since 0.6 chains each record, and nothing tells these cases apart, so none is drafted from. In a log that 0.5 began and a later version continued, the records after the chain begins are drafted from as usual;
+- a record with more arguments than the firewall writes into a log (100000 characters of JSON). Such a record is not checked against the policy again either, so one long line cannot keep `explain` busy.
+
+The block is explained in each of these cases; only the draft is left out.
+
+A known bad package is refused by `doctor` and the launch check before the server starts. That is no block in the audit log, so there is nothing to look up and nothing to draft.
 
 ### doctor says the Python "cannot import agent_sentinel"
 
@@ -2072,7 +2322,7 @@ See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/mai
 python -m unittest discover tests -v
 ```
 
-There are about 3,650 tests. They need nothing but Python and take about ten minutes on a current machine, longer on a hosted runner. The tests for the Linux and macOS sandboxes and for file permissions skip themselves on other systems.
+There are about 4,000 tests. They need nothing but Python and take about ten minutes on a current machine, longer on a hosted runner. The tests for the Linux and macOS sandboxes and for file permissions skip themselves on other systems.
 
 ## Ideas for what to build next
 

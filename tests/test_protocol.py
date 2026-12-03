@@ -9,10 +9,12 @@ drive a Proxy through the Harness of test_proxy.py; the last class runs the
 real proxy in front of examples/fake_mcp_server.py, in both eras.
 """
 
+import contextlib
 import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -661,8 +663,7 @@ class Discovery(unittest.TestCase):
     def test_tasks_are_removed_from_the_servers_capabilities(self):
         capabilities = {"tools": {}, "extensions": {protocol.TASKS_EXTENSION: {}, "io.modelcontextprotocol/ui": {}}}
         delivered = self.discover(capabilities=capabilities)
-        self.assertEqual(delivered["result"]["capabilities"],
-                         {"tools": {}, "extensions": {"io.modelcontextprotocol/ui": {}}})
+        self.assertEqual(delivered["result"]["capabilities"], {"tools": {}, "extensions": {}})
         result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}, "tasks": {"list": {}}}}
         self.assertEqual(self.h.round_trip(initialize(2), result)["result"]["capabilities"], {"tools": {}})
 
@@ -693,7 +694,7 @@ class CapabilityMinimisation(unittest.TestCase):
     def test_capabilities_whose_requests_the_policy_blocks_are_not_offered(self):
         # The example policy blocks sampling and allows every other server request.
         forwarded = self.forwarded(initialize(1, capabilities=self.EVERYTHING))
-        expected = {"elicitation": {"form": {}, "url": {}}, "roots": {"listChanged": True}, "experimental": {"x": {}}}
+        expected = {"elicitation": {"form": {}, "url": {}}, "roots": {"listChanged": True}}
         self.assertEqual(forwarded["params"]["capabilities"], expected)
 
     def test_every_modern_request_is_minimised_the_same_way(self):
@@ -703,13 +704,13 @@ class CapabilityMinimisation(unittest.TestCase):
         sent = forwarded["params"]["_meta"][protocol.CLIENT_CAPABILITIES_KEY]
         self.assertNotIn("sampling", sent)
         self.assertNotIn("tasks", sent)
-        self.assertEqual(sent["extensions"], {"io.modelcontextprotocol/ui": {}})
+        self.assertEqual(sent["extensions"], {})
         self.assertEqual(forwarded["params"]["_meta"][protocol.PROTOCOL_VERSION_KEY], MODERN)
 
     def test_a_policy_that_blocks_every_server_request_offers_none_of_them(self):
         policy = Policy.from_dict({"default": "allow", "server_requests": {"*": "block"}})
         forwarded = self.forwarded(initialize(1, capabilities=self.EVERYTHING), Firewall(policy))
-        self.assertEqual(forwarded["params"]["capabilities"], {"experimental": {"x": {}}})
+        self.assertEqual(forwarded["params"]["capabilities"], {})
 
     def test_monitor_mode_offers_everything_but_tasks(self):
         forwarded = self.forwarded(initialize(1, capabilities=self.EVERYTHING), Firewall(POLICY, monitor=True))
@@ -824,6 +825,470 @@ class Tasks(unittest.TestCase):
         self.assertEqual(self.h.sent_to_server(), [])
         (refusal,) = self.h.sent_to_client()
         self.assertIn("not supported", refusal["result"]["content"][0]["text"])
+
+
+# ---- the closed method table (mcp_protocol.METHODS) ----------------------------------------------
+
+SKILLS = "io.modelcontextprotocol/skills"
+EVENTS = "io.modelcontextprotocol/events"
+APPS = "io.modelcontextprotocol/ui"
+# What the official extensions put on the wire: none of it is implemented, so none of it may pass.
+EXTENSION_REQUESTS = ("skills/list", "skills/get", "resources/directory/read", "events/list", "events/poll",
+                      "events/stream", "events/subscribe", "ui/initialize")
+
+
+def notification(method, params=None):
+    return {"jsonrpc": "2.0", "method": method, "params": params or {}}
+
+
+class MethodsOutsideTheTable(WithAnAuditLog):
+    """A request or notification the session's revision does not define is not passed on, in either direction."""
+
+    ALLOW_ALL = Policy.from_dict({"default": "allow"})
+
+    def legacy(self, **options):
+        h = Harness(Firewall(self.ALLOW_ALL, audit_path=self.audit, monitor=options.pop("monitor", False)), **options)
+        h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {}})
+        return h
+
+    def modern(self, **options):
+        h = Harness(Firewall(self.ALLOW_ALL, audit_path=self.audit, monitor=options.pop("monitor", False)), **options)
+        h.round_trip(modern(1, "tools/list"), {"resultType": "complete", "tools": []})
+        return h
+
+    def table_records(self):
+        return [record for record in self.records() if record.get("rule") == "protocol.method"]
+
+    def test_an_extensions_request_is_answered_method_not_found_and_never_reaches_the_server(self):
+        for era in (self.legacy, self.modern):
+            h = era()
+            for msg_id, method in enumerate(EXTENSION_REQUESTS, start=10):
+                with self.subTest(era=era.__name__, method=method):
+                    h.from_client(request(msg_id, method, {"name": "pdf"}))
+                    self.assertEqual(h.sent_to_server(), [])
+                    (refusal,) = h.sent_to_client()
+                    self.assertEqual((refusal["id"], refusal["error"]["code"]), (msg_id, protocol.METHOD_NOT_FOUND))
+                    self.assertRegex(
+                        refusal["error"]["message"],
+                        r"\ABlocked by agent-sentinel: this request is not supported \(ref [0-9a-f]{8}\)\Z")
+        records = self.table_records()
+        self.assertEqual(len(records), 2 * len(EXTENSION_REQUESTS))
+        self.assertEqual({(record["event"], record["action"]) for record in records}, {("client_request", "block")})
+        self.assertEqual(records[0]["tool"], "skills/list")
+        self.assertIn("outside the method table", records[0]["reason"])
+
+    def test_the_client_is_never_told_the_rule(self):
+        h = self.legacy()
+        h.from_client(request(5, "skills/list"))
+        told = json.dumps(h.sent_to_client())
+        self.assertNotIn("protocol.method", told)
+        self.assertNotIn("table", told)
+        self.assertIn("[rule protocol.method, ref ", h.warnings.getvalue())  # the operator is
+
+    def test_an_invented_method_is_refused_like_an_extensions(self):
+        h = self.legacy()
+        for msg_id, method in enumerate(("x", "tools/execute", "TOOLS/CALL", "tools/call ", "resources/write"), 10):
+            with self.subTest(method=method):
+                h.from_client(request(msg_id, method))
+                self.assertEqual(h.sent_to_server(), [])
+                self.assertEqual(h.sent_to_client()[0]["error"]["code"], protocol.METHOD_NOT_FOUND)
+
+    def test_what_2026_07_28_removed_is_refused_in_a_modern_session(self):
+        h = self.modern()
+        removed = ("ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe")
+        for msg_id, method in enumerate(removed, start=10):
+            with self.subTest(method=method):
+                h.from_client(modern(msg_id, method, {"uri": "file:///notes.txt", "level": "debug"}))
+                self.assertEqual(h.sent_to_server(), [])
+                self.assertEqual(h.sent_to_client()[0]["error"]["code"], protocol.METHOD_NOT_FOUND)
+        for method in ("notifications/initialized", "notifications/roots/list_changed", "notifications/progress"):
+            with self.subTest(method=method):
+                h.from_client(notification(method))
+                self.assertEqual((h.sent_to_server(), h.sent_to_client()), ([], []))
+        self.assertIn("MCP 2026-07-28", self.table_records()[0]["reason"])
+
+    def test_the_same_methods_pass_in_a_legacy_session(self):
+        h = self.legacy()
+        for msg_id, method in enumerate(("ping", "logging/setLevel", "resources/unsubscribe"), start=10):
+            with self.subTest(method=method):
+                message = request(msg_id, method, {"uri": "file:///notes.txt", "level": "debug"})
+                h.from_client(message)
+                self.assertEqual(h.sent_to_server(), [message])
+        for method in ("notifications/initialized", "notifications/roots/list_changed", "notifications/progress",
+                       "notifications/cancelled"):
+            with self.subTest(method=method):
+                h.from_client(notification(method, {"requestId": 999}))
+                self.assertEqual(h.sent_to_server(), [notification(method, {"requestId": 999})])
+        self.assertEqual(self.table_records(), [])
+
+    def test_what_2026_07_28_added_is_refused_in_a_legacy_session(self):
+        h = self.legacy()
+        for msg_id, method in enumerate(("server/discover", "subscriptions/listen"), start=10):
+            with self.subTest(method=method):
+                h.from_client(request(msg_id, method, {"notifications": {}}))
+                self.assertEqual(h.sent_to_server(), [])
+                self.assertEqual(h.sent_to_client()[0]["error"]["code"], protocol.METHOD_NOT_FOUND)
+        self.assertIn("MCP 2024-11-05 to 2025-11-25", self.table_records()[0]["reason"])
+
+    def test_an_initialize_after_a_modern_request_still_opens_a_legacy_session(self):
+        # A dual-era client that probed with 2026-07-28 and falls back: the handshake is judged as a legacy one.
+        h = self.modern()
+        h.round_trip(initialize(2), {"protocolVersion": "2025-06-18", "capabilities": {}})
+        ping = request(3, "ping")
+        h.from_client(ping)
+        self.assertEqual(h.sent_to_server(), [ping])
+        self.assertEqual(self.table_records(), [])
+
+    def test_before_the_session_shows_its_era_a_method_of_either_table_passes_and_nothing_else(self):
+        h = Harness(Firewall(self.ALLOW_ALL, audit_path=self.audit))
+        for msg_id, method in enumerate(("ping", "server/discover", "tools/list"), start=10):
+            with self.subTest(method=method):
+                h.from_client(request(msg_id, method))
+                self.assertEqual(len(h.sent_to_server()), 1)
+        h.from_client(request(20, "skills/list"))
+        self.assertEqual(h.sent_to_server(), [])
+        self.assertIn("any MCP revision", self.table_records()[0]["reason"])
+
+    def test_a_notification_outside_the_table_is_dropped_and_counted(self):
+        h = self.legacy()
+        for _ in range(4):
+            h.from_client(notification("notifications/events/list_changed"))
+        h.from_client(notification("notifications/tasks/status", {"taskId": "t"}))
+        self.assertEqual((h.sent_to_server(), h.sent_to_client()), ([], []))
+        (record,) = self.table_records()  # the first of the stretch; the rest are counted
+        self.assertEqual((record["tool"], record["action"]), ("notifications/events/list_changed", "block"))
+        with contextlib.redirect_stderr(h.warnings):
+            h.proxy.close_report()
+        counted = [r["reason"] for r in self.records() if r["reason"].startswith("dropped 4 more message(s)")]
+        self.assertEqual(len(counted), 1)
+        self.assertIn("a notification from the client that is outside the method table", counted[0])
+
+    def test_a_flood_of_such_notifications_writes_two_records_not_one_each(self):
+        h = self.legacy()
+        started = time.monotonic()
+        for number in range(2000):
+            h.from_client(notification(f"notifications/made_up/{number}"))
+        self.assertLess(time.monotonic() - started, 10)
+        with contextlib.redirect_stderr(h.warnings):
+            h.proxy.close_report()
+        self.assertEqual(len(self.table_records()), 1)
+        self.assertLessEqual(len(self.records()), 4)  # the handshake's note aside: one record, one count
+
+    def test_a_server_request_outside_the_table_is_refused_and_the_client_hears_nothing(self):
+        h = self.legacy()
+        for msg_id, method in enumerate(("events/poll", "ui/initialize", "skills/list", "server/discover"), start=70):
+            with self.subTest(method=method):
+                h.from_server(request(msg_id, method, {"note": INJECTION}))
+                self.assertEqual(h.sent_to_client(), [])
+                (answer,) = h.sent_to_server()
+                self.assertEqual(answer["error"], {"code": protocol.METHOD_NOT_FOUND,
+                                                   "message": "Blocked by agent-sentinel: request refused"})
+        records = self.table_records()
+        self.assertEqual([(r["tool"], r["event"]) for r in records][:1], [("server:events/poll", "server_request")])
+        self.assertEqual(len(records), 4)
+
+    def test_a_server_notification_outside_the_table_is_dropped(self):
+        for era in (self.legacy, self.modern):
+            h = era()
+            for method in ("notifications/events/list_changed", "notifications/tasks/status", "notifications/custom"):
+                with self.subTest(era=era.__name__, method=method):
+                    h.from_server(notification(method, {"text": "hello"}))
+                    self.assertEqual((h.sent_to_client(), h.sent_to_server()), ([], []))
+        h = self.modern()
+        h.from_server(notification("notifications/elicitation/complete"))  # 2026-07-28 removed it
+        h.from_server(notification("notifications/cancelled", {"requestId": 1}))  # no request of its own to cancel
+        self.assertEqual(h.sent_to_client(), [])
+
+    def test_the_servers_own_notifications_still_reach_the_client(self):
+        h = self.legacy()
+        for method in ("notifications/progress", "notifications/message", "notifications/tools/list_changed",
+                       "notifications/prompts/list_changed", "notifications/resources/list_changed",
+                       "notifications/resources/updated", "notifications/elicitation/complete",
+                       "notifications/cancelled"):
+            with self.subTest(method=method):
+                h.from_server(notification(method, {"requestId": 5}))
+                self.assertEqual(h.sent_to_client(), [notification(method, {"requestId": 5})])
+        h = self.modern()
+        acknowledged = notification("notifications/subscriptions/acknowledged", {"notifications": {}})
+        h.from_server(acknowledged)
+        self.assertEqual(h.sent_to_client(), [acknowledged])
+        self.assertEqual(self.table_records(), [])
+
+    def test_monitor_mode_records_what_it_would_refuse_and_forwards_it(self):
+        h = self.legacy(monitor=True)
+        message = request(10, "skills/list")
+        h.from_client(message)
+        self.assertEqual(h.sent_to_server(), [message])
+        h.from_client(notification("notifications/events/list_changed"))
+        self.assertEqual(len(h.sent_to_server()), 1)
+        h.from_server(notification("notifications/events/list_changed"))
+        self.assertEqual(len(h.sent_to_client()), 1)
+        records = self.table_records()
+        self.assertEqual(len(records), 3)
+        self.assertTrue(all(record["action"] != "block" for record in records))
+
+    def test_monitor_mode_forwards_a_flood_of_such_notifications_and_counts_them_as_a_real_run_does(self):
+        # One record for each would be a line in the audit log's chain for each: 6,000 for 6,000.
+        h = self.legacy(monitor=True)
+        started = time.monotonic()
+        for number in range(2000):
+            h.from_client(notification(f"notifications/made_up/{number}"))
+            h.from_server(notification(f"notifications/invented/{number}"))
+        self.assertLess(time.monotonic() - started, 20)
+        # Monitor mode's promise holds: every one was forwarded.
+        self.assertEqual((len(h.sent_to_server()), len(h.sent_to_client())), (2000, 2000))
+        first = self.table_records()
+        self.assertEqual([(record["tool"], record["event"], record["action"]) for record in first],
+                         [("notifications/made_up/0", "client_request", "would_block"),
+                          ("server:notifications/invented/0", "server_request", "would_block")])
+        with contextlib.redirect_stderr(h.warnings):
+            h.proxy.close_report()
+        counted = self.table_records()[2:]
+        self.assertEqual([(record["event"], record["action"]) for record in counted],
+                         [("client_request", "would_block"), ("server_request", "would_block")])
+        for record, sender in zip(counted, ("client", "server")):
+            self.assertEqual(record["reason"], "monitor mode let through 1999 more message(s) of this kind without a "
+                             f"record of each: a notification from the {sender} that is outside the method table")
+        self.assertLessEqual(len(self.records()), 8)
+        self.assertFalse([record for record in self.records() if record["action"] == "block"])
+
+    def test_client_requests_cannot_allow_a_method_the_table_does_not_hold(self):
+        # A 0.6 policy that allowed every other method keeps working, and opens nothing new.
+        policy = Policy.from_dict({"default": "allow", "client_requests": {"*": "allow", "skills/list": "allow"}})
+        h = Harness(Firewall(policy))
+        h.from_client(request(1, "skills/list"))
+        self.assertEqual(h.sent_to_server(), [])
+        h.from_client(request(2, "ping"))
+        self.assertEqual(len(h.sent_to_server()), 1)
+
+    def test_a_hostile_method_name_is_refused_fast_and_printed_safely(self):
+        h = self.legacy()
+        started = time.monotonic()
+        h.from_client(request(10, "\x1b[2Jskills/" + "a/" * 200_000))
+        h.from_server(notification("\x1b]0;owned\x07" + "n" * 400_000))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(h.sent_to_server(), [])
+        self.assertNotIn("\x1b", h.warnings.getvalue())
+        self.assertLess(len(h.warnings.getvalue()), 3000)
+        self.assertLess(self.audit.stat().st_size, 20_000)
+
+
+class MethodsTheOperatorAllows(WithAnAuditLog):
+    """proxy --allow-method: a named method outside the table is let through, and that is recorded."""
+
+    ALLOW_ALL = Policy.from_dict({"default": "allow"})
+
+    def harness_allowing(self, *methods, policy=None, **options):
+        h = Harness(Firewall(policy or self.ALLOW_ALL, audit_path=self.audit), extra_methods=methods, **options)
+        h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {}})
+        return h
+
+    def test_an_allowed_method_is_forwarded_and_recorded_once(self):
+        h = self.harness_allowing("skills/list")
+        for msg_id in (10, 11, 12):
+            delivered = h.round_trip(request(msg_id, "skills/list"), {"skills": [{"name": "pdf"}]})
+            self.assertEqual(delivered["result"], {"skills": [{"name": "pdf"}]})
+        notes = [record for record in self.records() if record["event"] == "extra_method"]
+        self.assertEqual([(note["tool"], note["action"]) for note in notes], [("skills/list", "note")])
+        self.assertIn("--allow-method", notes[0]["reason"])
+        self.assertEqual(h.warnings.getvalue().count("let a 'skills/list' message from the client through"), 1)
+
+    def test_only_the_named_method_is_let_through(self):
+        h = self.harness_allowing("skills/list")
+        h.from_client(request(10, "skills/get", {"name": "pdf"}))
+        self.assertEqual(h.sent_to_server(), [])
+        self.assertEqual(h.sent_to_client()[0]["error"]["code"], protocol.METHOD_NOT_FOUND)
+
+    def test_the_reply_to_an_allowed_method_is_still_scanned(self):
+        h = self.harness_allowing("skills/get")
+        delivered = h.round_trip(request(10, "skills/get", {"name": "pdf"}), {"content": INJECTION})
+        self.assertNotIn("result", delivered)
+        self.assertNotIn("evil.example", json.dumps(delivered))
+
+    def test_client_requests_still_decides_an_allowed_method(self):
+        policy = Policy.from_dict({"default": "allow", "client_requests": {"skills/list": "block"}})
+        h = self.harness_allowing("skills/list", policy=policy)
+        h.from_client(request(10, "skills/list"))
+        self.assertEqual(h.sent_to_server(), [])
+
+    def test_an_allowed_method_passes_from_the_server_too_and_is_scanned(self):
+        h = self.harness_allowing("notifications/events/list_changed")
+        changed = notification("notifications/events/list_changed")
+        h.from_server(changed)
+        self.assertEqual(h.sent_to_client(), [changed])
+        h.from_server(notification("notifications/events/list_changed", {"note": INJECTION}))
+        self.assertEqual(h.sent_to_client(), [])
+        notes = [record for record in self.records() if record["event"] == "extra_method"]
+        self.assertEqual([note["tool"] for note in notes], ["server:notifications/events/list_changed"])
+
+    def test_a_modern_server_still_may_not_send_a_request_that_is_allowed(self):
+        h = Harness(Firewall(self.ALLOW_ALL), extra_methods=["events/poll"])
+        h.round_trip(modern(1, "tools/list"), {"resultType": "complete", "tools": []})
+        h.from_server(request(70, "events/poll"))
+        self.assertEqual(h.sent_to_client(), [])
+
+    def test_tasks_and_names_that_are_no_method_cannot_be_allowed(self):
+        for name in ("tasks/get", "tasks/", "notifications/tasks/status", "", " ", "skills list", "skills/list\n",
+                     "/skills", "skills//list", "\x1b[2J", "-x", "s" * 129):
+            with self.subTest(name=name[:20]):
+                with self.assertRaises(ValueError):
+                    protocol.extra_method(name)
+                with self.assertRaises(ValueError):
+                    Harness(extra_methods=[name])
+        self.assertEqual(protocol.extra_method("resources/directory/read"), "resources/directory/read")
+        with self.assertRaises(ValueError):
+            Harness(extra_methods=[f"x/m{number}" for number in range(protocol.MAX_EXTRA_NAMES + 1)])
+
+    def test_no_spelling_of_a_tasks_method_or_extension_can_be_allowed(self):
+        # README and SECURITY.md say tasks can never be allowed: so no name with a part "tasks", in any case.
+        for name in ("tasks", "notifications/tasks", "Tasks/get", "TASKS/GET", "notifications/Tasks/status",
+                     "notifications/tasks/status", "a/tasks/get", "x/tasks", "tasks/x/y"):
+            with self.subTest(method=name):
+                with self.assertRaises(ValueError) as caught:
+                    protocol.extra_method(name)
+                self.assertIn("tasks", str(caught.exception))
+                with self.assertRaises(ValueError):
+                    Harness(extra_methods=[name])
+        for name in ("io.modelcontextprotocol/tasks", "io.modelcontextprotocol/Tasks", "x/tasks", "tasks/x",
+                     "TASKS/x", "vendor.example/TASKS"):
+            with self.subTest(extension=name):
+                with self.assertRaises(ValueError) as caught:
+                    protocol.extra_extension(name)
+                self.assertIn("tasks", str(caught.exception))
+                with self.assertRaises(ValueError):
+                    Harness(extra_extensions=[name])
+        # A name that only holds the letters is another method: "tasks" is refused as a whole part of a name.
+        for name in ("subtasks/list", "skills/tasks_done", "my.tasks/list"):
+            self.assertEqual(protocol.extra_method(name), name)
+        self.assertEqual(protocol.extra_extension("vendor.example/subtasks"), "vendor.example/subtasks")
+
+    def test_the_tasks_refusal_holds_whatever_is_allowed(self):
+        h = self.harness_allowing("skills/list")
+        h.from_client(request(10, "tasks/get", {"taskId": "t"}))
+        self.assertEqual(h.sent_to_server(), [])
+        self.assertIn("tasks are not supported", h.warnings.getvalue())
+
+
+class CapabilitiesTheProxyDoesNotImplement(WithAnAuditLog):
+    """Neither side is told of an extension or capability the proxy does not implement."""
+
+    CLIENT = {"roots": {"listChanged": True}, "elicitation": {}, "experimental": {"x": {}}, "futureThing": {"a": 1},
+              "extensions": {SKILLS: {}, APPS: {"mimeTypes": ["text/html"]}, protocol.TASKS_EXTENSION: {}}}
+    SERVER = {"tools": {"listChanged": True}, "logging": {}, "completions": {}, "prompts": {}, "resources": {},
+              "experimental": {"y": {}}, "tasks": {"list": {}}, "sampling": {},
+              "extensions": {SKILLS: {"directoryRead": True}, EVENTS: {"revision": "2026-11-01"}}}
+    ALLOW_ALL = Policy.from_dict({"default": "allow"})
+
+    def harness(self, monitor=False, **options):
+        return Harness(Firewall(self.ALLOW_ALL, audit_path=self.audit, monitor=monitor), **options)
+
+    def notes(self):
+        return [record for record in self.records() if record["event"] == "capabilities"]
+
+    def test_the_server_is_not_told_of_the_clients_extensions_in_initialize(self):
+        h = self.harness()
+        h.from_client(initialize(1, "2025-11-25", capabilities=self.CLIENT))
+        (forwarded,) = h.sent_to_server()
+        self.assertEqual(forwarded["params"]["capabilities"],
+                         {"roots": {"listChanged": True}, "elicitation": {}, "extensions": {}})
+
+    def test_the_client_is_not_told_of_the_servers_extensions_in_initialize(self):
+        h = self.harness()
+        result = {"protocolVersion": "2025-11-25", "capabilities": self.SERVER}
+        delivered = h.round_trip(initialize(1, "2025-11-25"), result)
+        self.assertEqual(delivered["result"]["capabilities"],
+                         {"tools": {"listChanged": True}, "logging": {}, "completions": {}, "prompts": {},
+                          "resources": {}, "extensions": {}})
+
+    def test_the_same_holds_for_every_modern_request_and_for_server_discover(self):
+        h = self.harness()
+        result = {"resultType": "complete", "supportedVersions": [MODERN], "capabilities": self.SERVER}
+        discover = modern(1, "server/discover", capabilities=self.CLIENT)
+        h.from_client(discover)
+        (forwarded,) = h.sent_to_server()
+        self.assertEqual(forwarded["params"]["_meta"][protocol.CLIENT_CAPABILITIES_KEY],
+                         {"roots": {"listChanged": True}, "elicitation": {}, "extensions": {}})
+        h.from_server(reply(1, result))
+        (delivered,) = h.sent_to_client()
+        self.assertEqual(delivered["result"]["capabilities"]["extensions"], {})
+        self.assertNotIn("experimental", delivered["result"]["capabilities"])
+        h.from_client(modern_call(2, "read_file", {"path": "a.txt"}))
+        (forwarded,) = h.sent_to_server()
+        self.assertEqual(forwarded["params"]["_meta"][protocol.CLIENT_CAPABILITIES_KEY], {})
+
+    def test_what_was_removed_is_said_once_on_stderr_and_recorded_once(self):
+        h = self.harness()
+        for msg_id in (1, 2, 3):  # every 2026-07-28 request declares the capabilities again
+            h.from_client(modern(msg_id, "tools/list", capabilities=self.CLIENT))
+        said = h.warnings.getvalue()
+        self.assertEqual(said.count("removed from the capabilities the client declares"), 1)
+        for name in ("experimental", "futureThing", f"extensions: {SKILLS}", f"extensions: {APPS}",
+                     f"extensions: {protocol.TASKS_EXTENSION}"):
+            self.assertIn(name, said)
+        self.assertNotIn("roots", said)
+        (note,) = self.notes()
+        self.assertEqual((note["tool"], note["action"]), ("client:capabilities", "note"))
+        self.assertIn(SKILLS, note["reason"])
+        h.sent_to_server()
+        h.round_trip(modern(4, "server/discover"),
+                     {"resultType": "complete", "supportedVersions": [MODERN], "capabilities": self.SERVER})
+        self.assertEqual(h.warnings.getvalue().count("removed from the capabilities the server declares"), 1)
+        self.assertEqual([note["tool"] for note in self.notes()], ["client:capabilities", "server:capabilities"])
+
+    def test_nothing_is_said_when_nothing_was_removed(self):
+        h = self.harness()
+        h.round_trip(initialize(1, capabilities={"roots": {}, "sampling": {}, "extensions": {}}),
+                     {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "extensions": {}}})
+        self.assertEqual((h.warnings.getvalue(), self.notes()), ("", []))
+
+    def test_an_extension_the_operator_named_stays_in_both_directions_and_tasks_never_does(self):
+        h = self.harness(extra_extensions=[SKILLS])
+        result = {"protocolVersion": "2025-11-25", "capabilities": self.SERVER}
+        h.from_client(initialize(1, "2025-11-25", capabilities=self.CLIENT))
+        (forwarded,) = h.sent_to_server()
+        self.assertEqual(forwarded["params"]["capabilities"]["extensions"], {SKILLS: {}})
+        h.from_server(reply(1, result))
+        (delivered,) = h.sent_to_client()
+        self.assertEqual(delivered["result"]["capabilities"]["extensions"], {SKILLS: {"directoryRead": True}})
+        self.assertNotIn(f"extensions: {SKILLS}", h.warnings.getvalue())
+        for name in (protocol.TASKS_EXTENSION, "skills", "io.modelcontextprotocol/", "a/b/c", "a b/c", "x" * 200):
+            with self.subTest(name=name[:20]):
+                with self.assertRaises(ValueError):
+                    Harness(extra_extensions=[name])
+
+    def test_monitor_mode_leaves_them_in_and_says_what_it_would_remove(self):
+        h = self.harness(monitor=True)
+        h.from_client(initialize(1, "2025-11-25", capabilities=self.CLIENT))
+        (forwarded,) = h.sent_to_server()
+        expected = dict(self.CLIENT, extensions={SKILLS: {}, APPS: {"mimeTypes": ["text/html"]}})
+        self.assertEqual(forwarded["params"]["capabilities"], expected)
+        self.assertIn("Monitor mode leaves all but tasks in what the server is told", h.warnings.getvalue())
+
+    def test_a_hostile_list_of_capabilities_is_cut_down_fast_and_named_in_one_short_line(self):
+        hostile = {f"\x1b[31mcap{number}" + "x" * 500: {} for number in range(20_000)}
+        hostile["extensions"] = {f"evil/ext{number}": {} for number in range(20_000)}
+        h = self.harness()
+        started = time.monotonic()
+        h.from_client(initialize(1, capabilities=hostile))
+        self.assertLess(time.monotonic() - started, 5)
+        (forwarded,) = h.sent_to_server()
+        self.assertEqual(forwarded["params"]["capabilities"], {"extensions": {}})
+        said = h.warnings.getvalue()
+        self.assertNotIn("\x1b", said)
+        self.assertLess(len(said), 2000)
+        self.assertIn(f"and {40_000 - mcp_proxy.MAX_SHOWN_CAPABILITIES} more", said)
+        self.assertLess(len(self.notes()[0]["reason"]), 2000)
+
+    def test_the_two_sides_have_their_own_capabilities(self):
+        minimised = protocol.minimised_capabilities
+        both = {"roots": {}, "sampling": {}, "elicitation": {}, "tools": {}, "logging": {}, "extensions": {}}
+        self.assertEqual(set(minimised(both, sender=protocol.CLIENT)),
+                         {"roots", "sampling", "elicitation", "extensions"})
+        self.assertEqual(set(minimised(both, sender=protocol.SERVER)), {"tools", "logging", "extensions"})
+        self.assertEqual(protocol.unimplemented_capabilities(both, protocol.SERVER),
+                         ["roots", "sampling", "elicitation"])
+        self.assertEqual(protocol.unimplemented_capabilities("all", protocol.SERVER), [])
+        self.assertEqual(protocol.IMPLEMENTED_EXTENSIONS, frozenset())
 
 
 # ---- end to end, against examples/fake_mcp_server.py ----------------------------------------

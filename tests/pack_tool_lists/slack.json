@@ -1,0 +1,16 @@
+{
+  "server": "modelcontextprotocol/servers-archived (src/slack)",
+  "source": "https://github.com/modelcontextprotocol/servers-archived/blob/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/slack/index.ts",
+  "version": "0.6.2 (commit 9be4674)",
+  "read_on": "2026-12-03",
+  "tools": {
+    "slack_add_reaction": ["channel_id", "timestamp", "reaction"],
+    "slack_get_channel_history": ["channel_id", "limit"],
+    "slack_get_thread_replies": ["channel_id", "thread_ts"],
+    "slack_get_user_profile": ["user_id"],
+    "slack_get_users": ["cursor", "limit"],
+    "slack_list_channels": ["limit", "cursor"],
+    "slack_post_message": ["channel_id", "text"],
+    "slack_reply_to_thread": ["channel_id", "thread_ts", "text"]
+  }
+}

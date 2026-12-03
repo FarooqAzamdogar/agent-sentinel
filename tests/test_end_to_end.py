@@ -1166,7 +1166,8 @@ class TheHook(EndToEndTest):
         written = json.loads(settings.read_text(encoding="utf-8"))
         self.assertEqual(written["model"], "x")
         self.assertEqual(sorted(written["hooks"]), ["ConfigChange", "Elicitation", "ElicitationResult", "PostToolUse",
-                                                    "PostToolUseFailure", "PreToolUse", "SessionStart", "Stop"])
+                                                    "PostToolUseFailure", "PreSkillShellCommand", "PreToolUse",
+                                                    "SessionStart", "Stop"])
         self.assertEqual(len(list(settings.parent.glob("settings.json.agent-sentinel-*.bak"))), 1)
         code, out, _ = self.cli("hook", "install", "claude-code", "--policy", self.policy, "--settings", settings,
                                 "--apply")
@@ -1234,7 +1235,12 @@ class TheProxyInALegacySession(EndToEndTest):
         self.assertIn("looks like a secret", text_of(proxy.request(30, "completion/complete", completion)))
         self.assertEqual(proxy.request(31, "logging/setLevel", {"level": "info"})["result"], {})
         self.assertEqual(proxy.request(32, "ping")["result"], {})
-        self.assertEqual(proxy.request(33, "vendor/unknown", {})["result"], {})  # forwarded; the reply is scanned
+        # A method no revision defines, and one of an extension: forwarded before 0.7.0, refused now.
+        for msg_id, method in ((33, "vendor/unknown"), (36, "skills/list")):
+            unknown = proxy.request(msg_id, method, {})
+            self.assertEqual(unknown["error"]["code"], -32601)
+            self.assertRegex(text_of(unknown),
+                             r"\ABlocked by agent-sentinel: this request is not supported " + REF + r"\Z")
         self.assertEqual(proxy.request(34, "tasks/get", {"taskId": "t"})["error"]["code"], -32601)
         self.assertEqual(proxy.request(35, "initialize", {"capabilities": {}})["error"]["code"], -32602)
 
@@ -1404,7 +1410,8 @@ class TheProxyInA2026Session(EndToEndTest):
         self.assertEqual(proxy.request(14, "resources/templates/list", modern=True)["result"]["resultType"], "complete")
         self.assertIn("possible prompt injection",
                       text_of(proxy.request(15, "resources/read", {"uri": "file:///evil"}, modern=True)))
-        self.assertEqual(proxy.request(16, "ping", modern=True)["result"], {"resultType": "complete"})
+        # 2026-07-28 removed ping: in such a session it is outside the method table (forwarded before 0.7.0).
+        self.assertEqual(proxy.request(16, "ping", modern=True)["error"]["code"], -32601)
         self.assertEqual(proxy.request(17, "tasks/list", modern=True)["error"]["code"], -32601)
         self.assertEqual(proxy.unsolicited, [])
         proxy.stop()

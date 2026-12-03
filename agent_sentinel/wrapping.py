@@ -52,11 +52,18 @@ configuration on Windows, does a launcher written without a folder when the
 project folder holds a program of that name: Windows looks there first.
 
 An entry may also start the proxy with a package runner: uvx, uv tool run or
-pipx run, with agent-sentinel at a version. The runner fetches that name
-from PyPI, and the project has published nothing there (PUBLISHED_ON_PYPI).
-Until it has, such an entry is read as wrapped, so that unwrap can take the
-runner out and wrap does not put a second proxy in front of it, and it is
-broken for doctor and clients, whatever version it names (runner_problem).
+pipx run. The runner fetches a package from PyPI by its name. The name
+agent-sentinel there belongs to another project, so a runner that fetches
+it ("uvx agent-sentinel@0.6.0", "uvx --from agent-sentinel==0.6.0
+agent-sentinel") runs that project's code: such an entry is broken for good.
+This project's distribution is agent-sentinel-mcp (DISTRIBUTION), and the
+command in it is still agent-sentinel, so the form that names it is "uvx
+--from agent-sentinel-mcp==VERSION agent-sentinel" ("pipx run --spec ...").
+The project has published nothing under that name yet (PUBLISHED_ON_PYPI),
+and until it has, that form is broken too. Either form is read as wrapped,
+so that unwrap can take the runner out and wrap does not put a second proxy
+in front of it, and it is broken for doctor and clients, whatever version it
+names (runner_problem).
 
 Remote entries ("url", "serverUrl", or a type such as "http") cannot be
 wrapped: the proxy speaks stdio only.
@@ -83,7 +90,7 @@ from .textutil import printable
 VALUE_OPTIONS = frozenset({
     "--policy", "--audit", "--pins", "--name", "--pass-env", "--env-file", "--approve-with",
     "--approval-timeout", "--max-message-bytes", "--tool-names", "--elicitation-host", "--session-group",
-    "--on-server-change",
+    "--on-server-change", "--allow-method", "--allow-extension",
     "--audit-key-file", "--audit-max-bytes",
     "--server-memory-mb", "--server-processes", "--server-cpu-seconds", "--sandbox", "--sandbox-allow",
     "--sandbox-read",
@@ -98,8 +105,11 @@ CONTAIN_OPTIONS = frozenset({"--contain", "--server-memory-mb", "--server-proces
 # The shapes of command that start the proxy (read_proxy_command), each followed by "proxy":
 #   agent-sentinel                        the script (agent-sentinel.exe, .cmd, .bat)
 #   PYTHON [-I] -m agent_sentinel         a Python, with only harmless options of its own before -m
-#   uvx / uv tool run / pipx run PACKAGE  a package runner, PACKAGE being agent-sentinel[@VERSION|==VERSION|@latest]
-#                                         (read as wrapped, and broken while PUBLISHED_ON_PYPI is False)
+#   uvx / uv tool run / pipx run          a package runner, as `--from PACKAGE agent-sentinel` (pipx: --spec), PACKAGE
+#                                         being agent-sentinel-mcp[@VERSION|==VERSION|@latest]: read as wrapped, and
+#                                         broken while PUBLISHED_ON_PYPI is False. With agent-sentinel for PACKAGE, or
+#                                         as the one word after the runner, it is read as wrapped and broken for good:
+#                                         that name on PyPI is another project's (runner_problem)
 SCRIPT = re.compile(r"agent[-_]sentinel(\.exe|\.cmd|\.bat)?", re.IGNORECASE)
 # A PEP 440 version, in a strict form: 1!0.5.0rc1.post2.dev3+local.4, every part but the release optional.
 # uv reads "NAME@X" as a version only when X is one; anything else ("0.5.0-evil", "1.zip") becomes a
@@ -110,12 +120,15 @@ _VERSION = r"(?i:([0-9]{1,18}!)?[0-9]{1,18}(\.[0-9]{1,18})*((a|b|rc)[0-9]{1,18})
 # Only a version may follow the package's name. Anything else is a requirement that installs other code under
 # that name: "agent-sentinel@git+https://...", "agent-sentinel @ file:///...", extras, markers. "latest" is
 # lowercase only: uv knows no other spelling, and would read "@LATEST" as a folder named LATEST.
-PACKAGE = re.compile(r"(?i:agent[-_]sentinel)(@latest|(@|==)" + _VERSION + r")?")
+# The name is the command's (agent-sentinel, which on PyPI is the name of another project) or this project's
+# distribution (DISTRIBUTION; the group "ours"), with "-" or "_" between its parts, as the index compares names.
+DISTRIBUTION = "agent-sentinel-mcp"  # the name in pyproject.toml; a test holds the two together
+PACKAGE = re.compile(r"(?i:agent[-_]sentinel(?P<ours>[-_]mcp)?)(@latest|(@|==)" + _VERSION + r")?")
 # A runner's package word is matched against PACKAGE only when it is at most this long: the name, "==" and a
-# version of up to 64 characters, far longer than any real one. A longer word is not agent-sentinel at a version.
-MAX_PACKAGE_CHARS = len("agent-sentinel==") + 64
-# Any word that names agent-sentinel, whatever follows the name (mentions_proxy).
-_NAMED = re.compile(r"agent[-_]sentinel([^A-Za-z0-9_-].*)?", re.IGNORECASE | re.DOTALL)
+# version of up to 64 characters, far longer than any real one. A longer word is not the package at a version.
+MAX_PACKAGE_CHARS = len(DISTRIBUTION + "==") + 64
+# Any word that names agent-sentinel or agent-sentinel-mcp, whatever follows the name (mentions_proxy).
+_NAMED = re.compile(r"agent[-_]sentinel([-_]mcp)?([^A-Za-z0-9_-].*)?", re.IGNORECASE | re.DOTALL)
 # The file name of a Python, with .exe or not: python3.13, python3.13t (free-threaded), pythonw, python_d and
 # python3.12d or python3.12-dbg (debug builds), python3.12-intel64 (macOS), pypy3.10, graalpy, and the py launcher.
 _PYTHON = re.compile(r"((python|pypy|graalpy)[0-9.]*t?w?(d|_d|-dbg)?(-intel64)?|pyw?)(\.exe)?", re.IGNORECASE)
@@ -132,15 +145,18 @@ _PYTHON_VALUE_FLAGS = frozenset({"-X", "-W"})
 # the client's; "-X frozen_modules=off" and "-X presite=module" change what is imported. A -W value is harmless
 # unless its category has a dot: "-W ignore::module.Warning" imports that module when Python starts.
 _HARMLESS_X_VALUES = frozenset({"utf8", "utf8=0", "utf8=1"})
-# Whether the project has published agent-sentinel on PyPI. It has not. The name "agent-sentinel" there is
-# therefore not the project's: whoever registers it decides what a package runner (uvx, uv tool run, pipx run)
-# fetches and runs under it, at any version. While this is False, an entry that starts the proxy with a runner
-# is broken for doctor and clients (runner_problem). Set it to True in the release AFTER the first upload to
-# PyPI, never before, and change the README's Install section and cli_common.INSTALL_COMMAND with it: a test
-# holds the three together.
+# Whether the project has published on PyPI, as agent-sentinel-mcp (DISTRIBUTION). It has not. Until it has, that
+# name is not the project's either: whoever registers it decides what a package runner (uvx, uv tool run, pipx
+# run) fetches and runs under it, at any version. While this is False, an entry that starts the proxy with a
+# runner is broken for doctor and clients (runner_problem). Set it to True in the release AFTER the first upload
+# to PyPI, never before, and change the README's Install section and cli_common.INSTALL_COMMAND with it: a test
+# holds the three together. The name "agent-sentinel" on PyPI is another project's and stays so: a runner that
+# fetches it is broken whatever this says.
 PUBLISHED_ON_PYPI = False
 _RUNNERS = (["uvx"], ["uv", "tool", "run"], ["pipx", "run"])
-_RUNNER_PACKAGE_OPTIONS = frozenset({"--from", "--spec"})  # uvx --from agent-sentinel==0.5.0 agent-sentinel
+_RUNNER_PACKAGE_OPTIONS = frozenset({"--from", "--spec"})  # uvx --from agent-sentinel-mcp==0.7.0 agent-sentinel
+# What _package_of says of a runner's word: this project's distribution, or the command's name.
+_THE_DISTRIBUTION, _THE_COMMAND = "distribution", "command"
 _LAUNCHER_REACH = 8  # how far into the command a mention of the proxy is looked for (mentions_proxy)
 # How a Python is told to run agent-sentinel: isolated (see the module docstring) or not.
 ISOLATED_MODULE = ["-I", "-m", "agent_sentinel"]
@@ -322,6 +338,43 @@ def _launcher_length(words: list[str]) -> int | None:
     return at + 1
 
 
+def command_start(words: list[str]) -> int | None:
+    """How many words of a command start agent-sentinel itself, before its own first word ("hook", "proxy"),
+    when the command begins in one of the shapes this module knows; None for every other command.
+
+    For `hook install` and `doctor`, which must tell agent-sentinel's own hook entries from another
+    program's whose command merely holds the same words (`echo agent-sentinel hook claude-code`). The
+    shapes are those of _launcher_length, read a little more widely, since such an entry is only found
+    and never called protected by this: the module may be written agent_sentinel.__main__, and a
+    runner's one word may be either name of the package.
+    """
+    if not words:
+        return None
+    program = _program(words[0])
+    if SCRIPT.fullmatch(program):
+        return 1
+    if _PYTHON.fullmatch(program):
+        index = 1
+        while index < len(words) and words[index] != "-m":
+            if words[index] in _PYTHON_VALUE_FLAGS:
+                index += 2
+            elif _PYTHON_FLAGS.fullmatch(words[index]):
+                index += 1
+            else:
+                return None
+        module = PLAIN_MODULE[-1]
+        return index + 2 if words[index + 1:index + 2] in ([module], [module + ".__main__"]) else None
+    runner = _runner_of(words)
+    if runner is None:
+        return None
+    index = len(runner)
+    if words[index:index + 1] and words[index] in _RUNNER_PACKAGE_OPTIONS:
+        if _package_of(words[index + 1] if index + 1 < len(words) else "") is None:
+            return None
+        index += 2
+    return index + 1 if index < len(words) and _package_of(words[index]) is not None else None
+
+
 def _runner_of(words: list[str]) -> list[str] | None:
     """The package runner a command starts with (["uvx"], ["uv", "tool", "run"] or ["pipx", "run"]), or None."""
     if not words:
@@ -348,35 +401,87 @@ def _after_python_options(words: list[str]) -> int | None:
 
 
 def _after_runner_options(words: list[str], index: int) -> int | None:
-    """Where "proxy" must be after `uvx [--from PACKAGE] PACKAGE`; None when the runner runs anything else."""
+    """Where "proxy" must be after `uvx [--from PACKAGE] COMMAND`; None when the runner runs anything else.
+
+    After --from (pipx: --spec), PACKAGE is either name at a version and
+    COMMAND is agent-sentinel. With no such option the one word is the
+    package and the command at once, and only agent-sentinel is read there:
+    this project's distribution holds no command named agent-sentinel-mcp.
+    """
     if words[index:index + 1] and words[index] in _RUNNER_PACKAGE_OPTIONS:
-        if not _is_package(words[index + 1] if index + 1 < len(words) else ""):
+        if _package_of(words[index + 1] if index + 1 < len(words) else "") is None:
             return None
         index += 2
-    return index + 1 if index < len(words) and _is_package(words[index]) else None
+    return index + 1 if index < len(words) and _package_of(words[index]) == _THE_COMMAND else None
 
 
-def _is_package(word: str) -> bool:
-    """Whether a runner's word is agent-sentinel at a version (PACKAGE); a word over MAX_PACKAGE_CHARS never is."""
-    return len(word) <= MAX_PACKAGE_CHARS and PACKAGE.fullmatch(word) is not None
+def _package_of(word: str) -> str | None:
+    """Which name a runner's word is, at a version or without one (PACKAGE): _THE_DISTRIBUTION for
+    agent-sentinel-mcp, _THE_COMMAND for agent-sentinel; None for any other word, and for one over
+    MAX_PACKAGE_CHARS."""
+    found = PACKAGE.fullmatch(word) if len(word) <= MAX_PACKAGE_CHARS else None
+    if found is None:
+        return None
+    return _THE_DISTRIBUTION if found.group("ours") else _THE_COMMAND
+
+
+def _fetched_by(launcher: list[str], runner: list[str]) -> str | None:
+    """Which name the runner fetches from PyPI, for a launcher that read_proxy_command read: the word after
+    --from or --spec, or else the one word after the runner."""
+    index = len(runner)
+    if launcher[index:index + 1] and launcher[index] in _RUNNER_PACKAGE_OPTIONS:
+        index += 1
+    return _package_of(launcher[index]) if index < len(launcher) else None
+
+
+def _command_is_plain(launcher: list[str], runner: list[str]) -> bool:
+    """Whether the command a runner is given after --from or --spec PACKAGE is the name alone, with no version.
+
+    "uvx --from agent-sentinel-mcp agent-sentinel@0.6.0" names a version twice,
+    the second time on the name that on PyPI is another project's. What a
+    runner fetches for that is not confirmed, so runner_problem does not call
+    it protected. True when there is no --from or --spec: the one word is the
+    package then, which _fetched_by judges.
+    """
+    index = len(runner)
+    if not (launcher[index:index + 1] and launcher[index] in _RUNNER_PACKAGE_OPTIONS):
+        return True
+    return re.fullmatch(r"(?i:agent[-_]sentinel)", launcher[index + 2] if index + 2 < len(launcher) else "") is not None
 
 
 def runner_problem(proxy: ProxyCommand) -> str | None:
     """Why an entry that starts the proxy with a package runner is not protected, or None. As doctor says it.
 
-    uvx, uv tool run and pipx run fetch the package named agent-sentinel
-    from PyPI and run it. While the project has published nothing there
-    (PUBLISHED_ON_PYPI), that name is not the project's, and the version in
-    the entry does not help: whoever registers the name can upload any
-    version under it. None for every other launcher, and for a runner once
-    the project is published.
+    uvx, uv tool run and pipx run fetch a package from PyPI by its name and
+    run it. The name agent-sentinel there is another project's, so a runner
+    that fetches it runs that project's code: a problem for good, whatever
+    PUBLISHED_ON_PYPI says. This project's name there is agent-sentinel-mcp
+    (DISTRIBUTION). While the project has published nothing under it
+    (PUBLISHED_ON_PYPI), that name is not the project's either, and the
+    version in the entry does not help: whoever registers the name can
+    upload any version under it. A command that carries a version of its
+    own after --from PACKAGE is a problem too (_command_is_plain). None for
+    every other launcher, and for a runner that fetches agent-sentinel-mcp
+    once the project is published.
     """
-    if PUBLISHED_ON_PYPI or _runner_of(proxy.launcher) is None:
+    runner = _runner_of(proxy.launcher)
+    if runner is None:
         return None
-    return ("is a package runner, and agent-sentinel is not published on PyPI: the runner would fetch whatever "
+    fix = "Unwrap the entry, then wrap it again (wrap starts the proxy with the Python that runs it)"
+    if _fetched_by(proxy.launcher, runner) != _THE_DISTRIBUTION:
+        return ("is a package runner that fetches the package named agent-sentinel from PyPI, and that name there "
+                f"belongs to another project, not to this one (this project's package is {DISTRIBUTION}): the "
+                "runner starts that project's code in place of the proxy, at any version. So this server is NOT "
+                f"protected, and no later release changes that. {fix}")
+    if not _command_is_plain(proxy.launcher, runner):
+        return ("is a package runner that is given a package and then a command with a version of its own: which "
+                "package the runner then fetches and starts is not known to be this project's. So this server is "
+                f"NOT protected. {fix}")
+    if PUBLISHED_ON_PYPI:
+        return None
+    return (f"is a package runner, and {DISTRIBUTION} is not published on PyPI: the runner would fetch whatever "
             "package holds that name there, which this project did not publish, and start it in place of the "
-            "proxy. So this server is NOT protected. Unwrap the entry, then wrap it again (wrap starts the proxy "
-            "with the Python that runs it)")
+            f"proxy. So this server is NOT protected. {fix}")
 
 
 def mentions_proxy(words: list[str]) -> bool:
@@ -384,8 +489,10 @@ def mentions_proxy(words: list[str]) -> bool:
 
     Such a command may run something else first, or install something else
     under the name agent-sentinel ("uvx agent-sentinel@git+https://...
-    proxy"), so it is not protected; doctor says why instead of calling it a
-    plain unprotected server.
+    proxy", "uvx --from git+https://... agent-sentinel proxy"), or name a
+    command the package does not hold ("uvx agent-sentinel-mcp proxy"), so
+    it is not protected; doctor says why instead of calling it a plain
+    unprotected server.
     """
     if read_proxy_command(words) is not None:
         return False
@@ -521,8 +628,9 @@ def launcher_problem(proxy: ProxyCommand, project: str | os.PathLike[str] | None
     (_found_first_in). Only that folder is looked at, and only when it is on
     a drive of this machine.
 
-    A package runner is a problem whatever its path, while the project is
-    not published on PyPI (runner_problem), so that comes first.
+    A package runner is a problem whatever its path, when it fetches the
+    name agent-sentinel and while the project is not published on PyPI
+    (runner_problem), so that comes first.
     """
     unpublished = runner_problem(proxy)
     if unpublished:
@@ -608,7 +716,7 @@ def status_of(entry: Any, project: str | os.PathLike[str] | None = None) -> str:
     is broken: the proxy refuses the first, and a reader of the entry would
     take the wrong --policy for the one that counts. So is an entry whose
     launcher may run something else (launcher_problem: a package runner
-    among them, while the project is not published on PyPI), or whose "env"
+    among them, see runner_problem), or whose "env"
     can change what starts as the proxy (env_redirects). `project` is the
     project folder of a project's configuration (see launcher_problem); no
     file is looked at but, on Windows, a bare launcher's name in that folder.

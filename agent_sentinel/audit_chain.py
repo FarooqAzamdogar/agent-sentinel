@@ -52,13 +52,11 @@ for the session records (session_start, protocol, session_end) are at the end.
 
 from __future__ import annotations
 
-import getpass
 import hashlib
 import hmac
 import json
 import os
 import re
-import socket
 import stat
 import sys
 import time
@@ -935,6 +933,8 @@ def argv_sha256(argv: Sequence[str], redact: Callable[[str], str]) -> str:
 
 def os_user() -> str | None:
     """The name of the user this process runs as, made printable; None when it cannot be found."""
+    import getpass  # loaded here, as socket is below: only the record that starts a log needs them
+
     try:
         return printable(getpass.getuser(), limit=MAX_PROVENANCE_TEXT)
     except Exception:  # no such user, no environment variable: getuser raises several kinds of error
@@ -943,6 +943,8 @@ def os_user() -> str | None:
 
 def host_name() -> str | None:
     """This machine's name, made printable; None when it cannot be found."""
+    import socket
+
     try:
         return printable(socket.gethostname(), limit=MAX_PROVENANCE_TEXT)
     except OSError:

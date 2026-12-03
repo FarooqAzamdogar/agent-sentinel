@@ -171,7 +171,11 @@ ROUNDABOUT_PATH_PATTERN = (
 # day, and a text pattern cannot tell that checkout from the one a development install runs from;
 # `doctor` says so when it finds one, with the rule to add. One start serves every alternative but
 # the last, so that a megabyte of text is passed over once and not five times.
-_OWN_CODE = r"(agent_sentinel|sitecustomize|usercustomize)\b"
+# "agent_sentinel" is the package, and the metadata folder of 0.6 and earlier ("agent_sentinel-0.6.1.dist-info");
+# "agent_sentinel_mcp" is the metadata folder from 0.7 on, when the distribution took that name
+# ("agent_sentinel_mcp-0.7.0.dist-info"). It holds RECORD and entry_points.txt, which say what the installed
+# package is and what the agent-sentinel command starts, so it is kept from a write as the package is.
+_OWN_CODE = r"(agent_sentinel(_mcp)?|sitecustomize|usercustomize)\b"
 STARTUP_FILE_ENDINGS = (".pth", ".start")  # each a "." and letters, which the pattern below takes as they are
 _STARTUP_FILE = r"[^\\/]*(\.(" + "|".join(ending[1:] for ending in STARTUP_FILE_ENDINGS) + r")\b|~[0-9])"
 OWN_INSTALL_PATTERN = (
@@ -283,6 +287,43 @@ CLAUDE_CODE_PLAIN_TOOLS = (
 # what a background command has printed (TaskOutput; BashOutput in older versions of Claude Code), and
 # the definition of a tool that Claude Code has not loaded yet (ToolSearch, which sends nothing out).
 CLAUDE_CODE_LOCAL_TEXT_TOOLS = ("Skill", "TaskOutput", "BashOutput", "ToolSearch")
+# Claude Code's own tools that the hook templates leave WITHOUT a rule, so that their default refuses them:
+# what such a tool does depends on how it is used, or is not known well enough to rest a rule on. A policy
+# gets a rule for the ones its agent should use, and `hook install` names those it has none for
+# (cli_hook.OTHER_BUILT_IN_TOOLS is this list). The second line came with 0.7: tools the tools reference
+# lists whose inputs and effects were not read for this release. Code Mode's REPL is among them: the tool
+# calls its script makes come to the hooks under each tool's own name, but what the script can do by
+# itself is not documented.
+CLAUDE_CODE_TOOLS_WITHOUT_A_RULE = (
+    "EnterWorktree", "ExitWorktree", "LSP", "CronCreate", "CronDelete", "CronList", "SendMessage", "ListAgents",
+    "REPL", "Workflow", "Artifact", "SendUserFile", "RemoteTrigger", "ListSkills", "SearchSkills", "WaitForMcpServers",
+)
+# The tools Claude Code's tools reference lists (https://code.claude.com/docs/en/tools-reference), as far as
+# they were confirmed on the day below, and a test holds the hook templates to it: each name has a rule in
+# both templates or is in CLAUDE_CODE_TOOLS_WITHOUT_A_RULE, never both and never neither. NOT the whole
+# table. It holds the names the templates had before 0.7 and the thirteen that the reading of 2026-12-02
+# named as present; that reading ended its list with "and others", and no page was read for this release.
+# To update: read the tools reference, add every name it lists here, and the test says which need a decision.
+CLAUDE_CODE_TOOL_TABLE_DATE = "2026-12-02"
+CLAUDE_CODE_DOCUMENTED_TOOLS = (
+    "Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "PowerShell", "WebFetch", "WebSearch", "Agent",
+    "AskUserQuestion", "ExitPlanMode", "EnterPlanMode", "SubagentHandback", "ReadMcpResourceTool",
+    "ListMcpResourcesTool", "Monitor", "TodoWrite", "ToolSearch", "Skill", "TaskCreate", "TaskUpdate", "TaskList",
+    "TaskGet", "TaskStop", "EnterWorktree", "ExitWorktree", "LSP", "CronCreate", "CronDelete", "CronList",
+    "SendMessage", "ListAgents", "REPL", "Workflow", "Artifact", "SendUserFile", "RemoteTrigger", "ListSkills",
+    "SearchSkills", "WaitForMcpServers",
+)
+# Tools the templates keep a rule for that are not in the table above. TaskOutput was removed in v2.1.277
+# and BashOutput before it: an older Claude Code still calls them. Whether today's reference still lists
+# Task, MultiEdit and KillShell was not checked; their rules are kept as they were.
+CLAUDE_CODE_FORMER_TOOLS = ("TaskOutput", "BashOutput", "KillShell", "MultiEdit", "Task")
+# The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
+# skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
+# and the name cannot tell the two apart), or a name that holds "mcp__", as its permission rules write
+# one (Skill(mcp__docs__*)). Anywhere in the name, not only at its start: what may stand before it there
+# (white space, the slash a command is typed with, a byte-order mark, a character that draws nothing) is
+# not for a list to keep up with. Used on the "skill" argument of the Skill tool in the strict hook template.
+NAMESPACED_SKILL_PATTERN = r":|mcp__"
 # The command classes each template refuses or asks about (commands.py).
 COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation"]
 COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host"]
@@ -375,7 +416,7 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
     return entries
 
 
-def _fetch_denies(limits: dict[str, int] | None = None) -> list[dict[str, Any]]:
+def fetch_denies(limits: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """A fetch tool's url argument: never this machine, the local network or a cloud metadata service."""
     return [
         {"arg": "url", "type": "url", "hosts": list(_LOCAL_HOSTS), **(limits or {})},
@@ -389,7 +430,7 @@ def _starter() -> dict[str, Any]:
     tools.update(_rules(FILE_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
     tools.update(_rules(GIT_READ_TOOLS, {"action": "allow", "labels": ["private"], "deny_args": [NO_OPTIONS]}))
     tools.update(_rules(MEMORY_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
-    tools["fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": _fetch_denies()}
+    tools["fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": fetch_denies()}
     for name in FILE_WRITE_TOOLS:
         tools[name] = {"action": "ask", "labels": ["sink"], "deny_args": write_protection(_PATH_ARGUMENTS[name], "ask")}
     tools["delete_*"] = "block"
@@ -499,13 +540,25 @@ def _claude_code(strict: bool) -> dict[str, Any]:
         command["labels_by_class"] = copy.deepcopy(COMMAND_LABELS)
         tools[name] = {"action": "allow", "labels": ["private"], "deny_args": [setting], "command": command}
     tools["WebFetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
-                         "deny_args": _fetch_denies(STRICT_URL_LIMITS if strict else None)}
+                         "deny_args": fetch_denies(STRICT_URL_LIMITS if strict else None)}
     # A search query, a resource URI and a server name all leave the machine.
     for name in ("WebSearch", "ReadMcpResourceTool", "ListMcpResourcesTool"):
         tools[name] = {"action": "allow", "labels": ["untrusted", "sink"]}
     tools["Monitor"] = {"action": "ask", "labels": ["untrusted", "sink"]}
     tools.update(_rules(CLAUDE_CODE_PLAIN_TOOLS, {"action": "allow", "labels": []}))
     tools.update(_rules(CLAUDE_CODE_LOCAL_TEXT_TOOLS, {"action": "allow", "labels": ["private"]}))
+    if strict:
+        # A skill that an MCP server (or a plugin) brings is instructions from somewhere else: a person is
+        # asked, as for an MCP tool. Told by the skill's name alone, so the call must name its skill and may
+        # carry nothing but the two arguments the Skill tool is known to take ("skill", "args"): what a call
+        # that loads an MCP server's skill looks like is not documented, and a name carried in an argument
+        # nobody reads would pass the pattern unseen.
+        tools["Skill"].update({
+            "deny_args": [{"arg": "skill", "pattern": NAMESPACED_SKILL_PATTERN, "action": "ask"}],
+            "allow_args": [{"arg": "skill", "pattern": r"[\s\S]+"},
+                           {"arg": "args", "pattern": r"[\s\S]*", "optional": True}],
+            "other_args": "block",
+        })
     tools["mcp__*"] = {"action": "ask", "labels": ["untrusted", "sink"]}
     # As in the proxy templates: output that reads like instructions to the agent (a medium finding)
     # reaches Claude with a notice to treat it as data (PostToolUse additionalContext). In the strict

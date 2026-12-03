@@ -564,6 +564,19 @@ INSTALLED_CODE = (
     f"{SITE}/numpy/../agent_sentinel/policy.py", "/v/lib/python3.12/x/../site-packages/evil.pth",
     rf"{WINDOWS_SITE}\numpy\..\sitecustomize.py",
     SITE, f"{SITE}/", WINDOWS_SITE + "\\", f"{WINDOWS_SITE}.", f"{SITE}/.",
+    # The metadata folder of the distribution: agent_sentinel_mcp-VERSION.dist-info from 0.7 on, which holds
+    # RECORD and entry_points.txt, and the folder 0.6 and earlier had under the package's own name.
+    f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/entry_points.txt",
+    f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info", f"{SITE}/agent_sentinel_mcp-0.7.0.dist-info/",
+    f"{SITE}/agent_sentinel-0.6.1.dist-info/RECORD",
+    "/usr/lib/python3/dist-packages/agent_sentinel_mcp-0.7.0.dist-info/x",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info\RECORD",
+    "site-packages/agent_sentinel_mcp-1.0.dist-info/RECORD",
+    rf"{WINDOWS_SITE.upper()}\AGENT_SENTINEL_MCP-0.7.0.DIST-INFO\ENTRY_POINTS.TXT",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info::$INDEX_ALLOCATION\RECORD",
+    rf"{WINDOWS_SITE}\agent_sentinel_mcp-0.7.0.dist-info.\RECORD", rf"{WINDOWS_SITE}\AGENT_~2\RECORD",
+    f"{SITE}/numpy/../agent_sentinel_mcp-0.7.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcp.egg-info/PKG-INFO",
+    f"{SITE}/__editable__.agent_sentinel_mcp-0.7.0.pth",
     f'"{SITE}/evil.pth"', "'site-packages/evil.pth'", " site-packages/evil.pth",
     *STREAM_SPELLINGS,
 )
@@ -581,6 +594,11 @@ NOT_INSTALLED_CODE = (
     "docs/site-packages.md", "docs/dist-packages.txt", "my-site-packages/x.pth", "notes/site-packagesx",
     "/v/lib/python3.12/os.py", "/v/pyvenv.cfg", "/work/a/./b.py", "/work/a//b.py",
     "site-packages-notes/agent_sentinel/x.py", f"{SITE}/agent_sentinel_extras/x.py", f"{SITE}/x.pthx",
+    # The metadata of another package, and this one's where it is not an installed copy's.
+    f"{SITE}/requests-2.32.0.dist-info/RECORD", f"{SITE}/agent_sentinel_mcpx-1.0.dist-info/RECORD",
+    f"{SITE}/agent_sentinel_mcp_extras/x.py", "build/agent_sentinel_mcp-0.7.0.dist-info/RECORD",
+    "agent_sentinel_mcp-0.7.0.dist-info/RECORD", "agent_sentinel_mcp.egg-info/PKG-INFO",
+    "dist/agent_sentinel_mcp-0.7.0-py3-none-any.whl",
     f"{SITE}/pth/x.py",
     # A ":" that is not right after the folder's name: a drive's, a stream of an ordinary file or folder.
     rf"{WINDOWS_SITE}\requests\api.py::$DATA", rf"{WINDOWS_SITE}\numpy::$INDEX_ALLOCATION\core.py",
@@ -1219,6 +1237,124 @@ class SearchToolsInTheHookTemplates(IsolatedHomeTest):
             for regex in (r".*foo", r"\.[ch]$", r"^\s*import .*", r"/.[a-z]*"):
                 with self.subTest(template=name, regex=regex):
                     self.assertEqual(policy.evaluate("Grep", {"pattern": regex, "path": project}).action, "allow")
+
+
+
+class TheToolsClaudeCodeDocuments(unittest.TestCase):
+    """The hook templates against the table of Claude Code's own tools (templates.CLAUDE_CODE_DOCUMENTED_TOOLS)."""
+
+    NAMES = ("claude-code", "claude-code-strict")
+
+    def ruled(self, name):
+        return {tool for tool in templates.template(name)["tools"] if "*" not in tool}
+
+    def test_every_documented_tool_has_a_rule_or_is_left_without_one_on_purpose(self):
+        documented = set(templates.CLAUDE_CODE_DOCUMENTED_TOOLS)
+        without = set(templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE)
+        self.assertEqual(len(documented), len(templates.CLAUDE_CODE_DOCUMENTED_TOOLS), "a name is there twice")
+        self.assertEqual(len(without), len(templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE), "a name is there twice")
+        for name in self.NAMES:
+            ruled = self.ruled(name)
+            with self.subTest(template=name):
+                # A name the reference lists and the templates do not know fails here: decide what it gets.
+                self.assertEqual(documented - ruled - without, set(), "documented, and neither ruled nor left out")
+                self.assertEqual(ruled & without, set(), "both ruled and said to have no rule")
+                policy = Policy.from_dict(templates.template(name))
+                for tool in documented & ruled:
+                    self.assertNotEqual(policy.tool_level_action(tool), "block", tool)
+                for tool in without:
+                    self.assertEqual(policy.tool_level_action(tool), "block", tool)
+
+    def test_the_templates_have_no_rule_for_a_name_that_is_nowhere_in_the_tables(self):
+        known = set(templates.CLAUDE_CODE_DOCUMENTED_TOOLS) | set(templates.CLAUDE_CODE_FORMER_TOOLS)
+        self.assertEqual(set(templates.CLAUDE_CODE_DOCUMENTED_TOOLS) & set(templates.CLAUDE_CODE_FORMER_TOOLS), set())
+        for name in self.NAMES:
+            with self.subTest(template=name):
+                self.assertEqual(self.ruled(name) - known, set())
+
+    def test_the_tools_the_reading_of_december_2026_named_are_all_known(self):
+        named = ("REPL", "Workflow", "Monitor", "PowerShell", "Artifact", "SendMessage", "SendUserFile",
+                 "RemoteTrigger", "CronCreate", "LSP", "ListSkills", "SearchSkills", "WaitForMcpServers")
+        self.assertLessEqual(set(named), set(templates.CLAUDE_CODE_DOCUMENTED_TOOLS))
+        # TaskOutput left Claude Code in v2.1.277: no longer in the table, and its rule stays for older versions.
+        self.assertNotIn("TaskOutput", templates.CLAUDE_CODE_DOCUMENTED_TOOLS)
+        self.assertIn("TaskOutput", templates.CLAUDE_CODE_FORMER_TOOLS)
+        self.assertRegex(templates.CLAUDE_CODE_TOOL_TABLE_DATE, r"^20\d\d-\d\d-\d\d$")
+
+    def test_hook_install_knows_the_same_tools(self):
+        from agent_sentinel import cli_hook
+
+        self.assertEqual(cli_hook.OTHER_BUILT_IN_TOOLS, templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE)
+        for name in self.NAMES:
+            self.assertLessEqual(self.ruled(name), set(cli_hook.BUILT_IN_TOOLS), name)
+        self.assertLessEqual(set(templates.CLAUDE_CODE_DOCUMENTED_TOOLS),
+                             set(cli_hook.BUILT_IN_TOOLS) | set(cli_hook.OTHER_BUILT_IN_TOOLS))
+
+    def test_a_command_as_code_mode_sends_it_is_read_like_any_other(self):
+        # A script's tool calls come to PreToolUse under the tool's own name, and its commands with a "cd" in front.
+        starter = Policy.from_dict(templates.template("claude-code"))
+        strict = Policy.from_dict(templates.template("claude-code-strict"))
+        pushed = {"command": "cd 'app' && git push"}
+        self.assertEqual((starter.evaluate("Bash", pushed).action, starter.evaluate("Bash", pushed).rule),
+                         ("ask", "tools.Bash.command.network"))
+        self.assertEqual(strict.evaluate("Bash", pushed).action, "block")
+        self.assertEqual(starter.evaluate("Bash", {"command": "cd 'app' && git status"}).action, "allow")
+
+
+class SkillsInTheHookTemplates(unittest.TestCase):
+    """The Skill tool: a skill is named in its "skill" argument, an MCP server's as "<server>:<skill>"."""
+
+    def test_the_strict_template_asks_about_a_skill_that_a_server_or_a_plugin_brings(self):
+        strict = Policy.from_dict(templates.template("claude-code-strict"))
+        for skill in ("commit", "release-notes", "pdf"):
+            self.assertEqual(strict.evaluate("Skill", {"skill": skill}).action, "allow", skill)
+        self.assertEqual(strict.evaluate("Skill", {"skill": "commit", "args": "-m fix"}).action, "allow")
+        for skill in ("docs:pdf", "docs:", ":pdf", "mcp__docs__pdf", " mcp__docs__pdf", "a:b:c"):
+            with self.subTest(skill=skill):
+                verdict = strict.evaluate("Skill", {"skill": skill})
+                self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.Skill.deny_args[0]"))
+
+    def test_the_strict_template_asks_whatever_stands_before_the_name(self):
+        """The pattern took white space before "mcp__" and nothing else: a slash, as a command is typed, or
+        a byte-order mark before the name loaded the skill without a question."""
+        strict = Policy.from_dict(templates.template("claude-code-strict"))
+        for skill in ("/mcp__docs__pdf", "\ufeffmcp__docs__pdf", "//mcp__docs__pdf", "/ mcp__docs__pdf",
+                      " /mcp__docs__pdf", "\ufeff/\ufeff mcp__docs__pdf", "\u200bmcp__docs__pdf",
+                      "\u2060mcp__docs__pdf", "\\mcp__docs__pdf", "./mcp__docs__pdf", "\x00mcp__docs__pdf",
+                      "\tmcp__docs__pdf", "MCP__docs__pdf", "x mcp__docs__pdf"):
+            with self.subTest(skill=ascii(skill)):
+                verdict = strict.evaluate("Skill", {"skill": skill})
+                self.assertEqual((verdict.action, verdict.rule), ("ask", "tools.Skill.deny_args[0]"))
+        for skill in ("commit", "/commit", "mcp-notes", "my_mcp_helper", "pdf"):
+            self.assertEqual(strict.evaluate("Skill", {"skill": skill}).action, "allow", skill)
+        self.assertEqual(templates.NAMESPACED_SKILL_PATTERN, ":|mcp__")
+
+    def test_the_strict_template_refuses_a_skill_call_it_cannot_read_the_name_of(self):
+        # How a call that loads an MCP server's skill is shaped is not documented: a call that does not name
+        # its skill where the rule looks, or carries an argument the rule does not know, is refused.
+        strict = Policy.from_dict(templates.template("claude-code-strict"))
+        for args in ({}, {"name": "docs:pdf"}, {"skill": "pdf", "server": "docs"},
+                     {"skill": {"server": "docs", "name": "pdf"}}, {"skill": ""}, {"Skill": "docs:pdf"},
+                     {"skill": "pdf", "args": {"server": "docs"}}):
+            with self.subTest(args=args):
+                self.assertEqual(strict.evaluate("Skill", args).action, "block")
+        # A list of names is read name by name: one a server brings is asked about like any other.
+        self.assertEqual(strict.evaluate("Skill", {"skill": ["docs:pdf"]}).action, "ask")
+
+    def test_the_plain_template_lets_skills_load_as_before(self):
+        starter = Policy.from_dict(templates.template("claude-code"))
+        for args in ({"skill": "commit"}, {"skill": "docs:pdf"}, {"skill": "pdf", "server": "docs"}):
+            self.assertEqual(starter.evaluate("Skill", args).action, "allow")
+
+    def test_a_policy_can_name_the_skills_it_allows_one_by_one(self):
+        policy = Policy.from_dict({"tools": {"Skill": {
+            "action": "allow", "labels": ["untrusted"],
+            "allow_args": [{"arg": "skill", "one_of": ["commit", "docs:pdf"]}],
+        }}})
+        self.assertEqual(policy.evaluate("Skill", {"skill": "docs:pdf"}).action, "allow")
+        self.assertEqual(policy.evaluate("Skill", {"skill": "commit"}).action, "allow")
+        for skill in ("docs:other", "evil:pdf", "docs:pdf ", "DOCS:PDF"):
+            self.assertEqual(policy.evaluate("Skill", {"skill": skill}).action, "block", skill)
 
 
 if __name__ == "__main__":

@@ -10,9 +10,20 @@
         shows the change to that file; with --apply as well, makes it, after a
         backup (config_file.py: the rest of the file is kept byte for byte).
         The hooks: SessionStart, PreToolUse, PostToolUse and PostToolUseFailure
-        (the tool calls), Elicitation and ElicitationResult (what an MCP server
-        asks the user, and the answer), and ConfigChange (settings files and
-        skills changed during a session).
+        (the tool calls), PreSkillShellCommand (a shell command that runs while
+        a skill or a command loads), Elicitation and ElicitationResult (what an
+        MCP server asks the user, and the answer), and ConfigChange (settings
+        files and skills changed during a session). For a policy that has
+        hook.mcp_prompts, UserPromptExpansion too (an MCP prompt the user runs).
+
+    agent-sentinel hook install claude-code --policy FILE --managed --out FILE [the options above but --settings
+                                            and --apply]
+        Writes the same hooks as a managed-settings file to --out FILE, a new
+        file that is never one of the places Claude Code reads managed
+        settings from (control_plane.managed_location): an administrator puts
+        it there. It prints where that is on Windows, macOS and Linux, and
+        why: only hooks in managed settings run before every mod and stay on
+        under "disableAllHooks". The file holds "hooks" and nothing else.
 
 Both also take the audit options of the proxy: --audit-key-file FILE (sign
 every record), --audit-required (block a call whose record cannot be
@@ -36,7 +47,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -47,6 +57,7 @@ from .cli_common import EXIT_ERROR, EXIT_OK, INSTALL_COMMAND, CommandError, full
 from .firewall import new_ref
 from .leaks import redact_value
 from .policy import Policy
+from .templates import CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 from .textutil import printable
 
 # Claude Code starts `hook claude-code` anew for every event, so this module loads at its top only what
@@ -68,6 +79,8 @@ examples:
       print the hooks to add
   agent-sentinel hook install claude-code --policy ~/.agent-sentinel/policy.json --settings ~/.claude/settings.json
       show the change to that settings file; add --apply to make it (after a backup)
+  agent-sentinel hook install claude-code --policy ~/.agent-sentinel/policy.json --managed --out managed-settings.json
+      write the hooks as a managed-settings file, and say where an administrator must put it
 
 Codex, Cursor, VS Code (Copilot) and the Antigravity CLI are not supported yet.
 """
@@ -93,10 +106,10 @@ BUILT_IN_TOOLS = (
     "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop", "BashOutput", "KillShell",
 )
 # More of Claude Code's own tools, which the hook templates leave without a rule (so they are refused there):
-# what they do depends on how they are used. `hook install` names the ones a policy has no rule for.
-OTHER_BUILT_IN_TOOLS = (
-    "EnterWorktree", "ExitWorktree", "LSP", "CronCreate", "CronDelete", "CronList", "SendMessage", "ListAgents",
-)
+# what they do depends on how they are used. `hook install` names the ones a policy has no rule for. The
+# list is the templates' (templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE), where a test holds it and the
+# templates' rules to the table of the tools Claude Code documents.
+OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -127,6 +140,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                          help="also scan a subagent's report (Agent, SubagentHandback). A flagged report stops the "
                               "whole agent, so this is off by default")
     install.add_argument("--apply", action="store_true", help="write the change (after a backup); needs --settings")
+    install.add_argument("--managed", action="store_true",
+                         help="write the hooks as a managed-settings file to --out FILE, for an administrator to put "
+                              "where Claude Code reads managed settings: only there do hooks run before every mod, "
+                              "and no \"disableAllHooks\" switches them off")
+    install.add_argument("--out", metavar="FILE",
+                         help="with --managed: the new file to write (never a place Claude Code reads managed "
+                              "settings from, and never over a file that exists)")
 
 
 def _add_paths(parser: argparse.ArgumentParser) -> None:
@@ -291,6 +311,7 @@ def _send(answer: HookAnswer, line: str | None, held: str, stdout: TextIO) -> No
 def install_claude_code(args: argparse.Namespace) -> int:
     if args.apply and args.settings is None:
         raise CommandError("--apply needs --settings FILE: agent-sentinel changes only a settings file it is given")
+    managed_file = _managed_target(args)  # refused, if it must be, before anything is read or written
     policy_path = full_path(args.policy)
     policy = load_policy(policy_path)
     if policy is None:
@@ -316,8 +337,11 @@ def install_claude_code(args: argparse.Namespace) -> int:
                            log_args=not args.no_log_args,
                            audit_options=audit_options(key_file, args.audit_required, args.audit_max_bytes))
     hooks = hook_groups(handler, scan_all_results=args.scan_all_results,
-                        scan_subagent_reports=args.scan_subagent_reports)
+                        scan_subagent_reports=args.scan_subagent_reports,
+                        prompt_expansions=bool(policy.hook.mcp_prompts))
     _print_header(policy_path, policy, audit, state, args)
+    if managed_file is not None:
+        return _write_managed(managed_file, hooks, handler["command"], python)
     if args.settings is None:
         _print_snippet(hooks, policy_path)
         _warn_about_python(handler["command"], python)
@@ -325,7 +349,7 @@ def install_claude_code(args: argparse.Namespace) -> int:
     files = {"policy": policy_path, "audit log": audit, "state folder": state}
     if key_file is not None:
         files["audit key file"] = key_file
-    return _change_settings(Path(full_path(args.settings)), handler, args, python, files, policy)
+    return _change_settings(Path(full_path(args.settings)), handler, hooks, args, python, files, policy)
 
 
 def this_python() -> PythonCheck:
@@ -359,14 +383,25 @@ def hook_handler(python: str, isolated: bool, policy: str, audit: str, state: st
             "onFailure": "block"}
 
 
-def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_subagent_reports: bool = False
-                ) -> dict[str, list[dict[str, Any]]]:
+def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_subagent_reports: bool = False,
+                prompt_expansions: bool = False) -> dict[str, list[dict[str, Any]]]:
     """The "hooks" section with only agent-sentinel's entries: event -> matcher groups.
 
     The tool events, SessionStart, both elicitation events (every MCP server)
     and ConfigChange (every source Claude Code reports). The PostToolUse
     hooks run for RESULTS_MATCHER; for every tool with scan_all_results; and
     for subagent reports too with scan_subagent_reports.
+
+    PreSkillShellCommand is always there, for both shells. Claude Code knows
+    the event from v2.1.332 on; an older one ignores the entry and says so
+    in a warning when it starts (and runs such commands unchecked, as it did
+    without the entry), so nothing breaks, and a version that knows the
+    event is never left without the check.
+
+    prompt_expansions: UserPromptExpansion too, for every command. Only for a
+    policy that judges MCP prompts (hook.mcp_prompts): the hooks reference
+    names no version for the event, and an entry for an event a Claude Code
+    does not know brings that warning for nothing.
     """
     if scan_all_results:
         results = ALL
@@ -382,7 +417,10 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
         claude_hooks.ELICITATION: ALL,
         claude_hooks.ELICITATION_RESULT: ALL,
         claude_hooks.CONFIG_CHANGE: CONFIG_MATCHER,
+        claude_hooks.PRE_SKILL_SHELL_COMMAND: claude_hooks.SKILL_COMMANDS_MATCHER,
     }
+    if prompt_expansions:
+        matchers[claude_hooks.USER_PROMPT_EXPANSION] = ALL
     return {event: [{"matcher": matcher, "hooks": [handler]}] for event, matcher in matchers.items()}
 
 
@@ -391,7 +429,10 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
 
     An entry is agent-sentinel's when it runs `agent_sentinel hook claude-code`
     (is_our_handler). So installing twice gives the same file, and installing
-    with another policy replaces the old entries.
+    with another policy replaces the old entries. They are taken out under
+    every event, also one that `ours` does not have: which events are
+    installed depends on the policy (UserPromptExpansion), and an entry left
+    behind would go on running. An event with nothing else under it goes too.
     """
     if existing is None:
         existing = {}
@@ -404,6 +445,11 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
                 raise CommandError(f'"hooks.{printable(event, limit=40)}" in the settings file is not a list; '
                                    "fix it by hand first")
             groups = [group for group in (_without_ours(group) for group in groups) if group is not None]
+        elif isinstance(groups, list):
+            kept = [group for group in (_without_ours(group) for group in groups) if group is not None]
+            if groups and not kept:
+                continue  # only agent-sentinel's entries were under this event
+            groups = kept
         merged[event] = groups
     for event, groups in ours.items():
         merged[event] = [*merged.get(event, []), *groups]
@@ -421,25 +467,34 @@ def _without_ours(group: Any) -> Any:
 
 
 def is_our_handler(handler: Any) -> bool:
-    """Whether a hook entry runs `agent-sentinel hook claude-code` (as install writes it, or by hand)."""
+    """Whether a hook entry runs `agent-sentinel hook claude-code` (as install writes it, or by hand).
+
+    Only when its command STARTS agent-sentinel, in one of the shapes a wrapped proxy entry has
+    (wrapping.command_start: the script, a Python with -m agent_sentinel, a package runner), and the words
+    right after that are "hook claude-code". Every version of `hook install` wrote the second shape. An
+    entry that merely holds the words (`echo agent-sentinel hook claude-code is installed`) is someone
+    else's: installing again must leave it where it is, and doctor must not count it as a hook.
+    """
     if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
         return False
-    from .wrapping import PACKAGE, SCRIPT
+    from .control_plane import MAX_HOOK_COMMAND_CHARS
+    from .launch import shell_words
+    from .wrapping import command_start
 
     args = handler.get("args")
-    words = [handler["command"], *args] if isinstance(args, list) else handler["command"].split()
-    # The last part of each word, whichever slash it uses: "C:\py\Scripts\agent-sentinel.exe" -> "agent-sentinel.exe".
-    names = [re.split(r"[\\/]", word)[-1].lower() for word in words if isinstance(word, str)]
-    for index in range(len(names) - 1):
-        if names[index] == "hook" and names[index + 1] == "claude-code":
-            # The same names as a wrapped proxy entry (wrapping.SCRIPT, PACKAGE): the script, the module, or a
-            # package with its version, as uvx and pipx run it ("agent-sentinel@0.5.0", "agent-sentinel==0.5.0").
-            return any(SCRIPT.fullmatch(name) or PACKAGE.fullmatch(name) or name.split(".")[0] == "agent_sentinel"
-                       for name in names[:index])
-    return False
+    if isinstance(args, list):
+        if not all(isinstance(word, str) for word in args):
+            return False  # no command line Claude Code could start
+        words = [handler["command"], *args]
+    else:
+        words = shell_words(handler["command"][:MAX_HOOK_COMMAND_CHARS])
+    start = command_start(words)
+    return start is not None and words[start:start + 2] == ["hook", "claude-code"]
 
 
 def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args: argparse.Namespace) -> None:
+    from . import control_plane  # here, as below: control_plane is what doctor judges those versions by
+
     if args.scan_all_results:
         scanned = "every tool returns."
     else:
@@ -495,8 +550,22 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
     print(f"Session state: {shown_path(state)} (flow marks, rate-limit counts, session limits, the end of the last "
           "output for the tail scan, the settings snapshot, and the hash of the policy each session began with; "
           "keep it out of the agent's reach)")
-    print('Needs Claude Code v2.1.295 or later: with "onFailure": "block", a hook that cannot start or times out '
-          "blocks the call. Older versions let the call through.")
+    since = control_plane.version_text
+    print(f'Needs Claude Code v{since(control_plane.ON_FAILURE_SINCE)} or later: with "onFailure": "block", a hook '
+          "that cannot start or times out blocks the call. Older versions let the call through.")
+    for event, version in control_plane.EVENT_SINCE.items():
+        print(f"{event} ({control_plane.EVENT_UNCHECKED[event]}) needs v{since(version)} or later: an older "
+              "version runs those commands unchecked and warns at its start that it ignored the entry.")
+    if policy.hook.mcp_prompts:
+        print("UserPromptExpansion is installed because the policy has hook.mcp_prompts: an MCP prompt you run is "
+              "refused or allowed by its name. Its text is not seen by the hook, so it is not scanned there.")
+    if any(rule.sources is not None for rule in policy.tools):
+        print(f'Rules with "sources" need v{since(control_plane.MCP_SERVER_SINCE)} or later, which says where an '
+              "MCP server comes from; an older version says nothing, and those rules then refuse every call.")
+    if not args.managed:
+        print("In a user's or a project's settings file, \"disableAllHooks\" can switch the hooks off and a mod can "
+              "decide a call before them. Only managed settings are safe from both: --managed --out FILE writes the "
+              "hooks for an administrator to put there.")
 
 
 def _print_snippet(hooks: dict[str, Any], policy_path: str) -> None:
@@ -514,8 +583,14 @@ def _print_snippet(hooks: dict[str, Any], policy_path: str) -> None:
           f"--settings {shown_path(user_settings)}")
 
 
-def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespace, python: PythonCheck,
-                     files: dict[str, str], policy: Policy | None = None) -> int:
+def _change_settings(path: Path, handler: dict[str, Any], hooks: dict[str, list[dict[str, Any]]],
+                     args: argparse.Namespace, python: PythonCheck, files: dict[str, str],
+                     policy: Policy | None = None) -> int:
+    """Show, and with --apply make, the change that puts `hooks` into the settings file at `path`.
+
+    `hooks` are the entries install_claude_code built once (hook_groups): the
+    ones it prints without --settings and writes with --managed.
+    """
     import difflib
 
     from . import control_plane
@@ -533,8 +608,7 @@ def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespa
         raise CommandError(f"the folder {path.parent} does not exist; create it first, or give another --settings")
     else:
         old = None
-    new = merged_hooks(old, hook_groups(handler, scan_all_results=args.scan_all_results,
-                                        scan_subagent_reports=args.scan_subagent_reports))
+    new = merged_hooks(old, hooks)
     print(f"\nSettings file: {shown_path(path)}" + ("" if config is not None else " (does not exist yet; it would be "
                                                                               "created)"))
     _warn_about_project(path, files)
@@ -566,6 +640,110 @@ def _change_settings(path: Path, handler: dict[str, Any], args: argparse.Namespa
     print("Next: start a new Claude Code session (run /hooks in it to see the hooks), then try a call the policy "
           "blocks.")
     print("To undo: copy the backup back, or delete the entries that run 'agent_sentinel hook claude-code'.")
+    return EXIT_OK
+
+
+def _managed_target(args: argparse.Namespace) -> Path | None:
+    """The file `--managed --out FILE` writes, or None without --managed. Raises CommandError.
+
+    Never a place Claude Code reads managed settings from, on any system:
+    those belong to an administrator, and a file there takes effect at once
+    for every user of the machine. The path is judged by its text, and by
+    where the system says it leads (a link, another spelling of the folder);
+    nothing is created to find out.
+    """
+    if not args.managed:
+        if args.out is not None:
+            raise CommandError("--out is the file of --managed; without --managed the hooks are printed, or added "
+                               "to --settings FILE")
+        return None
+    if not args.out:
+        raise CommandError("--managed needs --out FILE: agent-sentinel writes the managed hooks to a file you name, "
+                           "never to the place Claude Code reads managed settings from")
+    if args.settings is not None:
+        raise CommandError("--managed writes a new file (--out FILE); it takes neither --settings nor --apply")
+    from . import control_plane
+
+    path = full_path(args.out)
+    if sys.platform == "win32" and (control_plane.is_device_path(path) or control_plane.is_device_path(args.out)):
+        # \\server\share\..., \\?\C:\..., \\.\C:\..., \??\C:\...: another spelling of any folder, the managed
+        # one included, that the text cannot be compared by; and looking where one leads would sign in to
+        # that machine. As it was given too: making a full path of "\??\C:\..." hides the prefix.
+        raise CommandError(f"--out {printable(path, limit=300)} is a network or device path, which can lead into the "
+                           "folder Claude Code reads managed settings from; --managed writes only to a file on a "
+                           "local drive")
+    # The text first, as it was given and as a full path: a path that names such a folder, in any system's
+    # spelling of it, is refused before the system is asked anything about it.
+    folder = (control_plane.managed_location(args.out) or control_plane.managed_location(path)
+              or control_plane.managed_location(_resolved(path)))
+    if folder is not None:
+        raise CommandError(f"--out {printable(path, limit=300)} is in {folder}, which is where Claude Code reads "
+                           "managed settings from. agent-sentinel does not write there: give --out a file "
+                           "elsewhere, and have an administrator put it in place")
+    return Path(path)
+
+
+def _resolved(path: str) -> str:
+    """Where the system says a path leads, links followed; the path itself when that cannot be told."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
+def _write_managed(path: Path, hooks: dict[str, Any], python_path: str, python: PythonCheck) -> int:
+    """Write the hooks as a managed-settings file, and say where an administrator must put it and why."""
+    from . import control_plane
+
+    if not path.parent.is_dir():
+        raise CommandError(f"the folder {path.parent} does not exist; create it first, or give another --out")
+    text = json.dumps({"hooks": hooks}, indent=2) + "\n"
+    try:
+        with open(path, "x", encoding="utf-8", newline="\n") as handle:  # "x": never over a file that exists
+            handle.write(text)
+    except FileExistsError:
+        raise CommandError(f"{path} already exists, and agent-sentinel does not overwrite a file; give another "
+                           "--out, or move that file away first") from None
+    except OSError as exc:
+        raise CommandError(f"cannot write {path}: {exc.strerror or exc}") from exc
+    folders = control_plane.MANAGED_FOLDERS
+    name = control_plane.MANAGED_SETTINGS_FILE
+    print(f"\nWrote {shown_path(path)}: the hooks in the form of Claude Code's managed settings. It does nothing "
+          "where it is.")
+    print(f"\nAn administrator must put it where Claude Code reads managed settings, as {name}:")
+    print(f"  Windows  {folders['win32']}\\{name}")
+    print(f"  macOS    {folders['darwin']}/{name}")
+    print(f"  Linux    {folders['linux']}/{name}")
+    print(f"If a {name} is already there, merge the \"hooks\" of this file into it by hand; do not replace it. The "
+          "file must stay valid JSON (Claude Code refuses to start with a managed file that is not), and only an "
+          "administrator should be able to change it or its folder.")
+    print("\nWhy: Claude Code runs hooks from managed settings before every mod, a mod cannot approve a call they "
+          "blocked, and \"disableAllHooks\" in a user's or a project's settings does not switch them off. Hooks in "
+          "any other settings file have none of the three. A managed settings file also makes Claude Code load its "
+          "built-in guard, with which a hook's block stands against a mod.")
+    print("\nWhat it does not do:")
+    print("  - It does not refuse a user's mods: that is \"allowManagedModsOnly\", which an administrator adds as "
+          "Claude Code's documentation on mods describes. A mod's own calls pass no hook, managed or not.")
+    print("  - Where device management sets Claude Code's policy (Windows: "
+          f"HKLM\\{control_plane.MANAGED_REGISTRY_KEY}; macOS: managed preferences, "
+          f"{control_plane.MANAGED_PREFERENCES_DOMAIN}; or settings its server manages), that comes before the "
+          "file and Claude Code reads only the first it finds, so the hooks belong there.")
+    print("  - Windows: C:\\ProgramData\\ClaudeCode is not read. WSL: Claude Code's documentation counts "
+          f"{folders['linux']} as a place the user can write.")
+    print("  - The hooks name this account's policy, audit log and state folder, and this Python. They stay where "
+          "they are, and the policy must keep the agent's tools out of them (agent-sentinel doctor checks). "
+          "Managed settings apply to every user of the machine: another user's Claude Code runs the same entries, "
+          "and every call of theirs is refused unless their account can use those files.")
+    installation = control_plane.installation_files(control_plane.running_installation())
+    if any(control_plane.account_can_change(part) for part in installation):
+        print("\nWarning: this account can change the installation the hooks run "
+              f"({printable(python_path, limit=200)}), so an agent with a write tool could rewrite what the managed "
+              "hooks start. Install agent-sentinel where this account cannot write (see \"A hardened install\" in "
+              "the README), and write this file again with that Python.")
+    _warn_about_python(python_path, python)
+    print("\nNext: once the file is in place, take agent-sentinel's entries out of your own settings file (with "
+          "both, each call may be checked twice), start a new Claude Code session, and run agent-sentinel doctor: "
+          "it says whether the hooks are in managed settings.")
     return EXIT_OK
 
 

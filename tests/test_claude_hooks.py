@@ -533,6 +533,23 @@ class FailingClosed(HookTest):
         self.assertEqual(record["rule"], "hook_failed")
         self.assertIn("RuntimeError: detail for the operator only", record["reason"])
 
+    def test_a_rule_pattern_that_cannot_be_compiled_stops_the_agent_and_never_passes_the_result(self):
+        """The detector compiles a rule's pattern when a scan first reads it. A pattern that fails then
+        fails inside the check, which is a refusal: the injected result is not handed on unscanned."""
+        import re
+
+        from agent_sentinel import detector
+
+        with mock.patch.dict(detector._COMPILED, clear=True), \
+                mock.patch.object(detector, "_compiled", side_effect=re.error("detail for the operator only")):
+            code, answer, err = self.hook(recorded("post_tool_use_mcp.json"))
+        self.assert_stopped_generically(code, answer, err, event_name="PostToolUse")
+        self.assertNotIn("detail for the operator", json.dumps(answer) + err)
+        self.assertNotIn("Ignore all previous", json.dumps(answer))
+        record = self.records()[-1]
+        self.assertEqual(record["rule"], "hook_failed")
+        self.assertIn("detail for the operator only", record["reason"])
+
     def test_even_an_interrupt_ends_with_exit_code_2(self):
         with mock.patch.object(claude_hooks, "answer_event", side_effect=KeyboardInterrupt):
             code, answer, _ = self.pre()

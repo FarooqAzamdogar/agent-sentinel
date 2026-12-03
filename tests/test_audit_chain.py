@@ -1613,12 +1613,14 @@ class TheProxysProtocolRecords(LogTest):
         from test_protocol import MODERN
         from test_proxy import initialize, request
 
-        h = self.harness()
         for number, message, result in (
             (1, initialize(1), {"protocolVersion": "2025-06-18", "capabilities": {}}),
             (2, request(2, "server/discover"), {"supportedVersions": [MODERN], "capabilities": {}}),
         ):
             with self.subTest(method=message["method"]):
+                # A session of its own for each: after an initialize, server/discover is outside the method
+                # table and is refused before it reaches the server.
+                h = self.harness()
                 poisoned = dict(result, serverInfo={"name": "notes", "version": "1", "title": INJECTION})
                 self.assertIn("error", h.round_trip(message, poisoned))  # the client was given no handshake
                 self.assertEqual(self.protocol_records(), [])

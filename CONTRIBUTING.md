@@ -60,7 +60,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 
 | File | What it does | Depends on |
 |---|---|---|
-| `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
+| `claude_hooks.py` | The answers to Claude Code's hook events (tool calls and results, shell commands a skill runs while it loads, MCP prompts run as commands, elicitations, settings changes, the start of a session); `claude_sdk_hooks()` for the Agent SDK. | audit_chain, auditlog, elicitation, firewall, hook_state, home, jsonutil, mcp_protocol, policy, policy_errors, session, textutil |
 | `hook_state.py` | Rate-limit counts per session, the snapshot of Claude Code's settings, and the policy file a session began with, each in a file (every hook run is a new process). Also the owner-only state folder and the pruning of old sessions' files. | filelock, firewall, jsonutil, session |
 
 ### The command line
@@ -72,38 +72,53 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `cli_common.py` | What the commands share: exit codes, loading a policy, reading input, strict JSON, printing a command line. |
 | `shortened_options.py` | The shortened options that 0.5.0 read as one option and a newer option made ambiguous (`hook claude-code --au`, `wrap --con`, `check --s`): the table and the function that registers them on a parser. |
 | `auditlog.py` | Reading audit logs with bounded lines; times and filters; which records describe the log and the session and not a call (`META_EVENTS`). |
-| `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. |
+| `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. Where a rule is written in the policy file, and the exception `explain --draft` drafts for one blocked call, or the reason it drafts none. |
 | `home.py` | The agent-sentinel home folder (`~/.agent-sentinel`, or `AGENT_SENTINEL_HOME`). |
 | `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration, control settings and agent-sentinel's own installed code. |
+| `packs.py` | The policy packs of `init --pack`: tool rules for common MCP servers, each written from the server's own tool list for one version, which is recorded beside it in `tests/pack_tool_lists/`. | templates, textutil |
 | `server_probe.py` | Start a server, list its tools through a real `Proxy`, stop it (inspect, init --). |
 | `clients.py` | The MCP clients and where their configurations are; snippets for the others. |
 | `config_file.py` | Reading a client's configuration strictly, and changing entries in it without disturbing the rest (backup, atomic write). |
 | `wrapping.py` | One server entry: its kind, wrapping and unwrapping it, reading a wrapped command line. Lists every option of the proxy (`VALUE_OPTIONS`, `FLAG_OPTIONS`). |
 | `launch.py` | What a server's launch command runs, behind wrappers too: its packages, what is risky about it (doctor, clients, wrap, inspect), and what a server pin records. |
 | `advisories.py` | Known-bad MCP packages and well-known package names. Data only, with a date. |
-| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files and the installation it runs from (doctor's "Control plane" section; the warnings of wrap and hook install). |
+| `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files and the installation it runs from (doctor's "Control plane" section; the warnings of wrap and hook install). Also what can switch Claude Code's hooks off or decide a call before them: the managed settings sources, `disableAllHooks`, the mod folders (doctor's "Claude Code hooks" section; the places `hook install --managed` never writes to). |
 | `doctor_baseline.py` | `doctor --save-baseline` and `--baseline`: what was added, changed or removed since. |
 | `demo_server.py` | The deliberately poisoned server of `agent-sentinel demo`. |
 
-Other folders: `examples/` (the library demo, the fake MCP server the tests use, and the Claude Agent SDK and LangChain recipes), `docs/` (the website, served by GitHub Pages: plain HTML, CSS and a little JavaScript, no build step), `.github/workflows/` (tests, and the release to PyPI on a version tag).
+Other folders: `benchmarks/` (`hook_speed.py`, which measures one hook call: see "Keeping a hook call fast" below), `examples/` (the library demo, the fake MCP server the tests use, and the Claude Agent SDK and LangChain recipes), `docs/` (the website, served by GitHub Pages: plain HTML, CSS and a little JavaScript, no build step), `.github/workflows/` (tests, and the release to PyPI on a version tag).
 
 `MANIFEST.in` says what the source archive (the sdist) holds besides the package: every other file git tracks, so that the tests run from an unpacked archive. A file of a new kind, or in a new folder, needs a rule there, and `tests/test_packaging.py` fails until it has one. The release workflow builds the archive, checks that it holds the tracked files and no other, and runs the tests from it. Its header says what else it checks before anything is published.
 
-`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` call an entry that starts the proxy with `uvx` or `pipx run` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
+The distribution is named `agent-sentinel-mcp` (`name` in `pyproject.toml`, and `wrapping.DISTRIBUTION`; a test holds the two together), because `agent-sentinel` on PyPI is another project's. The command is still `agent-sentinel` and the import package `agent_sentinel`: only the name on PyPI, the two built files (`agent_sentinel_mcp-VERSION.tar.gz` and `-py3-none-any.whl`) and the metadata folder (`agent_sentinel_mcp-VERSION.dist-info`) carry the new name. A package runner that fetches the name `agent-sentinel` is broken in `doctor` and `clients` for good (`wrapping.runner_problem`).
+
+`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` also call an entry that starts the proxy with `uvx --from agent-sentinel-mcp ... agent-sentinel` or `pipx run --spec agent-sentinel-mcp ... agent-sentinel` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.6.1 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.7.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. `tests.yml` passed for that very commit, on every system and Python. The release itself runs the tests on Ubuntu with Python 3.13 only.
 
 Give the repository a tag ruleset (Settings, Rules, Rulesets; target: tags named `v*`) that limits who may create, move or delete such a tag.
 
+**Before the first upload**, on PyPI: check that the name `agent-sentinel-mcp` is still free (https://pypi.org/project/agent-sentinel-mcp/ answers 404; it did on 2026-12-03), then add a pending trusted publisher in your PyPI account (Publishing, "Add a new pending publisher", GitHub) with exactly these fields:
+
+| Field | Value |
+| --- | --- |
+| PyPI project name | `agent-sentinel-mcp` |
+| Owner | `FarooqAzamdogar` |
+| Repository name | `agent-sentinel` |
+| Workflow name | `release.yml` |
+| Environment name | `pypi` |
+
+Never `agent-sentinel` as the project name: that project is someone else's. A pending publisher does not reserve the name: until the first upload, someone else can still register it, and the publisher then stops working. The `pypi` environment must exist in the repository's settings, with required reviewers.
+
 **Before the first upload**, in the commit that is tagged for it:
 
-- Reword the README's Install section so that it is true on the page PyPI shows. `pyproject.toml` makes the README the project's description on PyPI, and the description of an uploaded release cannot be changed afterwards. Today the section says "**not on PyPI yet**" and warns that the name does not belong to the project, and `tests/test_wrapping.py` (`test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so`) holds it to those words: change that test with the section. The page of the first uploaded release must not say that the project is not on PyPI.
-- `PUBLISHED_ON_PYPI` stays `False` in that release: it is set to `True` in the release after the upload, never before, because until the upload the name is not the project's. So say in the Install section and in CHANGELOG.md that the `doctor` and `clients` of the first uploaded release still call an entry that starts the proxy with `uvx`, `uv tool run` or `pipx run` broken, and that `wrap` skips it, until the release after.
+- Reword the README's Install section so that it is true on the page PyPI shows. `pyproject.toml` makes the README the project's description on PyPI, and the description of an uploaded release cannot be changed afterwards. Today the section says "**not on PyPI yet**", says that the package there will be `agent-sentinel-mcp`, and warns that the name `agent-sentinel` belongs to another project (that warning stays true after the upload: keep it), and `tests/test_wrapping.py` (`test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so`) holds it to those words: change that test with the section. The page of the first uploaded release must not say that the project is not on PyPI.
+- `PUBLISHED_ON_PYPI` stays `False` in that release: it is set to `True` in the release after the upload, never before, because until the upload the name `agent-sentinel-mcp` is not the project's. So say in the Install section and in CHANGELOG.md that the `doctor` and `clients` of the first uploaded release still call an entry that starts the proxy with `uvx`, `uv tool run` or `pipx run` broken, and that `wrap` skips it, until the release after. The install command to give then is `python -m pip install agent-sentinel-mcp`, and the runner forms are `uvx --from agent-sentinel-mcp==VERSION agent-sentinel` and `pipx run --spec agent-sentinel-mcp==VERSION agent-sentinel`; never a form that names `agent-sentinel` as the package.
 
 ## The tests
 
@@ -118,7 +133,7 @@ Tests are in `tests/`, one file (or a few) per module. From the project folder, 
 | Proxy | `test_proxy.py`, `test_proxy_hardening.py`, `test_proxy_lists.py`, `test_proxy_pins.py`, `test_proxy_client_requests.py`, `test_proxy_launch.py`, `test_proxy_approvals.py`, `test_proxy_report.py`, `test_stderr_lines.py` (a stderr that is missing, cannot be written or is never read), `test_approvers.py`, `test_proxy_gaps.py` (unseen tools, sampling, template quarantine, pages of a list, the call timeout), `test_proxy_schemas.py`, `test_schema_check.py`, `test_containment.py`, `test_session_groups.py`, `test_server_pins.py` |
 | MCP protocol | `test_protocol.py`, `test_protocol_elicitation.py`, `test_protocol_coverage.py` |
 | Claude Code | `test_claude_hooks.py` and `test_hook_events.py` (with events in the shape Claude Code sends them, in `claude_code_events/`), `test_hook_state.py`, `test_cli_hook.py`, `test_recipes.py` |
-| Commands | `test_cli.py`, `test_cli_commands.py`, `test_cli_cases.py`, and `test_cli_<command>.py` for each command (`audit verify` is tested in `test_audit_chain.py`); `test_auditlog.py`, `test_fix_hints.py`, `test_home.py`, `test_clients.py`, `test_config_file.py`, `test_wrapping.py`, `test_launch.py` (the launch check, advisories, what a server pin holds), `test_doctor_checks.py` (doctor's launch lines, control plane, permissions, baseline), `test_shortened_options.py` (every shortening 0.5.0 took, against today's parsers) |
+| Commands | `test_cli.py`, `test_cli_commands.py`, `test_cli_cases.py`, and `test_cli_<command>.py` for each command (`audit verify` is tested in `test_audit_chain.py`); `test_auditlog.py`, `test_fix_hints.py`, `test_home.py`, `test_clients.py`, `test_config_file.py`, `test_wrapping.py`, `test_launch.py` (the launch check, advisories, what a server pin holds), `test_doctor_checks.py` (doctor's launch lines, control plane, permissions, baseline, and what can switch the Claude Code hooks off), `test_shortened_options.py` (every shortening 0.5.0 took, against today's parsers) |
 | Several parts together | `test_json_arguments_meet_the_rules.py`, `test_checks_meet_the_session.py`, `test_hook_session_features.py`, `test_server_pin_and_flows.py`, `test_startup_audit_and_sandbox.py`, `test_shared_marks_and_one_trail.py` |
 | What is published | `test_packaging.py` (`MANIFEST.in` against the files git tracks; the README's links, which must work on the PyPI page); the workflows are checked in `test_integration.py` |
 | Everything together | `test_integration.py`, `test_second_review.py` (one test for each gap found in the 0.4.0 review), `test_end_to_end.py` (real processes, as a user runs them: the library, every command, the Claude Code hook, and the proxy in both protocol eras), and the end-to-end modules of single areas: `test_core_end_to_end.py`, `test_detection_end_to_end.py`, `test_audit_end_to_end.py` |
@@ -179,12 +194,13 @@ client ◄── handle_server_line ◄── _inspect_server_message ◄── 
 - `handle_*_line` parses one line and sends whatever the `_Outcome` says.
 - `_inspect_*` methods make the decision and return an `_Outcome`. They never write to a stream, which is what makes them easy to test.
 - `mcp_protocol.COVERAGE` describes what happens to every MCP message, and `tests/test_protocol_coverage.py` fails when the proxy's code names a method that has no row there. The README shows the same table, copied by hand: change both.
+- `mcp_protocol.METHODS` is the closed table of the methods each era defines, by sender. A method that is not in it is refused before any other check, so a method the proxy is to handle needs a row there, a row in `COVERAGE`, and the name in the test's own copy of the schema's list; `tests/test_protocol_coverage.py` sends every method through a `Proxy` from each side in each era and fails when the table and the code disagree. An extension the proxy implements goes into `mcp_protocol.IMPLEMENTED_EXTENSIONS` as well, or its capability is removed from the handshake.
 
 Client side, in order:
 
 1. Refuse batches, non-objects and invalid ids.
 2. A message with no method must be the answer to a request the server made; otherwise it is dropped. The answer to one of the proxy's own approval questions is taken first and never forwarded. Other answers are rebuilt and pass the secret guard.
-3. Check the protocol revision: `initialize` (version, capabilities minimised for the server's copy), a version in `_meta` (unknown: -32022), `inputResponses` of a retried request (shape, then the secret guard). `tasks/*` are refused.
+3. Check the protocol revision: `initialize` (version, capabilities minimised for the server's copy), a version in `_meta` (unknown: -32022), `inputResponses` of a retried request (shape, then the secret guard). Then the method table: a method the session's era does not give the client is answered "method not found", or dropped (`--allow-method` lets a named one go on). `tasks/*` are refused.
 4. `completion/complete` passes the secret guard; then `client_requests` may refuse the method. A server that `--pin-server` quarantined is sent only the handshake, `ping`, the list requests and `logging/setLevel`.
 5. `tools/call`: validate the shape, wait for any tool list still being checked, refuse reserved names, quarantined tools and every tool of a quarantined server, check the arguments against the tool's schema when `schema_checks` says so, then `firewall.check_call`. `resources/read` and `resources/subscribe` are refused when a quarantined template may produce the URI, then checked as tool `resources/read` with argument `uri`; `subscriptions/listen` checks each URI the same way; `prompts/get` is refused if quarantined, and checked like a call when the policy opts in.
 6. An "ask" with `--approve-with` is held and asked about in a worker thread; when approved, quarantine is checked again and the request is forwarded.
@@ -192,7 +208,7 @@ Client side, in order:
 
 Server side, in order:
 
-1. A message with a `method` must be a well-formed request or notification. In a 2026-07-28 session a request is refused. `server_requests` may refuse it; a sampling request is refused when it asks for context or when a block flow to a sink applies; an elicitation is checked for what it asks; then all of it is scanned, with the parameter names of the server's tools.
+1. A message with a `method` must be a well-formed request or notification. In a 2026-07-28 session a request is refused, and in any session a method the era's table does not give the server. `server_requests` may refuse it; a sampling request is refused when it asks for context or when a block flow to a sink applies; an elicitation is checked for what it asks; then all of it is scanned, with the parameter names of the server's tools.
 2. Otherwise it is a reply. If it matches nothing in `_pending`, or answers a call that timed out, drop it. It must have exactly one of `result` and `error`, and a `resultType` the proxy knows. The entries of an `input_required` result pass `server_requests` and the elicitation checks.
 3. Lists are filtered entry by entry: icons cleaned, names checked (naming rules, look-alikes, repeats), each entry scanned with the metadata rules (tools with the policy's other tool names, for shadowing), pinned against the pins file, tools checked for references that lead outside their schemas, then blocked tools hidden. The schemas and parameter names of the tools that pass are remembered. A page that continues a list is also scanned with the end of the page before, and a `nextCursor` must be a string. `initialize` and `server/discover` have the server's name and version compared with the server pin, their `serverInfo` cleaned, their instructions checked and pinned, and their capabilities and versions cut down.
 4. A `tools/call` result is checked against the tool's output schema when `schema_checks` says so. Then the reply goes through `Firewall.check_result` (scan, the tail scan, and `secrets.in_results`), is cleaned of escape codes, control, tag and bidi characters (`textutil.clean_value_for_forwarding`), and checked again if cleaning changed it. A notice (`injection.warn_severity`) is added after all checks.
@@ -216,7 +232,7 @@ These are the security properties of the project. A pull request that breaks one
 10. **Say what a feature does not do.** Every limit of a new defence goes into SECURITY.md, and code that could not be run on the system it is written for is listed there under "What has not been run on a real system".
 11. **Readable code.** Small functions, plain-English docstrings, comments that say why, names that say what things are.
 
-Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; the README gives the advisory list's date, its number of entries and each package on it; `agent-sentinel validate` names every setting of a policy that decides something; every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`); and no module but `stderr_lines.py` names `sys.stderr` in its code, apart from the lines listed in `tests/test_stderr_lines.py`.
+Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names, and names the same methods as `mcp_protocol.METHODS`; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; the README gives the advisory list's date, its number of entries and each package on it; `agent-sentinel validate` names every setting of a policy that decides something; every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`); every tool in `templates.CLAUDE_CODE_DOCUMENTED_TOOLS` has a rule in both hook templates or is in `templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE`; and no module but `stderr_lines.py` names `sys.stderr` in its code, apart from the lines listed in `tests/test_stderr_lines.py`.
 
 ## How to add a detector rule
 
@@ -262,7 +278,7 @@ Every refusal names the rule that decided, and operators look it up with `explai
 
 1. A rule that is written in the policy gets the id of where it is written (`tools.NAME.deny_args[0]`, `limits.max_distinct[0]`). A fixed check gets a constant in `policy.py` (`RULE_*`), or in its own module when the check belongs to nothing a policy writes, as `elicitation.py` holds `elicitation.url` and `elicitation.form`.
 2. Describe it in `Policy.describe_rule`. A check that no policy writes has nothing to describe there, and `describe_rule` leaves it alone.
-3. Give it a kind and a hint in `fix_hints.py`. If the block protects against an attack and does not just show a gap in the policy, add the kind to `PROTECTIVE_KINDS`, so that `suggest` never offers to loosen it.
+3. Give it a kind and a hint in `fix_hints.py`. If the block protects against an attack and does not just show a gap in the policy, add the kind to `PROTECTIVE_KINDS`, so that `suggest` never offers to loosen it. Then put the kind in `DRAFTABLE_KINDS`, with a drafter, or in `NO_DRAFT`, with the reason `explain --draft` gives for drafting no exception; `tests/test_fix_hints.py` fails for a rule id that is in neither.
 4. Name it in the README, in the `rule` field of the audit log's table. A rule id reaches the operator, and one that no document names leaves the reader of a log with nothing to look up. `tests/test_rule_ids.py` reads every module for a rule-id constant and fails when the README names none.
 5. Add it to `tests/test_rule_ids.py` and `tests/test_fix_hints.py`.
 
@@ -311,6 +327,17 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, h
 4. Give the README the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
 5. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
 6. Add a line to CHANGELOG.md. Go through the list before every release: every package on it, and all the advisories its repository has published since (the `source` of the reference servers' and the Inspector's entries lists them, newest first).
+
+## Keeping a hook call fast
+
+Claude Code starts `agent-sentinel hook claude-code` anew for every event, so whatever a module does when it is imported is paid at every tool call. Four habits keep that small, and a test holds each:
+
+- **Import where it is needed.** A module that only some events or some commands need is imported inside the function that needs it, with a comment that says why it is there. `TheCommandClaudeCodeRuns` in `tests/test_cli_hook.py` holds the list of package modules a plain PreToolUse call loads: a new module in that list needs a reason.
+- **The package loads nothing.** `agent_sentinel/__init__.py` maps each public name to its module and imports the module when the name is first read. A new public name goes into `_PUBLIC` and `__all__`.
+- **Patterns are compiled when first used.** A module-level pattern is a `textutil.LazyPattern`, which has the methods of a compiled pattern and compiles at the first call; a detector rule's patterns go through `detector._compiled`. A pattern that cannot be compiled then fails at its first use and not at import, inside whatever handler surrounds that use: the hook answers such a failure with a refusal, never with an allowed call, and tests show it. Where code compares `match.re` with a pattern, compare with `.compiled`.
+- **Measure before and after.** `python benchmarks/hook_speed.py` prints wall time, import time and peak memory for a few calls; run it on the old and the new tree close together, because a busy machine moves the numbers more than most changes do. No test holds a time: times are not the same on two machines.
+
+A change of this kind must not change an answer: the same verdict, message, rule id, audit record and exit code as before.
 
 ## Style
 

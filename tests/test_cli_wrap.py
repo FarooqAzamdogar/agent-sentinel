@@ -373,27 +373,44 @@ class Refusals(WrapTest):
                          ["-I", "-m", "agent_sentinel"])
 
     def test_an_entry_that_a_package_runner_starts_is_said_to_be_unprotected_and_gets_no_second_proxy(self):
-        # agent-sentinel is not published on PyPI: uvx would fetch whatever package holds that name there.
+        # agent-sentinel-mcp is not published on PyPI: a runner would fetch whatever package holds that name
+        # there. The name agent-sentinel there is another project's, and a runner that fetches it runs their code.
         proxy = ["proxy", "--policy", str(self.policy), "--name", "files", "--", "npx", "-y", "srv@1.0.0"]
-        self.place({"mcpServers": {"files": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]},
-                                   "git": {"command": "pipx", "args": ["run", "agent-sentinel==0.6.0", *proxy]}}})
+        ours = ["agent-sentinel-mcp==0.7.0", "agent-sentinel"]
+        self.place({"mcpServers": {"files": {"command": "uvx", "args": ["--from", *ours, *proxy]},
+                                   "git": {"command": "pipx", "args": ["run", "--spec", *ours, *proxy]},
+                                   "old": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]},
+                                   "spec": {"command": "pipx", "args": ["run", "--spec", "agent-sentinel==0.6.0",
+                                                                        "agent-sentinel", *proxy]}}})
         before = self.config.read_bytes()
         code, out, err = self.wrap("--apply")
         self.assertEqual(code, 0, err)
+        another = (r"is a package runner that fetches the package named agent-sentinel from PyPI, and that name "
+                   r"there belongs to another project, not to this one \(this project's package is "
+                   r"agent-sentinel-mcp\)")
         for name, runner in (("files", "uvx"), ("git", "pipx")):
             self.assertRegex(out, rf"{name}\s+skipped: already wrapped, but the program that starts the proxy, "
-                                  rf"{runner}, is a package runner, and agent-sentinel is not published on PyPI: the "
-                                  r"runner would fetch whatever package holds that name there")
+                                  rf"{runner}, is a package runner, and agent-sentinel-mcp is not published on PyPI: "
+                                  r"the runner would fetch whatever package holds that name there")
+        for name, runner in (("old", "uvx"), ("spec", "pipx")):
+            self.assertRegex(out, rf"{name}\s+skipped: already wrapped, but the program that starts the proxy, "
+                                  rf"{runner}, {another}")
         self.assertIn("Unwrap the entry, then wrap it again", out)
         self.assertIn("Nothing to wrap.", out)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertEqual(self.backups(), [])
-        # Once the project is published, such an entry is an entry that is wrapped already, as before.
+        # Once the project is published, an entry that fetches its package is one that is wrapped already, as
+        # before. One that fetches the other project's name stays what it was.
         with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):
             code, out, err = self.wrap("--no-session-group")
         self.assertEqual(code, 0, err)
         self.assertRegex(out, r"(?m)^\s+files\s+skipped: already wrapped$")
-        self.assertNotIn("PyPI", out)
+        self.assertRegex(out, r"(?m)^\s+git\s+skipped: already wrapped$")
+        self.assertNotIn("is not published on PyPI", out)
+        for name, runner in (("old", "uvx"), ("spec", "pipx")):
+            self.assertRegex(out, rf"{name}\s+skipped: already wrapped, but the program that starts the proxy, "
+                                  rf"{runner}, {another}")
+        self.assertEqual(self.config.read_bytes(), before)
 
     def test_options_that_do_not_go_together(self):
         self.place()
@@ -608,21 +625,30 @@ class ListingClients(WrapTest):
     def test_an_entry_that_a_package_runner_starts_is_counted_as_broken_and_the_reason_is_printed(self):
         proxy = ["proxy", "--policy", str(self.policy), "--", "x"]
         self.place({"mcpServers": {
-            "runner": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]},
-            "other": {"command": "pipx", "args": ["run", "--spec", "agent-sentinel==0.6.0", "agent-sentinel", *proxy]},
+            "runner": {"command": "uvx", "args": ["--from", "agent-sentinel-mcp==0.7.0", "agent-sentinel", *proxy]},
+            "other": {"command": "pipx", "args": ["run", "--spec", "agent-sentinel-mcp@0.7.0", "agent-sentinel",
+                                                  *proxy]},
+            "old": {"command": "uvx", "args": ["agent-sentinel@0.6.0", *proxy]},
+            "spec": {"command": "pipx", "args": ["run", "--spec", "agent-sentinel==0.6.0", "agent-sentinel", *proxy]},
             "fine": {"command": sys.executable, "args": ["-I", "-m", "agent_sentinel", *proxy]}}})
         code, out, err = run_cli("clients")
         self.assertEqual(code, 0, err)
-        self.assertIn("3 server(s): 1 protected, 2 broken", out)
+        self.assertIn("5 server(s): 1 protected, 4 broken", out)
         for name, runner in (("runner", "uvx"), ("other", "pipx")):
             self.assertIn(f"{name}: fail: the program that starts the proxy, {runner}, is a package runner, and "
-                          "agent-sentinel is not published on PyPI: the runner would fetch whatever package holds "
-                          "that name there, which this project did not publish", out)
+                          "agent-sentinel-mcp is not published on PyPI: the runner would fetch whatever package "
+                          "holds that name there, which this project did not publish", out)
+        another = ("is a package runner that fetches the package named agent-sentinel from PyPI, and that name "
+                   "there belongs to another project, not to this one (this project's package is agent-sentinel-mcp)")
+        for name, runner in (("old", "uvx"), ("spec", "pipx")):
+            self.assertIn(f"{name}: fail: the program that starts the proxy, {runner}, {another}", out)
         self.assertNotIn("fine: fail", out)
         with mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True):  # once the project is published
             _, out, _ = run_cli("clients")
-        self.assertIn("3 server(s): 3 protected", out)
-        self.assertNotIn("PyPI", out)
+        self.assertIn("5 server(s): 3 protected, 2 broken", out)
+        self.assertNotIn("is not published on PyPI", out)
+        for name, runner in (("old", "uvx"), ("spec", "pipx")):  # the other project's name: broken for good
+            self.assertIn(f"{name}: fail: the program that starts the proxy, {runner}, {another}", out)
 
     # As clients counts once the project is published on PyPI: until then the uvx entry is broken in both files.
     @mock.patch.object(wrapping, "PUBLISHED_ON_PYPI", True)
@@ -633,7 +659,7 @@ class ListingClients(WrapTest):
             "plain": {"command": sys.executable, "args": ["-m", "agent_sentinel", *proxy]},
             "options": {"command": sys.executable, "args": ["-B", "-X", "utf8", "-m", "agent_sentinel", *proxy]},
             "isolated": {"command": sys.executable, "args": ["-I", "-X", "utf8", "-m", "agent_sentinel", *proxy]},
-            "uvx": {"command": "uvx", "args": ["agent-sentinel@0.5.0", *proxy]}}
+            "uvx": {"command": "uvx", "args": ["--from", "agent-sentinel-mcp==0.7.0", "agent-sentinel", *proxy]}}
         self.write("project/.mcp.json", {"mcpServers": servers})
         self.place({"mcpServers": servers})  # a user's own file: Python without -I is a warning there (doctor)
         _, out, _ = run_cli("clients")

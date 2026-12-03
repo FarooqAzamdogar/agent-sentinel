@@ -2,10 +2,14 @@
 
     agent-sentinel init --template starter
     agent-sentinel init --template strict --root C:/work/app --out C:/policies/app.json
+    agent-sentinel init --template starter --pack github --pack playwright
     agent-sentinel init -- npx -y @modelcontextprotocol/server-filesystem C:/work
     agent-sentinel init --trust-annotations -- python my_server.py
 
-With --template, the policy is one of the templates in templates.py.
+With --template, the policy is one of the templates in templates.py. Each
+--pack adds the rules for one more server's tools to it (packs.py): the
+starter, strict and readonly templates take packs. What is printed says which
+version of the server each pack was written from.
 
 With a server command, the server is started and its tools listed through
 the proxy (server_probe.py; no tool is called). The draft blocks by default
@@ -45,7 +49,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import home, server_probe, templates
+from . import home, packs, server_probe, templates
 from .cli_common import EXIT_OK, CommandError, full_path, shown_command, shown_path
 from .cli_inspect import timeout_seconds
 from .policy import Policy, PolicyError
@@ -66,12 +70,20 @@ templates:
                   subsequent_indent=" " * (_NAME_WIDTH + 2)) + "\n"
     for name, template in templates.TEMPLATES.items()
 ) + """
+packs (--pack NAME, with the starter, strict or readonly template; each names the tools of one server as
+its own page listed them, and a tool it does not name stays refused):
+""" + "".join(
+    textwrap.fill(f"{pack.server}, {pack.version}" + ("" if len(pack.templates) > 1 else " (starter only)"),
+                  width=100, initial_indent=f"  {name:{_NAME_WIDTH}}", subsequent_indent=" " * (_NAME_WIDTH + 2)) + "\n"
+    for name, pack in packs.PACKS.items()
+) + """
 examples:
   agent-sentinel init --template starter
+  agent-sentinel init --template starter --pack github --pack playwright
   agent-sentinel init --template strict --root C:/work/app --out C:/policies/app.json
   agent-sentinel init -- npx -y @modelcontextprotocol/server-filesystem C:/work
 """
-USAGE = """agent-sentinel init --template NAME [--out FILE] [--root DIR ...]
+USAGE = """agent-sentinel init --template NAME [--pack NAME ...] [--out FILE] [--root DIR ...]
        agent-sentinel init [--out FILE] [--trust-annotations] [--timeout SECONDS] -- SERVER_COMMAND ..."""
 TAKES_SERVER_COMMAND = True
 
@@ -93,6 +105,9 @@ class Choice:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--template", choices=tuple(templates.TEMPLATES), help="write this template")
+    parser.add_argument("--pack", action="append", default=[], metavar="NAME",
+                        help="with a template: add the rules for this server's tools (repeat for more): "
+                             + ", ".join(packs.PACKS))
     parser.add_argument("--out", metavar="FILE",
                         help="where to write the policy (default: policy.json in the agent-sentinel home folder)")
     parser.add_argument("--root", action="append", default=[], metavar="DIR",
@@ -113,11 +128,13 @@ def run(args: argparse.Namespace) -> int:
         )
     if args.root and args.template != "strict":
         raise CommandError("--root sets the folders of the strict template; use it with --template strict")
+    if args.pack and args.template is None:
+        raise CommandError("--pack adds to a template; use it with --template starter, strict or readonly")
     if args.trust_annotations and not command:
         raise CommandError("--trust-annotations is for a policy drafted from a server (init -- <server command>)")
     target = _target(args.out, notes=bool(command))
     if args.template is not None:
-        return _from_template(args.template, _roots(args.root), target)
+        return _from_template(args.template, _roots(args.root), target, args.pack)
     return _from_server(command, target, args.trust_annotations, args.timeout)
 
 
@@ -196,13 +213,19 @@ def _roots(roots: list[str]) -> tuple[str, ...]:
     return tuple(root if root.startswith("~") else os.path.abspath(root) for root in roots)
 
 
-def _from_template(name: str, roots: tuple[str, ...], target: _Target) -> int:
+def _from_template(name: str, roots: tuple[str, ...], target: _Target, pack_names: list[str]) -> int:
     policy = templates.template(name, roots)
+    try:
+        added = packs.add_to(policy, name, pack_names)
+    except packs.PackError as exc:
+        raise CommandError(f"--pack: {exc}; nothing was written") from exc
     loaded = _checked(policy, "--root" if roots else f"the {name} template")
     _prepare(target)
     _write_new(target.policy, _layout(policy))
     print(f"Wrote the '{name}' template to {shown_path(target.policy)}")
     print(f"  {templates.TEMPLATES[name].summary}")
+    for pack in added:
+        print(f"Added the '{pack.name}' pack: " + packs.described(pack, name).replace("\n", "\n  "))
     for warning in _grouped(loaded.warnings()):
         print(f"  Warning: {printable(warning)}")
     steps = list(templates.TEMPLATES[name].next_steps)

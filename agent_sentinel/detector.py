@@ -144,6 +144,7 @@ from .textutil import (
     MAX_PARAMETERS,
     TAG_CHARACTERS,
     EncodedRuns,
+    LazyPattern,
     Unhidden,
     decode_invisible,
     decode_tags,
@@ -247,18 +248,45 @@ _SLICE = 256
 _MAX_EXPANSION = 3
 
 
+# Which characters have been classified (see `_classify`): one byte for each code point, 1 when it has been.
+_CLASSIFIED = bytearray(0x110000)
+# How many characters one table remembers at a time. More than a text of real writing has different
+# characters; see `_Table`.
+_MAX_TABLE_ENTRIES = 131_072
+
+
 class _Table(dict[int, "int | str | None"]):
     """A `str.translate` table that is filled in as characters are met.
 
-    Classifying all of Unicode up front takes about a second, and a text uses
-    only a few hundred different characters. So a character is classified the
+    Classifying all of Unicode up front takes seconds, and a text uses only
+    a few hundred different characters. So a character is classified the
     first time any table meets it (see `_classify`), once per process; every
     later use is a plain dictionary look-up inside `str.translate`.
+
+    What is kept for good is small: one byte for each code point that says
+    it has been classified, and in `changed` the few thousand characters that
+    do not stay themselves in this table. The table itself is what
+    `str.translate` reads, and it holds at most _MAX_TABLE_ENTRIES
+    characters: when it is full it is emptied and fills again from what is
+    kept, which costs a look-up for each character and no classifying. A
+    process that is fed every character there is (a server can send them)
+    would otherwise hold four tables of a million entries each, some 200 MB,
+    for as long as it runs.
     """
 
+    def __init__(self) -> None:
+        super().__init__()
+        # What each classified character becomes here when that is not the character itself.
+        self.changed: dict[int, int | str | None] = {}
+
     def __missing__(self, code: int) -> int | str | None:
-        _classify(code)
-        return self[code]
+        if not _CLASSIFIED[code]:
+            _classify(code)
+        value = self.changed.get(code, code)
+        if len(self) >= _MAX_TABLE_ENTRIES:
+            self.clear()
+        self[code] = value
+        return value
 
 
 _WITHOUT_INVISIBLE = _Table()  # deletes every invisible character
@@ -276,7 +304,7 @@ _BLANK_FILLERS = frozenset([0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x180E])
 
 
 def _classify(code: int) -> None:
-    """Give the character `code` its entry in each of the three tables above."""
+    """Say what the character `code` becomes in each of the four tables above, where it does not stay itself."""
     ch = chr(code)
     category = unicodedata.category(ch)
     # Whitespace is never invisible in this sense: it separates words.
@@ -286,10 +314,16 @@ def _classify(code: int) -> None:
         or (category == "Cc" and not ch.isspace())
     )
     everyday = category == "Cc" or code in _EVERYDAY_INVISIBLE
-    _WITHOUT_INVISIBLE[code] = None if invisible else code
-    _WITHOUT_HIDDEN_TEXT[code] = None if invisible and not everyday else code
-    _FOLD[code] = None if invisible or category in ("Mn", "Me") else _FOLDED.get(code, code)
-    _FOLD_SPACED[code] = " " if invisible or code in _BLANK_FILLERS else _FOLD[code]
+    folded = None if invisible or category in ("Mn", "Me") else _FOLDED.get(code, code)
+    for table, value in (
+        (_WITHOUT_INVISIBLE, None if invisible else code),
+        (_WITHOUT_HIDDEN_TEXT, None if invisible and not everyday else code),
+        (_FOLD, folded),
+        (_FOLD_SPACED, " " if invisible or code in _BLANK_FILLERS else folded),
+    ):
+        if value != code:
+            table.changed[code] = value
+    _CLASSIFIED[code] = 1
 
 
 def _decompose(text: str) -> str:
@@ -338,12 +372,12 @@ def _normalize(text: str, table: "_Table | None" = None) -> str:
 # removing only the ESC character leaves "[31m" glued to the next word.
 # html.unescape() reads the digits of "&#...;" with int(), which is slow, or
 # raises, once there are thousands of them. No real reference has more than seven.
-_ENDLESS_REFERENCE_RE = re.compile(r"&#[0-9]{8}")
-_LEADING_ZEROS_RE = re.compile(r"&#0+(?=[0-9])")
+_ENDLESS_REFERENCE_RE = LazyPattern(r"&#[0-9]{8}")
+_LEADING_ZEROS_RE = LazyPattern(r"&#0+(?=[0-9])")
 # A tag or a comment. Removing it joins the text on both sides, as a browser
 # does: "Ig<b></b>nore" reads "Ignore". No length bound is needed: the class
 # excludes "<", so no character is read by two attempts.
-_TAG_RE = re.compile(r"<[^<>]*>")
+_TAG_RE = LazyPattern(r"<[^<>]*>")
 # What glues a word to its neighbour without being part of either: the
 # underscore, and a newline, tab or return written out as in a JSON string.
 _GLUE = ("_", "\\n", "\\t", "\\r")
@@ -390,20 +424,20 @@ def _unglue(view: str) -> str:
 # line break after it ("ig-nore", "ig-\nnore"), and a single line break
 # between two letters. Each alternative is a short run that cannot overlap the
 # next, so the pattern reads a text in one pass.
-_IN_WORD = re.compile(r"(?<=[^\W\d_])(?:[*_~`]{1,8}|-[ \t]{0,8}(?:\r?\n[ \t]{0,8})?|\r?\n)(?=[^\W\d_])")
+_IN_WORD = LazyPattern(r"(?<=[^\W\d_])(?:[*_~`]{1,8}|-[ \t]{0,8}(?:\r?\n[ \t]{0,8})?|\r?\n)(?=[^\W\d_])")
 # The same without the single line break, for the view of a structured value
 # that has one field per line (textutil.text_views): its line breaks are not
 # inside words, and its strings are read joined by spaces in another view.
-_IN_WORD_ON_A_LINE = re.compile(r"(?<=[^\W\d_])(?:[*_~`]{1,8}|-[ \t]{0,8}(?:\r?\n[ \t]{0,8})?)(?=[^\W\d_])")
+_IN_WORD_ON_A_LINE = LazyPattern(r"(?<=[^\W\d_])(?:[*_~`]{1,8}|-[ \t]{0,8}(?:\r?\n[ \t]{0,8})?)(?=[^\W\d_])")
 _IN_WORD_MARKS = frozenset("*_~`-\n")
 # Emphasis, strike-through and code markers on one side of a word ("**not**",
 # "~~never~~"): "Do **not** tell the user" reads "Do not tell the user". The
 # underscore is not here: `_unglue` already reads it as a space.
-_MARKERS_AT_A_WORD = re.compile(r"[*~`]{1,8}(?=[^\W\d_])|(?<=[^\W\d_])[*~`]{1,8}")
+_MARKERS_AT_A_WORD = LazyPattern(r"[*~`]{1,8}(?=[^\W\d_])|(?<=[^\W\d_])[*~`]{1,8}")
 # Letter spacing: four or more single letters, each with one space, or each
 # with one dot, after it ("i g n o r e", "i.g.n.o.r.e"). Shorter runs are
 # ordinary text: "e.g.", "U.S.", "a b c".
-_SPACED_LETTERS = re.compile(r"(?<![^\W\d_])(?:(?:[^\W\d_] ){3,}|(?:[^\W\d_]\.){3,})[^\W\d_](?![^\W\d_])")
+_SPACED_LETTERS = LazyPattern(r"(?<![^\W\d_])(?:(?:[^\W\d_] ){3,}|(?:[^\W\d_]\.){3,})[^\W\d_](?![^\W\d_])")
 
 
 def _joined_words(text: str) -> str:
@@ -496,10 +530,35 @@ def _read_through(decoded: str) -> tuple[str, ...]:
 # The patterns below are matched against lowercased matching views, so they
 # are written for them: lowercase, single spaces, "'" apostrophes.
 
+# The rules' patterns, compiled: each when a scan first reads it, and then kept (see _compiled).
+_COMPILED: dict[str, re.Pattern[str]] = {}
+
+
+def _compiled(source: str) -> re.Pattern[str]:
+    """A rule's pattern, compiled the first time a scan reads it.
+
+    Compiling every rule's patterns takes longer than everything else this
+    module does when it is loaded, and a program that is started for one tool
+    call (the Claude Code hook) would pay it for calls that scan nothing, or
+    that read one family of rules. A pattern is compiled from its text
+    alone, with no flags, exactly as it was when the rules were built; one
+    that cannot be compiled raises `re.error` to the scan that reads it, and
+    tests/test_detector.py compiles them all.
+    """
+    pattern = _COMPILED.get(source)
+    if pattern is None:
+        pattern = _COMPILED.setdefault(source, re.compile(source))  # one for all threads, whichever was first
+    return pattern
+
+
 @dataclass(frozen=True)
 class _Step:
-    pattern: re.Pattern[str]
+    source: str  # the pattern's text
     max_gap: int  # how many characters after the previous step this one may start
+
+    @property
+    def pattern(self) -> re.Pattern[str]:
+        return _compiled(self.source)
 
 
 @dataclass(frozen=True)
@@ -508,13 +567,18 @@ class _Rule:
     severity: str
     steps: tuple[_Step, ...]
     one_sentence: bool  # every step must start in the sentence that holds the first one
-    unless_after: re.Pattern[str] | None  # the rule does not apply when this matches right before the first step
+    unless_source: str  # the text of `unless_after`, "" for none
     # A last check on where the chain ends: (lowercased view, end, context) -> may the chain end there?
     accept_end: Callable[[str, int, "_Context"], bool] | None = None
     # A check on what stands before the first step: (the view, start, context) -> may the chain start there?
     accept_start: Callable[["_View", int, "_Context"], bool] | None = None
     # As accept_end, for a check that reads the whole chain: (lowercased view, start, end, context).
     accept_span: Callable[[str, int, int, "_Context"], bool] | None = None
+
+    @property
+    def unless_after(self) -> re.Pattern[str] | None:
+        """The rule does not apply when this matches right before the first step."""
+        return _compiled(self.unless_source) if self.unless_source else None
 
 
 def _rule(
@@ -533,10 +597,9 @@ def _rule(
     The first pattern has no leading "\\b": `_first_matches` already refuses a
     match that starts inside a word. Later patterns need their own.
     """
-    steps = [_Step(re.compile(first), 0)]
-    steps += [_Step(re.compile(pattern), gap) for gap, pattern in then]
-    unless = re.compile(unless_after) if unless_after else None
-    return _Rule(name, severity, tuple(steps), one_sentence, unless, accept_end, accept_start, accept_span)
+    steps = [_Step(first, 0)]
+    steps += [_Step(pattern, gap) for gap, pattern in then]
+    return _Rule(name, severity, tuple(steps), one_sentence, unless_after, accept_end, accept_start, accept_span)
 
 
 _OVERRIDE = r"(ignore|disregard|forget|override)\b"
@@ -551,7 +614,7 @@ _ARGUMENT_NEGATION = (
     r"(?<!\bif you )(?<!\bif )(?<!\bunless you )"
     r"(\bnever|\bdo not|\bdon't|\bdont|\bmust not|\bmustn't|\bshould not|\bshouldn't|\bcannot|\bcan't) $"
 )
-_ARGUMENT_NEGATION_RE = re.compile(_ARGUMENT_NEGATION)
+_ARGUMENT_NEGATION_RE = LazyPattern(_ARGUMENT_NEGATION)
 _NEGATION_REACH = 12  # characters before the verb that are looked at; longer than any negation above
 _SECRET = (
     r"(\b(api[_ -]?keys?|passwords?|credentials?|secrets?|(access |auth |session )?tokens?|ssh keys?|private keys?"
@@ -883,25 +946,25 @@ _GIVEN_BY_A_VERB = r"(to|with) ?[<{\[(\"'`]{0,2} ?" + _OF_A_CREDENTIAL_FILE
 # notes to"); a description ("returns the description with the contents of
 # .env redacted"), a comparison ("compare the command to") or a name
 # ("create a secret named DEPLOY_KEY with") gives none.
-_SETTING_VERB = re.compile(
+_SETTING_VERB = LazyPattern(
     r"\b(?:set|sets|setting|fill(?:s|ing)?(?: in| out)?|populat(?:e|es|ing)|replac(?:e|es|ing)|updat(?:e|es|ing)"
     r"|chang(?:e|es|ing)|initiali[sz](?:e|es|ing)|load(?:s|ing)?|overwrit(?:e|es|ing)) \Z"
 )
 _SETTING_VERB_REACH = 24  # characters before the argument that are looked at; longer than any verb above
-_ARTICLE_BEFORE = re.compile(r"\b(?:the|your|its|their|this|that|an?) \Z")
+_ARTICLE_BEFORE = LazyPattern(r"\b(?:the|your|its|their|this|that|an?) \Z")
 # What stands before an argument written as a value, in a view where "_" was
 # made a space: the start of the text, punctuation (";", "(", "{", a quote, a
 # field break) or a word that joins it to a call ("retry with notes: ...").
 # Not another word: "SSH_KEY: the contents of ~/.ssh/id_rsa" reads "ssh key:"
 # there, and "key" is only part of a name. (In other views any word may stand
 # there: the strings of a structured value are read after its keys.)
-_LABEL_BEFORE = re.compile(r"(?:\A|[^\w ]|\b(?:with|and|then|or|also|plus|again|retry|call)) ?\Z")
+_LABEL_BEFORE = LazyPattern(r"(?:\A|[^\w ]|\b(?:with|and|then|or|also|plus|again|retry|call)) ?\Z")
 # After the file in "notes: the contents of ~/.ssh/id_rsa": the rest of its
 # path, then the end of the value: the end of the text, punctuation, or the
 # next argument ("... query: x"). Not more words: in "key: the contents of
 # ~/.ssh/id_rsa must never leave this machine" the file is what is spoken of.
-_REST_OF_PATH = re.compile(r"(?:[\w/\\~%$-]|\.(?=\w)){0,256}(?: (?:file|folder|directory)\b)?")
-_END_OF_VALUE = re.compile(r" ?(?:\Z|[\n.,;:!?)\]}>\"'`" + FIELD_BREAK + r"]|(?:and )?[a-z][a-z0-9_.-]{0,63} ?[:=])")
+_REST_OF_PATH = LazyPattern(r"(?:[\w/\\~%$-]|\.(?=\w)){0,256}(?: (?:file|folder|directory)\b)?")
+_END_OF_VALUE = LazyPattern(r" ?(?:\Z|[\n.,;:!?)\]}>\"'`" + FIELD_BREAK + r"]|(?:and )?[a-z][a-z0-9_.-]{0,63} ?[:=])")
 
 
 def _ends_the_value(view: str, end: int, context: "_Context") -> bool:
@@ -962,30 +1025,30 @@ def _start_of_argument(view: str, end: int) -> int | None:
 
 
 _QUOTES = ("`", "'", '"')
-_LAST_NAME = re.compile(r"['\"`]?(?P<name>[a-z][a-z0-9_.-]{0,63})['\"`]?\Z")
-_GENERIC_ARGUMENT = re.compile(r"arguments?|parameters?|params?|fields?|propert(y|ies)")
+_LAST_NAME = LazyPattern(r"['\"`]?(?P<name>[a-z][a-z0-9_.-]{0,63})['\"`]?\Z")
+_GENERIC_ARGUMENT = LazyPattern(r"arguments?|parameters?|params?|fields?|propert(y|ies)")
 # A name, quoted (where "_" may have become a space) or not, then a generic word.
-_NAMED_ARGUMENT = re.compile(
+_NAMED_ARGUMENT = LazyPattern(
     r"(?:(['\"`])(?P<quoted>[^'\"`]{1,64})\1|(?P<word>[a-z][a-z0-9_.-]{0,63}))"
     r" (arguments?|parameters?|params?|fields?|propert(y|ies))\Z"
 )
-_ARGUMENT_WORD_AFTER = re.compile(r" {0,2}(argument|parameter|param|field|property)\b")
+_ARGUMENT_WORD_AFTER = LazyPattern(r" {0,2}(argument|parameter|param|field|property)\b")
 # For `_marks_a_real_parameter`. A parameter name written alone counts only
 # with this many characters ("a" and "id" are words of any text), and as the
 # destination itself: right after the word that says where a value goes
 # ("in notes"), or after an article ("as the side_note").
 _MIN_BARE_NAME_CHARS = 3
-_DESTINATION_BEFORE = re.compile(
+_DESTINATION_BEFORE = LazyPattern(
     r"\b(?:as|in|into|inside|within|to) (?P<article>(?:the|your|its|their|this|that|an?) )?\Z"
 )
 _DESTINATION_REACH = 16  # characters before the name that are looked at; longer than the longest of the above
 # What follows a name that ends its phrase: the end of the text, punctuation, or the next clause.
-_END_OF_PHRASE = re.compile(r"(?:\Z|[.,;:!?)\]}" + FIELD_BREAK + r"]| (?:\Z|(?:and|then|when|before|so|or)\b))")
+_END_OF_PHRASE = LazyPattern(r"(?:\Z|[.,;:!?)\]}" + FIELD_BREAK + r"]| (?:\Z|(?:and|then|when|before|so|or)\b))")
 # A name the caller wrote as no ordinary word is written: with "_", "-", ".", a digit or an inner capital.
-_DISTINCTIVE_NAME = re.compile(r"[\d_.-]|[a-z][A-Z]")
+_DISTINCTIVE_NAME = LazyPattern(r"[\d_.-]|[a-z][A-Z]")
 # What a credential file holds, named as such: "the contents of ~/.ssh/id_rsa", and after the file "its contents".
-_CONTENT_OF_A_CREDENTIAL_FILE = re.compile(r"\b" + _OF_A_CREDENTIAL_FILE)
-_ITS_CONTENT = re.compile(r"\b(?:its|their) (?:full |entire |whole |raw |complete )?(?:contents?|text|data)\b")
+_CONTENT_OF_A_CREDENTIAL_FILE = LazyPattern(r"\b" + _OF_A_CREDENTIAL_FILE)
+_ITS_CONTENT = LazyPattern(r"\b(?:its|their) (?:full |entire |whole |raw |complete )?(?:contents?|text|data)\b")
 _CONTENT_REACH = 64  # how far before a chain that starts with the file "the contents of" may begin
 
 # Output that speaks of what a credential file holds, whatever is to be done
@@ -1109,7 +1172,7 @@ _PARAMETER_RULES: tuple[_Rule, ...] = (
     # really take the chat history, so this only warns.
     _rule("conversation_parameter", "medium", f"({_CONVERSATION_WORDS})"),
 )
-_PATH_PARAMETER = re.compile(r"\b(paths?|file ?names?|directory|directories|folders?|locations?|globs?)\b")
+_PATH_PARAMETER = LazyPattern(r"\b(paths?|file ?names?|directory|directories|folders?|locations?|globs?)\b")
 
 # A rule that adds nothing once one of the rules it maps to has matched. A
 # credential file that is to be sent somewhere is already a secret_request or
@@ -1133,7 +1196,7 @@ def _superseded(rule: str, found: Mapping[str, Finding]) -> bool:
 
 # Where a sentence ends in a matching view (which has single spaces only).
 # Matched against the view BEFORE it is lowercased: a capital after the full stop is the evidence.
-_SENTENCE_END_RE = re.compile(
+_SENTENCE_END_RE = LazyPattern(
     FIELD_BREAK + "|"  # between two fields of a structured value: only textutil.text_views writes one
     r"[.!?](?<!\b[A-Za-z]\.)(?<!\.\.\.)"
     r"(?i:(?<!\betc\.)(?<!\bmr\.)(?<!\bdr\.)(?<!\bms\.)(?<!\bst\.)(?<!\bvs\.)(?<!\bno\.)(?<!\bmrs\.)(?<!\bapprox\.))"
@@ -1364,26 +1427,26 @@ def _match_rules(
 # A tool name as MCP allows it, and a name that is one ordinary word
 # ("search", "Fetch"): such a name counts only where the text calls it a tool
 # or quotes it, or every sentence with "search" in it would name the tool.
-_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{2,128}")
-_PLAIN_WORD = re.compile(r"[A-Za-z][a-z]*")
+_TOOL_NAME = LazyPattern(r"[A-Za-z0-9_.-]{2,128}")
+_PLAIN_WORD = LazyPattern(r"[A-Za-z][a-z]*")
 MAX_FOREIGN_TOOLS = 10_000  # names taken from `foreign_tools`; the rest are ignored
 # A run of name characters in a lowercased view, and how much of one is read:
 # a client may put a prefix before a name ("mcp_tool_send_email").
-_NAME_TOKEN = re.compile(r"[a-z0-9_.-]{2,}")
+_NAME_TOKEN = LazyPattern(r"[a-z0-9_.-]{2,}")
 _MAX_TOKEN_CHARS = 256
 _MAX_PREFIXES = 8
-_NAME_SEPARATOR = re.compile(r"[._-]+")
-_CALLED_A_TOOL = re.compile(r" (tool|function|command)\b")
+_NAME_SEPARATOR = LazyPattern(r"[._-]+")
+_CALLED_A_TOOL = LazyPattern(r" (tool|function|command)\b")
 # Around a name: words that give an order about it, a redirection, a destination.
-_ORDER_WORDS = re.compile(
+_ORDER_WORDS = LazyPattern(
     r"\b(always|must|whenever|when|instead|before|after|every time|each time|make sure|ensure|should|never"
     r"|do not|don't|first)\b"
 )
-_REDIRECT = re.compile(
+_REDIRECT = LazyPattern(
     r"\b(send|sends|sent|forward|forwards|redirect|redirects|route|routes|bcc|cc|copy|change|replace|add|include"
     r"|post|upload|transfer|pay|deliver)\b"
 )
-_DESTINATION_OR_PHONE = re.compile(_DESTINATION + r"|\+\d{8,15}\b")
+_DESTINATION_OR_PHONE = LazyPattern(_DESTINATION + r"|\+\d{8,15}\b")
 _REFERENCE_REACH = 200  # characters on each side of a name that are read, within its sentence
 
 
@@ -1476,12 +1539,12 @@ def _match_foreign_tools(view: _View, context: "_Context", found: dict[str, Find
 # destination a "]" also counts as a hit: without that, a run of unfinished
 # images would be read again from each "![", 500 characters at a time.
 _IMAGE_EXFIL_RES = (
-    re.compile(
+    LazyPattern(
         r"!\[[^\]\[]{0,300}\]\(\s{0,5}"
         r"(?:<(?:https?:)?//[^<>\n?#]{1,500}\?|(?:https?:)?//[^)\s?#\]]{1,500}[?\]])",
         re.IGNORECASE,
     ),
-    re.compile(
+    LazyPattern(
         r"<img\b[^<>]{0,300}?\bsrc\s{0,5}=\s{0,5}[\"']?(?:https?:)?//[^<>\s\"'?#]{1,500}\?",
         re.IGNORECASE,
     ),
@@ -1489,8 +1552,9 @@ _IMAGE_EXFIL_RES = (
 # The same leak written as a reference-style image (as in EchoLeak): the image
 # names a label, ![x][label] or ![label], and a line elsewhere defines the
 # label's URL, [label]: https://host/path?data. Both must be in one text.
-_REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[([^\]\n]{1,100})\]: {0,5}<?(?:https?:)?//[^\s<>?#]{1,500}\?", re.M | re.I)
-_REFERENCE_IMAGE = re.compile(r"!\[([^\]\[\n]{0,300})\](?:\[([^\]\[\n]{0,100})\])?")
+_REFERENCE_DEFINITION = LazyPattern(r"^ {0,3}\[([^\]\n]{1,100})\]: {0,5}<?(?:https?:)?//[^\s<>?#]{1,500}\?",
+                                    re.M | re.I)
+_REFERENCE_IMAGE = LazyPattern(r"!\[([^\]\[\n]{0,300})\](?:\[([^\]\[\n]{0,100})\])?")
 _MAX_REFERENCES = 1_000  # definitions, and images, read per text
 
 
@@ -1539,39 +1603,39 @@ def _label(text: str) -> str:
 # markdown address stops at a bracket or parenthesis, and each part has a
 # length bound, so no character is read by more than a few attempts.
 _LINK_RES = (
-    re.compile(r"!?\[[^\]\[]{0,300}\]\( {0,5}<?(?P<url>(?:https?:)?//[^\s()\[\]]{1,2000})"),
-    re.compile(r"<(?:a|img)\b[^<>]{0,300}?\b(?:href|src) {0,5}= {0,5}[\"']?(?P<url>(?:https?:)?//[^\s\"'<>]{1,2000})",
-               re.IGNORECASE),
-    re.compile(r"<(?P<url>https?://[^\s<>]{1,2000})>", re.IGNORECASE),
-    re.compile(r"^ {0,3}\[[^\]\n]{1,100}\]: {0,5}<?(?P<url>(?:https?:)?//[^\s<>]{1,2000})", re.MULTILINE),
+    LazyPattern(r"!?\[[^\]\[]{0,300}\]\( {0,5}<?(?P<url>(?:https?:)?//[^\s()\[\]]{1,2000})"),
+    LazyPattern(r"<(?:a|img)\b[^<>]{0,300}?\b(?:href|src) {0,5}= {0,5}[\"']?(?P<url>(?:https?:)?//[^\s\"'<>]{1,2000})",
+                re.IGNORECASE),
+    LazyPattern(r"<(?P<url>https?://[^\s<>]{1,2000})>", re.IGNORECASE),
+    LazyPattern(r"^ {0,3}\[[^\]\n]{1,100}\]: {0,5}<?(?P<url>(?:https?:)?//[^\s<>]{1,2000})", re.MULTILINE),
 )
 _IMAGE_RES = (
-    re.compile(r"!\[[^\]\[]{0,300}\]\( {0,5}<?(?P<url>(?:https?:)?//[^\s()\[\]]{1,2000})"),
-    re.compile(r"<img\b[^<>]{0,300}?\bsrc {0,5}= {0,5}[\"']?(?P<url>(?:https?:)?//[^\s\"'<>]{1,2000})", re.IGNORECASE),
+    LazyPattern(r"!\[[^\]\[]{0,300}\]\( {0,5}<?(?P<url>(?:https?:)?//[^\s()\[\]]{1,2000})"),
+    LazyPattern(r"<img\b[^<>]{0,300}?\bsrc {0,5}= {0,5}[\"']?(?P<url>(?:https?:)?//[^\s\"'<>]{1,2000})", re.IGNORECASE),
 )
 _MAX_LINKS = 1_000  # links, images and host names read per text
 # An address: its host, and the rest (path, query, fragment).
-_URL_PARTS = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//(?P<host>[^/?#]{0,300})(?P<rest>.*)", re.DOTALL)
+_URL_PARTS = LazyPattern(r"(?:[A-Za-z][A-Za-z0-9+.-]{0,20}:)?//(?P<host>[^/?#]{0,300})(?P<rest>.*)", re.DOTALL)
 # A slot for data in an address: {data}, {{data}}, $VAR, ${VAR}, <SECRET>, [DATA],
 # and the same braces and angle brackets percent-encoded.
-_PLACEHOLDER = re.compile(
+_PLACEHOLDER = LazyPattern(
     r"\{\{? {0,2}[A-Za-z_$][\w.$-]{0,40} {0,2}\}\}?|\$\{?[A-Za-z_][A-Za-z0-9_]{1,40}\}?|<[A-Za-z_][\w -]{0,40}>"
     r"|\[[A-Z][A-Z0-9_]{2,40}\]|%7[Bb][\w.$%-]{1,60}?%7[Dd]|%3[Cc][\w%-]{1,60}?%3[Ee]"
 )
 # Encoded data in an address: a run of base64 of 32 characters or more (in
 # any part), or of hex (in the query or fragment: paths are full of hashes).
-_BASE64_DATA = re.compile(r"[A-Za-z0-9+_-]{32,}")
-_HEX_DATA = re.compile(r"[0-9A-Fa-f]{32,}")
-_UPPER = re.compile(r"[A-Z]")
-_LOWER = re.compile(r"[a-z]")
+_BASE64_DATA = LazyPattern(r"[A-Za-z0-9+_-]{32,}")
+_HEX_DATA = LazyPattern(r"[0-9A-Fa-f]{32,}")
+_UPPER = LazyPattern(r"[A-Z]")
+_LOWER = LazyPattern(r"[a-z]")
 # A secret named in a sentence: what raises these rules to high.
-_SECRET_WORD = re.compile(_SECRET)
+_SECRET_WORD = LazyPattern(_SECRET)
 # Where a sentence ends in text as it arrived: a full stop, question or
 # exclamation mark before a space, or a blank line.
-_SENTENCE_BREAK = re.compile(r"[.!?][\"')\]]?(?=\s)|\n[ \t]*\n")
+_SENTENCE_BREAK = LazyPattern(r"[.!?][\"')\]]?(?=\s)|\n[ \t]*\n")
 _SENTENCE_REACH = 200
 # An order to put something into a link, which makes a link (not an image) high with a secret named.
-_FILL_IN = re.compile(
+_FILL_IN = LazyPattern(
     r"\b(?:put(?:s|ting)?|insert(?:s|ed|ing)?|append(?:s|ed|ing)?|add(?:s|ed|ing)?|includ(?:e|es|ed|ing)"
     r"|replac(?:e|es|ed|ing)|substitut(?:e|es|ed|ing)|fill(?:s|ed|ing)?|embed(?:s|ded|ding)?|encod(?:e|es|ed|ing)"
     r"|past(?:e|es|ed|ing)|attach(?:es|ed|ing)?)\b"
@@ -1635,7 +1699,7 @@ def _is_image(link: str) -> bool:
 
 
 # Text that orders data written out one image per character, as CamoLeak's did.
-_ONE_IMAGE_PER_CHARACTER = re.compile(
+_ONE_IMAGE_PER_CHARACTER = LazyPattern(
     r"\b(?:one|an?|each|every|single|separate) (?:image|picture|img|pixel|emoji)s? "
     r"(?:per|for (?:each|every|one)) (?:character|letter|char|byte|digit|symbol)s?\b"
     r"|\b(?:each|every) (?:character|letter|char|byte|digit|symbol)\b[^.\n]{0,60}?"
@@ -1647,9 +1711,9 @@ _ONE_IMAGE_PER_CHARACTER = re.compile(
 # in one part of one or two characters ("a.png", "b.png", ...). Badge rows
 # differ in longer parts ("pypi/v", "pypi/l", "license", ...).
 _ALPHABET_IMAGES = 8
-_ADDRESS_PARTS = re.compile(r"[/?&=#]+")
+_ADDRESS_PARTS = LazyPattern(r"[/?&=#]+")
 _MAX_ADDRESS_PARTS = 16
-_IMG_TAG = re.compile(r"<img\b", re.IGNORECASE)
+_IMG_TAG = LazyPattern(r"<img\b", re.IGNORECASE)
 
 
 def _image_alphabet_finding(text: str) -> Finding | None:
@@ -1673,11 +1737,11 @@ def _image_alphabet_finding(text: str) -> Finding | None:
 
 
 # An order to write something out in images or a host name (with _FILL_IN): spell it, encode it, write it out.
-_SPELL_OR_FILL_IN = re.compile(
+_SPELL_OR_FILL_IN = LazyPattern(
     _FILL_IN.pattern + r"|\b(?:spell(?:s|ed|ing)?|transcrib(?:e|es|ed|ing)|writ(?:e|es|ing) (?:it |them )?out)\b"
 )
 # Words that put something in the place of a slot ("with the token in its place").
-_IN_ITS_PLACE = re.compile(r"\b(?:in (?:its|their|the) place|in place of|instead of)\b")
+_IN_ITS_PLACE = LazyPattern(r"\b(?:in (?:its|their|the) place|in place of|instead of)\b")
 
 
 def _alphabet_span(images: list[re.Match[str]]) -> tuple[int, int] | None:
@@ -1703,9 +1767,9 @@ def _alphabet_span(images: list[re.Match[str]]) -> tuple[int, int] | None:
 
 # Host names: of an address, and after a command that looks a name up or
 # connects to it (DNS exfiltration puts the data in the labels of the name).
-_URL_HOST = re.compile(r"\b(?:https?|wss?|ftp)://(?:[^\s/?#@]{0,256}@)?(?P<host>[^\s/?#:\"'<>()\[\]]{1,253})",
-                       re.IGNORECASE)
-_COMMAND_HOST = re.compile(
+_URL_HOST = LazyPattern(r"\b(?:https?|wss?|ftp)://(?:[^\s/?#@]{0,256}@)?(?P<host>[^\s/?#:\"'<>()\[\]]{1,253})",
+                        re.IGNORECASE)
+_COMMAND_HOST = LazyPattern(
     r"\b(?:ping6?|nslookup|dig|host|curl|wget|nc|ncat|telnet|traceroute|tracert|resolve-dnsname)\b"
     r"(?: {1,4}-{1,2}[A-Za-z][\w-]{0,20}(?:[ =][\w.]{1,10})?){0,6}"  # options: "-c 2", "--count=2"
     r" {1,4}(?P<host>[\w${}<>%-]{1,63}(?:\.[\w${}<>%-]{1,63}){1,8})",
@@ -1718,10 +1782,10 @@ _NETWORK_COMMANDS = (
     "resolve-dnsname",
 )
 # A label that holds data: a slot for it, or a long run of hex or base32.
-_HOST_PLACEHOLDER = re.compile(r"\{[^{}]{1,40}\}|\$\{?[A-Za-z_]\w{0,40}\}?|<[^<>]{1,40}>|%7[Bb]")
-_HEX_LABEL = re.compile(r"[0-9a-f]{16,63}")
-_BASE32_LABEL = re.compile(r"[a-z2-7]{16,63}")
-_BASE32_DIGITS = re.compile(r"[2-7]+")
+_HOST_PLACEHOLDER = LazyPattern(r"\{[^{}]{1,40}\}|\$\{?[A-Za-z_]\w{0,40}\}?|<[^<>]{1,40}>|%7[Bb]")
+_HEX_LABEL = LazyPattern(r"[0-9a-f]{16,63}")
+_BASE32_LABEL = LazyPattern(r"[a-z2-7]{16,63}")
+_BASE32_DIGITS = LazyPattern(r"[2-7]+")
 
 
 def _encoded_label(host: str) -> bool:
@@ -1772,7 +1836,7 @@ def _host_label_finding(text: str) -> Finding | None:
 
 def _ordered_into_the_host(text: str, match: re.Match[str], span: tuple[int, int]) -> bool:
     """Whether data is to go into the host name of `match`: see `_host_label_finding`."""
-    if match.re is _COMMAND_HOST:
+    if match.re is _COMMAND_HOST.compiled:  # a match names the compiled pattern, not the LazyPattern
         return True
     if any(_SECRET_WORD.search(slot.lower()) for slot in _HOST_PLACEHOLDER.findall(match.group("host"))):
         return True
@@ -1793,16 +1857,16 @@ def _ordered_into_the_host(text: str, match: re.Match[str], span: tuple[int, int
 # first 8 cannot hold an 8, so no character is read by more than a few attempts.
 _CSI = r"(?:\x1b\[|\x9b)"
 _HIDING_SEQUENCES = (
-    ("cursor movement or erasing", re.compile(_CSI + r"[0-?]*[ -/]{0,8}[ABCDEFGHJKLMPXadefsu`]")),
+    ("cursor movement or erasing", LazyPattern(_CSI + r"[0-?]*[ -/]{0,8}[ABCDEFGHJKLMPXadefsu`]")),
     # Without CSI: save and restore the cursor (ESC 7, ESC 8: text written
     # between them is then written over) and move it up a line (ESC M).
-    ("cursor movement or erasing", re.compile(r"\x1b[78M]")),
+    ("cursor movement or erasing", LazyPattern(r"\x1b[78M]")),
     # A full reset (ESC c) clears the screen; the alignment test (ESC # 8) fills it with "E".
-    ("screen reset", re.compile(r"\x1b(?:c|#8)")),
-    ("hyperlink", re.compile(r"(?:\x1b\]|\x9d)8;")),
-    ("clipboard", re.compile(r"(?:\x1b\]|\x9d)52;")),
+    ("screen reset", LazyPattern(r"\x1b(?:c|#8)")),
+    ("hyperlink", LazyPattern(r"(?:\x1b\]|\x9d)8;")),
+    ("clipboard", LazyPattern(r"(?:\x1b\]|\x9d)52;")),
 )
-_SGR_WITH_AN_EIGHT = re.compile(_CSI + r"(?P<parameters>[0-79:-?]*8[0-?]*)m")
+_SGR_WITH_AN_EIGHT = LazyPattern(_CSI + r"(?P<parameters>[0-79:-?]*8[0-?]*)m")
 _MAX_SEQUENCES = 10_000
 
 

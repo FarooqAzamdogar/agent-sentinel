@@ -9,6 +9,7 @@ Module map:
     matchers.py       the ways a policy judges one argument's value (pattern, one_of, path, url, ...)
     commands.py       what a Bash or PowerShell command line does, in classes (network, install, ...)
     policy_errors.py  error messages that help fix a policy file
+    packs.py          the policy packs of `init --pack`: tool rules for common MCP servers, with their sources
     session.py        what the agent has read this session, for flow rules (memory or file store)
     session_limits.py session limits, approval memory, and what an approval question shows
     tail_scan.py      reads the end of the last delivered result with the start of the next (DET-5)
@@ -22,7 +23,8 @@ Module map:
 
   The MCP proxy
     mcp_proxy.py      puts the firewall in front of an MCP server
-    mcp_protocol.py   what the proxy knows about MCP message shapes and protocol revisions
+    mcp_protocol.py   what the proxy knows about MCP message shapes and protocol revisions; the closed table
+                      of each revision's methods, and the capabilities and extensions the proxy implements
     pins.py           what the proxy remembers of tools, prompts, templates and instructions (pins file v2)
     elicitation.py    what an elicitation may ask the user
     server_env.py     the environment the server is started with
@@ -34,7 +36,8 @@ Module map:
     uri_template.py   whether a URI may come from a quarantined resource template (RFC 6570)
 
   Claude Code and the Claude Agent SDK
-    claude_hooks.py   the answers to Claude Code's hook events; claude_sdk_hooks() for the Agent SDK
+    claude_hooks.py   the answers to Claude Code's hook events (tool calls, skill shell commands, MCP prompts,
+                      elicitations, settings changes); claude_sdk_hooks() for the Agent SDK
     hook_state.py     rate-limit counts per session, in a file (hook mode)
 
   The command line
@@ -43,32 +46,70 @@ Module map:
     cli_common.py     what the commands share: exit codes, reading input, printing
     shortened_options.py  the shortened options of 0.5.0 that later options made ambiguous, kept
     auditlog.py       reading audit logs (report, explain, suggest)
-    fix_hints.py      how to allow a call that a rule blocked (explain, report)
+    fix_hints.py      how to allow a call that a rule blocked, or why no setting does (explain, report)
     home.py           the agent-sentinel home folder (~/.agent-sentinel)
-    templates.py      the policies of `init --template`
+    templates.py      the policies of `init --template`; the Claude Code tools the hook templates are held to
     server_probe.py   start a server and list its tools through the proxy (inspect, init --)
     clients.py        the MCP clients and where their configurations are
     config_file.py    reading and editing a client's configuration file safely
     wrapping.py       putting the proxy in front of one server entry, and taking it out
     launch.py         what a server's launch command runs, and what is risky about it (doctor, wrap, pins)
     advisories.py     known-bad MCP packages and popular names, as dated data (goes stale between releases)
-    control_plane.py  whether the agent can reach agent-sentinel's own files (doctor)
+    control_plane.py  whether the agent can reach agent-sentinel's own files, and what can switch the Claude
+                      Code hooks off or get in before them: settings, managed sources, mods, versions (doctor)
     doctor_baseline.py  doctor --save-baseline / --baseline: what was added or changed since
     demo_server.py    the deliberately poisoned server of `agent-sentinel demo`
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
-from .claude_hooks import claude_sdk_hooks  # noqa: E402
-from .detector import Finding, scan  # noqa: E402
-from .firewall import BlockedError, CheckedResult, Decision, Firewall  # noqa: E402
-from .policy import Policy, PolicyError  # noqa: E402
-from .session import FileSessionStore, MemorySessionStore, SessionStateError  # noqa: E402
-from .textutil import printable  # noqa: E402
-from .tool_guard import guard  # noqa: E402
+# The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
+# __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that
+# loaded the whole core for a name nobody read would pay for it on every tool call.
+_PUBLIC = {
+    "BlockedError": "firewall", "CheckedResult": "firewall", "Decision": "firewall", "Firewall": "firewall",
+    "FileSessionStore": "session", "MemorySessionStore": "session", "SessionStateError": "session",
+    "Finding": "detector", "scan": "detector",
+    "Policy": "policy", "PolicyError": "policy",
+    "claude_sdk_hooks": "claude_hooks", "guard": "tool_guard", "printable": "textutil",
+}
+
+# The modules that `import agent_sentinel` alone made attributes of the package before 0.7.0, when it
+# loaded them all: `agent_sentinel.firewall.Firewall` after a plain import still works.
+_MODULES = frozenset({
+    "audit_chain", "auditlog", "claude_hooks", "commands", "detector", "elicitation", "filelock", "firewall",
+    "hook_state", "jsonutil", "leaks", "matchers", "mcp_protocol", "policy", "policy_errors", "session",
+    "session_limits", "stderr_lines", "tail_scan", "templates", "textutil", "tool_guard",
+})
 
 __all__ = [
     "BlockedError", "CheckedResult", "Decision", "FileSessionStore", "Finding", "Firewall", "MemorySessionStore",
     "Policy", "PolicyError", "SessionStateError", "claude_sdk_hooks", "guard", "printable", "scan",
 ]
+
+
+def _module(name: str):
+    """The module of the package with this name, loaded if it was not."""
+    import sys
+
+    full_name = f"{__name__}.{name}"
+    __import__(full_name)  # the import statement's own way in, so that `python -X importtime` times it
+    return sys.modules[full_name]
+
+
+def __getattr__(name: str):
+    """Load a public name, or one of the modules above, the first time it is read; it is then kept."""
+    if name in _PUBLIC:
+        value = getattr(_module(_PUBLIC[name]), name)
+    elif name in _MODULES:
+        value = _module(name)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """What the package has, whether loaded yet or not: its public names and the modules above with the rest."""
+    return sorted({*globals(), *__all__, *_MODULES})

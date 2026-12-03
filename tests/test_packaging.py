@@ -59,8 +59,8 @@ KEPT_OUT = {
                      "agent_sentinel/__pycache__/policy.cpython-313.pyc"),
     "*.pyc": ("tests/support.pyc", "examples/demo.pyc", "docs/site.pyc"),
     "build/": ("build/lib/agent_sentinel/policy.py", "build/bdist.linux-x86_64/wheel/agent_sentinel/policy.py"),
-    "dist/": ("dist/agent_sentinel-0.6.0.tar.gz", "dist/agent_sentinel-0.6.0-py3-none-any.whl"),
-    "*.egg-info/": ("agent_sentinel.egg-info/SOURCES.txt",),
+    "dist/": ("dist/agent_sentinel_mcp-0.7.0.tar.gz", "dist/agent_sentinel_mcp-0.7.0-py3-none-any.whl"),
+    "*.egg-info/": ("agent_sentinel_mcp.egg-info/SOURCES.txt", "agent_sentinel.egg-info/SOURCES.txt"),
     "audit.jsonl": ("audit.jsonl", "tests/audit.jsonl", "examples/audit.jsonl", "docs/audit.jsonl"),
     "pins.json": ("pins.json", "tests/pins.json", "tests/claude_code_events/pins.json", "examples/pins.json"),
 }
@@ -302,7 +302,8 @@ class TheSourceArchive(unittest.TestCase):
         # Not by what setuptools adds itself: it takes tests/test*.py and leaves the helpers they import.
         tracked = self.tracked()
         named = taken_in(rules_of(self.text), tracked)
-        needed = [path for path in tracked if path.startswith(("tests/", "examples/", "docs/", ".github/"))]
+        needed = [path for path in tracked
+                  if path.startswith(("tests/", "examples/", "benchmarks/", "docs/", ".github/"))]
         needed += ["CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "policy.example.json"]
         self.assertGreater(len(needed), 200)
         self.assertEqual(sorted(set(needed) - named), [])

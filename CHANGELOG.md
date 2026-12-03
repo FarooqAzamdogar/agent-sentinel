@@ -2,6 +2,83 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.7.0 (2026-12-03)
+
+This release closes three gaps and adds two helps for the operator. The proxy forwarded any MCP method it did not know, so the methods of newer extensions passed with only a scan of the reply; it now holds each session to a table of methods. The Claude Code hook could not tell a server the user set up from one a project brought along under the same name; a rule can now say where a server may come from. And nothing told you when a setting had switched the hooks off; `doctor` now does. For the operator, `explain` shows what in a call a rule matched and can draft the narrowest exception, and `init --pack` adds ready rules for six common MCP servers. The package's name on PyPI will be `agent-sentinel-mcp`: the name `agent-sentinel` there belongs to another project. Nothing is published yet. Policies, pins files, session files and audit logs written by 0.6.1 keep working. Read "Changes that may need action" before you upgrade.
+
+### The proxy: methods and extensions
+
+- **The proxy refuses MCP methods outside the session's revision.** It forwarded any method it did not know, so Skills, Events and MCP Apps methods passed with only a scan of the reply. Each session is now held to a closed table of the methods of its MCP revision, in both directions. A client's request outside the table is answered with `-32601`, a neutral reason and a reference; a notification outside it is dropped and counted. The rule is `protocol.method`. Monitor mode forwards everything, as it promises, and records the first such notification and a count, not a record for each.
+- **Every extension and unknown capability is removed from what the two sides declare.** Only tasks were removed before. Extensions, `experimental` and capabilities the proxy does not know are now taken out of `initialize`, `server/discover` and the newer `_meta` form, both ways. The proxy says so once on stderr and records it once (`capabilities`).
+- **`proxy --allow-method METHOD` and `--allow-extension ID`** let through a named method or extension that the proxy does not implement, at most 32 of each. Both are off by default, printed at startup even with `--quiet`, and recorded in `session_start`; the first use of each is recorded (`extra_method`). Tasks can never be allowed, in any spelling.
+
+### Claude Code hooks
+
+- **A tool rule's `sources` says where an MCP server may come from** (Claude Code v2.1.274 and later, which give the hook `mcp_server.source`). With `"mcp__github__*"` limited to `["user", "managed"]`, a project's server of the same name is refused. A call with no source, one that cannot be read or one not listed is refused (`tools.NAME.sources`), and audit records carry `mcp_source`. A policy without `sources` behaves as in 0.6.1. `sources` judges tool calls only: resources, skills, prompts and elicitations are told by the server's name. `check`, the proxy and the library cannot supply a source, so a rule with `sources` refuses there.
+- **The hook checks the shell commands a skill runs while it loads** (the PreSkillShellCommand event, v2.1.332 and later). They are judged as Bash or PowerShell commands are. An "ask" is refused, since nobody can be asked at that point.
+- **`hook.mcp_prompts` refuses MCP prompts by name** (the UserPromptExpansion event, installed only when the section is set); the audit event is `prompt_expansion`. The expanded text is not scanned. Names are compared after the normalising tool names get. Because the spelling Claude Code sends is not confirmed, an allow-list ending in `"*": "block"` is the form to rely on, and `validate` warns about a block list without it.
+- `claude-code-strict` asks before a skill that comes from a server or a plugin is loaded, in any spelling of its name (leading spaces, slashes or a byte-order mark included), and refuses a `Skill` call with arguments it does not know. The templates are held to a dated table of Claude Code's tools; eight newer tools have no rule and are refused by the default.
+- Reinstalling the hooks removes agent-sentinel's entries under events it no longer installs, and keeps another program's entry whose command merely contains the words `agent-sentinel hook claude-code`: an entry is agent-sentinel's by how its command starts.
+
+### `doctor` and the hooks
+
+- **`doctor` says what can switch the Claude Code hooks off.** A new section, "Claude Code hooks", reports whether the hooks are in managed settings, which `disableAllHooks` Claude Code uses, whether a managed source exists and whether your account can change it, the folders under `~/.claude/dev-mods`, the enabled plugins, and hook entries that were changed. `--claude-code-version` judges a version you name. `doctor` never starts `claude`. In `--json` the section is `claude_code`.
+- `doctor` ends with 1 when `disableAllHooks` or `allowManagedHooksOnly` switches agent-sentinel's hooks off, and when it cannot tell: a settings file or managed source it cannot read with certainty (a key given twice, a number of thousands of digits, bytes that are not UTF-8, a file too large) that ranks at or above the file the hooks are in. `managedSourcesBehavior` is judged, and what is not confirmed counts against the installation.
+- An agent-sentinel hook entry that was changed is reported. A change that stops it running (its matcher, its type, an `if`, a timeout of 0 or less) is a `[fail]`; another change is a warning. Both say to run `hook install` again. An installation made before 0.7.0, which lacks the PreSkillShellCommand entry, gets a line too.
+- `doctor` and the installer read the user settings from `CLAUDE_CONFIG_DIR` when it is set, from one definition, and `doctor` says which folder it read.
+- **`hook install --managed --out FILE`** writes the hooks as a managed-settings file for an administrator to put in place. It refuses to write into a managed-settings folder itself, also under the spellings WSL and the macOS data volume give it. It does not write `allowManagedModsOnly` or `requiredMinimumVersion`, whose form is not confirmed.
+
+### Explaining a block
+
+- **`explain --ref` shows what in the call the rule matched** (`matched:`) and, with `--policy`, the rule's place and line in the policy file (`in the file:`).
+- **`explain --ref REF --policy FILE --draft` prints the narrowest change to the policy that would have let that one call through**, as JSON to paste, with a sentence on what else it lets through. Each draft is evaluated again before it is printed. It never changes a file. A draft allows the call only when every argument can be pinned; otherwise it drafts `"ask"` for the tool, or nothing, and says which argument stood in the way. A deny entry you wrote drafts `"ask"`.
+- There is no draft for a rule that protects: the secret guard, a result withheld for prompt injection, quarantine, the method table, protected command classes, credential files, agent configuration, agent-sentinel's own files, the shipped address checks of the fetch rules, a pack's own checks, and a tool you blocked by name. `explain` says why instead. A test holds every rule id the firewall can give to "has a draft" or "has a reason".
+- There is no draft from a log line without its chain fields, from a broken chain, or from a record with more than 100,000 characters of arguments. The block is still explained.
+
+### Policy packs
+
+- **`init --pack NAME` adds ready rules for a common MCP server to a template:** `init --template starter --pack github --pack playwright`. The packs are `github` (written against v2.3.0), `playwright` (v0.0.86), `context7` (4.9.2), and `postgres`, `sqlite` and `slack` (the reference servers at 0.6.2, now archived). Read tools are allowed, tools that write or send are asked about, and a tool the pack does not name is refused by the default. Flow labels make the template's flow rule hold across servers.
+- `playwright` and `context7` go with `starter` only; `postgres` goes with `starter` and `strict`. The `postgres` pack does not read SQL: one `query` can read and send, so `query` is labelled as private and as a sink.
+- Each pack was written from the server's own published tool list for one version, which `init` prints. None was run against its server.
+
+### The package's name
+
+- **On PyPI this project will be `agent-sentinel-mcp`.** The name `agent-sentinel` there belongs to an unrelated project. The command stays `agent-sentinel` and the import package stays `agent_sentinel`. Nothing is published yet: install from GitHub, as before.
+- An entry that starts the proxy with `uvx agent-sentinel…` or `pipx run agent-sentinel…` is broken for good, not until publication: the runner fetches the other project's code. The forms that name this project (`uvx --from agent-sentinel-mcp agent-sentinel`, `pipx run --spec agent-sentinel-mcp agent-sentinel`) are read as wrapped and are broken only until the project publishes. A versioned command after `--from` (`agent-sentinel@0.6.0`) is not read as protected.
+- For an entry that starts the proxy by the bare command `agent-sentinel`, `doctor` adds one line: it cannot tell which package provides that command.
+- The templates and the command reader protect the `agent_sentinel_mcp-*.dist-info` folder as they protect the package folder.
+- The release workflow builds and checks the `agent_sentinel_mcp-VERSION` files and stops on any other.
+
+### Speed and memory
+
+- **A Claude Code hook call loads less and answers sooner.** On the one Windows laptop it was measured on, under load, a hook call for `Read` took about 320 ms before and about 220 ms after on Python 3.13 (384 ms and 246 ms on Python 3.10), and `agent-sentinel --version` about 400 ms before and about 75 ms after. These are measurements on one machine, not promises. No verdict, message, rule id or audit record changed.
+- The package loads a module when one of its names is first read, and a pattern is compiled when it is first used. Every documented import still works. A pattern that cannot be compiled fails closed where it is used.
+- The detector's character tables are bounded: about 20 MiB at most, where hostile text could make them take about 200 MiB.
+- `doctor` says, as information, when Python has to compile the package at every start (an install without bytecode, as `uv` makes by default), and gives the command that compiles it. `doctor --format json` has a `bytecode` key.
+- `benchmarks/hook_speed.py` measures one hook call: wall time, imports and peak memory. The README has a new section, "Performance".
+- Two unused private names and two unused imports are removed.
+
+### Changes that may need action
+
+- **Never `pip install agent-sentinel`:** that installs another project. Unwrap and wrap again any entry that starts the proxy with `uvx agent-sentinel…` or `pipx run agent-sentinel…`.
+- **Run `agent-sentinel hook install` again** to add the PreSkillShellCommand entry. Claude Code older than 2.1.332 warns about the event it does not know, and runs those commands unchecked.
+- **A server that needs an MCP extension stops working** until its proxy entry gets `--allow-extension` and `--allow-method`. `wrap` cannot write these options yet: add them to the entry's `args` before the `--`.
+- **In a 2026-07-28 session `ping`, `logging/setLevel` and `resources/subscribe` are refused,** and so is `server/discover` after `initialize`. `client_requests` cannot allow them.
+- **`doctor` ends with 1 in more cases:** a setting that switches the hooks off, a settings file or managed source it cannot read with certainty, and a hook entry changed so that it does not run. It warns when the hooks are not in managed settings. On macOS, managed preferences cannot be read and are only warned about.
+- A hook entry written by hand whose Python path has a space and no quotes is no longer recognised as agent-sentinel's. Run `hook install` again.
+- `claude-code-strict` asks about any skill whose name contains `mcp__`.
+- `explain` prints new lines (`matched:`, `in the file:`), and `demo` prints `matched:`. A script that reads their output should be checked.
+- A policy that `init` wrote earlier keeps its old patterns, so it does not protect the `agent_sentinel_mcp-*.dist-info` folder. Write the template again and compare, as for 0.6.1.
+
+### Tests
+
+About 4,000 tests. Before the release they were run on Windows with Python 3.10 and 3.13; CI runs them on Linux and Windows with Python 3.10 to 3.13.
+
+### Not verified
+
+- Nothing in this release ran against a live Claude Code session, a real managed-settings location, the registry or macOS. The shape of a `Skill` call for a server's skill, the spelling of MCP prompt names and the version that added UserPromptExpansion are taken from documentation or inferred.
+- Which side may send which notification in a 2026-07-28 session is inferred, and one table serves all earlier revisions.
+
 ## 0.6.1 (2026-12-03)
 
 This release fixes what a security review of 0.6.0 found. A proxy started without a stderr wrote its lines into the MCP stream. On Linux the approval dialog could be a program the agent had planted. The agent's write tools could change the code agent-sentinel runs from. A pins file could lock the proxy out. And the advisory list told users of a fixed server to go back to a vulnerable one. Policies, pins files, session files and audit logs written by 0.6.0 keep working. A policy written by 0.6.0 does not have the new rule that protects agent-sentinel's own code, and a server entry started with `uvx` or `pipx run` is now broken, so read "Changes that may need action" before you upgrade.

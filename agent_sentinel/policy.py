@@ -47,6 +47,9 @@ in the policy file:
     hook.config_changes                  the Claude Code hook refused a change to Claude Code's settings
     hook.policy_changes                  the Claude Code hook refused an event because the policy file
                                          changed during the session
+    tools.mcp__github__*.sources         a tool rule's "sources": the call's MCP server does not come from one
+                                         of the places the rule trusts (the Claude Code hook)
+    hook.mcp_prompts.mcp__docs__*        the Claude Code hook refused an MCP prompt the user ran, by its name
 
 Checks that are not written in the policy have the fixed names below (RULE_*).
 """
@@ -80,7 +83,7 @@ from .policy_errors import (
 from .session import BUILTIN_LABELS, PRIVATE, SINK, UNTRUSTED, SessionMarks, is_label
 from .session import MAX_COUNTERS as SESSION_MAX_COUNTERS
 from .session import MAX_DISTINCT_VALUES as SESSION_MAX_VALUES
-from .textutil import printable, texts_in
+from .textutil import folded_text, printable, texts_in
 
 ACTIONS = ("allow", "ask", "block")
 
@@ -184,6 +187,19 @@ CONFIG_CHANGES = ("audit", "block")
 # hook.policy_changes: what the Claude Code hook does when the policy file is no longer the one a session
 # began with. "block" refuses every event of that session; "audit" only records the change.
 POLICY_CHANGES = ("block", "audit")
+# A tool rule's "sources": where Claude Code says the MCP server of a call comes from (the hook input's
+# mcp_server.source, Claude Code v2.1.274 or later). These are the values its documentation names. The
+# set is open ("treat a value you don't recognize as a configured source, never as sdk"), so a policy may
+# name any word of this shape, and one that is not here only gets a warning. A source is matched exactly.
+KNOWN_SOURCES = ("sdk", "plugin", "user", "project", "local", "dynamic", "managed", "enterprise", "claudeai", "agent")
+SOURCE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+MAX_SOURCES = 32
+# hook.mcp_prompts: the most entries, and the section's name in a rule id ("hook.mcp_prompts.<name as written>").
+MAX_MCP_PROMPT_RULES = 1_000
+MCP_PROMPTS_SECTION = "hook.mcp_prompts"
+# What may stand before a prompt's name as the user typed it: white space and the slash of a command.
+_BEFORE_A_PROMPT_NAME = re.compile(r"\A[\s/]+")
+_MCP_NAME_START = "mcp__"  # how Claude Code names what an MCP server brings: mcp__<server>__<name>
 
 # ---- session limits and approval memory (0.6) ---------------------------------------------
 
@@ -231,7 +247,7 @@ _TOP_LEVEL_KEYS = (
 # The keys of a tool rule, and of its "command" section.
 _TOOL_RULE_KEYS = (
     "action", "deny_args", "allow_args", "other_args", "max_calls_per_minute", "labels", "command",
-    "max_calls_per_session", "max_distinct", "schema_checks",
+    "max_calls_per_session", "max_distinct", "schema_checks", "sources",
 )
 _COMMAND_KEYS = ("arg", "shell", "deny_classes", "ask_classes", "allow_programs", "labels_by_class", "unreadable")
 MAX_ALLOW_PROGRAMS = 100
@@ -250,7 +266,7 @@ _LIMITS_KEYS = (
     "max_identical_calls", "call_timeout_seconds",
 )
 _APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
-_HOOK_KEYS = ("config_changes", "treat_auto_as_non_prompting", "policy_changes")
+_HOOK_KEYS = ("config_changes", "treat_auto_as_non_prompting", "policy_changes", "mcp_prompts")
 
 
 def limit_rule(bucket: str) -> str:
@@ -430,6 +446,10 @@ class ToolRule(_NamedRule):
     max_distinct: tuple[DistinctLimit, ...] = ()
     # The tool's own schema_checks (proxy only); None: the policy's top-level settings apply.
     schema_checks: SchemaChecks | None = None
+    # "sources" (0.7): where the MCP server of a call may come from, as Claude Code names it in the hook
+    # input (KNOWN_SOURCES). None: the rule says nothing about sources. A call whose source is not listed,
+    # or that comes with none at all, is refused; see source_of_call and _source_refusal.
+    sources: tuple[str, ...] | None = None
 
     @property
     def labelled(self) -> bool:
@@ -467,6 +487,11 @@ class ServerRequestRule(_NamedRule):
 @dataclass(frozen=True)
 class ClientRequestRule(_NamedRule):
     """Whether the client may send the server a request or notification with this method ("completion/complete")."""
+
+
+@dataclass(frozen=True)
+class McpPromptRule(_NamedRule):
+    """One entry of hook.mcp_prompts: the name of an MCP prompt (may hold "*"), "allow" or "block"."""
 
 
 @dataclass(frozen=True)
@@ -538,7 +563,8 @@ class SecretPattern:
 class HookOptions:
     """The "hook" section: settings that only the Claude Code hook reads (claude_hooks.py).
 
-    {"config_changes": "block", "treat_auto_as_non_prompting": true, "policy_changes": "block"}
+    {"config_changes": "block", "treat_auto_as_non_prompting": true, "policy_changes": "block",
+     "mcp_prompts": {"mcp__docs__summarize": "allow", "*": "block"}}
 
     config_changes:               "audit" (the default): a change to Claude Code's settings files or
                                   skills during a session is recorded in the audit log, with the
@@ -554,16 +580,37 @@ class HookOptions:
                                   file is put back. "audit": the change is only recorded. What counts
                                   is the value in the policy the session began with, never the one in
                                   the changed file.
+    mcp_prompts:                  which MCP prompts the user may run as a command (Claude Code's
+                                  UserPromptExpansion event, expansion type "mcp_prompt"), by the
+                                  command's name as Claude Code gives it: McpPromptRule entries. An exact
+                                  name beats a wildcard, and among matching wildcards a block wins (so
+                                  beside "*": "block" a prompt is allowed by its full name); a name no
+                                  entry matches is allowed. Empty (the default): every prompt is
+                                  allowed, and `hook install` does not install the event. The hook sees
+                                  the name only, never the text the server returns for the prompt.
+                                  How Claude Code spells that name is not confirmed, so a block also
+                                  holds for the other spellings of a name (Policy.mcp_prompt_verdict),
+                                  an allow only for the name as written, and the form to rely on is
+                                  an allow-list with "*": "block".
     """
 
     config_changes: str = "audit"
     treat_auto_as_non_prompting: bool = False
     policy_changes: str = "block"
+    mcp_prompts: tuple[McpPromptRule, ...] = ()
 
     def __post_init__(self) -> None:
         _expect_choice(self.config_changes, "hook.config_changes", CONFIG_CHANGES)
         _expect_bool(self.treat_auto_as_non_prompting, "hook.treat_auto_as_non_prompting")
         _expect_choice(self.policy_changes, "hook.policy_changes", POLICY_CHANGES)
+        if not isinstance(self.mcp_prompts, tuple) or len(self.mcp_prompts) > MAX_MCP_PROMPT_RULES:
+            raise PolicyError(f"{MCP_PROMPTS_SECTION} must be a tuple of at most {MAX_MCP_PROMPT_RULES} "
+                              "McpPromptRule entries")
+        for entry in self.mcp_prompts:
+            if not isinstance(entry, McpPromptRule):
+                raise PolicyError(f"{MCP_PROMPTS_SECTION} must hold McpPromptRule entries, got {type_name(entry)}")
+            _expect_name(entry.name, f"{MCP_PROMPTS_SECTION}: prompt name")
+            _expect_choice(entry.action, f"{MCP_PROMPTS_SECTION}.{entry.name}", ("allow", "block"))
 
 
 @dataclass(frozen=True)
@@ -709,6 +756,8 @@ class Policy:
             for label in rule.labels:
                 _expect_label(label, f"{where}.labels")
             _check_session_limits(rule.max_calls_per_session, rule.max_distinct, where)
+            if rule.sources is not None:
+                _expect_sources(rule.sources, f"{where}.sources", (tuple,))
             if rule.schema_checks is not None and not isinstance(rule.schema_checks, SchemaChecks):
                 raise PolicyError(f"{where}.schema_checks must be a SchemaChecks, got {type_name(rule.schema_checks)}")
         if not isinstance(self.schema_checks, SchemaChecks):
@@ -903,12 +952,13 @@ class Policy:
         args: dict[str, Any] | None,
         marks: SessionMarks | Iterable[str] | None = None,
         extra_labels: Iterable[str] = (),
+        source: str | None = None,
     ) -> Verdict:
         """Decide what should happen to a call of `tool` with `args`.
 
         In order: a call whose argument names differ only in case is refused;
         then the policy-wide deny_args, which hold for every call; then the
-        deny_args and command sections of every wildcard rule that matches
+        sources, deny_args and command sections of every wildcard rule that matches
         (an exact rule does not lift them); then the rule with exactly this
         name, or otherwise every wildcard rule that matches, each checked in
         full, and the strictest result wins. With no rule at all, the default.
@@ -923,8 +973,15 @@ class Policy:
                       (the firewall passes the ones its MCP annotations imply).
                       The labels its command sections give this call
                       (labels_by_class) are added here.
+        source:       where the call's MCP server comes from, as Claude Code
+                      names it (source_of_call makes it from a hook event).
+                      None: the call comes with no source, which is the case
+                      for the proxy, the library, a tool that is no MCP tool
+                      and a Claude Code older than v2.1.274. Only a rule with
+                      "sources" reads it, and such a rule refuses a call whose
+                      source it does not list, None among them.
         """
-        verdict = self._verdict_without_flows(tool, args)
+        verdict = self._verdict_without_flows(tool, args, source)
         if marks is None or verdict.action == "block":
             return verdict
         flow = self.flow_verdict(
@@ -936,7 +993,7 @@ class Policy:
             return flow
         return verdict
 
-    def _verdict_without_flows(self, tool: str, args: dict[str, Any] | None) -> Verdict:
+    def _verdict_without_flows(self, tool: str, args: dict[str, Any] | None, source: str | None = None) -> Verdict:
         """The verdict of the deny rules, tool rules and default, without flows."""
         if args is None:
             args = {}
@@ -945,7 +1002,7 @@ class Policy:
             reason = "the tool name is not text or the arguments are not an object"
             return Verdict("block", reason, NOT_PERMITTED, RULE_MALFORMED)
 
-        verdict = self._argument_and_rule_verdict(tool, args)
+        verdict = self._argument_and_rule_verdict(tool, args, source)
         if verdict.public != NOT_PERMITTED and self.tool_level_action(tool) == "block":
             # The agent can never call this tool, so naming the argument would help no honest agent fix its
             # call; it would only let one probe the argument rules (the policy-wide deny_args too, through a
@@ -953,7 +1010,7 @@ class Policy:
             verdict = dataclasses.replace(verdict, public=NOT_PERMITTED)
         return verdict
 
-    def _argument_and_rule_verdict(self, tool: str, args: dict[str, Any]) -> Verdict:
+    def _argument_and_rule_verdict(self, tool: str, args: dict[str, Any], source: str | None = None) -> Verdict:
         """The policy-wide deny_args first; then the tool rules that decide for `tool`, or the default."""
         clash = _case_clash(args)
         if clash is not None:
@@ -968,7 +1025,7 @@ class Policy:
             if rule.is_glob and rule.matches(tool) and not any(rule is chosen for chosen in rules):
                 # An exact rule decides for this tool, but a wildcard's restrictions still hold, as its
                 # labels and rate limit do: deny rules only ever add blocks.
-                denied = _restrictions(rule, args, asks)
+                denied = _restrictions(rule, args, asks, source)
                 if denied is not None:
                     return denied
         if not rules:
@@ -979,7 +1036,7 @@ class Policy:
         # the rules in the file does not matter. max() returns the first of equals,
         # which keeps file order between verdicts that are equally strict, and puts
         # an "ask" of an argument rule (which says why) before a rule's own "ask".
-        verdicts = [*asks, *(_apply_rule(rule, args) for rule in rules)]
+        verdicts = [*asks, *(_apply_rule(rule, args, source) for rule in rules)]
         return max(verdicts, key=_strictness)
 
     def server_request_verdict(self, method: str) -> Verdict:
@@ -991,6 +1048,37 @@ class Policy:
         closes that with "*": "block".
         """
         return _method_verdict(self.server_requests, method, "server_requests")
+
+    def mcp_prompt_verdict(self, name: str) -> Verdict:
+        """Decide whether the user may run the MCP prompt with this name as a command (hook.mcp_prompts).
+
+        Read like server_requests: an exact name beats a wildcard, among
+        matching wildcards a block wins, and a name no entry matches is
+        allowed with no rule named. The name is the command's name as Claude
+        Code's UserPromptExpansion event gives it. A name that is not text is
+        blocked as malformed.
+
+        How Claude Code spells the name there is not confirmed (with a slash
+        before it or not, as mcp__server__prompt or as server:prompt), so a
+        name that no entry written out allows is also refused when a block
+        entry matches another spelling of it (_prompt_name_key): without
+        regard to case, to white space and slashes before it, to characters
+        that draw nothing, and with server:prompt read as
+        mcp__server__prompt. An allow never widens that way: it holds for
+        the name as written, or a server named DOCS would borrow the allow
+        of docs.
+        """
+        verdict = _method_verdict(self.hook.mcp_prompts, name, MCP_PROMPTS_SECTION)
+        if verdict.action != "allow" or not isinstance(name, str):
+            return verdict
+        if any(not rule.is_glob and rule.name == name for rule in self.hook.mcp_prompts):
+            return verdict  # allowed by its own name, written out
+        key = _prompt_name_key(name)
+        for rule in self.hook.mcp_prompts:
+            if rule.action == "block" and _glob_matches(tuple(_prompt_name_key(rule.name).split("*")), key):
+                return Verdict("block", f"{MCP_PROMPTS_SECTION} rule '{rule.name}' says block, and matches another "
+                                        "spelling of the name", NOT_PERMITTED, f"{MCP_PROMPTS_SECTION}.{rule.name}")
+        return verdict
 
     def server_request_action(self, method: str) -> str:
         """Return "allow" or "block" for a request the server sends to the client (see server_request_verdict)."""
@@ -1233,6 +1321,7 @@ class Policy:
         found.extend(_injection_warnings(self))
         found.extend(_session_limit_warnings(self))
         found.extend(_client_request_warnings(self))
+        found.extend(_source_warnings(self))
         found.extend(known_value_warnings(self))
         return found
 
@@ -1308,6 +1397,13 @@ class Policy:
                     if request.name == name:
                         return f"{who} request rule '{name}': {request.action}"
                 return None
+        if rule_id.startswith(MCP_PROMPTS_SECTION + "."):
+            name = rule_id[len(MCP_PROMPTS_SECTION) + 1:]
+            for entry in self.hook.mcp_prompts:
+                if entry.name == name:
+                    return (f"MCP prompt rule '{name}': {entry.action} (the Claude Code hook judges a prompt the user "
+                            "runs as a command by its name; it never sees the prompt's text)")
+            return None
         for rule in self.tools:
             found = _describe_tool_rule_part(rule, rule_id)
             if found is not None:
@@ -1383,6 +1479,18 @@ def _method_verdict(rules: Sequence[_NamedRule], method: Any, section: str) -> V
     return Verdict("allow", f"no {section} rule matches, so it is allowed", PERMITTED)
 
 
+def _prompt_name_key(name: str) -> str:
+    """A prompt's name, or the name of a hook.mcp_prompts entry, as block entries are compared: without the
+    characters that draw nothing and in NFKC form (textutil.folded_text), without regard to case, without
+    the white space and slashes before it and the white space after it, and with "server:prompt" written
+    as "mcp__server__prompt". One pass over the text for each step."""
+    key = _BEFORE_A_PROMPT_NAME.sub("", folded_text(name)).rstrip().casefold()
+    server, colon, prompt = key.partition(":")
+    if colon and not key.startswith(_MCP_NAME_START):
+        key = f"{_MCP_NAME_START}{server}__{prompt}"
+    return key
+
+
 def _flow_reason(index: int, flow: FlowRule, tool: str, marks: SessionMarks) -> str:
     """The audit reason of a flow verdict: what the session read, where from, and what the tool is.
 
@@ -1412,12 +1520,12 @@ def _strictness(verdict: Verdict) -> int:
     return _STRICTNESS[verdict.action]
 
 
-def _apply_rule(rule: ToolRule, args: dict[str, Any]) -> Verdict:
-    """Check a call against one rule: its deny_args and command section, its allow_args, its other_args, then
-    its action."""
+def _apply_rule(rule: ToolRule, args: dict[str, Any], source: str | None = None) -> Verdict:
+    """Check a call against one rule: its sources, deny_args and command section, its allow_args, its other_args,
+    then its action."""
     where = f"tools.{rule.name}"
     asks: list[Verdict] = []
-    denied = _restrictions(rule, args, asks)
+    denied = _restrictions(rule, args, asks, source)
     if denied is not None:
         return denied
     refused = _allow_list_failure(rule.allow_args, rule.other_args, args, where, "allow_args")
@@ -1468,12 +1576,17 @@ def _allow_list_failure(
     return None
 
 
-def _restrictions(rule: ToolRule, args: dict[str, Any], asks: list[Verdict]) -> Verdict | None:
-    """A rule's checks that only ever add restrictions: its deny_args and its command section.
+def _restrictions(
+    rule: ToolRule, args: dict[str, Any], asks: list[Verdict], source: str | None = None
+) -> Verdict | None:
+    """A rule's checks that only ever add restrictions: its sources, its deny_args and its command section.
 
     Returns a block, or None; an "ask" is added to `asks`.
     """
     where = f"tools.{rule.name}"
+    untrusted = _source_refusal(rule, source, where)
+    if untrusted is not None:
+        return untrusted
     denied = _denied_argument(rule.deny_args, args, f"{where}.deny_args", asks)
     if denied is not None:
         return denied
@@ -1483,6 +1596,36 @@ def _restrictions(rule: ToolRule, args: dict[str, Any], asks: list[Verdict]) -> 
             return command
         asks.append(command)
     return None
+
+
+def source_of_call(value: Any) -> str | None:
+    """The source a rule's "sources" is compared with, from what a hook event says of the call's MCP server.
+
+    `value` is the event's mcp_server.source. Only a word of the shape a
+    policy can name (SOURCE_NAME) is a source; anything else (no field, a
+    value that is not text, an empty, long or oddly spelled one) is None,
+    which no rule trusts. So a value this version does not know is never
+    taken for one it does: it matches only a policy that names that very word.
+    """
+    return value if isinstance(value, str) and SOURCE_NAME.fullmatch(value) else None
+
+
+def _source_refusal(rule: ToolRule, source: str | None, where: str) -> Verdict | None:
+    """The block of a rule with "sources" for a call whose source it does not list; None to go on.
+
+    The agent is told only that the call is not permitted: where a server
+    comes from is nothing it can change, and the list is the operator's.
+    """
+    if rule.sources is None or (source is not None and source in rule.sources):
+        return None
+    trusted = ", ".join(rule.sources)
+    if source is None:
+        came = ("this call comes with no source (a Claude Code older than v2.1.274, a tool that is no MCP tool, or a "
+                "call outside the Claude Code hook)")
+    else:
+        came = f"this call's server comes from '{source}'"
+    reason = f"rule '{rule.name}' trusts only MCP servers that come from {trusted} (sources), and {came}"
+    return Verdict("block", reason, NOT_PERMITTED, f"{where}.sources")
 
 
 def _command_verdict(rule: ToolRule, args: dict[str, Any], where: str) -> Verdict | None:
@@ -1688,6 +1831,10 @@ def _describe_tool_rule_part(rule: ToolRule, rule_id: str) -> str | None:
         return f"tool rule '{rule.name}' accepts only the arguments its allow_args name ({named})"
     if part == "max_calls_per_minute" and rule.max_calls_per_minute is not None:
         return f"tool rule '{rule.name}': at most {rule.max_calls_per_minute} call(s) per minute"
+    if part == "sources" and rule.sources is not None:
+        return (f"tool rule '{rule.name}' trusts only MCP servers that come from {', '.join(rule.sources)}, as "
+                "Claude Code names the source in the hook input (mcp_server.source); a call with another source, "
+                "or with none, is refused")
     section = rule.command
     if section is not None and part.startswith("command."):
         kind = part[len("command."):]
@@ -2078,6 +2225,43 @@ def _client_request_warnings(policy: Policy) -> list[str]:
     return found
 
 
+def _source_warnings(policy: Policy) -> list[str]:
+    """Warn about a "sources" entry that is probably a slip: a word Claude Code does not document, and a
+    rule that can match tools that are no MCP tools (which never have a source, so the rule refuses them)."""
+    found = []
+    for rule in policy.tools:
+        if rule.sources is None:
+            continue
+        unknown = [source for source in rule.sources if source not in KNOWN_SOURCES]
+        if unknown:
+            found.append(
+                f"tools.{rule.name}.sources: {listed(unknown)} is not a source Claude Code documents "
+                f"({', '.join(KNOWN_SOURCES)}); it is trusted only when Claude Code sends exactly that word"
+            )
+        if not rule.name.startswith("mcp__"):
+            found.append(
+                f'tools.{rule.name}: "sources" is read for every call the rule matches, and only an MCP tool '
+                "(mcp__<server>__<tool>) of the Claude Code hook has a source, so this rule refuses every other "
+                "call it matches"
+            )
+    prompts = policy.hook.mcp_prompts
+    if any(entry.action == "block" and not entry.name.strip("*") for entry in prompts):
+        for entry in prompts:
+            if entry.is_glob and entry.action == "allow":
+                found.append(
+                    f"{MCP_PROMPTS_SECTION}.{entry.name}: this \"allow\" never applies, because \"*\" blocks and "
+                    "among wildcards a block wins; allow a prompt by its full name"
+                )
+    elif any(entry.action == "block" for entry in prompts):
+        found.append(
+            f"{MCP_PROMPTS_SECTION}: it blocks prompts by name and has no \"*\": \"block\". How Claude Code spells a "
+            "prompt's name in the event is not confirmed, so a prompt may arrive under a name no block entry "
+            "matches, and a block list cannot be relied on; allow the prompts you use by their full names and add "
+            "\"*\": \"block\""
+        )
+    return found
+
+
 def known_value_warnings(policy: Policy) -> list[str]:
     """Warn about secrets.known_values_from_env names that are not set where `validate` runs.
 
@@ -2123,7 +2307,29 @@ def _tool_rule(name: Any, spec: Any) -> ToolRule:
         max_distinct=_distinct_limits(spec.get("max_distinct", []), f"{where}.max_distinct"),
         schema_checks=_schema_checks(spec["schema_checks"], f"{where}.schema_checks") if "schema_checks" in spec
         else None,
+        sources=_expect_sources(spec["sources"], f"{where}.sources", (list,)) if "sources" in spec else None,
     )
+
+
+def _expect_sources(value: Any, where: str, kinds: tuple[type, ...]) -> tuple[str, ...]:
+    """A tool rule's "sources": 1 to MAX_SOURCES different words of the shape Claude Code's sources have.
+
+    An empty list is an error, not "no source is trusted": a rule that must
+    refuse every call says "block". `kinds`: a list in a file, a tuple in code.
+    """
+    if not isinstance(value, kinds) or not 0 < len(value) <= MAX_SOURCES:
+        raise PolicyError(f"{where} must be a list of 1 to {MAX_SOURCES} sources such as "
+                          f'["user", "managed"], got {quoted(value)}')
+    for source in value:
+        if not isinstance(source, str) or not SOURCE_NAME.fullmatch(source):
+            meant = did_you_mean(source, KNOWN_SOURCES)
+            raise PolicyError(
+                f"{where}: {quoted(source)} is not a source: write one of Claude Code's "
+                f"({', '.join(KNOWN_SOURCES)}), in lower case" + (f"; did you mean '{meant}'?" if meant else "")
+            )
+    if len(set(value)) != len(value):
+        raise PolicyError(f"{where} names a source twice")
+    return tuple(value)
 
 
 def _command_rule(spec: Any, where: str) -> CommandRule:
@@ -2563,7 +2769,22 @@ def _hook_options(spec: Any) -> HookOptions:
         config_changes=spec.get("config_changes", "audit"),
         treat_auto_as_non_prompting=spec.get("treat_auto_as_non_prompting", False),
         policy_changes=spec.get("policy_changes", "block"),
+        mcp_prompts=_mcp_prompt_rules(spec.get("mcp_prompts", {})),
     )
+
+
+def _mcp_prompt_rules(specs: Any) -> tuple[McpPromptRule, ...]:
+    """Read hook.mcp_prompts: prompt name (may hold "*") -> "allow" or "block"."""
+    _expect_object(specs, MCP_PROMPTS_SECTION)
+    if len(specs) > MAX_MCP_PROMPT_RULES:
+        raise PolicyError(f"{MCP_PROMPTS_SECTION} has {len(specs)} entries; at most {MAX_MCP_PROMPT_RULES} are read")
+    rules = []
+    for name, action in specs.items():
+        _expect_name(name, f"{MCP_PROMPTS_SECTION}: prompt name")
+        # No "ask": the event can refuse a prompt or let it run, and shows no permission prompt.
+        _expect_choice(action, f"{MCP_PROMPTS_SECTION}.{name}", ("allow", "block"))
+        rules.append(McpPromptRule(name, action))
+    return tuple(rules)
 
 
 def _calls_per_minute(spec: dict[str, Any], where: str) -> int | None:

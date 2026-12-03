@@ -72,11 +72,12 @@ import re
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Awaitable, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import session_limits, stderr_lines, tail_scan
 from .audit_chain import CHAIN_FIELDS, append_chained, checked_max_bytes, read_key_file
@@ -534,6 +535,34 @@ class Firewall:
         self._secret_environment: Mapping[str, str] | None = None  # None: os.environ
         self._guard_state: tuple[tuple[Any, ...], SecretGuard, list[str]] | None = None
         self._secret_guard()
+        # What `call_origin` says of the calls a thread is checking: the source of their MCP server, and
+        # the fields its records carry. Per thread, so that two threads never see each other's.
+        self._origin = threading.local()
+
+    @contextmanager
+    def call_origin(self, source: str | None = None, fields: Mapping[str, Any] | None = None) -> Iterator[None]:
+        """While it is open, in this thread: where the calls that are checked come from.
+
+        For a caller that is told more about a call than its name and
+        arguments, as the Claude Code hook is.
+
+        source: where the call's MCP server comes from (Policy.evaluate's
+                `source`): what a tool rule's "sources" is compared with.
+                None, as without this, is a call with no source, which a
+                rule with "sources" refuses.
+        fields: more fields for every record about a decision written
+                meanwhile (a call, its approval, its result, a note): values
+                the caller made printable and short. A name the record
+                already has, or one of the chain's, is left out, and so is a
+                value of None.
+
+        Not to be nested. What was said ends with the block, whatever ends it.
+        """
+        self._origin.source, self._origin.fields = source, dict(fields or {})
+        try:
+            yield
+        finally:
+            self._origin.source, self._origin.fields = None, {}
 
     # ---- decisions ----------------------------------------------------------
 
@@ -1347,13 +1376,14 @@ class Firewall:
         the marks cannot change the verdict, and a store kept in a file
         shared by several processes (session groups) costs a lock to read.
         """
+        source = getattr(self._origin, "source", None)  # call_origin: what a rule's "sources" is compared with
         if not self.policy.flows:
-            return self.policy.evaluate(tool, args)
+            return self.policy.evaluate(tool, args, source=source)
         labels = self.tool_labels(tool)
         reached = labels | self.policy.command_labels(tool, args)
         if not any(flow.then in reached for flow in self.policy.flows):
-            return self.policy.evaluate(tool, args)
-        return self.policy.evaluate(tool, args, marks=self.session_marks(), extra_labels=labels)
+            return self.policy.evaluate(tool, args, source=source)
+        return self.policy.evaluate(tool, args, marks=self.session_marks(), extra_labels=labels, source=source)
 
     def _session_limits(self, tool: str, args: dict[str, Any]) -> list[session_limits.SessionLimit]:
         """The session limits that count this call.
@@ -1827,6 +1857,10 @@ class Firewall:
         for name in ("approver", "call_digest"):
             value = getattr(decision, name)
             if value is not None:
+                record[name] = value
+        # What the caller knows of where the call comes from (call_origin), such as "mcp_source".
+        for name, value in getattr(self._origin, "fields", {}).items():
+            if name not in record and name not in CHAIN_FIELDS and value is not None:
                 record[name] = value
         if args is not None and self.log_args:
             record["args"] = args

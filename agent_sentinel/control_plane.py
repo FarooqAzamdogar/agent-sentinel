@@ -43,9 +43,21 @@ And two things by name: an AGENT_SENTINEL_HOME that is not a folder called
 whose package folder is not inside a site-packages folder
 (development_install_lines). The templates' rules cover neither.
 
+The last part of the module is about Claude Code alone: what can switch
+agent-sentinel's hooks off, or decide a tool call before them (override_lines).
+Where Claude Code reads managed settings from (managed_sources: a file and a
+drop-in folder, the Windows registry, macOS managed preferences), whether the
+hooks are there or in a user's or a project's file, which "disableAllHooks"
+Claude Code uses, the folders it loads session-written mods from, and how
+each hook entry fails. It is read from files, the registry and the
+environment; Claude Code is never started. managed_location names the system
+folders that `hook install --managed` must never write into.
+
 Every check is bounded: at most MAX_CONTROL_FILES files, MAX_DRY_RUNS policy
 evaluations, MAX_PATH_ARGUMENTS arguments of one server, MAX_STARTUP_FILES
-start-up files of the installation.
+start-up files of the installation, MAX_HOOK_ENTRIES hook entries of a
+settings file, MAX_DROP_IN_FILES managed drop-in files, MAX_FOLDER_ENTRIES
+entries of a folder that is listed.
 """
 
 from __future__ import annotations
@@ -81,8 +93,9 @@ MAX_SHOWN = 5  # files named in one line; the rest are counted
 MAX_FOLDER_DEPTH = 128
 MAX_STARTUP_FILES = 32  # start-up files of the installation's site-packages folder that the dry run names
 MAX_HOOK_COMMAND_CHARS = 16 * 1024  # of a hook's "command" text that is split into words
-# Claude Code's settings files, relative to the user's folder and to the project (the current folder).
-USER_SETTINGS = (Path(".claude") / "settings.json",)
+# Claude Code's settings files, relative to the folder it keeps the user's in (home.claude_config_folder) and
+# to the project (the current folder).
+USER_SETTINGS = (Path("settings.json"),)
 PROJECT_SETTINGS = (Path(".claude") / "settings.json", Path(".claude") / "settings.local.json")
 # Claude Code's own state file in the user's folder (claude_state), and how large it may be.
 CLAUDE_STATE = Path(".claude.json")
@@ -844,16 +857,29 @@ class SettingsFile:
 
 
 def claude_settings(environ: Mapping[str, str] | None = None, cwd: str | Path | None = None) -> list[SettingsFile]:
-    """Claude Code's settings files that exist: the user's (~/.claude/settings.json) and the project's (in `cwd`)."""
+    """Claude Code's settings files that exist: the user's and the project's (in `cwd`).
+
+    The user's is settings.json in the folder home.claude_config_folder names: ~/.claude, or the folder
+    CLAUDE_CONFIG_DIR names when that is set, which is where the hook looks for it too. A file that
+    cannot be read with certainty is in the list all the same, with why (`error`): Claude Code may read
+    what this strict reader refuses, so the checks count it as a file whose settings are not known.
+    """
     environ = os.environ if environ is None else environ
-    user = home.user_folder(environ)
+    user = home.claude_config_folder(environ)
     project = Path(cwd if cwd is not None else os.getcwd())
     candidates = [(user / name, "user") for name in USER_SETTINGS] if user is not None else []
     candidates += [(project / name, "project") for name in PROJECT_SETTINGS]
     found, seen = [], set()
     for path, scope in candidates:
         key = path_key(str(path))
-        if key in seen or not path.is_file():
+        if key in seen:
+            continue
+        try:
+            if not path.is_file():
+                continue
+        except (OSError, ValueError) as exc:  # it is there, and the system will not say what it is
+            seen.add(key)
+            found.append(SettingsFile(path, scope, error=printable(getattr(exc, "strerror", None) or exc, limit=300)))
             continue
         seen.add(key)
         try:
@@ -897,32 +923,24 @@ def claude_state(environ: Mapping[str, str] | None = None) -> SettingsFile | Non
     return SettingsFile(path, "user", document)
 
 
-def hook_paths(settings: list[SettingsFile]) -> list[tuple[str, str]]:
+def hook_paths(settings: Iterable[SettingsFile | ManagedSource]) -> list[tuple[str, str]]:
     """(what, path) of each --policy, --audit, --audit-key-file and --state-dir that agent-sentinel's Claude Code
-    hooks are given."""
-    from .cli_hook import is_our_handler  # here: cli_hook imports what imports cli_doctor, which imports this module
-
+    hooks are given, in the settings files and the managed sources named."""
     options = {"--policy": "hook policy", "--audit": "hook audit log", "--audit-key-file": "hook audit key file",
                "--state-dir": "hook state folder"}
     found = []
     for settings_file in settings:
-        hooks = (settings_file.document or {}).get("hooks")
-        for groups in (hooks.values() if isinstance(hooks, dict) else ()):
-            for group in (groups if isinstance(groups, list) else ()):
-                handlers = group.get("hooks") if isinstance(group, dict) else None
-                for handler in (handlers if isinstance(handlers, list) else ()):
-                    if not is_our_handler(handler):
-                        continue
-                    words = _handler_words(handler)
-                    for index, word in enumerate(words):
-                        name, equals, value = word.partition("=")  # --policy PATH, or --policy=PATH
-                        if name not in options:
-                            continue
-                        path = value if equals else (words[index + 1] if index + 1 < len(words) else "")
-                        if path:
-                            found.append((options[name], os.path.expanduser(path)))
-                    if len(found) > MAX_CONTROL_FILES:
-                        return found
+        for _, handler in our_hook_entries(settings_file.document)[0]:
+            words = _handler_words(handler)
+            for index, word in enumerate(words):
+                name, equals, value = word.partition("=")  # --policy PATH, or --policy=PATH
+                if name not in options:
+                    continue
+                path = value if equals else (words[index + 1] if index + 1 < len(words) else "")
+                if path:
+                    found.append((options[name], os.path.expanduser(path)))
+            if len(found) > MAX_CONTROL_FILES:
+                return found
     return found
 
 
@@ -932,3 +950,807 @@ def _handler_words(handler: dict[str, Any]) -> list[str]:
     if isinstance(args, list):
         return [word for word in args if isinstance(word, str)]
     return launch.shell_words(handler["command"][:MAX_HOOK_COMMAND_CHARS])
+
+
+# ---- what can switch Claude Code's hooks off, or decide a call before them ---------------------------------
+#
+# Claude Code runs agent-sentinel's hooks only while its settings say so, and after its mods unless the
+# hooks are in managed settings. Everything below is read from files, the registry and the environment
+# (Claude Code's pages on hooks, settings, managed settings and mods, as read on 2026-12-02); no program
+# is started, so what only a running Claude Code knows - its version, how the user signed in, settings
+# its server manages, a --settings file on its command line - is said to be unknown, never guessed.
+
+# Where Claude Code reads managed settings, by system.
+MANAGED_FOLDERS = {"win32": "C:\\Program Files\\ClaudeCode", "darwin": "/Library/Application Support/ClaudeCode",
+                   "linux": "/etc/claude-code"}
+MANAGED_SETTINGS_FILE = "managed-settings.json"
+MANAGED_DROP_IN_FOLDER = "managed-settings.d"
+MANAGED_MCP_FILE = "managed-mcp.json"
+# Windows: the policy key of each hive, and the value that holds the settings as JSON text.
+MANAGED_REGISTRY_KEY = "SOFTWARE\\Policies\\ClaudeCode"
+MANAGED_REGISTRY_VALUE = "Settings"
+# macOS: the managed preferences domain, as a file below the folder the system keeps them in.
+MANAGED_PREFERENCES_FOLDER = "/Library/Managed Preferences"
+MANAGED_PREFERENCES_DOMAIN = "com.anthropic.claudecode"
+# Which managed source Claude Code reads first: device management (the registry's machine hive, managed
+# preferences), then the files, then the registry hive of the account itself, which the account can change.
+TIER_DEVICE, TIER_FILE, TIER_USER = 1, 2, 3
+# What a ManagedSource for macOS managed preferences is called. doctor finds their file and never reads it,
+# on every run, so what it cannot tell of them is a warning with what to check by hand (_switch_lines).
+MANAGED_PREFERENCES = "managed preferences"
+MAX_DROP_IN_FILES = 64  # files of managed-settings.d that are read
+MAX_FOLDER_ENTRIES = 10_000  # entries of a folder that are listed (managed-settings.d, dev-mods)
+MAX_POLICY_VALUE_CHARS = config_file.MAX_CONFIG_BYTES  # of a registry policy's JSON text
+MAX_HOOK_ENTRIES = 1000  # hook entries of one settings document that are looked at
+MAX_PLUGINS = 1000  # enabled plugins of one settings file that are counted
+# Where Claude Code loads a mod written during a session from: one folder per session, in the folder it keeps
+# the user's settings in (home.claude_config_folder).
+DEV_MODS = Path("dev-mods")
+# The Claude Code versions that brought what the hooks rely on.
+ON_FAILURE_SINCE = (2, 1, 295)  # "onFailure": "block"
+MCP_SERVER_SINCE = (2, 1, 274)  # the event says where a tool's MCP server comes from (a rule's "sources")
+# Hook events `hook install` writes that an older Claude Code does not know, and what runs unchecked without
+# each. The versions `hook install` prints are these (cli_hook._print_header).
+EVENT_SINCE = {"PreSkillShellCommand": (2, 1, 332)}
+EVENT_UNCHECKED = {"PreSkillShellCommand": "shell commands that run while a skill or a command loads"}
+# Variables that sign Claude Code in with a key or a token: a Team or Enterprise login does not count then.
+SIGN_IN_VARIABLES = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+# What says that this Linux is the Windows Subsystem for Linux.
+WSL_VARIABLES = ("WSL_DISTRO_NAME", "WSL_INTEROP")
+
+
+@dataclass
+class ManagedSource:
+    """One place Claude Code reads managed settings from, that is there on this machine."""
+
+    what: str  # "managed settings file", "registry policy", "managed preferences", ...
+    where: str  # its path, or its registry key
+    tier: int  # TIER_DEVICE, TIER_FILE or TIER_USER: the lowest that is there is read first
+    document: dict[str, Any] | None = None  # its settings, when doctor could read them
+    error: str | None = None  # why not
+    settings: bool = True  # False for managed-mcp.json: it holds servers, and counts only as "managed"
+    writable: bool = False  # the account doctor runs as can change it
+    system: str = ""  # "win32", "darwin" or "linux": whose place it is
+
+    def shown(self) -> str:
+        return f"the {self.what} {printable(self.where, limit=300)}"
+
+
+def managed_platform(platform: str | None = None) -> str:
+    """Which of MANAGED_FOLDERS a platform reads: Windows, macOS, or (for every other system) Linux."""
+    platform = platform or sys.platform
+    return platform if platform in ("win32", "darwin") else "linux"
+
+
+def managed_location(path: str) -> str | None:
+    """The managed-settings folder of Windows, macOS or Linux that `path` is in, or None.
+
+    By the text of the path and each system's own path rules: nothing is looked at, and the answer is the
+    same on every system. For `hook install --managed`, which never writes into such a folder. The macOS
+    folder is compared without regard to capitals, as the usual file system there compares names. The
+    other texts a system opens as the same folder count too (_spellings).
+    """
+    for platform, folder in MANAGED_FOLDERS.items():
+        rules = clients.path_rules(platform)
+        for spelling in _spellings(path, platform):
+            if not spelling or not home.is_absolute(spelling, platform):
+                continue
+            written = (spelling.lower(), folder.lower()) if platform == "darwin" else (spelling, folder)
+            if clients.inside_folder(*written, rules):
+                return folder
+    return None
+
+
+# A prefix that makes Windows take the rest of a path as it is written: \\?\C:\..., \\.\C:\..., \??\C:\...
+_DEVICE_PREFIX = re.compile(r"(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/]")
+# How another system on the same machine names a Windows drive: /mnt/c/ (WSL), /cygdrive/c/, /c/ (Git Bash).
+_DRIVE_MOUNT = re.compile(r"/(?:mnt/|cygdrive/)?([A-Za-z])/")
+# macOS shows its data volume, which holds /Library, under this folder as well.
+_MACOS_DATA_VOLUME = "/System/Volumes/Data"
+
+
+def is_device_path(path: str) -> bool:
+    """Whether a path begins as a Windows network or device path does: \\\\server\\share, \\\\?\\, \\\\.\\, \\??\\."""
+    return path.startswith(("\\\\", "//")) or _DEVICE_PREFIX.match(path) is not None
+
+
+def _spellings(path: str, platform: str) -> list[str]:
+    """A path, and the other texts that `platform` (or another system that shows its drives) opens as the
+    same file: for Windows the path after a device prefix or as WSL names the drive, each also without
+    the dots, spaces and stream names Windows drops from the end of a part; for macOS the path below the
+    data volume. Text alone, and one pass over it."""
+    if platform == "win32":
+        found = [path]
+        mount, device = _DRIVE_MOUNT.match(path), _DEVICE_PREFIX.match(path)
+        if mount is not None:
+            found.append(f"{mount.group(1)}:\\{path[mount.end():]}")
+        elif device is not None:
+            found.append(path[device.end():])
+        return [*found, *(_as_windows_opens(each) for each in found)]
+    if platform == "darwin" and path.lower().startswith(_MACOS_DATA_VOLUME.lower() + "/"):
+        return [path, path[len(_MACOS_DATA_VOLUME):]]
+    return [path]
+
+
+def _as_windows_opens(path: str) -> str:
+    """A Windows path with each part as Windows opens it: without a stream after its name ("name::$DATA",
+    "folder::$INDEX_ALLOCATION") and without the dots and spaces the name ends in."""
+    drive, rest = clients.path_rules("win32").splitdrive(path)
+    parts = [part if part in (".", "..") else part.split(":", 1)[0].rstrip(" .") for part in re.split(r"[\\/]", rest)]
+    return drive + "\\".join(parts)
+
+
+def claude_code_present(environ: Mapping[str, str] | None = None, cwd: str | Path | None = None) -> bool:
+    """Whether Claude Code has been used by this account or in this project: a .claude folder in either.
+
+    Without one there are no hooks to ask about, and doctor leaves the system's managed settings alone.
+    The account's folder is the one home.claude_config_folder names (CLAUDE_CONFIG_DIR, when that is set).
+    """
+    user = home.claude_config_folder(os.environ if environ is None else environ)
+    folders = [Path(cwd if cwd is not None else os.getcwd()) / home.CLAUDE_FOLDER_NAME]
+    if user is not None:
+        folders.append(user)
+    return any(folder.is_dir() for folder in folders)
+
+
+def managed_sources(platform: str | None = None, folder: str | None = None,
+                    registry: Callable[[str], tuple[bool, Any]] | None = None, preferences: str | None = None,
+                    user: str | None = None, writable: Callable[[str], bool] | None = None) -> list[ManagedSource]:
+    """The managed sources that are there, in the order Claude Code reads them. Read-only.
+
+    `folder`, `registry` (hive -> (whether the policy value is there, the value)), `preferences` and
+    `writable` stand in for the system's own in tests; `user` is the account's name, for its managed
+    preferences on macOS. Settings that Claude Code's server manages are not on this machine to be found.
+    """
+    system = managed_platform(platform)
+    writable = can_write if writable is None else writable
+    found: list[ManagedSource] = []
+    if system == "win32":
+        found += _registry_source("HKLM", TIER_DEVICE, registry or read_registry_policy)
+    if system == "darwin":
+        found += _preference_sources(preferences or MANAGED_PREFERENCES_FOLDER, user)
+    found += _managed_files(folder or MANAGED_FOLDERS[system], writable)
+    if system == "win32":
+        found += _registry_source("HKCU", TIER_USER, registry or read_registry_policy)
+    for source in found:
+        source.system = system
+    return found
+
+
+def _managed_files(folder: str, writable: Callable[[str], bool]) -> list[ManagedSource]:
+    """The managed settings file, the files of the drop-in folder beside it, and the managed MCP file."""
+    found = []
+    main = os.path.join(folder, MANAGED_SETTINGS_FILE)
+    if os.path.isfile(main):
+        found.append(_file_source("managed settings file", main, folder, writable))
+    drop_in = os.path.join(folder, MANAGED_DROP_IN_FOLDER)
+    names, _ = _listed(drop_in, lambda entry: entry.name.lower().endswith(".json") and entry.is_file())
+    for name in names[:MAX_DROP_IN_FILES]:
+        found.append(_file_source("managed settings drop-in file", os.path.join(drop_in, name), drop_in, writable))
+    if len(names) > MAX_DROP_IN_FILES:
+        found.append(ManagedSource("managed settings drop-in folder", drop_in, TIER_FILE,
+                                   error=f"it holds more files than doctor reads ({MAX_DROP_IN_FILES})",
+                                   writable=writable(drop_in)))
+    servers = os.path.join(folder, MANAGED_MCP_FILE)
+    if os.path.isfile(servers):
+        found.append(ManagedSource("managed MCP file", servers, TIER_FILE, settings=False,
+                                   writable=writable(servers) or writable(folder)))
+    return found
+
+
+def _listed(folder: str, wanted: Callable[[Any], bool]) -> tuple[list[str], str | None]:
+    """The sorted names of the entries of a folder that `wanted` takes, of its first MAX_FOLDER_ENTRIES; and
+    why it could not be listed (None when it could, or is not there)."""
+    names = []
+    try:
+        with os.scandir(folder) as entries:
+            for count, entry in enumerate(entries):
+                if count >= MAX_FOLDER_ENTRIES:
+                    break
+                try:
+                    if wanted(entry):
+                        names.append(entry.name)
+                except OSError:
+                    continue
+    except (FileNotFoundError, NotADirectoryError):
+        return [], None
+    except (OSError, ValueError) as exc:
+        return [], printable(getattr(exc, "strerror", None) or exc, limit=200)
+    return sorted(names), None
+
+
+def _file_source(what: str, path: str, folder: str, writable: Callable[[str], bool]) -> ManagedSource:
+    """A managed settings file, read as strictly as any settings file; whoever can change its folder can
+    replace it."""
+    source = ManagedSource(what, path, TIER_FILE, writable=writable(path) or writable(folder))
+    try:
+        source.document = read_config(Path(path)).document
+    except ConfigError as exc:
+        source.error = printable(str(exc).splitlines()[0], limit=300)
+    return source
+
+
+def read_registry_policy(hive: str) -> tuple[bool, Any]:
+    """Windows: whether the policy key of a hive ("HKLM" or "HKCU") has the settings value, and that value.
+
+    Only read, with the rights every account has. A key or a value that is not there is no policy; one
+    that is there and cannot be read is a policy doctor knows nothing about (True, None).
+    """
+    try:
+        import winreg
+    except ImportError:
+        return False, None
+    root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+    try:
+        with winreg.OpenKey(root, MANAGED_REGISTRY_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            value, _ = winreg.QueryValueEx(key, MANAGED_REGISTRY_VALUE)
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        return True, None
+    return True, value
+
+
+def _registry_source(hive: str, tier: int, registry: Callable[[str], tuple[bool, Any]]) -> list[ManagedSource]:
+    """The registry policy of one hive as a source, when it is there."""
+    try:
+        present, value = registry(hive)
+    except (OSError, ValueError):
+        present, value = True, None
+    if not present:
+        return []
+    what = "registry policy" if tier == TIER_DEVICE else "registry policy of this account"
+    source = ManagedSource(what, f"{hive}\\{MANAGED_REGISTRY_KEY} (value {MANAGED_REGISTRY_VALUE})", tier,
+                           writable=tier == TIER_USER)
+    if not isinstance(value, str):
+        source.error = "its value cannot be read as text"
+    elif len(value) > MAX_POLICY_VALUE_CHARS:
+        source.error = f"its value is longer than {MAX_POLICY_VALUE_CHARS} characters"
+    else:
+        try:
+            document = jsonutil.loads(value)
+        except (ValueError, RecursionError):  # what the error says may quote the value
+            document = None
+        if isinstance(document, dict):
+            source.document = document
+        else:
+            source.error = "its value is not a JSON object"
+    return [source]
+
+
+def _preference_sources(folder: str, user: str | None) -> list[ManagedSource]:
+    """macOS: the managed preferences of the machine and of this account, when their files are there.
+
+    They are found, never read: how the settings are laid out in one is not something doctor knows.
+    """
+    if user is None:
+        user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    name = MANAGED_PREFERENCES_DOMAIN + ".plist"
+    paths = [os.path.join(folder, name)]
+    if user and user not in (".", "..") and not re.search(r"[\\/\x00]", user):
+        paths.append(os.path.join(folder, user, name))
+    return [ManagedSource(MANAGED_PREFERENCES, path, TIER_DEVICE,
+                          error="doctor does not read managed preferences") for path in paths if os.path.isfile(path)]
+
+
+def our_hook_entries(document: Any) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
+    """(event, handler) of each hook entry of a settings document that runs agent-sentinel, of its first
+    MAX_HOOK_ENTRIES entries; and whether there were more than that."""
+    found, more = _our_hook_groups(document)
+    return [(event, handler) for event, _, handler in found], more
+
+
+def _our_hook_groups(document: Any) -> tuple[list[tuple[str, dict[str, Any], dict[str, Any]]], bool]:
+    """(event, matcher group, handler) of each such entry: the group says which calls the entry runs for."""
+    from .cli_hook import is_our_handler  # here: cli_hook imports what imports cli_doctor, which imports this module
+
+    found: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    seen = 0
+    hooks = document.get("hooks") if isinstance(document, dict) else None
+    for event, groups in (hooks.items() if isinstance(hooks, dict) else ()):
+        for group in (groups if isinstance(groups, list) else ()):
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            for handler in (handlers if isinstance(handlers, list) else ()):
+                seen += 1
+                if seen > MAX_HOOK_ENTRIES:
+                    return found, True
+                if is_our_handler(handler):
+                    found.append((str(event), group, handler))
+    return found, False
+
+
+def mod_folders(environ: Mapping[str, str] | None = None) -> tuple[str, list[str], str | None]:
+    """The folder Claude Code loads session-written mods from (~/.claude/dev-mods, or dev-mods in the folder
+    CLAUDE_CONFIG_DIR names), the folders and links in it (each is one session's mods), and why it could
+    not be listed."""
+    user = home.claude_config_folder(os.environ if environ is None else environ)
+    if user is None:
+        return "", [], None
+    folder = str(user / DEV_MODS)
+    names, error = _listed(folder, lambda entry: entry.is_dir() or entry.is_symlink())
+    return folder, names, error
+
+
+def enabled_plugins(document: Any) -> list[str]:
+    """The names of the plugins a settings document enables ("enabledPlugins"), at most MAX_PLUGINS."""
+    plugins = document.get("enabledPlugins") if isinstance(document, dict) else None
+    if isinstance(plugins, dict):
+        names = [name for name, enabled in plugins.items() if enabled is not False]
+    elif isinstance(plugins, list):
+        names = [name for name in plugins if isinstance(name, str)]
+    else:
+        names = []
+    return [str(name) for name in names[:MAX_PLUGINS]]
+
+
+def _named(names: list[str], limit: int = 80) -> str:
+    """Up to MAX_SHOWN names, printable, and how many more there are."""
+    shown = ", ".join(printable(name, limit=limit) for name in names[:MAX_SHOWN])
+    return shown + (f" and {len(names) - MAX_SHOWN} more" if len(names) > MAX_SHOWN else "")
+
+
+def _settings_rank(settings_file: SettingsFile) -> int:
+    """Where a settings file stands among those of a user and a project: the lowest is read first.
+
+    A project's local file, then its shared file, then the user's own (managed settings and a file given
+    on Claude Code's command line come before all three).
+    """
+    if settings_file.scope != "project":
+        return 2
+    return 0 if settings_file.path.name == "settings.local.json" else 1
+
+
+def entry_problems(handler: dict[str, Any], platform: str | None = None) -> list[str]:
+    """What is weak about one hook entry that runs agent-sentinel: how it fails, and what it starts."""
+    problems = []
+    if handler.get("onFailure") != "block":
+        problems.append("has no \"onFailure\": \"block\", so a hook that cannot start, crashes or times out lets "
+                        "the call through")
+    if isinstance(handler.get("args"), list):
+        program = handler["command"]
+    else:
+        problems.append("is one command line, which a shell reads before anything is checked (hook install "
+                        "writes \"command\" and \"args\", which no shell reads)")
+        words = _handler_words(handler)
+        program = words[0] if words else ""
+    if not home.is_absolute(os.path.expanduser(program) if program.startswith("~") else program, platform):
+        problems.append(f"starts {printable(program, limit=120)} by name and not by its full path, so whatever "
+                        "has that name first on PATH would run")
+    return problems
+
+
+# Matchers that Claude Code runs for every call of an event, as it does a group that has no matcher.
+_EVERY_CALL = ("", "*")
+# The fields of a hook entry that entry_problems judges itself, and so weakened_problems leaves alone.
+_JUDGED_APART = ("command", "args", "onFailure")
+# The field that makes Claude Code run a hook entry only for the calls a condition names (weakened_problems).
+_CONDITION = "if"
+MAX_SHOWN_VALUE_CHARS = 80  # of a value of a hook entry that a line quotes
+
+
+def written_entries() -> tuple[dict[str, set[str]], dict[str, Any]]:
+    """What `hook install` writes: for each event the matchers it may give it (under each choice of its
+    options), and the fields of an entry. Asked of the installer's own functions, so that doctor keeps no
+    second description of an entry beside them."""
+    from .cli_hook import hook_groups, hook_handler  # here, as in _our_hook_groups
+
+    handler = hook_handler("", True, "", "", "")
+    matchers: dict[str, set[str]] = {}
+    for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}):
+        for event, groups in hook_groups(handler, prompt_expansions=True, **options).items():
+            matchers.setdefault(event, set()).update(group["matcher"] for group in groups)
+    return matchers, handler
+
+
+def _shown_value(value: Any) -> str:
+    """A value of a hook entry as a line quotes it: JSON for text, a number, true, false and null; for a
+    list or an object only that it is one."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return printable(json.dumps(value, ensure_ascii=True)[:4 * MAX_SHOWN_VALUE_CHARS], limit=MAX_SHOWN_VALUE_CHARS)
+    return "a list" if isinstance(value, list) else "an object"
+
+
+def weakened_problems(event: str, group: dict[str, Any], handler: dict[str, Any],
+                      written: tuple[dict[str, set[str]], dict[str, Any]] | None = None) -> list[Finding]:
+    """Where a hook entry that runs agent-sentinel differs from what `hook install` writes in a field that
+    decides whether or when Claude Code runs it: the group's matcher, the entry's "type" and "timeout",
+    and any field the installer does not write at all ("if", "async", "once" ...). What each such field
+    does is Claude Code's to say and may change, so one doctor does not know counts as one that weakens.
+
+    Each with its level. "fail": the entry does not run, or not for the calls it was installed for, which
+    is what a setting that switches the hooks off does: another matcher, another "type", an "if", a
+    timeout that leaves no time (0 or less; Claude Code names no shortest time a hook needs, so no other
+    number is judged that way). "warn": it runs, another way (another timeout, a field doctor does not know).
+    """
+    from .cli_hook import ALL  # here, as in _our_hook_groups
+
+    matchers, fields = written or written_entries()
+    problems: list[Finding] = []
+    allowed = matchers.get(event)
+    if allowed is not None:
+        matcher = group.get("matcher", "")
+        same = isinstance(matcher, str) and (matcher in allowed or (ALL in allowed and matcher in _EVERY_CALL))
+        if not same:
+            expected = " or ".join(json.dumps(each) for each in sorted(allowed))
+            problems.append(("fail", f"is weakened: under {printable(event, limit=40)} its matcher is "
+                                     f"{_shown_value(matcher)} where hook install writes {expected}, so Claude "
+                                     "Code runs it for other calls, or for none"))
+    extra = [key for key in group if key not in ("matcher", "hooks")]
+    extra += [key for key in handler if key not in fields]
+    for key in extra[:MAX_SHOWN]:
+        problems.append(("fail" if key == _CONDITION else "warn",
+                         f"is weakened: it has {_shown_value(key)}, a field hook install does not write, which may "
+                         "decide whether or when Claude Code runs the entry"))
+    for key, value in fields.items():
+        if key in _JUDGED_APART or (key == "timeout" and key not in handler):
+            continue  # an entry written by hand without a timeout gets Claude Code's own
+        if key not in handler or type(handler[key]) is not type(value) or handler[key] != value:
+            has = f"\"{key}\": {_shown_value(handler[key])}" if key in handler else f"no \"{key}\""
+            no_time = key == "timeout" and type(handler[key]) in (int, float) and handler[key] <= 0
+            problems.append(("fail" if key == "type" or no_time else "warn",
+                             f"is weakened: it has {has} where hook install writes {json.dumps(value)}, "
+                             + ("which leaves the hook no time to answer" if no_time else
+                                "so Claude Code may not run agent-sentinel for it, or not for as long as a check "
+                                "takes")))
+    return problems
+
+
+Finding = tuple[str, str]  # ("ok" | "info" | "warn" | "fail", what doctor says)
+
+
+def override_lines(settings: list[SettingsFile], managed: list[ManagedSource], mods: tuple[str, list[str], str | None],
+                   environ: Mapping[str, str] | None = None, version: tuple[int, int, int] | None = None,
+                   platform: str | None = None) -> list[Finding]:
+    """What doctor says about the things that decide whether agent-sentinel's Claude Code hooks run at all.
+
+    `settings`: the user's and the project's settings files (claude_settings); `managed`: the managed
+    sources (managed_sources); `mods`: mod_folders(); `version`: Claude Code's, when the operator gave it.
+    """
+    environ = os.environ if environ is None else environ
+    own, cut_short, hook_ranks = {}, [], []
+    for settings_file in settings:
+        entries, more = _our_hook_groups(settings_file.document)
+        if entries:
+            own[printable(settings_file.path, limit=300)] = entries
+            hook_ranks.append(_settings_rank(settings_file))
+        if more:
+            cut_short.append(printable(settings_file.path, limit=300))
+    sources = [source for source in managed if source.settings]
+    held = {}
+    for source in sources:
+        entries, more = _our_hook_groups(source.document)
+        if entries:
+            held[source.where] = entries
+        if more:
+            cut_short.append(source.shown())
+    lines: list[Finding] = []
+    if cut_short:
+        lines.append(("warn", f"{'; '.join(cut_short[:MAX_SHOWN])}: more hook entries than doctor reads "
+                              f"({MAX_HOOK_ENTRIES}), so the rest were not looked at"))
+    read_from, unusable = _user_settings_place(environ)
+    if not own and not held:
+        unread = [source.shown() for source in sources if source.document is None]
+        unread += [printable(found.path, limit=300) for found in settings if found.document is None]
+        # A file that could not be read may be the one that holds the hooks: that is a warning, not a remark.
+        lines.append(("warn" if unread or unusable else "info",
+                      f"no agent-sentinel hook was found in Claude Code's settings ({read_from}"
+                      + (f"; doctor could not read {_named(unread, 300)} with certainty, so it cannot tell whether "
+                         "hooks are there" if unread else "")
+                      + "). To check tool calls inside Claude Code: agent-sentinel hook install claude-code "
+                        "--policy POLICY"))
+        return lines
+    lines.append(("warn" if unusable else "info", read_from[0].upper() + read_from[1:]))
+    first = min((source.tier for source in sources), default=None)
+    effective = [source for source in sources if source.tier == first and source.where in held]
+    in_force = bool(effective) and first != TIER_USER
+    merged = _reads_every_source(sources)
+    lines += _placement_lines(own, held, sources, effective, first, merged)
+    lines += _switch_lines(settings, sources, first, bool(own), in_force, merged, hook_ranks)
+    lines += _guard_lines(managed, environ)
+    lines += _writable_lines(managed, environ)
+    lines += _mod_lines(mods, settings, sources)
+    lines += _entry_lines(own, held, sources, version, platform)
+    lines += _version_lines(version)
+    lines.append(("info", "doctor cannot see settings that Claude Code's server manages, a settings file given on "
+                          "Claude Code's command line (--settings), how you are signed in, or whether the built-in "
+                          "guard is loaded: /status in Claude Code names the settings sources it read"))
+    return lines
+
+
+def _user_settings_place(environ: Mapping[str, str]) -> tuple[str, bool]:
+    """Which folder the user's settings were read from, as doctor says it; and whether CLAUDE_CONFIG_DIR is
+    set to something that cannot be used, so that where Claude Code reads them is not known."""
+    variable = home.CLAUDE_CONFIG_ENV_VAR
+    folder = home.claude_config_folder(environ)
+    shown = "no folder: the environment does not say where your home folder is" if folder is None else (
+        printable(folder, limit=300))
+    if home.claude_config_dir(environ) is not None:
+        return f"your own settings were read from {shown}, the folder {variable} names", False
+    if environ.get(variable):
+        return (f"{variable} is set to something that is not a full path, so doctor cannot tell where Claude Code "
+                f"reads your own settings; it read them from {shown}. Set {variable} to a full path, or unset it"), True
+    return f"your own settings were read from {shown}; {variable} is not set", False
+
+
+def _reads_every_source(sources: list[ManagedSource]) -> bool:
+    """Whether a managed source that doctor could read sets "managedSourcesBehavior" to anything but the
+    default, "first-wins". Claude Code's pages name "merge" and do not say which source may set it or what
+    a lower source then adds, so with it every managed source counts as one Claude Code reads."""
+    return any(source.document.get("managedSourcesBehavior") not in (None, "first-wins")
+               for source in sources if source.document is not None)
+
+
+_WHY_MANAGED = ("There a setting can switch them off (\"disableAllHooks\" in any settings file, and a project's "
+                "outranks your own), and a mod can decide a tool call before they run, keep them from running, or "
+                "approve a call they blocked. Only hooks in managed settings run before every mod and stay on")
+_MANAGED_INSTALL = ("agent-sentinel hook install claude-code --managed --policy POLICY --out FILE writes them in that "
+                    "form, for an administrator to put in place")
+
+
+def _placement_lines(own: dict[str, Any], held: dict[str, Any], sources: list[ManagedSource],
+                     effective: list[ManagedSource], first: int | None, merged: bool = False) -> list[Finding]:
+    """Where the hooks are: in managed settings that Claude Code reads first, or where a mod comes before them."""
+    lines: list[Finding] = []
+    files = _named(list(own), 300)
+    with_hooks = [source for source in sources if source.where in held]
+    if effective and first == TIER_USER:
+        lines.append(("warn", f"agent-sentinel's hooks are in {effective[0].shown()}, which this account can change: "
+                              "Claude Code reads it as managed settings only while no administrator's source is "
+                              "there, and the agent's own tools could take the hooks out of it. Have an "
+                              f"administrator put them in a managed settings file instead: {_MANAGED_INSTALL}"))
+    elif effective:
+        where = _named([source.shown() for source in effective], 300)
+        lines.append(("ok", f"agent-sentinel's hooks are in managed settings ({where}): Claude Code runs them "
+                            "before every mod, a mod cannot approve a call they blocked, and \"disableAllHooks\" "
+                            "in another settings file does not switch them off"))
+        if own:
+            lines.append(("warn", f"agent-sentinel's hooks are also in {files}: Claude Code may run both, and then "
+                                  "each call is checked twice, counts twice against rate limits and session limits "
+                                  "and is recorded twice. Take agent-sentinel's entries out of that file"))
+        return lines
+    elif with_hooks:
+        before = [source.shown() for source in sources if source.tier == first]
+        reads = ("\"managedSourcesBehavior\" is set to something other than \"first-wins\", and Claude Code's "
+                 "documentation does not say what it then takes from a lower source (\"merge\" needs Claude Code "
+                 "2.1.242 or later), so doctor cannot tell whether those hooks run" if merged else
+                 "Claude Code reads only the first managed source it finds (\"managedSourcesBehavior\": "
+                 "\"first-wins\", the default; \"merge\" needs Claude Code 2.1.242 or later), so those hooks may "
+                 "not run")
+        lines.append(("warn", f"agent-sentinel's hooks are in {with_hooks[0].shown()}, but "
+                              f"{_named(before, 300)} comes before it, and {reads}. Have an "
+                              "administrator put the hooks into the source that comes first"))
+    else:
+        unread = [source for source in sources if source.tier == first and source.document is None]
+        if unread:
+            lines.append(("warn", "doctor cannot tell whether agent-sentinel's hooks are in "
+                                  f"{_named([source.shown() for source in unread], 300)}: "
+                                  f"{printable(unread[0].error or 'it cannot be read', limit=300)}"))
+    if own:
+        lines.append(("warn", f"agent-sentinel's hooks are in {files}, not in managed settings. {_WHY_MANAGED}. "
+                              f"{_MANAGED_INSTALL}"))
+    return lines
+
+
+def _switch_lines(settings: list[SettingsFile], sources: list[ManagedSource], first: int | None, outside: bool,
+                  in_force: bool, merged: bool = False, hook_ranks: Iterable[int] = ()) -> list[Finding]:
+    """"disableAllHooks" and "allowManagedHooksOnly": which value Claude Code uses, and what it switches off.
+
+    `outside`: agent-sentinel has hooks in a user's or a project's file, and `hook_ranks` says where those
+    files stand (_settings_rank); `in_force`: it has hooks in the managed source Claude Code reads first;
+    `merged`: every managed source counts as read, not only the first (_reads_every_source).
+
+    A file or a source that doctor cannot read with certainty is one whose switches are not known. Claude
+    Code may read what doctor's strict reader refuses (a key written twice, a number too large, a file
+    past the size doctor reads), so what cannot be told counts as switched off: a failure, unless
+    agent-sentinel's hooks run whatever the file says.
+    """
+    lines: list[Finding] = []
+    kept = " (agent-sentinel's hooks in managed settings keep running)" if in_force else ""
+    for source in sources:
+        if source.tier != first and not merged:
+            continue
+        if source.document is None and source.what == MANAGED_PREFERENCES:
+            # Not a failure: it would be one on every run of every managed Mac, whatever the preferences say.
+            lines.append(("warn", f"doctor cannot read macOS managed preferences "
+                                  f"({printable(source.where, limit=300)}), so it cannot tell whether they switch "
+                                  "agent-sentinel's hooks off (\"disableAllHooks\", \"allowManagedHooksOnly\"), "
+                                  "nor whether the hooks are in them. Check by hand: /status in Claude Code names "
+                                  "the settings sources it reads, /hooks lists the hooks it runs, and the "
+                                  "administrator can say what the preferences set"))
+            continue
+        if source.document is None:
+            lines.append(("fail", f"doctor cannot read {source.shown()} with certainty "
+                                  f"({printable(source.error or 'it cannot be read', limit=300)}), and Claude Code "
+                                  "takes managed settings before every other: doctor cannot tell whether "
+                                  "\"disableAllHooks\" or \"allowManagedHooksOnly\" is set there, and so whether "
+                                  "agent-sentinel's hooks run. Ask the administrator what it sets (doctor reads "
+                                  "plain JSON: no comments, no repeated keys), or look at /status and /hooks in "
+                                  "Claude Code"))
+            continue
+        if source.document.get("disableAllHooks") not in (None, False):
+            # Claude Code's pages say which hooks stay on when another file sets it, and nothing of this case:
+            # what cannot be told counts as switched off.
+            lines.append(("fail", f"\"disableAllHooks\" is set in {source.shown()}. Claude Code's documentation says "
+                                  "which hooks keep running only when another settings file sets it, so in managed "
+                                  "settings it may switch off every hook, agent-sentinel's included. Ask the "
+                                  "administrator to take it out"))
+        if source.document.get("allowManagedHooksOnly") not in (None, False) and outside:
+            lines.append(("warn" if in_force else "fail",
+                          f"\"allowManagedHooksOnly\" is true in {source.shown()}: Claude Code runs no hook of a "
+                          f"user's or a project's settings, so agent-sentinel's hooks there do not run{kept}. "
+                          f"They belong in managed settings: {_MANAGED_INSTALL}"))
+    hook_ranks = list(hook_ranks)
+    deciding: SettingsFile | None = None  # the file whose true or false Claude Code uses: the first that has one
+    for found in sorted(settings, key=_settings_rank):
+        path = printable(found.path, limit=300)
+        if found.document is None:
+            # Its "disableAllHooks" is in doubt unless a file that comes before it has settled the value, and
+            # the hooks are not in it or below it, where what else it holds could not be told either.
+            settled = deciding is not None and all(_settings_rank(found) > rank for rank in hook_ranks)
+            lines.append(("warn" if in_force or settled or not outside else "fail",
+                          f"doctor cannot read {path} with certainty ({_why_unread(found)}), and Claude Code may "
+                          "read it all the same: doctor cannot tell "
+                          + ("what it sets" if settled else "whether it sets \"disableAllHooks\", and so whether "
+                             f"agent-sentinel's hooks run{kept}")
+                          + ". Make it plain JSON that says a thing once (no comments, no repeated keys, UTF-8, at "
+                            f"most {config_file.MAX_CONFIG_BYTES} bytes), or take it away, and run doctor again"))
+            continue
+        if "disableAllHooks" not in found.document:
+            continue
+        value = found.document["disableAllHooks"]
+        if not isinstance(value, bool):
+            if outside:
+                # Where it is the value Claude Code would use, whether the hooks run is not known.
+                lines.append(("warn" if in_force or deciding is not None else "fail",
+                              f"\"disableAllHooks\" is neither true nor false in {path}, so doctor cannot "
+                              f"tell whether Claude Code runs the hooks{kept}. Take it out"))
+        elif deciding is None:
+            deciding = found
+            if value and outside:
+                lines.append(("warn" if in_force else "fail",
+                              f"\"disableAllHooks\" is true in {path}, and that is the value Claude Code uses (a "
+                              "project's local settings come before its shared settings, and those before your "
+                              f"own): agent-sentinel's hooks there do not run{kept}. Take the setting out"))
+            elif value and in_force:
+                lines.append(("info", f"\"disableAllHooks\" is true in {path}: it switches off the hooks of a "
+                                      "user's and a project's settings, and agent-sentinel's hooks in managed "
+                                      "settings keep running"))
+        elif value and outside and deciding.document is not None and deciding.document["disableAllHooks"] is False:
+            lines.append(("warn", f"\"disableAllHooks\" is true in {path}, and agent-sentinel's hooks run only "
+                                  f"because {printable(deciding.path, limit=300)} sets it to false: without that "
+                                  "file, or in another project, they are off. Take the setting out"))
+    return lines
+
+
+def _why_unread(found: SettingsFile) -> str:
+    """Why a settings file could not be read, without the path the reader's message begins with."""
+    reason = found.error or "it cannot be read"
+    for prefix in (str(found.path), printable(found.path, limit=300)):
+        if reason.startswith(prefix):
+            return reason[len(prefix):].lstrip(": ") or "it cannot be read"
+    return reason
+
+
+def _guard_lines(managed: list[ManagedSource], environ: Mapping[str, str]) -> list[Finding]:
+    """Whether Claude Code's built-in guard is likely loaded: it is what makes a hook's block stand against a mod."""
+    signed_in = sorted(name for name in SIGN_IN_VARIABLES if environ.get(name))
+    login = ("; and " + " and ".join(signed_in) + (" are" if len(signed_in) > 1 else " is") + " set, a sign-in "
+             "that does not count as that login" if signed_in else "")
+    administered = [source for source in managed if source.tier != TIER_USER]
+    if administered:
+        return [("info", f"managed settings were found ({_named([source.shown() for source in administered], 300)}), "
+                         "so Claude Code's built-in guard is probably loaded: with it, a call that a PreToolUse hook "
+                         "blocked stays blocked whatever a mod says. A mod's own calls still pass no hook")]
+    places = "; ".join(f"{name}: {folder}" for name, folder in (("Windows", MANAGED_FOLDERS["win32"]),
+                                                                ("macOS", MANAGED_FOLDERS["darwin"]),
+                                                                ("Linux", MANAGED_FOLDERS["linux"])))
+    if managed:
+        return [("warn", f"the only managed source on this machine is {managed[0].shown()}, which this account can "
+                         "change. Whether that alone makes Claude Code load its built-in guard is not documented, "
+                         "and the agent's own tools could remove it; without the guard a mod can approve a call "
+                         f"that a hook blocked. An administrator's managed settings file loads it ({places}){login}")]
+    return [("warn", "no managed settings were found on this machine, so Claude Code's built-in guard is probably "
+                     "not loaded: without it a mod can approve a call that a PreToolUse hook blocked, and skip the "
+                     "question a hook asked for. \"Probably\": the guard also loads with a Team or Enterprise "
+                     f"login, which doctor cannot see{login}. A managed settings file loads it ({places})")]
+
+
+def _writable_lines(managed: list[ManagedSource], environ: Mapping[str, str]) -> list[Finding]:
+    """Managed sources the account itself can change, which are then no more than the user's own settings."""
+    lines: list[Finding] = [
+        ("warn", f"{source.shown()} can be changed by this account, which is the account the agent's tools run as: "
+                 "what it holds is then no safer than your own settings. Let only an administrator change the file "
+                 "and its folder")
+        for source in managed if source.writable and source.tier == TIER_FILE][:MAX_SHOWN]
+    if any(source.system == "linux" for source in managed) and any(environ.get(name) for name in WSL_VARIABLES):
+        lines.append(("warn", f"this is WSL, where Claude Code's documentation counts {MANAGED_FOLDERS['linux']} as "
+                              "a place the user can write: managed settings there do not have an administrator's "
+                              "protection"))
+    return lines
+
+
+def _mod_lines(mods: tuple[str, list[str], str | None], settings: list[SettingsFile],
+               sources: list[ManagedSource]) -> list[Finding]:
+    """The mods Claude Code may load: the folders of session-written ones, and the plugins that may bring one."""
+    lines: list[Finding] = []
+    folder, names, error = mods
+    if error:
+        lines.append(("warn", f"{printable(folder, limit=300)} cannot be listed ({error}), so doctor cannot tell "
+                              "whether it holds mods"))
+    if names:
+        lines.append(("warn", f"{printable(folder, limit=300)} holds {len(names)} folder(s) ({_named(names)}): "
+                              "Claude Code can load a mod from each when its session is resumed, without asking, "
+                              "and in auto and bypassPermissions modes the agent can write one itself. A mod's own "
+                              "calls pass no hook, and without the built-in guard it can approve what a hook "
+                              "blocked. Look at what they hold, and delete those you did not write"))
+    plugins = list(dict.fromkeys(name for found in [*settings, *sources] for name in enabled_plugins(found.document)))
+    if plugins:
+        lines.append(("info", f"enabled plugins ({_named(plugins)}): a plugin can bring a mod and hooks of its own. "
+                              "doctor does not open plugins, so it cannot tell which of them do"))
+    return lines
+
+
+def _entry_lines(own: dict[str, Any], held: dict[str, Any], sources: list[ManagedSource],
+                 version: tuple[int, int, int] | None, platform: str | None) -> list[Finding]:
+    """What is weak about the hook entries of each file, and the events they are not installed for."""
+    from .cli_hook import hook_groups  # here, as in our_hook_entries
+
+    expected = [event for event in hook_groups({})
+                if version is None or event not in EVENT_SINCE or version >= EVENT_SINCE[event]]
+    shown = {source.where: source.shown() for source in sources}
+    written = written_entries()
+    lines: list[Finding] = []
+    for where, entries in [*own.items(), *((shown[key], value) for key, value in held.items())]:
+        problems = list(dict.fromkeys(
+            found for event, group, handler in entries
+            for found in (*(("warn", problem) for problem in entry_problems(handler, platform)),
+                          *weakened_problems(event, group, handler, written))))
+        problems.sort(key=lambda found: found[0] != "fail")  # the failures first, should the list be cut short
+        for level, problem in problems[:MAX_SHOWN]:
+            lines.append((level, f"a hook entry of agent-sentinel in {where} {problem}. Install the hooks again "
+                                 "(agent-sentinel hook install claude-code)"))
+        events = {event for event, _, _ in entries}
+        missing = [event for event in expected if event not in events]
+        if missing and all(event in EVENT_SINCE for event in missing):
+            # Everything an older agent-sentinel installed is there: only the newer events are not.
+            for event in missing:
+                lines.append(("warn", f"agent-sentinel's hooks in {where} were installed by an older agent-sentinel "
+                                      f"and have no {event} entry: {EVENT_UNCHECKED[event]} are not checked "
+                                      f"(Claude Code {version_text(EVENT_SINCE[event])} or later reports them to "
+                                      "that hook only). Run hook install again (agent-sentinel hook install "
+                                      "claude-code)"))
+        elif missing:
+            lines.append(("warn", f"agent-sentinel's hooks in {where} are not installed for {', '.join(missing)}: "
+                                  "what those events carry is not checked. Install the hooks again (agent-sentinel "
+                                  "hook install claude-code)"))
+    return lines
+
+
+def version_text(version: tuple[int, ...]) -> str:
+    """A Claude Code version as it is written: 2.1.332."""
+    return ".".join(str(part) for part in version)
+
+
+def _version_lines(version: tuple[int, int, int] | None) -> list[Finding]:
+    """What a Claude Code of this version does not do for the hooks; or, unknown, which versions they need."""
+    needs = (f"the hooks need {version_text(ON_FAILURE_SINCE)} or later (\"onFailure\": \"block\": an older one "
+             f"lets a call through when a hook fails), rules with \"sources\" {version_text(MCP_SERVER_SINCE)}"
+             + "".join(f", the {event} hook {version_text(since)}" for event, since in EVENT_SINCE.items()))
+    if version is None:
+        return [("info", f"doctor does not start Claude Code, so it does not know its version: {needs}. To have it "
+                         "judged, give what `claude --version` prints with --claude-code-version")]
+    lines: list[Finding] = []
+    this = f"Claude Code {version_text(version)} is older than"
+    if version < ON_FAILURE_SINCE:
+        lines.append(("warn", f"{this} {version_text(ON_FAILURE_SINCE)}, which brought \"onFailure\": \"block\": a "
+                              "hook that cannot start, crashes or times out lets the call through. Update Claude "
+                              "Code"))
+    if version < MCP_SERVER_SINCE:
+        lines.append(("info", f"{this} {version_text(MCP_SERVER_SINCE)}: it does not tell a hook where an MCP "
+                              "server comes from, so a tool rule with \"sources\" refuses every call there"))
+    for event, since in EVENT_SINCE.items():
+        if version < since:
+            lines.append(("info", f"{this} {version_text(since)}: it has no {event} event, so "
+                                  f"{EVENT_UNCHECKED[event]} run unchecked, and it warns at its start that it "
+                                  "ignored the hook entry"))
+    return lines

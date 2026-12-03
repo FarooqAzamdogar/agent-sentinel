@@ -17,8 +17,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   --max-message-bytes over 1 GiB); or wrapped, but something else may
                   start as the proxy: a launcher written as a relative path, a Python
                   option such as -X pycache_prefix, a package runner (uvx, pipx run)
-                  while agent-sentinel is not published on PyPI, where the runner
-                  would fetch it (wrapping.launcher_problem, runner_problem), or a
+                  that fetches the name agent-sentinel, which on PyPI is another
+                  project's, or fetches agent-sentinel-mcp while the project is not
+                  published there (wrapping.launcher_problem, runner_problem), or a
                   variable of the entry's "env" (PYTHONPATH for a Python without -I,
                   UV_INDEX_URL for uvx, USERPROFILE for any: wrapping.env_redirects);
                   in a project's configuration, also a Python started without -I,
@@ -72,6 +73,24 @@ server given a folder that holds them, other users who can change them; and
 a development install, which the templates' rule cannot see, is said so. All
 of these are warnings, as the same findings about the policy file are.
 
+Claude Code hooks (control_plane.override_lines), when Claude Code has a
+.claude folder for this account or this project: what can switch
+agent-sentinel's hooks off, or decide a call before them. Whether the hooks
+are in managed settings (the only place where they run before every mod and
+no setting switches them off) or in a user's or a project's file; the
+"disableAllHooks" of each settings file and the one Claude Code uses, and
+"allowManagedHooksOnly": hooks that do not run are a failure (exit code 1);
+whether a managed source is there at all (without one Claude Code's
+built-in guard is probably not loaded) and whether this account can change
+it; the folders under ~/.claude/dev-mods, by name, and the enabled plugins;
+each hook entry (its "onFailure", whether a shell reads it, whether it
+starts its program by full path) and the events it is installed for. The
+managed sources are the system's (control_plane.managed_sources): a file
+and a drop-in folder, on Windows two registry values, on macOS the managed
+preferences, which are found and not read. Claude Code is never started,
+so its version is judged only when --claude-code-version gives it, and what
+only a running Claude Code knows is said to be unknown.
+
 --save-baseline FILE records what the configurations, Claude Code's
 settings and the servers of its ~/.claude.json hold; --baseline FILE fails
 on anything added, changed or removed since (doctor_baseline.py). Saving
@@ -90,9 +109,10 @@ that machine with the user's credentials. Neither is a device path
 printed through `printable`.
 
 Exit codes: 0 every stdio server is protected; 1 a server is not protected
-or is broken, a configuration cannot be read, a policy does not load, or
-something differs from the --baseline; 2 a --config file does not exist, or
-the --baseline cannot be read.
+or is broken, a configuration cannot be read, a policy does not load, a
+setting switches agent-sentinel's Claude Code hooks off, or something
+differs from the --baseline; 2 a --config file does not exist, or the
+--baseline cannot be read.
 """
 
 from __future__ import annotations
@@ -127,6 +147,7 @@ from .wrapping import (
     FLAG_OPTIONS,
     VALUE_OPTIONS,
     ProxyCommand,
+    DISTRIBUTION,
     command_line,
     env_redirects,
     installed_version,
@@ -143,11 +164,13 @@ DESCRIPTION = (
     "Check every MCP client configuration (or the files given with --config): is each server protected, would "
     "the proxy start, do the policies load, can the logs and pins be written, are packages pinned, is a server "
     "launched in a risky way or from a package with a known problem, and could the agent reach agent-sentinel's "
-    "own files or the installation it runs from. Read-only (--save-baseline writes its one file)."
+    "own files or the installation it runs from; and, where Claude Code is used, what can switch agent-sentinel's "
+    "hooks off or decide a call before them. Read-only (--save-baseline writes its one file)."
 )
 EPILOG = """\
-exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, or differs
-from the --baseline; 2 a --config file does not exist, or the --baseline file is missing or is not a baseline
+exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, a setting
+switches agent-sentinel's Claude Code hooks off, or something differs from the --baseline; 2 a --config file does
+not exist, or the --baseline file is missing or is not a baseline
 
 A configuration may come from someone else (a project's .mcp.json), so doctor never starts a program it names
 (only the Python running doctor is asked which agent-sentinel it has) and never opens a path on another machine
@@ -227,7 +250,9 @@ class Extras:
     """What doctor checks beyond each server: the control plane, and the baseline."""
 
     control_plane: list[Line] = field(default_factory=list)
+    claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
+    bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
     drift: list[str] = field(default_factory=list)  # what differs from it (names only)
     saved_baseline: str | None = None  # --save-baseline
@@ -246,6 +271,22 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     baseline.add_argument("--baseline", metavar="FILE",
                           help="fail on any server, hook or setting added, changed or removed since --save-baseline "
                                "wrote FILE (names are shown, never values)")
+    parser.add_argument("--claude-code-version", type=_claude_code_version, metavar="VERSION",
+                        help="the version of Claude Code, as `claude --version` prints it (2.1.334), to judge what "
+                             "its hooks do; doctor never starts Claude Code to ask")
+
+
+# How a version of Claude Code is written: three numbers, each short, at the start of what it prints.
+_CLAUDE_CODE_VERSION = re.compile(r"\s*v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?![\d.])")
+
+
+def _claude_code_version(text: str) -> tuple[int, int, int]:
+    """The three numbers of a Claude Code version: "2.1.334", or the whole line `claude --version` prints."""
+    found = _CLAUDE_CODE_VERSION.match(text[:200])
+    if found is None:
+        raise argparse.ArgumentTypeError("--claude-code-version takes a version of three numbers, such as 2.1.334")
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
 
 
 def run(args: argparse.Namespace) -> int:
@@ -259,7 +300,15 @@ def run(args: argparse.Namespace) -> int:
         report.lines += no_group_lines(report, policies)
     shared = shared_pins(reports)
     settings = control_plane.claude_settings()
-    extras = Extras(control_plane=check_control_plane(reports, policies, settings), advisory_list=advisories_line())
+    # The system's managed settings are looked at only where Claude Code has been used: its hooks are what
+    # they matter to.
+    uses_claude_code = control_plane.claude_code_present()
+    managed = control_plane.managed_sources() if uses_claude_code else []
+    extras = Extras(control_plane=check_control_plane(reports, policies, settings, managed),
+                    advisory_list=advisories_line(), bytecode=bytecode_line())
+    if uses_claude_code:
+        extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
+            settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -273,7 +322,8 @@ def run(args: argparse.Namespace) -> int:
         key = doctor_baseline.new_key()
         doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
         extras.saved_baseline = str(target)
-    code = EXIT_FAIL if extras.drift else exit_code(reports, policies)
+    switched_off = any(line.level == "fail" for line in extras.claude_code)
+    code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
     else:
@@ -437,6 +487,85 @@ def advisories_line() -> Line:
                         "does not flag may still have a newer advisory")
 
 
+# The parts of a compiled file's first 16 bytes (PEP 552): the magic number, the flags, and for a file
+# that is checked by time the source's modification time and size.
+_BYTECODE_HEADER_BYTES = 16
+_BYTECODE_HASH_BASED = 0x1
+
+
+def has_current_bytecode(source: Path) -> bool:
+    """Whether this Python would load compiled bytecode for the module at `source` and not compile it again.
+
+    As the import system decides it: the file it would read (in
+    `__pycache__`, or under the prefix Python was given) starts with this
+    Python's magic number and names the source's modification time and size.
+    A file that is checked by a hash of the source, or not checked at all
+    (PEP 552), counts as current: reading the source to hash it is what
+    this check is there to say nothing needs.
+    """
+    import importlib.util
+
+    try:
+        compiled = importlib.util.cache_from_source(str(source))
+        with open(compiled, "rb") as stream:
+            header = stream.read(_BYTECODE_HEADER_BYTES)
+        found = source.stat()
+    except (OSError, NotImplementedError, ValueError):
+        return False
+    if len(header) < _BYTECODE_HEADER_BYTES or header[:4] != importlib.util.MAGIC_NUMBER:
+        return False
+    if int.from_bytes(header[4:8], "little") & _BYTECODE_HASH_BASED:
+        return True
+    return (int.from_bytes(header[8:12], "little") == int(found.st_mtime) & 0xFFFFFFFF
+            and int.from_bytes(header[12:16], "little") == found.st_size & 0xFFFFFFFF)
+
+
+def bytecode_line(package: Path | None = None, writes_bytecode: bool | None = None,
+                  can_write: Callable[[str], bool] | None = None) -> Line | None:
+    """A note when the package has modules without compiled bytecode and Python will not write it; else None.
+
+    Python compiles a module from source when it finds no current bytecode
+    for it, and keeps the result if it may. Where it may not (the package
+    folder cannot be written by this user, as in an install made by an
+    administrator or by `uv`, which compiles nothing unless told; or Python
+    was told to write none), it compiles the whole package again at every
+    start: every hook call and every command then takes several times as
+    long. Information, not a failure: nothing is less safe for it.
+
+    The arguments are for the tests: the package folder, whether this Python
+    writes bytecode, and whether this user may write into a folder.
+    """
+    import importlib.util
+
+    package = Path(__file__).resolve().parent if package is None else package
+    try:
+        sources = sorted(package.glob("*.py"))
+    except OSError:
+        return None
+    missing = [source for source in sources if not has_current_bytecode(source)]
+    if not missing:
+        return None
+    try:
+        folder = Path(importlib.util.cache_from_source(str(missing[0]))).parent
+    except (NotImplementedError, ValueError):  # this Python keeps no bytecode at all
+        return None
+    while not folder.is_dir() and folder != folder.parent:  # Python makes the folder if it may
+        folder = folder.parent
+    writes_bytecode = not sys.dont_write_bytecode if writes_bytecode is None else writes_bytecode
+    if writes_bytecode and (can_write or control_plane.can_write)(str(folder)):
+        return None  # Python writes it the first time each module is loaded: nothing to do
+    if writes_bytecode:
+        why = f"this user may not write it there ({shown_path(folder)})"
+    else:
+        why = "this Python was told to write none (-B or PYTHONDONTWRITEBYTECODE)"
+    command = shell_line([sys.executable, "-m", "compileall", str(package)])
+    return Line("info", f"compiled bytecode: {len(missing)} of the {len(sources)} modules in {shown_path(package)} "
+                        f"have none that this Python can use, and {why}. Python then compiles them again at every "
+                        "start, so every hook call and every command takes several times as long. Compile them "
+                        f"once, as a user who may write there: {printable(command, limit=1000)} (uv compiles nothing "
+                        "when it installs unless told: --compile-bytecode, or UV_COMPILE_BYTECODE=1)")
+
+
 def _lone_member_lines(wrapped: list[ServerReport], sessions: Path | None) -> list[Line]:
     """A warning when only one of the servers of a group joined the latest run recorded in the group's file."""
     group = wrapped[0].session_group if wrapped else None
@@ -472,8 +601,9 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
     if proxy is None and mentions_proxy(words):
         report = ServerReport(shown_name, "broken", [Line(
             "fail", f"NOT protected: {_shown(words)} starts the proxy only after other words, or from a package that "
-                    "is not agent-sentinel at a version (a URL or a path); either may run something else, unchecked. "
-                    "Make the entry start the server directly, then run wrap")])
+                    "is not agent-sentinel-mcp at a version with the command agent-sentinel (a URL, a path, another "
+                    "name); either may run something else, unchecked. Make the entry start the server directly, "
+                    "then run wrap")])
         report.lines += _secret_lines(entry)
         return report
     if proxy is None:
@@ -622,6 +752,12 @@ def _check_launcher(lines: list[Line], proxy: ProxyCommand, project: Path | None
         return
     module = proxy.python_module()  # whatever harmless options come before -m
     if module is None:
+        if len(proxy.launcher) == 2:  # the agent-sentinel command and "proxy": no Python is named, and no runner
+            lines.append(Line("info", "doctor cannot tell which installed package provides the command "
+                                      f"{printable(starter, limit=200)}: the name agent-sentinel on PyPI is another "
+                                      f"project's (this project's package is {DISTRIBUTION}), and a command of that "
+                                      "name is whatever was installed under it. An entry that wrap writes names the "
+                                      "Python instead"))
         return
     python, isolated = module
     if proxy.imports_from_its_folder():  # a user's own configuration: a project's has failed above
@@ -943,6 +1079,8 @@ _VALUE_CHECKS: dict[str, Callable[[str], Any]] = {
     "--audit-max-bytes": mcp_proxy._audit_max_bytes,
     "--session-group": mcp_proxy._session_group,
     "--on-server-change": _server_change,
+    "--allow-method": mcp_proxy._extra_method,
+    "--allow-extension": mcp_proxy._extra_extension,
 }
 # The options the proxy refuses to start with unless --audit is given too (mcp_proxy.main).
 _NEED_AUDIT = ("--audit-key-file", "--audit-required", "--audit-max-bytes")
@@ -1225,12 +1363,14 @@ def control_files(reports: list[ConfigReport], hooks: list[tuple[str, str]]) -> 
 
 
 def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyReport],
-                        settings: list[control_plane.SettingsFile]) -> list[Line]:
+                        settings: list[control_plane.SettingsFile],
+                        managed: Sequence[control_plane.ManagedSource] = ()) -> list[Line]:
     """Whether servers, policies or other users can reach agent-sentinel's own files (control_plane.py).
 
-    Lines about one server go into its report; the rest are returned.
+    Lines about one server go into its report; the rest are returned. `managed`: Claude Code's managed
+    sources, whose hooks name a policy, a log and a state folder as those of a settings file do.
     """
-    hooks = control_plane.hook_paths(settings)
+    hooks = control_plane.hook_paths([*settings, *managed])
     files, too_many = control_plane.unique(control_files(reports, hooks))
     # The installation this doctor itself runs from: a handful of real folders, kept apart from the files
     # above so that a configuration naming a thousand of those cannot crowd it out.
@@ -1322,6 +1462,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         print(f"{_mark('warn')}{printable(exc, limit=300)}")
     if extras is not None and extras.advisory_list is not None:
         print(f"{_mark(extras.advisory_list.level)}{extras.advisory_list.text}")
+    if extras is not None and extras.bytecode is not None:
+        print(f"{_mark(extras.bytecode.level)}{extras.bytecode.text}")
     if not reports:
         print("\nNo MCP client configuration was found. Check a file with: agent-sentinel doctor --config FILE")
     for report in reports:
@@ -1355,6 +1497,10 @@ def _print_extras(extras: Extras) -> None:
         print("\nControl plane (agent-sentinel's own files: policies, pins, audit logs, hook state, approvers; and "
               "the installation it runs from):")
         for line in extras.control_plane:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.claude_code:
+        print("\nClaude Code hooks (what can switch them off, or decide a call before them):")
+        for line in extras.claude_code:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
@@ -1421,7 +1567,9 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "shared_pins": [{"path": printable(path, limit=500), "servers": names} for path, names in shared],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
                        "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
+        "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
+        "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
