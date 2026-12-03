@@ -387,6 +387,9 @@ class HookSettings:
     audit_key_file: Path | None = None
     audit_required: bool = False
     audit_max_bytes: int | None = None
+    # Which host's hook this is, written as "server" into its audit records. The adapters for other
+    # hosts (hosts.py) give their own name; `hook claude-code` never sets it.
+    server_name: str = AUDIT_SERVER_NAME
 
 
 # ---- reading an event ----------------------------------------------------------------------------
@@ -677,26 +680,10 @@ def _policy_change_refusal(settings: HookSettings, firewall: Firewall, event: di
     refusal's audit record is written without the policy (_log_failure): the
     file that was just loaded is the one that is not trusted.
     """
-    name, sha256 = event["hook_event_name"], firewall.policy_sha256
-    setting = firewall.policy.hook.policy_changes
+    name = event["hook_event_name"]
     try:
-        if sha256 is None:
-            raise PolicyRecordError("the policy was not loaded from a file")
-        record = PolicyRecord(settings.state_dir, event["session_id"])
-        if name == SESSION_START and event.get("source") in NEW_SESSION_SOURCES:
-            record.remember(sha256, setting)
-            return None
-        seen = record.seen(sha256, setting)
-        if seen.created:
-            _begun_without_a_start(settings, firewall, event)
-        if seen.sha256 == sha256:
-            return None
-        change = (f"the policy file changed during the session: the session began with the file whose SHA-256 is "
-                  f"{seen.sha256}, and the file is now {sha256}")
-        if seen.policy_changes == "audit":
-            firewall.note(_POLICY_LABEL, f'{change}; recorded only (hook.policy_changes was "audit" when the '
-                                         "session began), so the new policy applies", event=POLICY_CHANGE_EVENT)
-            record.remember(sha256, seen.policy_changes)  # one record for each change, not for each event
+        change = policy_change(settings, firewall, event)
+        if change is None:
             return None
     except (PolicyRecordError, ValueError) as exc:
         problem = f"the policy this session began with is not known: {exc}"
@@ -715,6 +702,39 @@ def _policy_change_refusal(settings: HookSettings, firewall: Firewall, event: di
         return HookAnswer(exit_code=EXIT_BLOCK, message=told)
     ref = _log_failure(settings.audit, event, reason, RULE_HOOK_POLICY_CHANGES, settings)
     return _policy_changed_answer(name, ref, told)
+
+
+def policy_change(settings: HookSettings, firewall: Firewall, event: dict[str, Any]) -> str | None:
+    """What refuses an event of a session whose policy file is no longer the one it began with; None to go on.
+
+    The part of _policy_change_refusal that no host's answer enters, so that
+    the adapters for other hosts judge a changed policy file by it too
+    (hosts.py): the record of the policy the session began with is made,
+    kept or compared, a change under "audit" is noted and taken up, and a
+    change under "block" comes back as the text of what changed.
+    PolicyRecordError or ValueError when the record cannot be used.
+    """
+    name, sha256 = event["hook_event_name"], firewall.policy_sha256
+    setting = firewall.policy.hook.policy_changes
+    if sha256 is None:
+        raise PolicyRecordError("the policy was not loaded from a file")
+    record = PolicyRecord(settings.state_dir, event["session_id"])
+    if name == SESSION_START and event.get("source") in NEW_SESSION_SOURCES:
+        record.remember(sha256, setting)
+        return None
+    seen = record.seen(sha256, setting)
+    if seen.created:
+        _begun_without_a_start(settings, firewall, event)
+    if seen.sha256 == sha256:
+        return None
+    change = (f"the policy file changed during the session: the session began with the file whose SHA-256 is "
+              f"{seen.sha256}, and the file is now {sha256}")
+    if seen.policy_changes == "audit":
+        firewall.note(_POLICY_LABEL, f'{change}; recorded only (hook.policy_changes was "audit" when the '
+                                     "session began), so the new policy applies", event=POLICY_CHANGE_EVENT)
+        record.remember(sha256, seen.policy_changes)  # one record for each change, not for each event
+        return None
+    return change
 
 
 def _begun_without_a_start(settings: HookSettings, firewall: Firewall, event: dict[str, Any]) -> None:
@@ -803,7 +823,7 @@ def open_firewall(settings: HookSettings, session_id: str) -> Firewall:
         Policy.from_file(settings.policy),
         settings.audit,
         log_args=settings.log_args,
-        server_name=AUDIT_SERVER_NAME,
+        server_name=settings.server_name,
         session_id=session_id,
         session_store=FileSessionStore(settings.state_dir, session_id),
         rate_limiter=FileRateLimiter(settings.state_dir, session_id, missing=counts_began_at_a_call),
@@ -919,14 +939,15 @@ def _log_failure(
     session = event.get("session_id")
     call_id = event.get("tool_use_id")
     session_id = session if _text(session, MAX_SESSION_ID_CHARS) else None
+    server = AUDIT_SERVER_NAME if settings is None else settings.server_name
     try:
         try:
             firewall = Firewall(
-                Policy(), audit, log_args=False, server_name=AUDIT_SERVER_NAME, session_id=session_id,
+                Policy(), audit, log_args=False, server_name=server, session_id=session_id,
                 **_audit_options(settings),
             )
         except ValueError:  # the key file (AuditKeyError) or the size cannot be used
-            firewall = Firewall(Policy(), audit, log_args=False, server_name=AUDIT_SERVER_NAME, session_id=session_id)
+            firewall = Firewall(Policy(), audit, log_args=False, server_name=server, session_id=session_id)
         with firewall.call_origin(fields=origin_fields(event)):
             decision = firewall.refuse(
                 event_label(event), reason, event=_AUDIT_EVENTS.get(event.get("hook_event_name"), "call"), rule=rule,
@@ -947,15 +968,15 @@ def _log_note(
     `settings` has one that can be used, and written unsigned when the key
     itself cannot be read.
     """
+    server = AUDIT_SERVER_NAME if settings is None else settings.server_name
     try:
         try:
             firewall = Firewall(
-                Policy(), audit, log_args=False, server_name=AUDIT_SERVER_NAME, session_id=session_id,
+                Policy(), audit, log_args=False, server_name=server, session_id=session_id,
                 **_audit_options(settings)
             )
         except ValueError:  # the key file (AuditKeyError) or the size cannot be used
-            firewall = Firewall(Policy(), audit, log_args=False, server_name=AUDIT_SERVER_NAME,
-                                session_id=session_id)
+            firewall = Firewall(Policy(), audit, log_args=False, server_name=server, session_id=session_id)
         firewall.note(label, reason, event=event)
     except Exception:
         pass

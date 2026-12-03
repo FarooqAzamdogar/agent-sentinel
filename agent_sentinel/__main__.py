@@ -153,6 +153,12 @@ def _run(argv: list[str]) -> int:
         from . import cli_hook
 
         return cli_hook.run_event(argv[2:])
+    if argv[:1] == ["hook"] and len(argv) > 1:
+        # What another host runs for every event (hosts.py): answered the same way, by that host's adapter.
+        from . import cli_hook
+
+        if argv[1] in cli_hook.OTHER_HOSTS:
+            return cli_hook.run_host_event(argv[1], argv[2:])
     if argv[:1] == ["proxy"]:  # the proxy parses its own arguments, including the '--' part
         from . import mcp_proxy
 

@@ -124,7 +124,7 @@ AGENT_CONFIG_PATTERN = (
     r"|(^|[\\/:])\.cursorrules\b"
     r"|(^|[\\/:])\.(gemini|windsurf)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
-    r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/]config\.toml\b"
+    r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/](config\.toml|hooks\.json|requirements\.toml)\b"
     r"|(^|[\\/:])\.git" + FOLDER_STREAM + r"[\\/](hooks|config)\b"
     r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\b"
     r"|(^|[\\/:])([\w.]+_)?profile\.ps1\b"
@@ -317,6 +317,24 @@ CLAUDE_CODE_DOCUMENTED_TOOLS = (
 # and BashOutput before it: an older Claude Code still calls them. Whether today's reference still lists
 # Task, MultiEdit and KillShell was not checked; their rules are kept as they were.
 CLAUDE_CODE_FORMER_TOOLS = ("TaskOutput", "BashOutput", "KillShell", "MultiEdit", "Task")
+# Codex CLI's own tools as a hook's input names them (hook mode), from its hooks guide ("Tool coverage") and
+# its source at rust-v0.173.0, read on the day below; a test holds the codex template to the table: each
+# name has a rule there or is in CODEX_TOOLS_WITHOUT_A_RULE, never both and never neither. NOT every tool
+# Codex has: the list of its function tools was not confirmed, and one that is not here gets the policy's
+# default. Its hosted tools (web search) are not handed to hooks at all. To update: read the guide's table,
+# add every name it lists here, and the test says which need a decision.
+CODEX_TOOL_TABLE_DATE = "2026-12-03"
+CODEX_DOCUMENTED_TOOLS = ("Bash", "apply_patch", "update_plan", "spawn_agent")
+# "Bash" is Codex's shell tool on every system; "apply_patch" is every file write and edit. The adapter
+# reads the files out of the patch and gives them to the policy in this argument (codex_hooks.PATHS_ARGUMENT;
+# a test holds the two together).
+CODEX_SHELL_TOOL = "Bash"
+CODEX_WRITE_TOOL = "apply_patch"
+CODEX_PATHS_ARGUMENT = "paths"
+# Tools that neither read nor send anything the flow rules care about: the plan, and starting a subagent,
+# whose own tool calls come to the hooks one by one.
+CODEX_PLAIN_TOOLS = ("update_plan", "spawn_agent")
+CODEX_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
 # The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
 # skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
 # and the name cannot tell the two apart), or a name that holds "mcp__", as its permission rules write
@@ -581,6 +599,39 @@ def _claude_code(strict: bool) -> dict[str, Any]:
     return policy
 
 
+def _codex() -> dict[str, Any]:
+    """A policy for the Codex CLI hooks (`hook install codex`), with Codex's own tool names.
+
+    Codex cannot ask a person from a hook: a call a rule asks about is
+    refused there. So this template asks about nothing. What the claude-code
+    template asks about, it refuses: a write to agent settings and
+    instruction files, a command that reaches the network, installs
+    packages, writes agent settings or hides what it runs, and a command the
+    reader cannot read. MCP tools have no rule and get the default; add one
+    for each tool the agent should use.
+    """
+    policy = _baseline()
+    tools = policy["tools"]
+    tools[CODEX_SHELL_TOOL] = {
+        "action": "allow", "labels": ["private"],
+        "deny_args": [{"arg": "command", "pattern": CONTROL_SETTING_PATTERN}],
+        "command": {"shell": "bash", "deny_classes": list(COMMAND_CLASSES_ASKED), "unreadable": "block",
+                    "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
+    }
+    tools[CODEX_WRITE_TOOL] = {
+        "action": "allow", "labels": [],
+        "deny_args": [{"arg": CODEX_PATHS_ARGUMENT, "type": "path", "roots": list(SECRET_ROOTS)},
+                      *write_protection((CODEX_PATHS_ARGUMENT,), "block")],
+    }
+    tools.update(_rules(CODEX_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    # A result that reads like instructions reaches the model with a notice to treat it as data (PostToolUse
+    # additionalContext). A result that holds a secret is withheld: Codex takes no redacted copy from a hook.
+    policy["injection"]["warn_severity"] = "medium"
+    policy["secrets"]["in_results"] = "block"
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
+    return policy
+
+
 _NEXT_COMMON = (
     "Check the tool names against your servers: agent-sentinel inspect --policy {policy} -- <server command>",
     "Validate it: agent-sentinel validate {policy}",
@@ -653,6 +704,19 @@ TEMPLATES: dict[str, Template] = {
             (
                 "Validate it: agent-sentinel validate {policy}",
                 "Install the hooks: agent-sentinel hook install claude-code --policy {policy}",
+            ),
+        ),
+        Template(
+            "codex",
+            "For the Codex CLI hooks: Codex's shell tool (Bash) and its patch tool (apply_patch, every file write), "
+            "with credential folders kept out of reach. Codex cannot ask a person from a hook, so what the "
+            "claude-code template asks about is refused here: writes to agent settings and instruction files, and "
+            "commands that reach the network, install packages, write agent settings or hide what they run. MCP "
+            "tools get the default until you add rules for them.",
+            _codex(),
+            (
+                "Validate it: agent-sentinel validate {policy}",
+                "Install the hooks: agent-sentinel hook install codex --policy {policy}",
             ),
         ),
     )
