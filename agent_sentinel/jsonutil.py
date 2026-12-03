@@ -79,6 +79,58 @@ def loads(text: str | bytes) -> Any:
                       parse_constant=no_constant)
 
 
+def without_comments(text: str) -> str:
+    """JSON with comments (JSONC, as VS Code writes its files) as plain JSON text of the same length.
+
+    A `//` comment up to the end of its line and a `/* */` comment become
+    spaces, and so does a comma that only a `}` or `]` follows (a trailing
+    comma). Line breaks stay, so a line and a column of the result are those
+    of the file. Nothing else is forgiven: what is left is read by `loads`
+    with every hook above. One pass over the text; inside a string nothing
+    is a comment. Raises ValueError for a `/* */` comment that is not closed.
+    """
+    out = list(text)
+    index, size = 0, len(text)
+    last = ""  # the last character outside strings, comments and white space
+    comma = -1  # where a comma stands that may still turn out to be a trailing one
+    while index < size:
+        char = text[index]
+        if char == '"':
+            index += 1
+            while index < size and text[index] != '"':
+                index += 2 if text[index] == "\\" else 1
+            index += 1
+            last, comma = '"', -1
+        elif char == "/" and text[index + 1:index + 2] == "/":
+            end = index
+            while end < size and text[end] not in "\r\n":
+                end += 1
+            out[index:end] = " " * (end - index)
+            index = end
+        elif char == "/" and text[index + 1:index + 2] == "*":
+            end = text.find("*/", index + 2)
+            if end == -1:
+                raise ValueError("a /* comment that is not closed")
+            for at in range(index, end + 2):
+                if text[at] not in "\r\n":
+                    out[at] = " "
+            index = end + 2
+        else:
+            if char not in " \t\r\n":
+                if char in "}]" and comma != -1:
+                    out[comma] = " "
+                # A comma with no value before it ("[,]") is no trailing comma: it stays, and is refused.
+                comma = index if char == "," and last not in ("", "[", "{", ",", ":") else -1
+                last = char
+            index += 1
+    return "".join(out)
+
+
+def loads_with_comments(text: str) -> Any:
+    """Parse JSON that may have comments and trailing commas, and is strict JSON otherwise (see `loads`)."""
+    return loads(without_comments(text))
+
+
 def strict_loads(text: str, label: str) -> Any:
     """Parse strict JSON, or raise ValueError with a message for a person that starts with `label`.
 

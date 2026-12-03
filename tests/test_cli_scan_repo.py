@@ -67,13 +67,14 @@ class TextOutput(CommandTest):
 
     def test_what_was_not_checked_and_not_entered_is_said(self):
         self.put("AGENTS.md", CLEAN)
-        self.put(".vscode/mcp.json", "{ // comment\n}")
+        self.put(".cursor/mcp.json", "{ // comment\n}")
+        self.put(".vscode/mcp.json", "{ // VS Code writes comments, and this file is read with them\n}")
         self.put("node_modules/x/AGENTS.md", INJECTION)
         self.put(".claude/skills/a/SKILL.md", "A skill.\n")
         self.put(".claude/skills/a/logo.bin", bytes(range(256)) * 4)
         code, out, _ = run_cli("scan-repo")
         self.assertEqual(code, 2)
-        self.assertIn("Not checked:\n  .vscode/mcp.json: not strict JSON", out)
+        self.assertIn("Not checked:\n  .cursor/mcp.json: not strict JSON", out)
         self.assertIn("Not entered: node_modules\n", out)
         self.assertIn("Not read as text: 1 file(s) beside a skill", out)
         self.assertIn("Result: ERROR: 1 agent file(s) could not be checked", out)

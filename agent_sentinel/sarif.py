@@ -1,4 +1,5 @@
-"""Findings as a SARIF 2.1.0 log, the format GitHub's code scanning reads (doctor, inspect, scan: --format sarif).
+"""Findings as a SARIF 2.1.0 log, the format GitHub's code scanning reads (--format sarif of doctor, inspect,
+scan and scan-repo).
 
 A command hands over its findings as plain data and gets one log back:
 
@@ -14,7 +15,11 @@ tuple in that order works too, and so does a mapping with those five keys.
 The level is the command's own word: "fail", "warn" and "info" (doctor),
 "high", "medium" and "low" (scan), or SARIF's "error", "warning" and "note".
 A word this module does not know counts as "error": a finding is never made
-smaller by a level nobody mapped.
+smaller by a level nobody mapped. A sixth thing is optional: `suppressed`,
+why a person accepted the finding (scan-repo's accept file). Such a finding
+stays in the log as a result with one entry in `suppressions` (kind
+"external", status "accepted", the reason as its justification), which is
+how SARIF marks a result that was looked at and set aside (section 3.35).
 
 What the log holds, and why:
 
@@ -32,7 +37,9 @@ What the log holds, and why:
   rule id and the logical location go through `printable`, the built-in
   secret formats are redacted once more (leaks.redact: the commands mask
   what they quote, this is a second net), and the home folder's path
-  becomes "~" wherever it is written. `dumps` writes ASCII only.
+  becomes "~" wherever it is written: as the system spells it, as it
+  resolves, and on Windows in the short (8.3) spelling Windows gives for
+  the whole path, when it gives one. `dumps` writes ASCII only.
 * Bounds: at most MAX_RESULTS results (the gravest first when there are
   more, and `invocations[0].toolExecutionNotifications` says how many were
   left out), MAX_MESSAGE_CHARS characters of a message (at most twice that
@@ -53,8 +60,9 @@ What this was written from, read on 2026-12-03:
 * the OASIS standard "Static Analysis Results Interchange Format (SARIF)
   Version 2.1.0" (sections 3.13 sarifLog, 3.14 run, 3.19 toolComponent,
   3.20 invocation, 3.27 result, 3.28 location, 3.29 physicalLocation, 3.30
-  region, 3.33 logicalLocation, 3.49 reportingDescriptor, 3.58
-  notification), from memory of its text: it was not fetched that day.
+  region, 3.33 logicalLocation, 3.35 suppression, 3.49 reportingDescriptor,
+  3.58 notification), from memory of its text: it was not fetched that day.
+  What GitHub does with a result that has a suppression was not read.
 
 No log has been uploaded to GitHub yet: what it does with one is taken from
 its documentation, and `tests/test_sarif.py` holds the log to that.
@@ -110,7 +118,7 @@ LEVELS = {
     "high": "error", "medium": "warning", "low": "note",
 }
 _GRAVEST_FIRST = {"error": 0, "warning": 1, "note": 2}
-_FIELDS = ("rule", "level", "message", "file", "line")
+_FIELDS = ("rule", "level", "message", "file", "line", "suppressed")
 
 
 class Finding(NamedTuple):
@@ -121,6 +129,7 @@ class Finding(NamedTuple):
     message: str
     file: str | None = None
     line: int | None = None
+    suppressed: str | None = None  # why a person accepted it; None or "" for a finding nobody accepted
 
 
 class Rule(NamedTuple):
@@ -253,6 +262,9 @@ def _result(finding: Finding, rule_id: str, rule_index: int, base: str, homes: S
         name = _bounded(printable(without_home(finding.file[:MAX_PATH_CHARS], homes), limit=MAX_PATH_CHARS),
                         MAX_PATH_CHARS)
         result["locations"] = [{"logicalLocations": [{"fullyQualifiedName": name, "kind": "resource"}]}]
+    if isinstance(finding.suppressed, str) and finding.suppressed:
+        result["suppressions"] = [{"kind": "external", "status": "accepted",
+                                   "justification": _shown(finding.suppressed, homes)}]
     digest = hashlib.sha256("\0".join((rule_id, uri or "", message)).encode("utf-8")).hexdigest()[:16]
     seen[digest] = seen.get(digest, 0) + 1
     result["partialFingerprints"] = {"primaryLocationLineHash": f"{digest}:{seen[digest]}"}
@@ -328,9 +340,29 @@ def _home_spellings() -> list[str]:
             spellings.add(os.path.realpath(home))
         except (OSError, ValueError):
             pass
+        spellings |= {short for short in map(_short_path, list(spellings)) if short}
     spellings |= {path.replace("\\", "/") for path in spellings} | {path.replace("\\", "\\\\") for path in spellings}
     return sorted((path for path in spellings if len(path.strip("\\/")) > 3 and os.path.dirname(path) != path),
                   key=len, reverse=True)
+
+
+def _short_path(path: str) -> str:
+    """A folder's path in the short (8.3) names Windows keeps for it (C:/Users/LONGNA~1); "" when this is
+    not Windows, the folder is not there, or it has no such names (a volume may keep none).
+
+    Only the spelling Windows gives for the whole path is known: one with some parts short and some long
+    is not recognised.
+    """
+    if sys.platform != "win32" or "\0" in path:
+        return ""
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(MAX_PATH_CHARS)
+        length = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, MAX_PATH_CHARS)
+    except (OSError, ValueError, AttributeError, ImportError):
+        return ""
+    return buffer.value if 0 < length < MAX_PATH_CHARS else ""
 
 
 def without_home(text: str, homes: Sequence[str]) -> str:

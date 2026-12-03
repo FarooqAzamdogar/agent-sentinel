@@ -35,6 +35,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [Contain or sandbox the server](#contain-or-sandbox-the-server)
 - [Checking how a server is started](#checking-how-a-server-is-started)
 - [Checking a repository's agent files](#checking-a-repositorys-agent-files)
+- [In CI: SARIF and a GitHub Action](#in-ci-sarif-and-a-github-action)
 - [What the proxy does with each MCP message](#what-the-proxy-does-with-each-mcp-message)
 - [The audit log](#the-audit-log)
 - [The secret guard](#the-secret-guard)
@@ -1377,7 +1378,7 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `test` | Run a policy's test cases. Exit code 1 if any fails, for CI. `--quiet` (or `-q`) prints only the cases that fail, and the summary. | `agent-sentinel test policy.json cases.json` |
 | `validate` | Check a policy file, print a summary, and warn about likely mistakes. | `agent-sentinel validate policy.json` |
 | `scan` | Scan text files (or stdin) for prompt injection. | `agent-sentinel scan --policy policy.json page.html` |
-| `scan-repo` | Check a repository's agent files (instructions, skills, hooks and settings, MCP configurations) before an agent reads them. A hygiene check, not malware detection. `--fail-on LEVEL` sets the level that fails, `--accept-file FILE` names the accepted findings, `--format json` prints JSON. See [Checking a repository's agent files](#checking-a-repositorys-agent-files). | `agent-sentinel scan-repo --fail-on medium` |
+| `scan-repo` | Check a repository's agent files (instructions, skills, hooks and settings, MCP configurations) before an agent reads them. A hygiene check, not malware detection. `--fail-on LEVEL` sets the level that fails, `--accept-file FILE` names the accepted findings, `--format json` prints JSON and `--format sarif` a log for code scanning. See [Checking a repository's agent files](#checking-a-repositorys-agent-files). | `agent-sentinel scan-repo --fail-on medium` |
 | `report` | Summarize an audit log: whether its hash chain is intact, calls, top reasons for blocks with how to fix each, the last blocks. | `agent-sentinel report audit.jsonl --since 2h --show-args` |
 | `explain` | Explain blocks from the audit log, by reference or the last few. | `agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json` |
 | `suggest` | Draft exact-name rules from a monitor-mode log, as a diff. Writes only with `--out`. | `agent-sentinel suggest audit.jsonl --policy policy.json` |
@@ -1769,7 +1770,7 @@ What it reads, in any folder of the repository, names compared without case:
 |---|---|
 | Instructions | `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `MEMORY.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, and every file under `.github/instructions/`, `.cursor/rules/`, `.windsurf/rules/`, `.claude/rules/`, `.claude/commands/` and `.claude/agents/` |
 | Skills | every file under `.claude/skills/`, `.agents/skills/`, `.codex/skills/`, `.cursor/skills/`, `.gemini/skills/` and `.github/skills/`, and every file in and below any folder that holds a `SKILL.md` |
-| Hooks and settings | `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.github/hooks/*.json` |
+| Hooks and settings | `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml` (reported, not read), `.cursor/hooks.json`, `.github/hooks/*.json`, `.github/copilot/settings.json`, `.github/copilot/settings.local.json` |
 | MCP configurations | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` |
 
 What it reports, each finding with a rule id, a level (`low`, `medium`, `high`), the file and, where it can tell, the line:
@@ -1777,21 +1778,24 @@ What it reports, each finding with a rule id, a level (`low`, `medium`, `high`),
 | Rule id | Level | What it means |
 |---|---|---|
 | `text.RULE` | the detector's | A detector rule matched in an instruction file or a skill: injection phrasing, hidden characters, a link that carries data out. `RULE` is the detector's name for it. The line is where the pattern is complete. |
-| `hook.runs-program` | medium | The file runs a program when the agent starts or acts: a hook's command. The command is printed with its secrets masked. |
+| `hook.runs-program` | medium | The file runs a program when the agent starts or acts: a hook's command, in each member a host reads one from (`command`; Codex's `commandWindows`; GitHub Copilot's `bash`, `powershell` and `exec` with `args`). The command is printed with its secrets masked. |
+| `hook.other-handler` | medium | A hook that runs no command line: it calls an MCP tool (`mcp_tool`), sends what the agent does to a URL (`http`), or gives a prompt to a model or an agent. What it does is not read. |
+| `hook.toml-not-read` | medium, low | A `.codex/config.toml`. Codex also takes hooks written under `[hooks]` in it, and this check reads no TOML: "holds hooks; not read" at medium when the word `hooks` is in the file, "not read" at low when it is not. |
+| `setting.disables-hooks` | medium | `disableAllHooks` is set. In a repository's settings file it switches off every hook of a session there, your own protecting hooks included. |
 | `setting.runs-program` | medium | A setting that runs a program: `statusLine`, `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `otelHeadersHelper`. |
 | `command.network`, `command.install`, `command.secret_read`, `command.config_write` | medium | What the [command reader](#command-rules) finds in such a command. |
 | `command.obfuscation`, `command.encoded_host` | high | The command hides what it runs, or names a host that looks like it carries data. |
 | `command.unreadable` | medium | The command cannot be read with certainty, so what it does is not known. A command that starts with a variable is one. |
 | `mcp.malicious-package` | high | A server is started from a package the [advisory list](#known-bad-packages) has as malware. |
 | `mcp.vulnerable-package`, `mcp.typosquat`, `mcp.unpinned-package`, `mcp.risky-launch` | medium | What `doctor`'s [launch check](#the-launch-check) says about the entry, from the same functions. |
-| `mcp.secret-in-file` | medium | An entry's `env` or `headers` names a secret, or an argument holds one. The value is never printed. |
+| `mcp.secret-in-file` | medium | An entry's `env` or `headers` names a secret, or an argument holds one. The value is never printed. A value that is only a reference the client fills in (`${VAR}`, `${env:VAR}`, `${input:name}`, and `Bearer ` before one) is no secret and is not reported; a reference beside other text, or with a default (`${VAR:-text}`), still is. |
 | `mcp.remote-server`, `mcp.unusable-entry` | low | A remote URL, which the proxy cannot stand in front of; an entry with no usable command. |
 
-A hook is not wrong in itself. The finding is there so that a person reads the command once, before the agent's host runs it.
+A hook is not wrong in itself. The finding is there so that a person reads the command once, before the agent's host runs it. Hooks are read in the shapes the hosts document: an event's list of handlers, or of groups with a `matcher` and their own `hooks`. Hooks in any other shape make the file "not checked", and the command ends with 2: a shape this check does not know is never counted as clean.
 
-**Exit codes**, as `scan` has them: 0 when nothing is found, 1 when something is, 2 when an agent file could not be checked or the options are wrong. With `--fail-on LEVEL`, 1 only for a finding at or above the level. `--format json` prints `verdict`, `findings` (one record each: `rule`, `level`, `message`, `file`, `line`, `accepted`, `accepted_for`), `files` (each with its `kind` and `sha256`), `not_checked`, `not_entered` and `note`.
+**Exit codes**, as `scan` has them: 0 when nothing is found, 1 when something is, 2 when an agent file could not be checked or the options are wrong. With `--fail-on LEVEL`, 1 only for a finding at or above the level. `--format json` prints `verdict`, `findings` (one record each: `rule`, `level`, `message`, `file`, `line`, `accepted`, `accepted_for`), `files` (each with its `kind` and `sha256`), `not_checked`, `not_entered` and `note`. `--format sarif` prints a SARIF log for code scanning, see [In CI](#in-ci-sarif-and-a-github-action).
 
-**Bounds.** It never runs what it finds, looks nothing up on the network, and needs no git. It follows no link out of the folder: a link to a file inside it is read, a link to a folder is not entered. It does not enter `.git`, `.hg`, `.svn`, `.jj`, `node_modules`, `site-packages` or a folder that holds a `pyvenv.cfg` (a virtual environment), and names the ones it passed. It reads at most 2,000 agent files of at most 1 MiB each and 32 MiB together, and looks at no more than 500,000 folder entries, 40 folders deep. An agent file it did not check (too large, not strict JSON, a link out of the folder, past a limit) is listed under "Not checked", and the command then ends with 2: a file nobody checked is never counted as clean. A file beside a skill that starts like a binary file is counted and not read.
+**Bounds.** It never runs what it finds, looks nothing up on the network, and needs no git. It follows no link out of the folder: a link to a file inside it is read, a link to a folder is not entered. It does not enter `.git`, `.hg`, `.svn`, `.jj`, `node_modules`, `site-packages` or a folder that holds a `pyvenv.cfg` (a virtual environment), and names the ones it passed. It reads at most 2,000 agent files of at most 1 MiB each and 32 MiB together, and looks at no more than 500,000 folder entries, 40 folders deep. An agent file it did not check (too large, not strict JSON, a link out of the folder, past a limit) is listed under "Not checked", and the command then ends with 2: a file nobody checked is never counted as clean. `.vscode/mcp.json` alone may have comments and trailing commas, as VS Code writes it; every other file is strict JSON. A file beside a skill that starts like a binary file is counted and not read.
 
 ### Accepting a finding
 
@@ -1830,9 +1834,10 @@ Pin `rev` to a full commit id. A tag or a branch can be moved to other code, and
 
 ## In CI: SARIF and a GitHub Action
 
-`doctor`, `inspect` and `scan` take `--format sarif` and print one [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, the format that GitHub's code scanning reads. With it the findings show in a repository's Security tab and on its pull requests:
+`doctor`, `inspect`, `scan` and `scan-repo` take `--format sarif` and print one [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, the format that GitHub's code scanning reads. With it the findings show in a repository's Security tab and on its pull requests:
 
 ```bash
+agent-sentinel scan-repo --fail-on medium --format sarif > scan-repo.sarif
 agent-sentinel doctor --config .mcp.json --format sarif > doctor.sarif
 agent-sentinel scan --fail-on high --format sarif AGENTS.md docs/*.md > scan.sarif
 ```
@@ -1841,6 +1846,7 @@ The exit codes are those of the other formats. What a log holds:
 
 | | Results | Rule id | Level | File and line |
 |---|---|---|---|---|
+| `scan-repo` | one for each finding, the accepted ones too: an accepted finding has a `suppressions` entry (kind `external`, status `accepted`) that says so | the ids of [its table](#checking-a-repositorys-agent-files), such as `text.instruction_override`, `hook.runs-program`, `mcp.unpinned-package` | high: `error`, medium: `warning`, low: `note` | the agent file, and the line when the scan knows it. A file that was not checked is a notification of the run, not a result |
 | `doctor` | one for each `[fail]` and `[warn]` line; `[ok]` and `[info]` lines are not findings | one of `doctor.*` and `launch.*`, such as `doctor.server-unprotected`, `doctor.server-broken`, `doctor.secret-in-config`, `launch.unpinned-package`, `launch.malware` | fail: `error`, warn: `warning` | the configuration, policy or baseline file; for a server, the line its entry begins at, when the name is written once in the file |
 | `scan` | one for each finding | the detector's rule, such as `instruction_override` | high: `error`, medium: `warning`, low: `note` | the scanned file; no line, the detector knows none |
 | `inspect` | one for each tool or instruction the proxy removes, a refused or unreadable list, and each launch warning | `inspect.*` and `launch.*` | removed: `error`, the rest `warning` | none: a server is not a file |
@@ -1854,7 +1860,7 @@ Things to know:
 
 ### The GitHub Action
 
-The repository is also a GitHub Action that runs `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0 and has not run on GitHub yet**: it was written from GitHub's documentation and is tested here against stand-ins. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
+The repository is also a GitHub Action that runs `scan-repo`, `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0 and has not run on GitHub yet**: it was written from GitHub's documentation and is tested here against stand-ins. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
 
 ```yaml
 name: agent-sentinel
@@ -1862,7 +1868,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  doctor:
+  scan-repo:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1873,14 +1879,14 @@ jobs:
           persist-credentials: false
       - uses: FarooqAzamdogar/agent-sentinel@FULL_COMMIT_ID
         with:
-          command: doctor
+          command: scan-repo
 ```
 
 | Input | Default | Meaning |
 |---|---|---|
-| `command` | `doctor` | `doctor` or `scan`. `inspect` starts the server it is given, so the action does not offer it. |
-| `files` | for `doctor`: `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, where they exist | The files, one per line: configurations for `doctor`, text files for `scan` (required there). |
-| `fail-on` | any finding | `scan` only: `low`, `medium` or `high`. |
+| `command` | `scan-repo` | `scan-repo`, `doctor` or `scan`. `scan-repo` is the default because it needs no list of files and has something to read in any repository that has agent files; `doctor` stops when the repository has no MCP configuration. `inspect` starts the server it is given, so the action does not offer it. |
+| `files` | for `doctor`: `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, where they exist | The files, one per line: configurations for `doctor`, text files for `scan` (required there). `scan-repo` finds its files itself and takes none. |
+| `fail-on` | any finding | `scan-repo` and `scan`: `low`, `medium` or `high`. |
 | `policy` | none | `scan` only: a policy file whose `injection.block_severity` judges the findings. Not together with `fail-on`. |
 | `fail-on-findings` | `true` | Whether the job fails when something is found (exit code 1). An error (exit code 2) always fails it. |
 | `upload` | `true` | Whether the log is uploaded to code scanning. |
@@ -1890,8 +1896,9 @@ jobs:
 Its outputs are `sarif-file`, the path of the log, and `exit-code`.
 
 - **Nothing is installed.** agent-sentinel runs from the action's own checked-out copy, which is the commit you pinned: no `pip`, nothing from PyPI, no network before the upload. Python is started with `-I`, so that it takes no module from the repository being checked.
-- **Least permissions.** The job needs `contents: read` to check the repository out, and `security-events: write` for the upload. The step that reads the repository gets no token; the token goes to the upload step alone, which reads only the log. The upload is one request to GitHub's own API, so the action uses no third-party action but `actions/setup-python`, pinned to the commit this repository's own tests use.
+- **Least permissions.** The job needs `contents: read` to check the repository out, and `security-events: write` for the upload. The step that reads the repository gets no token; the token goes to the upload step alone, which reads only the log. The upload is one request to GitHub's own API, so the action uses no third-party action but `actions/setup-python`, pinned to the commit this repository's own tests use. GitHub's page on uploading says of its own upload action that a private repository's workflow also needs `actions: read`; whether this action's one request needs it there is not known until it has run.
 - **Pull requests from forks.** Their token cannot write, so GitHub refuses the upload and the step fails with a line that says so. Use `upload: false` there and read the step's log, or upload `sarif-file` from a workflow of your own.
+- **What is uploaded where.** The log is sent with the commit and the reference GitHub gives the run: a push's results show in the Security tab for its branch, a pull request's in the pull request's check. GitHub answers 202 when it takes a log, and reads it afterwards: the step cannot say what GitHub then made of it. With `scan-repo`, an agent file that could not be checked ends the step with an error and nothing is uploaded.
 - **Inputs are passed through environment variables**, never written into a shell line. Do not build `files` from text a pull request controls (a title, a branch name).
 
 ## What the proxy does with each MCP message
