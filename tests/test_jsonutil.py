@@ -83,6 +83,44 @@ class JsonWithComments(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     jsonutil.loads_with_comments(text)
 
+    def test_a_line_comment_with_a_doubtful_line_end_in_it_is_not_read(self):
+        # Readers do not agree whether these end a line. One that ends the comment at U+2028 reads "b";
+        # this one read it as comment, so the same file held a server for a client and none for doctor.
+        texts = [text for end in ("\u2028", "\u2029", "\x85", "\x0b", "\x0c")  # separators, NEL, VT, FF
+                 for text in ('{"a": 1, // note' + end + '"b": 2\n}', '{"a": 1 // note' + end + '\n}',
+                              '{"a": 1} // note' + end, "//" + end + "\n[1]")]
+        # A carriage return with no line feed after it: the line end of old Mac files, and of nothing else.
+        texts += ['{"a": 1, // note\r"b": 2\n}', '{"a": 1} // note\r', "// x\r[1]", '{"a": 1 // x\r\r\n}']
+        for text in texts:
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    jsonutil.without_comments(text)
+                with self.assertRaises(ValueError):
+                    jsonutil.loads_with_comments(text)
+
+    def test_the_line_ends_every_reader_agrees_on_end_a_line_comment(self):
+        self.assertEqual(jsonutil.loads_with_comments('{"a": 1, // x\n"b": 2 // y\r\n} // z'), {"a": 1, "b": 2})
+        self.assertEqual(jsonutil.loads_with_comments('{"a": 1 // x\r\n}\r\n'), {"a": 1})
+
+    def test_a_doubtful_line_end_elsewhere_is_what_it_was(self):
+        # In a string and in a block comment nothing is in doubt; between values it is no white space of JSON.
+        self.assertEqual(jsonutil.loads_with_comments('{"a": "x\u2028y" /* a\u2028b\x0c\rc */}'), {"a": "x\u2028y"})
+        for text in ('{"a": 1,\u2028"b": 2}', '[1]\x0c', '[1,\x85 2]'):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    jsonutil.loads_with_comments(text)
+
+    def test_a_megabyte_of_doubtful_line_ends_is_refused_fast(self):
+        import time
+
+        started = time.monotonic()
+        for text in ("// " + "\u2028" * 1_000_000 + "\n{}", "[" + "//\r\n" * 250_000 + "1]"):
+            try:
+                jsonutil.loads_with_comments(text)
+            except ValueError:
+                pass
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_a_comment_inside_a_string_is_text(self):
         self.assertEqual(jsonutil.loads_with_comments('["a // b", "/* c */", "d\\\\", "e\\",]"] // f'),
                          ["a // b", "/* c */", "d\\", 'e",]'])

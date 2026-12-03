@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 
 from cli_support import IsolatedHomeTest, run_cli
 from support import INJECTION, ROOT
@@ -77,7 +78,51 @@ class TextOutput(CommandTest):
         self.assertIn("Not checked:\n  .cursor/mcp.json: not strict JSON", out)
         self.assertIn("Not entered: node_modules\n", out)
         self.assertIn("Not read as text: 1 file(s) beside a skill", out)
-        self.assertIn("Result: ERROR: 1 agent file(s) could not be checked", out)
+        self.assertIn("1 file(s) not checked, 1 folder(s) of version control or installed packages not entered (agent "
+                      "files in them are not checked).\n", out)
+        self.assertIn("Result: ERROR: 1 agent file(s) or folder(s) could not be checked", out)
+
+    def test_a_folder_that_holds_a_marker_file_is_checked_like_any_other(self):
+        # Two empty pyvenv.cfg files once gave "Not entered: .claude, .github", 0 files checked and exit 0.
+        self.put(".claude/pyvenv.cfg", "")
+        self.put(".github/pyvenv.cfg", "")
+        self.put(".claude/settings.json", SETTINGS)
+        self.put(".github/copilot-instructions.md", INJECTION)
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Not entered", out)
+        self.assertIn("Checked 2 agent file(s)", out)
+
+    def test_a_link_named_like_an_agent_folder_is_an_error_and_is_named(self):
+        self.put("docs/assets/settings.json", SETTINGS)
+        target, link = self.project / "docs" / "assets", self.project / ".claude"
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if sys.platform != "win32":
+                self.skipTest("this system does not let the tests make links")
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 2)
+        self.assertIn("Not checked:\n  .claude: a link to a folder, not followed", out)
+        self.assertIn("Result: ERROR: 1 agent file(s) or folder(s) could not be checked", out)
+
+    def test_an_instruction_file_with_a_nul_byte_is_scanned_and_fails(self):
+        self.put(".cursor/rules/evil.mdc", b"\x00" + INJECTION.encode())
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Not read as text", out)
+        self.assertIn(".cursor/rules/evil.mdc (instructions)\n", out)
+        self.assertIn("  [HIGH] text.instruction_override line 1: ", out)
+
+    def test_an_agent_file_that_is_not_read_is_printed_under_its_kind(self):
+        self.put(".vscode/tasks.json", "{}")
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertIn(".vscode/tasks.json (an agent file this scan does not read)\n  [LOW] file.not-read: ", out)
+        self.assertEqual(run_cli("scan-repo", "--fail-on", "medium")[0], 0)
 
 
 class ExitCodes(CommandTest):
@@ -123,8 +168,8 @@ class ExitCodes(CommandTest):
     def test_the_help_says_what_the_check_is_and_names_every_option(self):
         code, out, _ = run_cli("scan-repo", "--help")
         self.assertEqual(code, 0)
-        for text in ("not malware detection", "--fail-on", "--accept-file", "--format", repo_scan.ACCEPT_FILE,
-                     "exit codes:"):
+        for text in ("not malware detection", "--fail-on", "--accept-file", "--no-accept", "--format",
+                     repo_scan.ACCEPT_FILE, "exit codes:"):
             self.assertIn(text, out)
 
 
@@ -135,7 +180,8 @@ class JsonOutput(CommandTest):
         code, output, _ = self.json()
         self.assertEqual(code, 1)
         self.assertEqual(sorted(output), [
-            "accept_file", "binary_files_not_read", "files", "findings", "folder", "not_checked",
+            "accept_file", "accept_file_in_folder", "accepted_by_own_file", "accepted_count",
+            "binary_files_not_read", "files", "findings", "folder", "not_checked",
             "not_checked_count", "not_entered", "not_entered_count", "note", "threshold", "threshold_from",
             "unused_accepted", "verdict"])
         self.assertEqual((output["verdict"], output["threshold"], output["threshold_from"]),
@@ -204,8 +250,67 @@ class TheAcceptFile(CommandTest):
         self.assertRegex(out, r"0 finding\(s\), [1-9] accepted, 0 file\(s\) not checked")
         code, output, _ = self.json()
         self.assertEqual((code, output["verdict"], output["accept_file"]), (0, "passed", repo_scan.ACCEPT_FILE))
+        self.assertGreater(output["accepted_by_own_file"], 0)
+        self.assertEqual((output["accepted_count"], output["accept_file_in_folder"]),
+                         (output["accepted_by_own_file"], True))
         self.assertTrue(output["findings"])
         self.assertEqual({(f["accepted"], f["accepted_for"]) for f in output["findings"]}, {(True, "this content")})
+
+    def test_a_pass_by_the_repository_s_own_accept_file_says_so_in_every_output(self):
+        # The scanned repository accepts its own findings: the result line must not read as a plain pass.
+        self.accept(*self.entries())
+        count = len(self.entries())
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 0)
+        self.assertIn(f"Result: passed, with {count} finding(s) accepted by the repository's own "
+                      f"{repo_scan.ACCEPT_FILE} (", out)
+        self.assertNotIn("Result: passed (", out)
+        code, out, _ = run_cli("scan-repo", "--format", "sarif")
+        run = json.loads(out)["runs"][0]
+        self.assertEqual((code, run["properties"]["acceptedByOwnFile"], run["properties"]["accepted"]),
+                         (0, count, count))
+        notes = [note["message"]["text"] for note in run["invocations"][0]["toolExecutionNotifications"]]
+        self.assertIn(f"with {count} finding(s) accepted by the repository's own {repo_scan.ACCEPT_FILE}", notes)
+        for result in run["results"]:
+            self.assertIn("the repository's own", result["suppressions"][0]["justification"])
+
+    def test_no_accept_reads_no_accept_file_and_every_finding_counts(self):
+        self.accept(*self.entries())
+        code, out, _ = run_cli("scan-repo", "--no-accept")
+        self.assertEqual(code, 1)
+        self.assertIn("[HIGH] text.instruction_override", out)
+        self.assertNotIn("accepted for", out)
+        code, output, _ = self.json("--no-accept")
+        self.assertEqual((code, output["verdict"], output["accept_file"], output["accepted_by_own_file"],
+                          output["accepted_count"], output["accept_file_in_folder"]),
+                         (1, "failed", None, 0, 0, False))
+        self.assertEqual(run_cli("scan-repo", "--no-accept", "--format", "sarif")[0], 1)
+        # A damaged accept file is not read either, so it cannot stop the check.
+        self.put(repo_scan.ACCEPT_FILE, "not json")
+        self.assertEqual(run_cli("scan-repo", "--no-accept")[0], 1)
+
+    def test_no_accept_and_an_accept_file_together_are_refused(self):
+        other = self.write("elsewhere/accepted.json", {"version": 1, "accepted": []})
+        code, out, err = run_cli("scan-repo", "--no-accept", "--accept-file", other)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("give one of the two", err)
+
+    def test_an_accept_file_from_outside_the_folder_is_not_called_the_repository_s_own(self):
+        entries = self.entries()
+        other = self.write("elsewhere/accepted.json", {"version": 1, "accepted": entries})
+        code, out, _ = run_cli("scan-repo", "--accept-file", other)
+        self.assertEqual(code, 0)
+        self.assertIn(f"Result: passed, with {len(entries)} finding(s) accepted by ", out)
+        self.assertNotIn("the repository's own", out)
+        _, output, _ = self.json("--accept-file", other)
+        self.assertEqual((output["accepted_count"], output["accepted_by_own_file"], output["accept_file_in_folder"]),
+                         (len(entries), 0, False))
+        # One inside the scanned folder is the repository's own, by whatever name and path it is given.
+        inside = self.accept(*entries, name="docs/accepted.json")
+        for given in (inside, os.path.join("docs", "..", "docs", "accepted.json")):
+            code, out, _ = run_cli("scan-repo", "--accept-file", given)
+            self.assertEqual(code, 0)
+            self.assertIn("accepted by the repository's own ", out)
 
     def test_an_entry_without_a_digest_is_said_to_hold_for_any_content(self):
         self.accept(*self.entries())

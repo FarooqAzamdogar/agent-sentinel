@@ -1042,6 +1042,13 @@ class MethodsAndExtensionsLetThrough(WrapTest):
             (["--allow-extension", "io.modelcontextprotocol/Tasks"], "names the tasks extension"),
             (["--allow-extension", "skills"], "argument --allow-extension: must be an extension identifier"),
             (too_many, "--allow-method is given 33 times; at most 32 are accepted"),
+            # A method the table has needs no option; wrap once wrote it and called it "outside the table".
+            (["--allow-method", "tools/call"], "--allow-method tools/call: the MCP method table already has this "
+                                               "method, so it needs no option"),
+            (["--allow-method", "skills/list", "--allow-method", "sampling/createMessage"],
+             "--allow-method sampling/createMessage: the MCP method table already has"),
+            (["--allow-method=initialize"], "the MCP method table already has"),
+            (["--allow-method", "notifications/cancelled"], "the MCP method table already has"),
             ([word.replace("method", "extension").replace("x/", "io.x/") for word in too_many],
              "--allow-extension is given 33 times; at most 32 are accepted"),
         ):

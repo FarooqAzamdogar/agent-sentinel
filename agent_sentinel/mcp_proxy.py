@@ -4906,6 +4906,13 @@ def _report_extras(args: argparse.Namespace) -> None:
         _warn(f"letting through {len(args.allow_method)} method(s) outside the MCP method table (--allow-method): "
               f"{', '.join(args.allow_method)}. They get only the checks every message gets: client_requests or "
               "server_requests, and the scan of what the server sends", limit=6000)
+        # Not refused: an entry written before 0.8.0 that names such a method must still start.
+        known = [method for method in args.allow_method if protocol.named_in_table(method)]
+        if known:
+            _warn(f"--allow-method names {len(known)} method(s) the MCP method table already has: {', '.join(known)}. "
+                  "Where the table has a method it needs no option, and its checks stay as they are; the option only "
+                  "lets it through from the side, or in the protocol revision, the table does not have it for. "
+                  "Remove it unless that is what you mean", limit=6000)
     if args.allow_extension:
         _warn(f"leaving {len(args.allow_extension)} extension(s) this proxy does not implement in both sides' "
               f"capabilities (--allow-extension): {', '.join(args.allow_extension)}. Their methods still need "

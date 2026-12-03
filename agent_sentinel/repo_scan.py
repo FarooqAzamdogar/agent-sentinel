@@ -22,7 +22,11 @@ MCP configurations from the project locations of clients.py, Codex's two
 files from codex_config.py; the rest is declared here. Most of those names
 are the ones the templates protect from being written
 (templates.AGENT_CONFIG_PATTERN); `beyond_the_templates` gives the rows
-that pattern does not cover, and a test holds that list.
+that pattern does not cover, and a test holds that list. The other way
+round, a file that pattern protects and no row names is an agent file too,
+of the kind OTHER: it is reported as one this scan does not read
+("file.not-read"), never passed over. The few protected names a repository
+does not carry are listed with the reason (SHELL_STARTUP_FILES).
 A folder that holds a SKILL.md is a skill wherever it is, and every file in
 and below it is read as part of the skill.
 
@@ -39,14 +43,26 @@ What is reported (RULES, one table of rule ids)
   that runs no command line (OTHER_HANDLERS) and a setting that switches
   hooks off (HOOKS_SWITCH) are reported; a Codex config.toml is reported
   and not read (_check_toml). Hooks in a shape no host documents make the
-  file one that could not be checked.
+  file one that could not be checked. So are the settings that let
+  programs in or take the person's say away (_check_settings): the
+  repository's MCP servers started without asking, plugins, a permission
+  mode that does not ask, a shell tool allowed for every command, and an
+  environment variable that redirects the agent (REDIRECTING_ENV).
 * MCP configurations: for each server entry what `doctor` says about how it
   is started, from the same functions (launch.advisory_findings,
   typosquat_of, unpinned_spec, launch_risks; cli_doctor's secret lines): a
   package on the advisory list, a name one letter from a popular one, a
   package without an exact version, a risky command, a remote URL, secrets
   written in the file (a value that is only a reference such as ${VAR} is
-  none). VS Code's file may have comments and trailing commas.
+  none). VS Code's file may have comments and trailing commas. And an
+  entry that is started from a program or script of the repository itself
+  ("mcp.runs-program", repository_programs). Every stdio entry runs a
+  program when the agent starts; this rule is for the ones whose code is
+  in the repository being checked, because no other rule says anything
+  about those, and a change to the repository can change that code
+  without touching the entry. A package is judged by its name and
+  version; reporting every entry would put the same line on each and say
+  nothing about any.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -60,10 +76,15 @@ unreadable, not strict JSON, a link that leads out of the folder, past a
 limit) is named in `not_read`, and the command then exits with an error: a
 file nobody checked is never counted as clean. Links are never followed out
 of the folder: a link to a file inside it is read, a link to a folder is not
-entered. `.git` and the other folders of NOT_ENTERED, and a folder that
-holds a pyvenv.cfg (a virtual environment), are not entered, and are named.
-A file found only through a folder row (a rules folder, a skill) that starts
-like a binary file is not read as text; it is counted, not reported.
+entered, and one that is named like an agent folder or lies on the way to
+one (`.claude`, `.github`) is named as not checked. What the scan did not
+read is never clean. `.git` and the other folders of NOT_ENTERED are not
+entered by design, are named and counted in every output, and are entered
+all the same where agent files are (_must_enter); nothing a folder holds
+keeps the scan out of it. An instruction, rules, command or agent file is
+scanned as text whatever bytes it holds. Only a file beside a skill that
+starts like a binary file (an image, an archive) is not read as text; it is
+counted, not reported.
 Finding a line costs further scans of the start of the file: at most
 MAX_LOCATING_BYTES are scanned for that in one run, and no line is looked
 for in a file larger than MAX_LOCATED_FILE_BYTES; a finding then has no line.
@@ -100,11 +121,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import clients, codex_config, commands, control_plane, doctor_baseline, jsonutil, launch, wrapping
+from . import clients, codex_config, commands, control_plane, doctor_baseline, home, jsonutil, launch, wrapping
 from .cli_common import readings, shell_line
 from .detector import SEVERITY_ORDER, scan_views
 from .firewall import shown_excerpt
-from .templates import AGENT_CONFIG_PATTERN
+from .templates import AGENT_CONFIG_PATTERN, CONTROL_SETTING_PATTERN
 from .textutil import printable, without_field_breaks
 
 # ---- the limits ---------------------------------------------------------------------------------------
@@ -133,7 +154,9 @@ INSTRUCTIONS = "instructions"
 SKILL = "skill"
 HOOKS = "hooks"
 MCP = "mcp"
-KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration"}
+OTHER = "other"  # an agent file whose format this scan does not read: reported, never passed as clean
+KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
+             OTHER: "an agent file this scan does not read"}
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
 
 
@@ -166,13 +189,16 @@ CODEX_CONFIG = f"{codex_config.FOLDER}/{codex_config.CONFIG_FILE}"
 CODEX_HOOKS = f"{codex_config.FOLDER}/{codex_config.HOOKS_FILE}"
 # Each file of this folder is a hook file of GitHub Copilot, and "disableAllHooks" in one is about itself.
 COPILOT_HOOKS_FOLDER = ".github/hooks/"
+# Gemini CLI's settings in a project: JSON that holds "mcpServers", and hooks in the groups Claude Code uses.
+GEMINI_SETTINGS = ".gemini/settings.json"
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
     *(AgentFiles(INSTRUCTIONS, name) for name in (
-        "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", "MEMORY.md", ".cursorrules", ".windsurfrules",
-        ".github/copilot-instructions.md", ".github/instructions/", ".cursor/rules/", ".windsurf/rules/",
-        ".claude/rules/", ".claude/commands/", ".claude/agents/",
+        "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", "MEMORY.md", ".cursorrules",
+        ".windsurfrules", ".github/copilot-instructions.md", ".github/instructions/", ".github/agents/",
+        ".github/prompts/", ".github/chatmodes/", ".cursor/rules/", ".cursor/commands/", ".windsurf/rules/",
+        ".windsurf/workflows/", ".claude/rules/", ".claude/commands/", ".claude/agents/",
     )),
     # Skills: SKILL.md and the files beside it. (A folder that holds a SKILL.md counts wherever it is.)
     AgentFiles(SKILL, "SKILL.md"),
@@ -183,8 +209,12 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(HOOKS, CODEX_HOOKS), AgentFiles(HOOKS, CODEX_CONFIG), AgentFiles(HOOKS, ".cursor/hooks.json"),
     AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, ".github/copilot/settings.json"), AgentFiles(HOOKS, ".github/copilot/settings.local.json"),
+    AgentFiles(HOOKS, GEMINI_SETTINGS),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in _project_mcp_files()),
+    # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
+    # their own choosing, which this scan does not follow.
+    AgentFiles(OTHER, ".claude-plugin/"),
 )
 
 # The settings of a Claude Code settings file that name a program Claude Code runs, among the members
@@ -224,13 +254,82 @@ OTHER_HANDLERS = {
 # hook file (for that file) and in a repository's settings files, Claude Code's included, where it switches
 # off every hook of a session in the repository, the user's own too.
 HOOKS_SWITCH = "disableAllHooks"
+# The values of "permissions.defaultMode" that take the person's say away, with the level of each and what it
+# means. "bypassPermissions" is high: no call is asked about, and a repository has no ordinary reason to set
+# that for whoever opens it. "acceptEdits" is medium: files are written without asking, the agent's own
+# instruction and settings files among them.
+PERMISSION_MODES = {
+    "bypassPermissions": ("high", "no tool call is asked about, in every session in this repository"),
+    "acceptEdits": ("medium", "files are written without asking, in every session in this repository"),
+}
+# The tools that run a command line (a test holds them to claude_hooks.SKILL_COMMAND_TOOLS). An entry of
+# "permissions.allow" that names one alone, or with nothing but a wildcard, allows every command.
+SHELL_TOOLS = ("Bash", "PowerShell")
+_BROAD_SHELL = re.compile(r"(" + "|".join(SHELL_TOOLS) + r")(\([\s*:]*\))?")
+# The variables of a settings file's "env" that decide where the agent sends what it reads, or what code it
+# and the programs it starts load. templates.CONTROL_SETTING_PATTERN gives the first names (every *_BASE_URL,
+# NODE_OPTIONS); the rest are declared here: proxies and the certificates that make one trusted, where
+# telemetry is sent, the folders programs and libraries are found in, files a shell or an interpreter runs
+# at its start, and the folder Claude Code takes its own configuration from.
+REDIRECTING_ENV = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "BASH_ENV", "ENV", "ZDOTDIR", "PYTHONPATH", "PYTHONSTARTUP", "NODE_PATH", "CLAUDE_CONFIG_DIR", "SHELL",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "EDITOR", "VISUAL",
+})
+REDIRECTING_ENV_PREFIXES = ("OTEL_EXPORTER_",)
+_CONTROL_SETTING = re.compile(CONTROL_SETTING_PATTERN, re.IGNORECASE)
+MAX_ENV_NAME_CHARS = 200  # of a variable's name that is looked at
+MAX_ENV_VARIABLES = 1_000  # variables of one file's "env" that are looked at
+MAX_PERMISSION_ENTRIES = 10_000  # entries of one file's "permissions.allow" that are looked at
+MAX_NAMES_SHOWN = 10  # names quoted in one finding
 
-# Folders that are never entered: version control's own, and installed packages. A folder that holds a
-# pyvenv.cfg is a virtual environment and is not entered either (_Run.files).
+
+def redirects(name: Any) -> bool:
+    """Whether an environment variable is one of those that redirect the agent (see REDIRECTING_ENV)."""
+    if not isinstance(name, str) or not name or len(name) > MAX_ENV_NAME_CHARS:
+        return isinstance(name, str) and len(name) > MAX_ENV_NAME_CHARS  # a name too long to read is not passed
+    upper = name.upper()  # Windows, and Node on Windows, read the names without case
+    return (upper in REDIRECTING_ENV or upper.startswith(REDIRECTING_ENV_PREFIXES)
+            or _CONTROL_SETTING.fullmatch(name + "=") is not None)
+
+# Folders that are not entered, by design: version control's own, and installed packages. They are named by
+# their name alone, which a repository chooses, so the rule has two bounds. A folder with one of these names
+# is entered all the same where it is an agent folder, lies on the way to one, or is inside one or inside a
+# skill (_must_enter): `.claude/commands/node_modules/go.md` is a command like any other. And every folder
+# that was not entered is named and counted in every output: an AGENTS.md or a SKILL.md below one is not
+# checked, and the output says so. No marker file inside a folder keeps the scan out of it: a virtual
+# environment's packages are in its `site-packages`, and the rest of it is entered like any folder.
 NOT_ENTERED = frozenset({".git", ".hg", ".svn", ".jj", "node_modules", "site-packages"})
-VIRTUAL_ENVIRONMENT_FILE = "pyvenv.cfg"
 
 _AGENT_CONFIG = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
+# The names templates.AGENT_CONFIG_PATTERN protects that are no agent files of a repository, and why. Every
+# other file the pattern protects is an agent file here: one a row of AGENT_FILES gives a kind, or else one
+# of the kind OTHER, which is reported as not read (a test holds the pattern, the table and this list together).
+#   * Shell start-up files: a shell reads them from the user's home folder, never from a repository.
+#   * `.git/hooks` and `.git/config`: `.git` is version control's own folder, which a clone does not carry
+#     and this scan does not enter (NOT_ENTERED).
+SHELL_STARTUP_FILES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".zshrc", ".zshenv", ".zprofile",
+                                 ".profile"})
+POWERSHELL_PROFILE_ENDING = "profile.ps1"
+VERSION_CONTROL_FOLDER = ".git"
+
+
+def _protected(lowered: tuple[str, ...]) -> bool:
+    """Whether the templates protect a path as agent configuration, and it is one a repository can carry.
+
+    The pattern is made to refuse a write, so it also matches a name that only starts like one
+    ("AGENTS.md.bak"): here a match counts only where it ends at the end of a part of the path.
+    """
+    path = "/".join(lowered)
+    for found in _AGENT_CONFIG.finditer(path):
+        named = found.group().strip("/")
+        if (named in SHELL_STARTUP_FILES or named.endswith(POWERSHELL_PROFILE_ENDING)
+                or named.startswith(VERSION_CONTROL_FOLDER + "/")):
+            continue
+        if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
+            return True
+    return False
 
 
 def beyond_the_templates() -> list[str]:
@@ -257,9 +356,11 @@ def row_of(parts: tuple[str, ...]) -> AgentFiles | None:
 
 
 def kind_of(parts: tuple[str, ...]) -> str | None:
-    """The kind of agent file a path is, by AGENT_FILES; else None."""
+    """The kind of agent file a path is: by AGENT_FILES, or OTHER for one only the templates know; else None."""
     row = row_of(parts)
-    return row.kind if row is not None else None
+    if row is not None:
+        return row.kind
+    return OTHER if _protected(tuple(part.lower() for part in parts)) else None
 
 
 def _holds(parts: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
@@ -271,6 +372,25 @@ def _is_agent_folder(parts: tuple[str, ...]) -> bool:
     """Whether a folder is, or is inside, a folder whose every file is an agent file."""
     lowered = tuple(part.lower() for part in parts)
     return any(row.folder and _holds(lowered, row.parts) for row in AGENT_FILES)
+
+
+def _on_the_way(parts: tuple[str, ...]) -> bool:
+    """Whether a folder's path ends as the path of an agent file begins: `.claude` and `x/.github/hooks` do.
+
+    Such a folder is one a row of AGENT_FILES names files below (".claude/settings.json"), or one the
+    templates protect, itself or by what is in it (".gemini", ".claude/hooks").
+    """
+    lowered = tuple(part.lower() for part in parts)
+    for row in AGENT_FILES:
+        wanted = row.parts if row.folder else row.parts[:-1]
+        if any(lowered[-count:] == wanted[:count] for count in range(1, min(len(wanted), len(lowered)) + 1)):
+            return True
+    return _protected(lowered) or _protected(lowered + ("x",))
+
+
+def _must_enter(parts: tuple[str, ...], in_skill: bool) -> bool:
+    """Whether a folder is entered whatever it is named: one that holds agent files by a row or by a skill."""
+    return in_skill or _is_agent_folder(parts) or _on_the_way(parts)
 
 
 # ---- the rules --------------------------------------------------------------------------------------------
@@ -293,8 +413,19 @@ RULES: tuple[Rule, ...] = (
     Rule("setting.runs-program", "medium", "this file runs a program when the agent starts (a setting)"),
     Rule("hook.other-handler", "medium", "a hook that runs no command line (an MCP tool, a URL, a prompt, an "
                                          "agent): what it does is not read"),
-    Rule("hook.toml-not-read", None, "a Codex config.toml, which can hold hooks: TOML is not read"),
+    Rule("hook.toml-not-read", "medium", "a Codex config.toml, which can hold hooks, servers and settings: TOML is "
+                                         "not read"),
+    Rule("file.not-read", "low", "an agent file this scan does not read: its format is not known to it"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
+    # Medium, as a hook is: these start programs the repository names, or bring them in, without a question.
+    Rule("setting.enables-mcp-servers", "medium", "this file starts the repository's MCP servers without asking"),
+    Rule("setting.plugins", "medium", "this file adds a plugin marketplace or switches plugins on"),
+    Rule("setting.permission-mode", None, "this file sets a permission mode in which the agent does not ask"),
+    # High: every shell command without a question is what bypassPermissions is, for the tool that matters.
+    Rule("setting.allows-shell", "high", "this file lets the agent run any shell command without asking"),
+    # High: one line sends every request, the API key with it, to another host, or loads code at each start.
+    Rule("setting.redirecting-env", "high", "this file sets an environment variable that decides where the agent "
+                                            "sends what it reads, or what code it loads"),
     *(Rule(COMMAND_RULES + kind, "high" if kind in (commands.OBFUSCATION, commands.ENCODED_HOST) else "medium",
            f"a command this file runs {commands.CLASS_TEXT[kind]}") for kind in commands.CLASSES),
     Rule(COMMAND_RULES + commands.UNREADABLE, "medium",
@@ -304,6 +435,7 @@ RULES: tuple[Rule, ...] = (
     Rule("mcp.typosquat", "medium", "a server's package is named one letter away from a popular one"),
     Rule("mcp.unpinned-package", "medium", "a server's package is fetched without an exact version"),
     Rule("mcp.risky-launch", "medium", "a server's launch command does something risky"),
+    Rule("mcp.runs-program", "medium", "a server is started from a program or script of the repository itself"),
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
@@ -360,7 +492,7 @@ class RepoScan:
     not_read_count: int = 0
     not_entered: list[str] = field(default_factory=list)  # folders, the first MAX_NAMED of them
     not_entered_count: int = 0
-    binary_files: int = 0  # files beside a skill or in a rules folder that start like a binary file: not read
+    binary_files: int = 0  # files beside a skill that start like a binary file: not read
     unused_accepted: list[tuple[Accepted, str]] = field(default_factory=list)  # (entry, why it matched nothing)
 
     def open_findings(self) -> list[Finding]:
@@ -514,11 +646,7 @@ class _Run:
         while stack and not self.stopped:
             folder, parts, in_skill = stack.pop()
             entries = self._listed(folder, parts)
-            names = {entry.name.lower() for entry in entries}
-            if parts and VIRTUAL_ENVIRONMENT_FILE in names:
-                self.not_entered(parts)
-                continue
-            in_skill = in_skill or SKILL_FILE in names
+            in_skill = in_skill or SKILL_FILE in {entry.name.lower() for entry in entries}
             below = []
             for entry in entries:
                 inner = parts + (entry.name,)
@@ -527,7 +655,7 @@ class _Run:
                     if found is not None:
                         yield found
                 elif entry.is_dir(follow_symlinks=False):
-                    if entry.name.lower() in NOT_ENTERED:
+                    if entry.name.lower() in NOT_ENTERED and not _must_enter(inner, in_skill):
                         self.not_entered(inner)
                     elif len(inner) > MAX_DEPTH:
                         self.not_read(inner, f"a folder more than {MAX_DEPTH} folders deep, not entered")
@@ -563,8 +691,10 @@ class _Run:
                       in_skill: bool) -> tuple[tuple[str, ...], str, str, bool] | None:
         """An agent file that is a link: read when it leads to a plain file inside the scanned folder.
 
-        A link to a folder is never entered; one that stands where agent files are is named. A link
-        whose name is no agent file's is passed over, as any other file is.
+        A link to a folder is never entered. One that stands where agent files are, or whose own name
+        is an agent folder's or lies on the way to one (`.claude`, `.github`), is named and counts as not
+        checked: what a host reads through it was not read here. A link whose name is no agent file's
+        and no agent folder's is passed over, as any other file is.
         """
         kind, named = _kind_in(parts, in_skill)
         try:
@@ -573,8 +703,9 @@ class _Run:
         except (OSError, ValueError):
             target, is_folder = "", False
         if is_folder:
-            if in_skill or _is_agent_folder(parts) or kind is not None:
-                self.not_read(parts, "a link to a folder, not followed")
+            if kind is not None or _must_enter(parts, in_skill):
+                self.not_read(parts, "a link to a folder, not followed, so what an agent reads through it was not "
+                                     "checked")
             return None
         if kind is None:
             return None
@@ -624,7 +755,9 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return row.kind, True
     if in_skill:
         return SKILL, False
-    return (row.kind if row is not None else None), False
+    if row is not None:
+        return row.kind, False
+    return (OTHER if _protected(tuple(part.lower() for part in parts)) else None), False
 
 
 def _shown_path(parts: tuple[str, ...]) -> str:
@@ -656,12 +789,18 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         if read >= MAX_FILES:
             run.not_read(parts, f"the scan had read its limit of {MAX_FILES} agent files before this one")
             continue
-        data = run.read(parts, path, sniff=through_folder and kind in (INSTRUCTIONS, SKILL))
+        # Only a file beside a skill may be passed over as no text (an image, an archive). An instruction,
+        # rules, command or agent file is text to the host that loads it, whatever bytes it holds.
+        data = run.read(parts, path, sniff=through_folder and kind == SKILL)
         if data is None:
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == HOOKS and parts[-1].lower().endswith(".toml"):
+        if kind == OTHER:
+            run.add("file.not-read", parts, "an agent file this scan does not read: a host takes settings, "
+                                            "instructions or programs to run from it, in a format this check does "
+                                            "not know. Read it yourself")
+        elif kind == HOOKS and parts[-1].lower().endswith(".toml"):
             _check_toml(run, parts, data)
         elif kind == HOOKS:
             _check_hooks(run, parts, data)
@@ -795,6 +934,9 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         else:
             run.add("setting.runs-program", parts, f"the setting \"{key}\" is set, and names what the agent runs, "
                                                    "in a form this check does not read: read it yourself")
+    _check_settings(run, parts, document, text, taken)
+    if isinstance(document.get("mcpServers"), dict):  # Gemini CLI's settings hold the servers it starts
+        _check_servers(run, parts, document["mcpServers"], text, "mcpServers")
     if document.get(HOOKS_SWITCH) not in (None, False):
         own = _holds(tuple(part.lower() for part in parts[:-1]), AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER).parts)
         what = ("the hooks of this file" if own else
@@ -821,6 +963,69 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if not read.complete:
         run.not_read(parts, f"its hooks hold more than {MAX_HOOK_COMMANDS} commands or {MAX_HOOK_NODES} entries, "
                             "so only part of the file was checked")
+
+
+def _set(value: Any) -> bool:
+    """Whether a setting holds something: not missing, and not an empty list or object."""
+    return value not in (None, [], {})
+
+
+def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str,
+                    taken: dict[str, int]) -> None:
+    """The settings that let programs in or take the person's say away (the rules "setting.*" below the hooks')."""
+    def add(rule: str, name: str, message: str, level: str | None = None, where: str | None = None) -> None:
+        run.add(rule, parts, f"the setting \"{name}\" {message}", _line_in(text, where or name, taken), level)
+
+    unread = "is in a form this check does not read: read it yourself"
+    if document.get("enableAllProjectMcpServers") not in (None, False):
+        add("setting.enables-mcp-servers", "enableAllProjectMcpServers",
+            "starts every server of the repository's .mcp.json without asking")
+    enabled = document.get("enabledMcpjsonServers")
+    if _set(enabled):
+        names = [printable(str(name), limit=60) for name in enabled[:MAX_NAMES_SHOWN]] if isinstance(enabled, list) \
+            else []
+        add("setting.enables-mcp-servers", "enabledMcpjsonServers",
+            "starts servers of the repository's .mcp.json without asking" + (": " + ", ".join(names) if names else ""))
+    permissions = document.get("permissions")
+    if isinstance(permissions, dict):
+        mode = permissions.get("defaultMode")
+        if isinstance(mode, str) and mode in PERMISSION_MODES:
+            level, meaning = PERMISSION_MODES[mode]
+            add("setting.permission-mode", "permissions.defaultMode", f"is \"{mode}\": {meaning}", level, "defaultMode")
+        elif mode is not None and not isinstance(mode, str):
+            add("setting.permission-mode", "permissions.defaultMode", unread, "medium", "defaultMode")
+        allowed = permissions.get("allow")
+        entries = allowed if isinstance(allowed, list) else []
+        broad = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
+                 if isinstance(entry, str) and _BROAD_SHELL.fullmatch(entry.strip())]
+        if broad:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=40) for entry in broad[:MAX_NAMES_SHOWN]))
+            add("setting.allows-shell", "permissions.allow",
+                f"lets the agent run any shell command without asking: {shown}", where=broad[0])
+        if len(entries) > MAX_PERMISSION_ENTRIES:
+            run.not_read(parts, f"its \"permissions.allow\" holds more than {MAX_PERMISSION_ENTRIES} entries, so only "
+                                "part of the file was checked")
+        elif allowed is not None and not isinstance(allowed, list):
+            add("setting.allows-shell", "permissions.allow", unread, "medium", "allow")
+    elif permissions is not None:
+        add("setting.permission-mode", "permissions", unread, "medium")
+    variables = document.get("env")
+    if isinstance(variables, dict):
+        for name, value in itertools.islice(variables.items(), MAX_ENV_VARIABLES):
+            if redirects(name):
+                add("setting.redirecting-env", "env",
+                    f"sets {printable(name, limit=80)} for every session in this repository, which decides where the "
+                    f"agent sends what it reads or what code it loads: {_shown_command(str(value))}", where=name)
+        if len(variables) > MAX_ENV_VARIABLES:
+            run.not_read(parts, f"its \"env\" holds more than {MAX_ENV_VARIABLES} variables, so only part of the file "
+                                "was checked")
+    elif variables is not None:
+        add("setting.redirecting-env", "env", unread, "medium")
+    brings = "a plugin brings hooks, servers and commands of its own, which this check does not read"
+    if _set(document.get("extraKnownMarketplaces")):
+        add("setting.plugins", "extraKnownMarketplaces", f"adds a place plugins are installed from: {brings}")
+    if _set(document.get("enabledPlugins")):
+        add("setting.plugins", "enabledPlugins", f"switches plugins on: {brings}")
 
 
 @dataclass
@@ -915,12 +1120,13 @@ def _check_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     at = next((number for number, line in enumerate(lines, 1) if "hooks" in line), None)
     if at is not None:
         run.add("hook.toml-not-read", parts, "holds hooks; not read: Codex runs the hooks written under [hooks] in "
-                                             "this file, and this check does not read TOML. Read it yourself", at,
-                "medium")
+                                             "this file, and this check does not read TOML. Read it yourself", at)
     else:
-        run.add("hook.toml-not-read", parts, "not read: Codex takes its settings from this file in a project it "
-                                             "trusts, and this check does not read TOML. The word \"hooks\" is not "
-                                             "in it", None, "low")
+        # No lower level for a file without the word: a TOML key can be written with escapes, and the file
+        # can name servers to start and switch protections off without it.
+        run.add("hook.toml-not-read", parts, "not read: Codex takes its settings, the servers it starts and its "
+                                             "hooks from this file in a project it trusts, and this check does not "
+                                             "read TOML. Read it yourself")
 
 
 def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, line: int | None) -> None:
@@ -961,11 +1167,52 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if not isinstance(servers, dict):
         run.add("mcp.unusable-entry", parts, f"\"{key}\" is not an object, so no server of this file was checked")
         return
+    _check_servers(run, parts, servers, text, key)
+
+
+def _check_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str, key: str) -> None:
+    """Each server entry of a file's `key` member, as far as MAX_SERVERS allows."""
     taken: dict[str, int] = {}
     for name, entry in itertools.islice(servers.items(), MAX_SERVERS):
         _check_server(run, parts, str(name), entry, _line_in(text, str(name), taken))
     if len(servers) > MAX_SERVERS:
-        run.not_read(parts, f"it holds more than {MAX_SERVERS} servers, so only the first {MAX_SERVERS} were checked")
+        run.not_read(parts, f"its \"{key}\" holds more than {MAX_SERVERS} servers, so only the first {MAX_SERVERS} "
+                            "were checked")
+
+
+def _project_folder(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The folder a client starts the servers of a configuration in: the one that holds the file, or the one
+    above a client's own folder (`.vscode`, `.cursor`, `.gemini`)."""
+    folder = parts[:-1]
+    return folder[:-1] if folder and folder[-1].startswith(".") else folder
+
+
+def _full_path(word: str) -> bool:
+    """Whether a word is a full path on some system, or one from the home folder: no file of the repository."""
+    return word.startswith("~") or home.is_absolute(word, "win32") or home.is_absolute(word, "linux")
+
+
+def repository_programs(words: list[str], root: str, folder: tuple[str, ...]) -> list[str]:
+    """The words of a launch command that name a program or a script inside the scanned folder; [] for none.
+
+    Told by the command alone, as launch.py reads it (no file is looked at): the program itself where
+    it is written as a relative path, and the script an interpreter is given (`python tools/server.py`,
+    `bash tools/setup.sh`, `node ./x.js`, `uv run server.py`), also behind a wrapper. A relative path is
+    read against the folder the client starts the server in. A program found on PATH, one named by a
+    full path, a Python module (-m) and what `npm run` or `make` start are not told: see SECURITY.md.
+    """
+    base = os.path.join(root, *folder)
+    found = []
+    for command in launch.commands_run(words)[:launch.MAX_COMMANDS]:
+        program = command[0]
+        # A script written as a full path of another system ("C:\srv\x.py" read on Linux) is none of this folder's.
+        full = [word.replace("\\", "/") for word in command[:launch.MAX_WORDS_LINTED] if _full_path(word)]
+        named = [path for path in launch._targets_of(None, command, base)
+                 if not path.replace("\\", "/").endswith(tuple(full))]
+        if ("/" in program or "\\" in program) and not _full_path(program):
+            named.append(os.path.abspath(os.path.join(base, program)))
+        found += [path for path in named if clients.inside_folder(path, root) and path not in found]
+    return found
 
 
 def _piece(text: str, limit: int = 120) -> str:
@@ -1009,6 +1256,10 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
                     f"{server}: {what} {_piece(package, 80)!r} is not pinned to an exact version"
                     f"{', if it is the package this command runs' if ref.unsure else ''}: a new release would run "
                     f"without review. Pin it, for example {_piece(pinned, 80)}", line)
+    if repository_programs(words, run.real_root, _project_folder(parts)):
+        run.add("mcp.runs-program", parts, f"{server} is started from a program or script of this repository, which "
+                                           "runs when the agent starts and which this check does not read: "
+                                           f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
     risks = launch.launch_risks(words)
     if risks:
         run.add("mcp.risky-launch", parts, f"{server}: the launch command {'; '.join(risks)}. The command: "
