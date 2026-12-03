@@ -761,7 +761,9 @@ class ModernSessions(WithAnAuditLog):
         self.assertIn("protocol violation", record["reason"])
 
     def test_server_notifications_still_reach_the_client(self):
-        self.h.from_client(modern_call(1, "read_file", {"path": "a.txt"}))
+        message = modern_call(1, "read_file", {"path": "a.txt"})
+        message["params"]["_meta"]["progressToken"] = 5
+        self.h.from_client(message)
         progress = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 5, "progress": 1}}
         self.h.from_server(progress)
         self.assertEqual(self.h.sent_to_client(), [progress])
@@ -803,6 +805,240 @@ class ModernSessions(WithAnAuditLog):
         answer = self.server_request_is_refused(message=request(70, "tasks/get", {"taskId": "t-1"}))
         self.assertEqual(answer["error"]["code"], protocol.METHOD_NOT_FOUND)
         self.assertIn("tasks are not supported", self.h.warnings.getvalue())
+
+
+def log_message(text="Indexed 3 files."):
+    return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": text}}
+
+
+def progress(token, value=1):
+    return {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": value}}
+
+
+def asking(message, log_level=None, token=None):
+    """A copy of a 2026-07-28 request whose _meta asks for log messages at a level, or progress under a token."""
+    message = json.loads(json.dumps(message))
+    if log_level is not None:
+        message["params"]["_meta"][protocol.LOG_LEVEL_KEY] = log_level
+    if token is not None:
+        message["params"]["_meta"][protocol.PROGRESS_TOKEN_KEY] = token
+    return message
+
+
+class RequestScopedNotifications(WithAnAuditLog):
+    """2026-07-28: log messages and progress come only for a request in flight that asked for them.
+
+    The specification: "The server MUST NOT emit notifications/message for a
+    request that does not include this field" (io.modelcontextprotocol/logLevel
+    in _meta), and progress notifications "MUST only reference tokens that:
+    Were provided in an active request; Are associated with an in-progress
+    operation". Older revisions are left as they were.
+    """
+
+    POLICY = Policy.from_dict({"default": "allow"})
+
+    def setUp(self):
+        super().setUp()
+        self.h = self.harness(self.POLICY)
+        self.h.round_trip(modern(1, "tools/list"), {"resultType": "complete", "tools": []})
+
+    def delivered(self, notification, h=None):
+        h = h or self.h
+        h.from_server(notification)
+        return h.sent_to_client()
+
+    def dropped_records(self):
+        return [r for r in self.records() if r["event"] == "dropped"]
+
+    def test_a_log_message_no_request_asked_for_is_dropped_and_recorded(self):
+        self.assertEqual(self.delivered(log_message()), [])
+        (record,) = self.dropped_records()
+        self.assertEqual(record["rule"], "malformed")
+        self.assertIn("log message from the server that no request in flight asked for", record["reason"])
+        self.assertIn("dropped a log message", self.h.warnings.getvalue())
+
+    def test_a_log_message_while_a_request_that_asked_for_logs_waits_is_delivered(self):
+        self.h.from_client(asking(modern_call(2, "read_file", {"path": "a.txt"}), log_level="info"))
+        self.h.sent_to_server()
+        self.assertEqual(self.delivered(log_message()), [log_message()])
+        self.h.from_server(reply(2, complete("done")))
+        self.h.sent_to_client()
+        self.assertEqual(self.delivered(log_message("after the reply")), [], "the request that asked is answered")
+
+    def test_a_request_without_the_field_lets_no_log_message_through(self):
+        self.h.from_client(modern_call(2, "read_file", {"path": "a.txt"}))
+        self.assertEqual(self.delivered(log_message()), [])
+
+    def test_a_poisoned_log_message_is_still_refused_when_one_was_asked_for(self):
+        self.h.from_client(asking(modern_call(2, "read_file", {"path": "a.txt"}), log_level="debug"))
+        self.assertEqual(self.delivered(log_message(INJECTION)), [])
+
+    def test_a_subscription_that_asks_for_logs_does_not_let_them_through(self):
+        # Log messages must not come on a subscriptions/listen stream.
+        listen = asking(modern(2, "subscriptions/listen", {"notifications": {"toolsListChanged": True}}),
+                        log_level="debug")
+        self.h.from_client(listen)
+        self.assertEqual(self.h.sent_to_server(), [listen])
+        self.assertEqual(self.delivered(log_message()), [])
+
+    def test_progress_needs_the_token_of_a_request_in_flight(self):
+        self.h.from_client(asking(modern_call(2, "read_file", {"path": "a.txt"}), token="abc"))
+        self.h.from_client(asking(modern_call(3, "read_file", {"path": "b.txt"}), token=7))
+        self.h.sent_to_server()
+        self.assertEqual(self.delivered(progress("abc")), [progress("abc")])
+        self.assertEqual(self.delivered(progress(7, 2)), [progress(7, 2)])
+        for token in ("zzz", "7", 7.0, True, None, ["abc"], {"t": "abc"}):
+            with self.subTest(token=token):
+                self.assertEqual(self.delivered(progress(token)), [])
+        missing = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}
+        self.assertEqual(self.delivered(missing), [])
+        self.assertEqual(self.delivered({"jsonrpc": "2.0", "method": "notifications/progress"}), [])
+
+    def test_progress_stops_with_the_reply_and_with_a_cancellation(self):
+        self.h.from_client(asking(modern_call(2, "read_file", {"path": "a.txt"}), token="abc"))
+        self.h.from_client(asking(modern_call(3, "read_file", {"path": "b.txt"}), token="def"))
+        self.h.sent_to_server()
+        self.h.from_server(reply(2, complete("done")))
+        self.h.sent_to_client()
+        self.assertEqual(self.delivered(progress("abc", 2)), [], "progress must stop after completion")
+        self.h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 3}})
+        self.assertEqual(self.delivered(progress("def", 2)), [])
+
+    def test_progress_stops_when_the_call_timed_out(self):
+        policy = Policy.from_dict({"default": "allow", "limits": {"call_timeout_seconds": 0.05}})
+        h = Harness(Firewall(policy), report=mcp_proxy.proxy_report.QUIET)  # the timeout's line comes from a thread
+        h.round_trip(modern(1, "tools/list"), {"resultType": "complete", "tools": [
+            {"name": "slow", "description": "Slow.", "inputSchema": {"type": "object"}}]})
+        h.from_client(asking(modern_call(2, "slow", {}), token="abc"))
+        deadline = time.monotonic() + 5
+        while not h.to_client.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIn("did not answer in time", json.dumps(h.sent_to_client()))
+        self.assertEqual(self.delivered(progress("abc"), h), [])
+
+    def test_a_progress_token_given_again_by_a_later_request_counts_for_that_one(self):
+        self.h.from_client(asking(modern_call(2, "read_file", {"path": "a.txt"}), token="abc"))
+        self.h.from_server(reply(2, complete("done")))
+        self.h.from_client(asking(modern_call(3, "read_file", {"path": "b.txt"}), token="abc"))
+        self.h.sent_to_client()
+        self.assertEqual(self.delivered(progress("abc")), [progress("abc")])
+
+    def test_monitor_mode_drops_them_too(self):
+        h = self.harness(self.POLICY, monitor=True)
+        h.round_trip(modern(1, "tools/list"), {"resultType": "complete", "tools": []})
+        self.assertEqual(self.delivered(log_message(), h), [])
+        self.assertEqual(self.delivered(progress("abc"), h), [])
+
+    def test_a_flood_writes_one_record_for_each_kind_and_stays_fast(self):
+        started = time.monotonic()
+        for number in range(2_000):
+            self.h.from_server(log_message(f"line {number}"))
+            self.h.from_server(progress(f"t{number}"))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(self.h.sent_to_client(), [])
+        self.assertEqual(len(self.dropped_records()), 2)
+
+    def test_many_requests_in_flight_do_not_make_each_notification_slow(self):
+        # Every request asked for logs and progress; the server answers them all, then floods.
+        count = 5_000
+        for number in range(count):
+            self.h.from_client(asking(modern(10 + number, "tools/list"), log_level="info", token=f"t{number}"))
+        self.h.sent_to_server()
+        for number in range(count):
+            self.h.from_server(reply(10 + number, {"resultType": "complete", "tools": []}))
+        self.h.sent_to_client()
+        started = time.monotonic()
+        for number in range(count):
+            self.h.from_server(log_message(f"line {number}"))
+            self.h.from_server(progress(f"t{number}"))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(self.h.sent_to_client(), [])
+        self.assertEqual(self.h.proxy._log_requests, {})
+        self.assertEqual(self.h.proxy._progress_tokens, {})
+
+    def test_the_indexes_stay_bounded_when_nothing_is_ever_looked_up(self):
+        with mock.patch.object(mcp_proxy, "MAX_SCOPE_INDEX", 50):
+            for number in range(500):
+                self.h.from_client(asking(modern(10 + number, "tools/list"), log_level="info", token=number))
+                self.h.from_server(reply(10 + number, {"resultType": "complete", "tools": []}))
+            self.assertLessEqual(len(self.h.proxy._log_requests), 51)
+            self.assertLessEqual(len(self.h.proxy._progress_tokens), 51)
+
+    def test_a_legacy_session_is_left_as_it_was(self):
+        h = self.harness(self.POLICY)
+        h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {"logging": {}}})
+        self.assertEqual(self.delivered(log_message(), h), [log_message()])
+        self.assertEqual(self.delivered(progress("never-given"), h), [progress("never-given")])
+
+    def test_before_the_client_shows_its_era_nothing_changes(self):
+        h = self.harness(self.POLICY)
+        self.assertEqual(self.delivered(log_message(), h), [log_message()])
+
+
+class MetaOnInputRequestsAndAnswers(WithAnAuditLog):
+    """`_meta` on sampling, elicitation and roots messages, both ways, is passed through, and is read.
+
+    The draft revision restores the optional `_meta` on CreateMessageRequestParams,
+    ElicitRequestFormParams, ElicitRequestURLParams, ElicitResult and
+    ListRootsResult, which 2026-07-28 dropped by mistake.
+    """
+
+    META = {"_meta": {"example.com/trace": "t-1"}}
+    POLICY = Policy.from_dict({"default": "allow"})
+
+    def setUp(self):
+        super().setUp()
+        self.h = self.harness(self.POLICY)
+
+    def with_meta(self, entry):
+        entry = json.loads(json.dumps(entry))
+        entry["params"] = dict(entry.get("params", {}), **self.META)
+        return entry
+
+    def test_legacy_server_requests_keep_their_meta(self):
+        self.h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {}})
+        for number, entry in enumerate((SAMPLING, ELICITATION, ROOTS)):
+            with self.subTest(method=entry["method"]):
+                message = dict(request(70 + number, entry["method"]), params=self.with_meta(entry)["params"])
+                self.h.from_server(message)
+                self.assertEqual(self.h.sent_to_client(), [message])
+
+    def test_legacy_answers_keep_their_meta(self):
+        self.h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {}})
+        answers = {
+            "sampling/createMessage": {"role": "assistant", "content": {"type": "text", "text": "A summary."},
+                                       "model": "m", **self.META},
+            "elicitation/create": {"action": "accept", "content": {"folder": "notes"}, **self.META},
+            "roots/list": {"roots": [{"uri": "file:///work", "name": "work"}], **self.META},
+        }
+        asked = {entry["method"]: entry.get("params", {}) for entry in (SAMPLING, ELICITATION, ROOTS)}
+        for number, (method, result) in enumerate(answers.items()):
+            with self.subTest(method=method):
+                self.h.from_server(request(80 + number, method, asked[method]))
+                self.h.sent_to_client()
+                self.h.from_client(reply(80 + number, result))
+                self.assertEqual(self.h.sent_to_server(), [reply(80 + number, result)])
+
+    def test_input_requests_of_a_modern_reply_keep_their_meta(self):
+        entries = {"s": self.with_meta(SAMPLING), "e": self.with_meta(ELICITATION), "r": self.with_meta(ROOTS)}
+        delivered = self.h.round_trip(modern_call(1, "read_file", {}), input_required(entries))
+        self.assertEqual(delivered["result"], input_required(entries))
+
+    def test_answers_in_a_retried_request_keep_their_meta(self):
+        responses = {"s": {"role": "assistant", "content": {"type": "text", "text": "A summary."}, **self.META},
+                     "e": {"action": "accept", "content": {"folder": "notes"}, **self.META},
+                     "r": {"roots": [{"uri": "file:///work"}], **self.META}}
+        message = modern_call(2, "read_file", {}, inputResponses=responses, requestState="s")
+        self.h.from_client(message)
+        self.assertEqual(self.h.sent_to_server(), [message])
+
+    def test_what_meta_holds_is_still_checked(self):
+        poisoned = dict(SAMPLING, params=dict(SAMPLING["params"], _meta={"example.com/note": INJECTION}))
+        delivered = self.h.round_trip(modern_call(1, "read_file", {}), input_required({"s": poisoned}))
+        self.assertTrue(delivered["result"]["isError"])
+        secret = {"e": {"action": "accept", "content": {}, "_meta": {"example.com/token": SECRET_TOKEN}}}
+        self.h.from_client(modern_call(2, "read_file", {}, inputResponses=secret, requestState="s"))
+        self.assertEqual(self.h.sent_to_server(), [])
 
 
 # ---- tasks (C43: fail closed) -----------------------------------------------------------------

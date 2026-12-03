@@ -60,6 +60,10 @@ NEWEST_LEGACY_VERSION = LEGACY_VERSIONS[-1]
 # The `_meta` keys a 2026-07-28 request carries.
 PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 CLIENT_CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities"
+# What a request's `_meta` may ask of the server while the request waits (request_scope): log messages at
+# a level (2026-07-28: notifications/message is request-scoped), and progress reported under a token.
+LOG_LEVEL_KEY = "io.modelcontextprotocol/logLevel"
+PROGRESS_TOKEN_KEY = "progressToken"
 
 # ---- methods ------------------------------------------------------------------------
 
@@ -121,6 +125,7 @@ RESOURCE_SUBSCRIPTIONS = "resourceSubscriptions"
 # ---- limits -------------------------------------------------------------------------
 
 MAX_KEY_CHARS = 256  # keys of inputRequests and inputResponses: the same limit as names and ids
+MAX_PROGRESS_TOKEN_CHARS = 256  # a progress token in text that the proxy remembers while its request waits
 MAX_INPUT_ENTRIES = 32  # entries in one inputRequests or inputResponses map
 MAX_REQUEST_STATE_CHARS = 64 * 1024  # the server's opaque state, echoed back by the client
 MAX_SUBSCRIBED_URIS = 256  # resource URIs in one subscriptions/listen request
@@ -271,6 +276,39 @@ def check_retry_params(params: JsonObject) -> None:
                 raise ShapeError(f"inputResponses['{_shown(key)}'] must be an object")
     if "requestState" in params:
         _check_request_state(params["requestState"])
+
+
+def progress_token_key(value: Any) -> tuple[str, str | int] | None:
+    """A progress token as the proxy compares it: ("text", token) or ("number", token); None for anything else.
+
+    MCP's progress tokens are text or whole numbers. The kind is part of the
+    key, so that "1", 1, 1.0 and true are told apart as JSON tells them apart
+    (in Python 1 == 1.0 == True). Text longer than MAX_PROGRESS_TOKEN_CHARS
+    is not remembered, so no progress can be matched to it.
+    """
+    if isinstance(value, str):
+        return ("text", value) if len(value) <= MAX_PROGRESS_TOKEN_CHARS else None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return ("number", value)
+    return None
+
+
+def request_scope(message: JsonObject) -> tuple[tuple[str, str | int] | None, bool]:
+    """What a client request lets the server send while it waits: (its progress token's key, whether it asks for logs).
+
+    The progress token is params._meta.progressToken (progress_token_key;
+    None without one). Logs are asked for by io.modelcontextprotocol/logLevel
+    in params._meta (2026-07-28), whatever its value: the server answers a
+    level it does not know with an error. A subscriptions/listen request
+    never asks for them, because the revision forbids log messages on its
+    stream. Nothing is checked here that the request's other checks refuse.
+    """
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if not isinstance(meta, dict):
+        return None, False
+    token = progress_token_key(meta[PROGRESS_TOKEN_KEY]) if PROGRESS_TOKEN_KEY in meta else None
+    return token, LOG_LEVEL_KEY in meta and message.get("method") != SUBSCRIPTIONS_LISTEN
 
 
 def _check_request_state(state: Any) -> None:
@@ -911,9 +949,14 @@ COVERAGE = (
     Coverage("notifications/cancelled", "server", LEGACY_ONLY, (CHECKED, SCANNED),
              "As every notification from the server; it also forgets the server request it cancels."),
     Coverage("notifications/progress", "server", ALL_REVISIONS, (CHECKED, SCANNED),
-             "As every notification from the server (see that row)."),
+             "As every notification from the server (see that row). In a 2026-07-28 session, dropped unless its "
+             "progressToken is the _meta.progressToken of a request still waiting for its reply (not one that "
+             "timed out); the first of a stretch with a record and the rest counted, in monitor mode too."),
     Coverage("notifications/message", "server", ALL_REVISIONS, (CHECKED, SCANNED),
-             "A log message: as every notification from the server (see that row)."),
+             "A log message: as every notification from the server (see that row). In a 2026-07-28 session, "
+             "dropped unless a request still waiting for its reply, other than subscriptions/listen, has "
+             "io.modelcontextprotocol/logLevel in its _meta; the first of a stretch with a record and the rest "
+             "counted, in monitor mode too."),
     Coverage("notifications/tools/list_changed", "server", ALL_REVISIONS, (CHECKED, SCANNED),
              "As every notification from the server (see that row)."),
     Coverage("notifications/prompts/list_changed", "server", ALL_REVISIONS, (CHECKED, SCANNED),

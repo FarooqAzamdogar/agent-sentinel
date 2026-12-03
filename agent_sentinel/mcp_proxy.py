@@ -117,6 +117,11 @@ What the 2026-07-28 revision adds is checked like its older equivalent:
   initialize reply;
 * once the client has shown that it speaks 2026-07-28, a request from the
   server is refused: on stdio a modern server must not send requests;
+* in such a session a log message (notifications/message) is dropped unless
+  a request still waiting for its reply asked for logs
+  (io.modelcontextprotocol/logLevel in its _meta), and a progress
+  notification unless its token is that of a request still waiting
+  (_unasked_notification): the revision makes both request-scoped;
 * a result the proxy builds itself for a 2026-07-28 request says
   "resultType": "complete";
 * tasks are not supported: the tasks capability and extension are removed
@@ -423,6 +428,9 @@ SHUTDOWN_GRACE_SECONDS = 1.5
 DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_MAX_MESSAGE_BYTES = 1024 * 1024 * 1024  # the most --max-message-bytes may be: 1 GiB
 MAX_PENDING_REQUESTS = 10_000  # client requests waiting for a reply
+# The requests remembered by progress token, and those that asked for log messages (Proxy._progress_tokens,
+# Proxy._log_requests): past this many entries, those of requests answered meanwhile are let go.
+MAX_SCOPE_INDEX = 2 * MAX_PENDING_REQUESTS
 MAX_SERVER_REQUESTS = 1_000  # server requests waiting for the client's reply
 MAX_QUARANTINED = 10_000  # tools, prompts and resource templates together
 MAX_KNOWN_NAMES = 10_000  # names of one kind remembered to catch look-alikes
@@ -593,6 +601,10 @@ class _PendingRequest:
     # server has not answered it. Once that happened, `timed_out` is set and the server's reply is dropped.
     deadline: float | None = None
     timed_out: bool = False
+    # What the server may send while the request waits (mcp_protocol.request_scope): progress under this
+    # token's key, and log messages, if its _meta asked for them. Read in a 2026-07-28 session (_unasked_by).
+    progress_token: tuple[str, str | int] | None = None
+    wants_logs: bool = False
 
 
 @dataclass(frozen=True)
@@ -1449,6 +1461,12 @@ class Proxy:
         # among `_pending`, marked timed_out), MAX_TIMED_OUT_IDS at most; and what is remembered of the ids
         # no longer held, so that none of them is taken by a new request (_forget_timed_out).
         self._timed_out: dict[str | int, None] = {}
+        # Which forwarded request gave each progress token, and the requests that asked for log messages, oldest
+        # first: indexes into `_pending`, so that a notification from the server is matched without going through
+        # every waiting request (_progress_asked_for, _logs_asked_for). An entry whose request no longer waits is
+        # dropped when it is found; both are rebuilt from `_pending` past MAX_SCOPE_INDEX entries.
+        self._progress_tokens: dict[tuple[str, str | int], str | int] = {}
+        self._log_requests: dict[str | int, None] = {}
         self._highest_forgotten_number: int | None = None
         self._forgotten_text_ids: set[str] = set()
         self._text_ids_overflowed = False
@@ -2817,6 +2835,7 @@ class Proxy:
         cursor = _cursor_digest(message) if method in _LIST_ITEMS_KEY else None
         timeout = self._firewall.policy.call_timeout_seconds
         deadline = time.monotonic() + timeout if timeout is not None and method in _TIMED_METHODS else None
+        progress_token, wants_logs = protocol.request_scope(message)
         with self._state:
             if held is not None and held.cancelled:
                 return _DROP
@@ -2826,8 +2845,10 @@ class Proxy:
             full = message["id"] not in self._pending and waiting >= MAX_PENDING_REQUESTS
             if not full:
                 self._pending[message["id"]] = _PendingRequest(
-                    method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline
+                    method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline,
+                    progress_token=progress_token, wants_logs=wants_logs,
                 )
+                self._index_request_scope(message["id"], progress_token, wants_logs)
                 if method == "tools/list":
                     self._tool_lists_in_flight.add(message["id"])
                 if deadline is not None:
@@ -2839,6 +2860,93 @@ class Proxy:
             )
             return self._refused(message, refusal)
         return _Outcome(to_server=message)
+
+    # ---- notifications a request asked for (MCP 2026-07-28) --------------------------------------
+
+    def _index_request_scope(self, msg_id: str | int, progress_token: tuple[str, str | int] | None,
+                             wants_logs: bool) -> None:
+        """Remember what a forwarded request lets the server send while it waits. Called with `_state` held.
+
+        Entries are let go only when they are looked at (_progress_asked_for,
+        _logs_asked_for), so past MAX_SCOPE_INDEX entries each index is built
+        again from the requests that wait.
+        """
+        if progress_token is not None:
+            self._progress_tokens[progress_token] = msg_id
+            if len(self._progress_tokens) > MAX_SCOPE_INDEX:
+                self._progress_tokens = {pending.progress_token: key for key, pending in self._pending.items()
+                                         if pending.progress_token is not None and not pending.timed_out}
+        if wants_logs:
+            self._log_requests.pop(msg_id, None)
+            self._log_requests[msg_id] = None
+            if len(self._log_requests) > MAX_SCOPE_INDEX:
+                self._log_requests = {key: None for key, pending in self._pending.items()
+                                      if pending.wants_logs and not pending.timed_out}
+
+    def _progress_asked_for(self, token: Any) -> bool:
+        """Whether a forwarded request that still waits gave this progress token.
+
+        A request that timed out does not wait: the client was answered, and
+        progress must stop once a request is complete. The proxy finds the
+        request by the token; when two waiting requests share one (MCP
+        forbids it), only the later counts.
+        """
+        key = protocol.progress_token_key(token)
+        if key is None:
+            return False
+        with self._state:
+            msg_id = self._progress_tokens.get(key)
+            if msg_id is None:
+                return False
+            pending = self._pending.get(msg_id)
+            if pending is not None and not pending.timed_out and pending.progress_token == key:
+                return True
+            del self._progress_tokens[key]  # its request was answered, cancelled or timed out
+            return False
+
+    def _logs_asked_for(self) -> bool:
+        """Whether a forwarded request that still waits asked for log messages (io.modelcontextprotocol/logLevel).
+
+        On stdio a log message does not say which request it is for, so any
+        such request lets it through. The requests that no longer wait are
+        let go as they are found, the oldest first, so each is looked at as
+        many times as it is let go: once.
+        """
+        with self._state:
+            answered = []
+            found = False
+            for msg_id in self._log_requests:
+                pending = self._pending.get(msg_id)
+                if pending is not None and pending.wants_logs and not pending.timed_out:
+                    found = True
+                    break
+                answered.append(msg_id)
+            for msg_id in answered:
+                del self._log_requests[msg_id]
+            return found
+
+    def _unasked_notification(self, method: str, params: Any) -> str | None:
+        """What a 2026-07-28 server's notification is, if no request in flight asked for it; else None.
+
+        That revision makes log messages request-scoped: "The server MUST NOT
+        emit notifications/message for a request that does not include"
+        io.modelcontextprotocol/logLevel in its _meta. And progress
+        notifications "MUST only reference tokens that: Were provided in an
+        active request; Are associated with an in-progress operation". A
+        server that breaks either pushes text the client may show, outside
+        any request the client made. In a legacy session, or one whose era
+        is not known yet, nothing changes.
+        """
+        with self._state:
+            if self._era != _MODERN:
+                return None
+        if method == "notifications/message" and not self._logs_asked_for():
+            return "a log message from the server that no request in flight asked for (MCP 2026-07-28)"
+        if method == "notifications/progress":
+            token = params.get(protocol.PROGRESS_TOKEN_KEY) if isinstance(params, dict) else None
+            if not self._progress_asked_for(token):
+                return "a progress notification from the server for no request in flight (MCP 2026-07-28)"
+        return None
 
     def _id_in_flight(self, msg_id: Any) -> bool:
         """Whether a request of the client's with this id still waits: forwarded and unanswered, or held for approval.
@@ -3243,6 +3351,11 @@ class Proxy:
             if not is_request:
                 return _DROP
             return _Outcome(to_server=_rpc_error(msg_id, _SERVER_REFUSAL, code=protocol.METHOD_NOT_FOUND))
+        unasked = None if is_request else self._unasked_notification(method, message.get("params"))
+        if unasked is not None:
+            # A protocol violation, not a decision of the policy: monitor mode does not lift it. A server can
+            # send these without end, so the first of a stretch is recorded and the rest counted (_dropped).
+            return self._dropped(unasked)
         allowed = ("ping",) if is_request else _TOLD_BY_A_QUARANTINED_SERVER
         quarantined = self._whole_server_quarantined() if method not in allowed else None
         if quarantined is not None:  # a server that differs from its pin tells the client nothing (--pin-server)
