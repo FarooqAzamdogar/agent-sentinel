@@ -126,14 +126,20 @@ class TheCommandLineOfAHook(unittest.TestCase):
                  ({"timeout": None}, "warn", "platform default"), ({"timeout": 0}, "fail", "no time"),
                  ({"timeout": "4"}, "warn", "no number"), ({"timeout": 9}, "warn", "writes 4"),
                  ({"matcher": "Shell"}, "fail", "matcher"), ({"type": "prompt"}, "fail", "type"),
-                 ({"extra": 1}, "warn", "does not write"), ({"command": "agent-sentinel hook cursor"}, "fail",
-                                                            "is not the line"))
+                 ({"extra": 1}, "warn", "does not write"))
         for change, level, words in cases:
             with self.subTest(change=change):
                 changed = {key: value for key, value in {**entry, **change}.items() if value is not None}
                 problems = cursor_config.entry_problems("preToolUse", changed)
                 self.assertTrue(any(found == level and words in text for found, text in problems), problems)
         self.assertEqual(cursor_config.entry_problems("afterFileEdit", entry)[0][0], "warn")
+        # A line written by hand: on Windows, where Cursor runs it through PowerShell, it is not the line the
+        # installer writes there; elsewhere it reads as words, which start agent-sentinel another way.
+        plain = {**entry, "command": "agent-sentinel hook cursor"}
+        for platform, level, words in (("win32", "fail", "is not the line"), ("linux", "warn", "another way")):
+            with self.subTest(platform=platform):
+                problems = cursor_config.entry_problems("preToolUse", plain, platform)
+                self.assertTrue(any(found == level and words in text for found, text in problems), problems)
 
     def test_the_system_locations_are_told_by_their_text_on_every_system(self):
         for path in ("/etc/cursor/hooks.json", "C:\\ProgramData\\Cursor\\hooks.json",
