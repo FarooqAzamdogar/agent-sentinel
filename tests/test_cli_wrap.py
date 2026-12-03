@@ -256,6 +256,42 @@ class Refusals(WrapTest):
         self.assertIn("agent-sentinel reads only plain JSON", err)
         self.assertEqual(self.backups(), [])
 
+    VSCODE_WITH_COMMENTS = ('{\n  // the servers of this project\n  "servers": {\n'
+                            '    "a": {"type": "stdio", "command": "npx", "args": ["pkg"]}, /* one */\n  },\n}\n')
+
+    def test_a_vscode_file_with_comments_is_read_and_never_written_and_the_refusal_says_what_to_do(self):
+        vscode = self.write("project/.vscode/mcp.json", self.VSCODE_WITH_COMMENTS)
+        for command, extra in (("wrap", ["--policy", self.policy]), ("wrap", ["--policy", self.policy, "--apply"]),
+                               ("unwrap", []), ("unwrap", ["--apply"])):
+            with self.subTest(command=command, extra=extra):
+                code, out, err = run_cli(command, "--client", "vscode", *extra)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("has comments or trailing commas", err)
+                self.assertIn("nothing was changed", err)
+                self.assertIn("wrap --client vscode --policy POLICY --name NAME --", err)
+                self.assertNotIn("the servers of this project", err)
+        self.assertEqual(vscode.read_text(encoding="utf-8"), self.VSCODE_WITH_COMMENTS)
+        self.assertEqual(self.backups(vscode), [])
+        self.assertEqual(os.listdir(vscode.parent), ["mcp.json"])
+
+    def test_the_same_vscode_file_without_its_comments_is_wrapped_with_a_backup(self):
+        plain = '{\n  "servers": {\n    "a": {"type": "stdio", "command": "npx", "args": ["pkg"]}\n  }\n}\n'
+        vscode = self.write("project/.vscode/mcp.json", plain)
+        code, _, err = run_cli("wrap", "--client", "vscode", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wrapping.status_of(json.loads(vscode.read_text(encoding="utf-8"))["servers"]["a"]),
+                         "protected")
+        self.assertEqual([backup.read_text(encoding="utf-8") for backup in self.backups(vscode)], [plain])
+
+    def test_comments_are_read_only_where_the_client_documents_them(self):
+        self.assertEqual([name for name, client in clients.CLIENTS.items() if client.comments], ["vscode"])
+        cursor = self.write("project/.cursor/mcp.json", '{\n  // mine\n  "mcpServers": {"a": {"command": "npx"}}\n}\n')
+        code, _, err = run_cli("wrap", "--client", "cursor", "--project", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 2)
+        self.assertIn("agent-sentinel reads only plain JSON", err)
+        self.assertEqual(self.backups(cursor), [])
+
     def test_a_json_mistake_is_reported_by_line_without_quoting_the_line(self):
         # A missing comma right after a token: the quoted line would show it.
         self.config.parent.mkdir(parents=True)
@@ -572,9 +608,13 @@ class ListingClients(WrapTest):
         self.place()
         (self.config.parent / "Claude Extensions" / "ant.dir.filesystem").mkdir(parents=True)
         self.write("project/.mcp.json", {"mcpServers": {"x": {"command": "npx"}}})
-        self.write("project/.vscode/mcp.json", "{ // comment\n}")
+        # VS Code documents comments in its file and Cursor does not: one is read, the other is not.
+        self.write("project/.vscode/mcp.json", '{ // comment\n "servers": {"v": {"command": "npx"},},\n}')
+        self.write("project/.cursor/mcp.json", "{ // comment\n}")
         code, out, err = run_cli("clients")
         self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"vscode \(project\).*\n.*1 server\(s\): 1 NOT protected")
+        self.assertEqual(out.count("cannot be read:"), 1)
         self.assertIn(shown_path(self.config), out)
         self.assertIn("4 server(s): 2 NOT protected, 1 remote (cannot be protected), 1 broken", out)
         self.assertIn("1 Desktop Extension(s), which cannot be wrapped: ant.dir.filesystem", out)
@@ -945,6 +985,174 @@ class WaysToAskAPerson(WrapTest):
         (server,) = json.loads(report)["configs"][0]["servers"]
         (finding,) = [found["text"] for found in server["findings"] if "cannot ask on this machine" in found["text"]]
         self.assertEqual(warning, f"Warning: {finding}.")
+
+
+class MethodsAndExtensionsLetThrough(WrapTest):
+    """wrap --allow-method and --allow-extension give every server it wraps the proxy's options of those names,
+    for a server that needs an MCP extension. Each one widens what passes, so doctor and clients name them."""
+
+    SKILLS = "io.modelcontextprotocol/skills"
+    OPTIONS = ("--allow-extension", SKILLS, "--allow-method", "skills/list", "--allow-method", "skills/get")
+
+    def args_of(self, name="files"):
+        return json.loads(self.config.read_text(encoding="utf-8"))["mcpServers"][name]["args"]
+
+    def given(self, option, name="files"):
+        args = self.args_of(name)
+        args = args[:args.index("--")]  # the proxy's own options: what follows is the server's command
+        return [args[index + 1] for index, word in enumerate(args) if word == option]
+
+    def test_each_wrapped_server_gets_them_before_the_server_command_in_the_order_given(self):
+        self.place()
+        code, out, err = self.wrap(*self.OPTIONS, "--apply")
+        self.assertEqual(code, 0, err)
+        for name in ("files", "github"):
+            self.assertEqual(self.given("--allow-method", name), ["skills/list", "skills/get"])
+            self.assertEqual(self.given("--allow-extension", name), [self.SKILLS])
+        self.assertIn("Each wrapped server lets through 2 method(s) outside the MCP method table (--allow-method): "
+                      "skills/list, skills/get", out)
+        self.assertIn("and leaves 1 extension(s) the proxy does not implement in both sides' capabilities "
+                      f"(--allow-extension): {self.SKILLS}", out)
+
+    def test_without_the_options_none_is_written_and_nothing_is_said(self):
+        self.place()
+        code, out, err = self.wrap("--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.given("--allow-method") + self.given("--allow-extension"), [])
+        self.assertNotIn("--allow-", out)
+
+    def test_the_change_is_shown_and_written_only_with_apply(self):
+        self.place()
+        before = self.config.read_bytes()
+        code, out, err = self.wrap(*self.OPTIONS)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r'\+\s+"--allow-method",\n\+\s+"skills/list",')
+        self.assertRegex(out, r'\+\s+"--allow-extension",\n\+\s+"io\.modelcontextprotocol/skills",')
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_what_the_proxy_would_refuse_is_refused_here_and_nothing_is_written(self):
+        self.place()
+        before = self.config.read_bytes()
+        too_many = [word for number in range(33) for word in ("--allow-method", f"x/m{number}")]
+        for options, message in (
+            (["--allow-method", "tasks/get"], "argument --allow-method: names a method of tasks"),
+            (["--allow-method", "notifications/tasks/status"], "names a method of tasks"),
+            (["--allow-method", "skills list"], "must be a method name such as skills/list"),
+            (["--allow-method", "x" * 129], "must be a method name"),
+            (["--allow-extension", "io.modelcontextprotocol/Tasks"], "names the tasks extension"),
+            (["--allow-extension", "skills"], "argument --allow-extension: must be an extension identifier"),
+            (too_many, "--allow-method is given 33 times; at most 32 are accepted"),
+            # A method the table has needs no option; wrap once wrote it and called it "outside the table".
+            (["--allow-method", "tools/call"], "--allow-method tools/call: the MCP method table already has this "
+                                               "method, so it needs no option"),
+            (["--allow-method", "skills/list", "--allow-method", "sampling/createMessage"],
+             "--allow-method sampling/createMessage: the MCP method table already has"),
+            (["--allow-method=initialize"], "the MCP method table already has"),
+            (["--allow-method", "notifications/cancelled"], "the MCP method table already has"),
+            ([word.replace("method", "extension").replace("x/", "io.x/") for word in too_many],
+             "--allow-extension is given 33 times; at most 32 are accepted"),
+        ):
+            with self.subTest(options=options[:2]):
+                code, out, err = self.wrap(*options, "--apply")
+                self.assertEqual(code, 2, out)
+                self.assertIn(message, err)
+                self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_as_many_as_the_proxy_takes_are_written(self):
+        self.place()
+        options = [word for number in range(32) for word in ("--allow-method", f"x/m{number}")]
+        code, _, err = self.wrap(*options, "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.given("--allow-method"), [f"x/m{number}" for number in range(32)])
+
+    def test_an_entry_to_paste_gets_them_too(self):
+        code, out, err = run_cli("wrap", "--client", "vscode", "--policy", self.policy, *self.OPTIONS,
+                                 "--name", "files", "--", "npx")
+        self.assertEqual(code, 0, err)
+        args = json.loads(out[out.index("{"):out.index("\nIf the server")])["servers"]["files"]["args"]
+        proxy_args = args[:args.index("--")]
+        self.assertEqual([proxy_args[index + 1] for index, word in enumerate(proxy_args) if word == "--allow-method"],
+                         ["skills/list", "skills/get"])
+        self.assertEqual(proxy_args[proxy_args.index("--allow-extension") + 1], self.SKILLS)
+        self.assertIn("The entry lets through 2 method(s) outside the MCP method table (--allow-method): "
+                      "skills/list, skills/get", out)
+
+    def test_doctor_clients_and_unwrap_know_an_entry_that_has_them(self):
+        self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
+        original = self.config.read_bytes()
+        code, _, err = self.wrap(*self.OPTIONS, "--apply")
+        self.assertEqual(code, 0, err)
+        with mock.patch("agent_sentinel.cli_doctor.installed_version", return_value=__version__):
+            code, out, err = run_cli("doctor", "--config", self.config, "--format", "json")
+        (server,) = json.loads(out)["configs"][0]["servers"]
+        findings = [(finding["level"], finding["text"]) for finding in server["findings"]]
+        self.assertEqual(server["status"], "protected", findings)
+        said = ("lets through 2 method(s) outside the MCP method table (--allow-method): skills/list, skills/get; "
+                "and leaves 1 extension(s) the proxy does not implement in both sides' capabilities "
+                f"(--allow-extension): {self.SKILLS}. Each gets only the checks every message gets")
+        self.assertIn(("warn", said), findings)
+        _, out, _ = run_cli("clients")
+        self.assertIn("1 server(s): 1 protected", out)
+        self.assertIn(f"files: warn: {said}", out)
+        code, out, err = run_cli("unwrap", "--client", "claude-desktop", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_doctor_and_clients_say_nothing_of_an_entry_without_them(self):
+        self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
+        self.assertEqual(self.wrap("--apply")[0], 0)
+        with mock.patch("agent_sentinel.cli_doctor.installed_version", return_value=__version__):
+            _, report, _ = run_cli("doctor", "--config", self.config, "--format", "json")
+        _, listed, _ = run_cli("clients")
+        self.assertNotIn("lets through", report + listed)
+        self.assertNotIn("leaves", report + listed)
+
+    def test_hostile_names_in_an_entry_are_shown_printable_and_bounded(self):
+        # A hand-written entry: the proxy refuses these values, and what is shown of them is cleaned and cut.
+        self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
+        self.assertEqual(self.wrap("--apply")[0], 0)
+        document = json.loads(self.config.read_text(encoding="utf-8"))
+        args = document["mcpServers"]["files"]["args"]
+        at = args.index("--")
+        hostile = [word for number in range(200) for word in ("--allow-method", f"m{number}/\x1b[2J" + "a" * 5000)]
+        document["mcpServers"]["files"]["args"] = [*args[:at], *hostile, *args[at:]]
+        self.place(document)
+        _, listed, _ = run_cli("clients")
+        self.assertNotIn("\x1b", listed)
+        (line,) = [line for line in listed.splitlines() if "lets through" in line]
+        self.assertIn("lets through 200 method(s)", line)
+        self.assertIn("... and 168 more", line)
+        self.assertLess(len(line), 8000)
+
+    def test_an_entry_that_is_wrapped_already_keeps_its_own_and_wrap_says_so(self):
+        self.place()
+        self.assertEqual(self.wrap("--apply")[0], 0)  # as 0.7.0 wrapped it: nothing let through
+        wrapped = self.config.read_bytes()
+        code, out, err = self.wrap(*self.OPTIONS, "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"files\s+skipped: already wrapped; it has no --allow-method or --allow-extension, so "
+                              r"it lets none of these through: unwrap it, then wrap again with them")
+        self.assertIn("Nothing to wrap.", out)
+        self.assertEqual(self.config.read_bytes(), wrapped)
+        # Unwrapped and wrapped again, it has them; and then wrap has nothing to say about it.
+        self.assertEqual(run_cli("unwrap", "--client", "claude-desktop", "--apply")[0], 0)
+        self.assertEqual(self.wrap(*self.OPTIONS, "--apply")[0], 0)
+        code, out, _ = self.wrap(*self.OPTIONS)
+        self.assertRegex(out, r"files\s+skipped: already wrapped\n")
+        code, out, _ = self.wrap("--allow-method", "skills/list")
+        self.assertRegex(out, r"files\s+skipped: already wrapped; it lets through other methods or extensions than "
+                              r"this command names \(--allow-method, --allow-extension\): to change that, unwrap it, "
+                              r"then wrap again")
+        # A run that names none says nothing about what an entry has: doctor shows it.
+        code, out, _ = self.wrap()
+        self.assertRegex(out, r"files\s+skipped: already wrapped\n")
+
+    def test_the_options_do_not_take_a_shortening_from_the_ones_that_were_there(self):
+        self.place()
+        code, _, err = self.wrap("--au", str(self.folder / "audit.jsonl"), "--ap")  # --audit and --apply, as in 0.5.0
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.backups()), 1)
 
 
 class EntriesWrappedBeforeSessionGroups(WrapTest):

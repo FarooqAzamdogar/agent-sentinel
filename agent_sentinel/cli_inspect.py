@@ -13,6 +13,13 @@ Before the server is started, its command gets doctor's launch checks
 (cli_doctor.launch_lines): what they warn about is printed on stderr, and a
 package that advisories.py lists as malware is not started at all.
 
+--format sarif writes one SARIF 2.1.0 log (sarif.py): a result for each tool
+the proxy removed, for removed instructions, a refused or unreadable tool
+list, entries that are no tools, a list cut short, and each launch warning
+(SARIF_RULES). A server is not a file, so these results have no file, and
+GitHub's code scanning shows only results that have one: the log is for
+other readers of SARIF.
+
 Exit codes: 0 nothing was removed; 1 the proxy removed a tool, the server's
 instructions or the whole list; 2 the server could not be started or did
 not answer, or its package is known malware.
@@ -26,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import server_probe, stderr_lines
-from .cli_doctor import launch_lines
+from .cli_doctor import LAUNCH_RULES, Line, launch_lines
 from .launch import without_address_credentials
 from .cli_common import (
     EXIT_ERROR,
@@ -56,7 +63,8 @@ examples:
 
 exit codes: 0 nothing removed, 1 the proxy removed something, 2 the server could not be inspected
 """
-USAGE = "agent-sentinel inspect [--policy POLICY] [--timeout SECONDS] [--format {text,json}] -- SERVER_COMMAND ..."
+USAGE = ("agent-sentinel inspect [--policy POLICY] [--timeout SECONDS] [--format {text,json,sarif}] "
+         "-- SERVER_COMMAND ...")
 # The command line has a server command after "--" (see __main__.py).
 TAKES_SERVER_COMMAND = True
 
@@ -82,7 +90,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         metavar="SECONDS",
                         help="give up if the server has not answered by then "
                              f"(default {server_probe.DEFAULT_TIMEOUT_SECONDS:g})")
-    parser.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
+    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
+                        help="output format (default text); sarif: a SARIF 2.1.0 log")
 
 
 def timeout_seconds(text: str) -> float:
@@ -120,6 +129,11 @@ def run(args: argparse.Namespace) -> int:
         data = as_json(result, policy)
         data["launch"] = [{"level": line.level, "text": line.text} for line in launch]
         print(json.dumps(data, indent=2, ensure_ascii=True))
+    elif args.format == "sarif":
+        from . import sarif  # here: only this output needs it
+
+        code = EXIT_FAIL if result.found_problems else EXIT_OK
+        print(sarif.dumps(sarif.log("inspect", sarif_findings(result, launch), sarif_rules(), exit_code=code)))
     else:
         print_result(result, policy, args.policy)
     return EXIT_FAIL if result.found_problems else EXIT_OK
@@ -281,3 +295,53 @@ def as_json(result: ProbeResult, policy: Policy | None) -> dict[str, Any]:
         "truncated": result.truncated,
         "server_says_is_unverified": True,
     }
+
+
+# ---- SARIF output ----------------------------------------------------------------------------
+
+# The rule id of each thing inspect reports as a finding, and what it means (with LAUNCH_RULES).
+SARIF_RULES = {
+    "inspect.tool-removed": "The proxy removes a tool from the server's list, so it would not reach the agent",
+    "inspect.instructions-removed": "The proxy removes the server's instructions",
+    "inspect.tool-list-refused": "The proxy refuses the server's whole tool list",
+    "inspect.tool-list-error": "The server answered tools/list with an error",
+    "inspect.malformed-entries": "Entries of the tool list are not a tool with a usable name; the proxy drops them",
+    "inspect.list-truncated": "The tool list is longer than inspect looks at",
+}
+_SARIF_HELP = (
+    "agent-sentinel inspect started the server and read its tool list through the proxy. This is what the proxy "
+    "would keep from the agent, or could not read. Run the command yourself for the whole picture; with --policy "
+    "it also shows how a policy treats each tool."
+)
+
+
+def sarif_rules() -> list[tuple[str, str, str]]:
+    """Every rule a result of inspect can name: (id, one line, help)."""
+    return [(rule, summary, _SARIF_HELP) for rule, summary in {**SARIF_RULES, **LAUNCH_RULES}.items()]
+
+
+def sarif_findings(result: ProbeResult, launch: list[Line]) -> list[tuple[str, str, str, None, None]]:
+    """What inspect found, as plain data for sarif.log: (rule, level, message, no file, no line).
+
+    Every text from the server is made printable, as in the other outputs,
+    and the command is shown with its secrets redacted.
+    """
+    found = [(line.rule, line.level, line.text) for line in launch if line.level in ("fail", "warn")]
+    if result.list_refused_by_proxy:
+        found.append(("inspect.tool-list-refused", "fail", printable(result.list_error or "refused", limit=300)))
+    elif result.list_error:
+        found.append(("inspect.tool-list-error", "warn", printable(result.list_error, limit=300)))
+    if result.instructions == "removed":
+        found.append(("inspect.instructions-removed", "fail", "the server's instructions are REMOVED by the proxy: "
+                      + printable(result.instructions_reason or "flagged", limit=200)))
+    for tool in result.removed:
+        found.append(("inspect.tool-removed", "fail", f"the tool {printable(tool.name, limit=256)} is REMOVED by the "
+                      f"proxy: {printable(tool.removed_because or 'removed by the proxy', limit=300)}"))
+    if result.malformed_entries:
+        found.append(("inspect.malformed-entries", "warn", f"{result.malformed_entries} entry(ies) of the list are "
+                      "not a tool with a usable name; the proxy drops them"))
+    if result.truncated:
+        found.append(("inspect.list-truncated", "warn", f"only the first {len(result.tools)} tool(s) were looked at "
+                      f"(at most {server_probe.MAX_PAGES} pages and {server_probe.MAX_TOOLS} tools)"))
+    server = shown_command([without_address_credentials(word) for word in result.command], limit=200)
+    return [(rule, level, f"{text} (server: {server})", None, None) for rule, level, text in found]

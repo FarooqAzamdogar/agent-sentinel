@@ -68,7 +68,7 @@ from typing import Any, Iterable, Sequence, TypeVar
 from . import commands, jsonutil, matchers
 from .commands import CommandRule
 from .detector import SEVERITY_ORDER
-from .matchers import Matcher, PathMatcher, PatternMatcher, decoded_spellings
+from .matchers import LiteralMatcher, Matcher, PathMatcher, PatternMatcher, decoded_spellings
 from .policy_errors import (
     PolicyError,
     choice_message,
@@ -1757,11 +1757,20 @@ def _found_in_any(matcher: Matcher, texts: list[str]) -> bool:
     Extra spellings can only add blocks. A text still encoded after the last
     round of decoding counts as a match: it could not be checked. A matcher
     that reads escapes itself (Matcher.deny_checks_decoded) sees the text as written only.
+    A text matcher (pattern, contains, starts_with, ends_with) also reads what the text's
+    words name from the folder the call runs in, when the caller says where that is.
     """
     for text in texts:
         spellings = decoded_spellings(text) if matcher.deny_checks_decoded else (text,)
         for spelling in spellings:
             if spelling is None or matcher.found_in(spelling):
+                return True
+        if isinstance(matcher, (PatternMatcher, LiteralMatcher)):
+            # A caller that knows the folder the call runs in (commands.run_as, as a hook does): a word that
+            # names a file relative to that folder is read as the path from there too, so that a rule finds
+            # ".aws/credentials" in "cat credentials" run in ~/.aws. Nothing to read in an ordinary folder.
+            names = commands.names_in_the_folder(text)
+            if names is None or any(matcher.found_in(name) for name in names):
                 return True
     return False
 

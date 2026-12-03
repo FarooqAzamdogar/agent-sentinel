@@ -13,6 +13,7 @@
     agent-sentinel test POLICY CASES.json               run a policy's test cases (for CI)
     agent-sentinel validate POLICY                      check that a policy file is well formed
     agent-sentinel scan [FILE ...]                      scan text (or stdin) for prompt injection
+    agent-sentinel scan-repo [FOLDER]                   check a repository's agent files (a hygiene check)
     agent-sentinel report AUDIT_LOG                     summarize an audit log
     agent-sentinel explain AUDIT_LOG [--ref REF]        say why calls were blocked, and how to allow them
     agent-sentinel suggest AUDIT_LOG --policy POLICY    draft rules from a monitor-mode log
@@ -41,7 +42,7 @@ from . import __version__, shortened_options, stderr_lines
 # The commands, in the order --help lists them: each is run by the module agent_sentinel/cli_<name>.py.
 _COMMAND_NAMES = (
     "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "pins", "check", "test", "validate", "scan",
-    "report", "explain", "suggest", "audit", "demo",
+    "scan-repo", "report", "explain", "suggest", "audit", "demo",
 )
 
 
@@ -52,7 +53,8 @@ def _commands() -> tuple[tuple[str, Any], ...]:
     `hook claude-code` anew for every event, and that command needs none of
     the others (see main).
     """
-    return tuple((name, importlib.import_module(f".cli_{name}", __package__)) for name in _COMMAND_NAMES)
+    return tuple((name, importlib.import_module(f".cli_{name.replace('-', '_')}", __package__))
+                 for name in _COMMAND_NAMES)
 
 
 def __getattr__(name: str) -> Any:
@@ -151,6 +153,12 @@ def _run(argv: list[str]) -> int:
         from . import cli_hook
 
         return cli_hook.run_event(argv[2:])
+    if argv[:1] == ["hook"] and len(argv) > 1:
+        # What another host runs for every event (hosts.py): answered the same way, by that host's adapter.
+        from . import cli_hook
+
+        if argv[1] in cli_hook.OTHER_HOSTS:
+            return cli_hook.run_host_event(argv[1], argv[2:])
     if argv[:1] == ["proxy"]:  # the proxy parses its own arguments, including the '--' part
         from . import mcp_proxy
 

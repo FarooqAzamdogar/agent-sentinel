@@ -40,6 +40,13 @@ Module map:
                       elicitations, settings changes); claude_sdk_hooks() for the Agent SDK
     hook_state.py     rate-limit counts per session, in a file (hook mode)
 
+  The other hosts (agents that run hooks)
+    hosts.py          the table of hosts, and what their hook adapters share: one judgement for all of them
+    codex_hooks.py    Codex CLI's hook contract: its events read in, its answers written out
+    codex_config.py   Codex CLI's hook files: what `hook install codex` writes and `doctor` reads
+    copilot_hooks.py  GitHub Copilot's hook contract: its events read in, its answers written out
+    copilot_config.py GitHub Copilot's hook files: what `hook install copilot` writes and `doctor` reads
+
   The command line
     __main__.py       the `agent-sentinel` command line: the parser, then one module per command
     cli_<command>.py  each command (cli_check.py, cli_wrap.py, cli_pins.py, ...)
@@ -58,11 +65,13 @@ Module map:
     control_plane.py  whether the agent can reach agent-sentinel's own files, and what can switch the Claude
                       Code hooks off or get in before them: settings, managed sources, mods, versions (doctor)
     doctor_baseline.py  doctor --save-baseline / --baseline: what was added or changed since
+    repo_scan.py      what a repository's agent files hold: instructions, skills, hooks, MCP files (scan-repo)
+    sarif.py          findings as a SARIF 2.1.0 log, for code scanning (--format sarif)
     demo_server.py    the deliberately poisoned server of `agent-sentinel demo`
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that

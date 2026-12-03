@@ -11,7 +11,12 @@ blocks with a hint on how to fix each, and the last blocks. Filters choose
 which records count. --follow instead watches the log and prints one line
 for each new block, until Ctrl+C. A line at the top says whether the log's
 hash chain is intact (audit_chain.py; `audit verify` gives the detail), and
-the chain_start and session records are left out of the counts.
+the chain_start and session records are left out of the counts. A line
+counts the calls an approver approved (records that carry "answer_seconds",
+which the proxy writes since 0.8.0), and how many of those answers came
+sooner than a person reads a question (QUICK_APPROVAL_SECONDS, the time
+below which the dialog refuses an approval): a command approver has no such
+floor, since it may be an automated check.
 
 The log is read line by line with a size limit (see auditlog.py), and every
 field from it is passed through `printable` before it is shown, in the JSON
@@ -22,12 +27,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import auditlog, fix_hints
+from .approvers import MIN_SECONDS_TO_APPROVE
 from .audit_chain import ChainChecker, ChainReport
 from .auditlog import BLOCK_ACTIONS, RECORD_ACTIONS, RecordFilter, field_text, text_of
 from .cli_common import EXIT_OK, CommandError, non_negative_int, print_field, shown_args, shown_path
@@ -59,6 +66,11 @@ OTHER_NAMES = "(other names)"
 MAX_FOLLOW_LINE_CHARS = 500
 # A tool or argument name longer than this is not kept for a hint (the proxy's own limit is 256).
 MAX_NAME_CHARS = 256
+# An approval that came sooner than this after its question was put is counted as quick: the time below
+# which the dialog refuses an approval, because nobody reads a call and decides about it that fast.
+QUICK_APPROVAL_SECONDS = MIN_SECONDS_TO_APPROVE
+# An approver's name comes from the log. The proxy writes three; past this many, the rest are counted together.
+MAX_APPROVER_NAMES = 16
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -176,6 +188,10 @@ class Summary:
     reasons: dict[str, _Reason] = field(default_factory=dict)
     blocked: deque = field(default_factory=deque)
     meta: int = 0  # chain_start and session records: not counted in the tables (auditlog.META_EVENTS)
+    # Calls an approver approved, by approver, of the records that say how long the answer took; and those of
+    # them whose answer came sooner than QUICK_APPROVAL_SECONDS.
+    approved: Counter[str] = field(default_factory=Counter)
+    quick: Counter[str] = field(default_factory=Counter)
     integrity: ChainReport | None = None
 
 
@@ -242,6 +258,34 @@ def _count(summary: Summary, record: dict[str, Any]) -> None:
         _count_reason(summary.reasons, record)
         if summary.blocked.maxlen:
             summary.blocked.append(record)
+    if action == "allow" and record.get("event") == "approval":
+        _count_approval(summary, record)
+
+
+def _count_approval(summary: Summary, record: dict[str, Any]) -> None:
+    """Count an approved call under its approver when the record says how long the answer took, and as quick
+    when that was less than QUICK_APPROVAL_SECONDS. A record without a time (written before 0.8.0, or by a
+    caller that gave none) and one whose time is no time are left out: nothing is guessed about them."""
+    seconds = record.get("answer_seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return
+    try:
+        known = math.isfinite(seconds) and seconds >= 0
+    except OverflowError:  # a whole number too large to compare as a float
+        return
+    if not known:
+        return
+    name = field_text(record, "approver", 40)
+    if name not in summary.approved and len(summary.approved) >= MAX_APPROVER_NAMES:
+        name = OTHER_NAMES
+    summary.approved[name] += 1
+    if seconds < QUICK_APPROVAL_SECONDS:
+        summary.quick[name] += 1
+
+
+def _by_approver(counts: Counter[str]) -> str:
+    """Counts by approver as text: "command 3, dialog 1"."""
+    return ", ".join(f"{name} {counts[name]}" for name in sorted(counts))
 
 
 def _count_reason(reasons: dict[str, _Reason], record: dict[str, Any]) -> None:
@@ -305,6 +349,13 @@ def print_summary(summary: Summary, show_args: bool) -> None:
         _print_table(title, summary.calls, "allowed", columns)
     if summary.checks.counts:
         _print_table("Content checks, by kind", summary.checks, "passed", columns)
+    if summary.approved:
+        print(f"\nApprovals: {sum(summary.approved.values())} call(s) approved by an approver "
+              f"({_by_approver(summary.approved)}).")
+        if summary.quick:
+            print(f"  {sum(summary.quick.values())} of them came less than {QUICK_APPROVAL_SECONDS:g} seconds after "
+                  f"the question was put ({_by_approver(summary.quick)}): sooner than a person reads one. Expected "
+                  "of a command: approver that is an automated check; otherwise look at what answers.")
 
     top = _top_reasons(summary)
     if top:
@@ -390,6 +441,12 @@ def _as_json(summary: Summary, show_args: bool) -> dict[str, Any]:
         "calls": table(summary.calls),
         "content_checks": table(summary.checks),
         "integrity": _integrity_json(summary),
+        "approvals": {
+            "approved": sum(summary.approved.values()),
+            "by_approver": {name: summary.approved[name] for name in sorted(summary.approved)},
+            "quick": {"under_seconds": QUICK_APPROVAL_SECONDS, "count": sum(summary.quick.values()),
+                      "by_approver": {name: summary.quick[name] for name in sorted(summary.quick)}},
+        },
         "top_reasons": [
             {"rule": printable(entry.rule, limit=200) if entry.rule else None, "reason": reason,
              "count": entry.count, "how_to_fix": hint}

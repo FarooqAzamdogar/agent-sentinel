@@ -1,4 +1,4 @@
-"""`agent-sentinel hook`: enforce the policy inside Claude Code, through its hooks.
+"""`agent-sentinel hook`: enforce the policy inside Claude Code, and inside the other hosts, through their hooks.
 
     agent-sentinel hook claude-code --policy FILE [--audit FILE] [--state-dir DIR] [--no-log-args]
         What Claude Code runs. Reads one hook event as JSON on stdin and prints
@@ -35,9 +35,36 @@ and the state folder, in exec form (no shell), with "onFailure": "block" so
 that a hook that cannot start, crashes or times out blocks the call. That
 field needs Claude Code v2.1.295 or later; older versions let the call through.
 
-Other clients with hooks (Codex, Cursor, VS Code Copilot, the Antigravity
-CLI) use other formats, and several of them let a call through when a hook
-fails. Supporting them is later work.
+The other hosts (hosts.py has the table: Codex CLI and GitHub Copilot)
+----------------------------------------------------------------------
+
+    agent-sentinel hook codex --policy FILE [the options of hook claude-code]
+        What Codex runs. Reads one hook event as JSON on stdin and prints the
+        answer in Codex's own form (codex_hooks.py).
+
+    agent-sentinel hook copilot --event NAME --policy FILE [the options of hook claude-code]
+        What GitHub Copilot runs (copilot_hooks.py). Copilot's input does not
+        name its event, so the entry does: --event preToolUse.
+
+    agent-sentinel hook install codex --policy FILE [--settings FILE] [--scan-all-results] [--apply]
+    agent-sentinel hook install codex --policy FILE --managed --out FILE
+        The same command with the host's name: --settings is then the host's
+        own hooks file (Codex: hooks.json). What is written is the host's
+        (codex_config.py).
+
+    agent-sentinel hook install copilot --policy FILE [--settings FILE] [--apply]
+    agent-sentinel hook install copilot --policy FILE --managed --out FILE
+        For Copilot the file is one of agent-sentinel's own in the user's
+        hooks folder (~/.copilot/hooks/agent-sentinel.json) unless --settings
+        names another (copilot_config.py).
+
+    agent-sentinel hook uninstall HOST --settings FILE [--apply]
+        Shows, and with --apply makes, the change that takes agent-sentinel's
+        entries out of that file, after a backup. Every other entry stays.
+
+A host's modules are loaded only for that host's calls: `hook claude-code`
+loads none of them. Cursor and the Antigravity CLI use other formats, and let
+a call through when a hook fails. Supporting them is later work.
 """
 
 from __future__ import annotations
@@ -48,6 +75,7 @@ import io
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
@@ -71,7 +99,10 @@ HELP = "enforce the policy inside Claude Code through its hooks (hook claude-cod
 DESCRIPTION = (
     "Enforce the policy inside Claude Code, through its hooks: tool calls and what they return, what MCP servers "
     "ask the user (elicitation), and changes to its settings. 'hook install claude-code' prints the settings to "
-    "add (and with --settings FILE --apply, adds them); 'hook claude-code' is what Claude Code runs for each event."
+    "add (and with --settings FILE --apply, adds them); 'hook claude-code' is what Claude Code runs for each event. "
+    "'hook install codex' and 'hook codex' do the same for OpenAI's Codex CLI, and 'hook install copilot' and 'hook "
+    "copilot' for GitHub Copilot, each in its own format; 'hook uninstall' takes agent-sentinel's entries out of a "
+    "file again."
 )
 EPILOG = """\
 examples:
@@ -81,10 +112,20 @@ examples:
       show the change to that settings file; add --apply to make it (after a backup)
   agent-sentinel hook install claude-code --policy ~/.agent-sentinel/policy.json --managed --out managed-settings.json
       write the hooks as a managed-settings file, and say where an administrator must put it
+  agent-sentinel hook install codex --policy ~/.agent-sentinel/policy.json --settings ~/.codex/hooks.json
+      show the change to Codex's hooks file; add --apply to make it, then approve the hooks in Codex with /hooks
+  agent-sentinel hook uninstall codex --settings ~/.codex/hooks.json --apply
+      take agent-sentinel's entries out of that file again (after a backup)
+  agent-sentinel hook install copilot --policy ~/.agent-sentinel/policy.json
+      show the change to agent-sentinel's own file in Copilot's hooks folder; add --apply to make it
 
-Codex, Cursor, VS Code (Copilot) and the Antigravity CLI are not supported yet.
+Cursor and the Antigravity CLI are not supported yet.
 """
 
+# The hosts besides Claude Code that `hook NAME`, `hook install NAME` and `hook uninstall NAME` take. Each is a
+# row of hosts.HOSTS with an adapter (a test holds the two together); the names are written here so that
+# answering a Claude Code event does not load that table.
+OTHER_HOSTS = ("codex", "copilot")
 # How long Claude Code waits for one hook run, in seconds. A timeout blocks the call ("onFailure": "block").
 HOOK_TIMEOUT_SECONDS = 60
 # What the PostToolUse hooks scan by default: what comes from the web and from MCP servers, MCP resources
@@ -113,25 +154,35 @@ OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    commands = parser.add_subparsers(dest="hook_command", required=True, metavar="{claude-code,install}")
+    commands = parser.add_subparsers(dest="hook_command", required=True,
+                                     metavar="{claude-code,codex,copilot,install,uninstall}")
     run_parser = commands.add_parser(
         "claude-code", help="answer one Claude Code hook event (what Claude Code runs; the event comes on stdin)",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
     )
     _add_paths(run_parser)
+    for name in OTHER_HOSTS:
+        _add_host_options(commands.add_parser(
+            name, help="answer one hook event of this host, in its own form (what it runs; the event comes on stdin)",
+            description="Answer one hook event of this host, read as JSON on stdin, in the host's own form.",
+        ))
     install = commands.add_parser(
-        "install", help="print the Claude Code hooks to add; with --settings FILE --apply, add them",
+        "install", help="print the hooks to add for Claude Code, Codex or Copilot; with --settings FILE --apply, add "
+                        "them",
         description=(
-            "Print the hooks that run agent-sentinel inside Claude Code. With --settings FILE, show the change to "
-            "that settings file; with --apply too, make it, after a backup."
+            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex or GitHub Copilot. With "
+            "--settings FILE, show the change to that file; with --apply too, make it, after a backup."
         ),
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    install.add_argument("client", choices=("claude-code",), help="the client (only claude-code for now)")
+    install.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
+                         help="the host: claude-code, codex or copilot")
     _add_paths(install)
     install.add_argument("--settings", metavar="FILE",
-                         help="the Claude Code settings file to change, e.g. ~/.claude/settings.json "
-                              "(without it, the hooks are only printed)")
+                         help="the file to change: a Claude Code settings file, e.g. ~/.claude/settings.json, or "
+                              "for codex its hooks file, e.g. ~/.codex/hooks.json (without it, the hooks are only "
+                              "printed); for copilot a hooks file, by default agent-sentinel's own in the user's "
+                              "hooks folder (~/.copilot/hooks/agent-sentinel.json)")
     results = install.add_mutually_exclusive_group()
     results.add_argument("--scan-all-results", action="store_true",
                          help="scan what every tool returns, not only WebFetch, WebSearch, MCP tools and MCP "
@@ -147,6 +198,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     install.add_argument("--out", metavar="FILE",
                          help="with --managed: the new file to write (never a place Claude Code reads managed "
                               "settings from, and never over a file that exists)")
+    uninstall = commands.add_parser(
+        "uninstall", help="take agent-sentinel's hooks out of a host's file again; with --apply, write the change",
+        description=(
+            "Show the change that takes agent-sentinel's own hook entries out of a Claude Code settings file or a "
+            "Codex or Copilot hooks file; with --apply, make it, after a backup. Every other entry stays as it is."
+        ),
+    )
+    uninstall.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
+                           help="the host: claude-code, codex or copilot")
+    uninstall.add_argument("--settings", metavar="FILE", required=True, help="the file to take the hooks out of")
+    uninstall.add_argument("--apply", action="store_true", help="write the change (after a backup)")
 
 
 def _add_paths(parser: argparse.ArgumentParser) -> None:
@@ -171,6 +233,14 @@ def _add_paths(parser: argparse.ArgumentParser) -> None:
                              f"({audit_chain.MIN_MAX_BYTES} to {audit_chain.MAX_MAX_BYTES})")
 
 
+def _add_host_options(parser: argparse.ArgumentParser) -> None:
+    """The options of `hook <host>` for a host of OTHER_HOSTS: those of `hook claude-code`, and the event's name."""
+    _add_paths(parser)
+    parser.add_argument("--event", metavar="NAME",
+                        help="the event this hook entry is written under, for a host whose input does not name it "
+                             "(copilot: preToolUse, postToolUse, sessionStart); `hook install` writes it")
+
+
 def _audit_max_bytes(text: str) -> int:
     try:
         return audit_chain.parse_max_bytes(text)
@@ -181,7 +251,22 @@ def _audit_max_bytes(text: str) -> int:
 def run(args: argparse.Namespace) -> int:
     if args.hook_command == "claude-code":
         return run_claude_code(args)
+    if args.hook_command in OTHER_HOSTS:
+        return run_host(args, args.hook_command)
+    if args.hook_command == "uninstall":
+        if args.client == "claude-code":
+            return uninstall_claude_code(args)
+        return _installation(args.client).uninstall(args)
+    if args.client != "claude-code":
+        return _installation(args.client).install(args)
     return install_claude_code(args)
+
+
+def _installation(name: str) -> Any:
+    """A host's installation (hosts.Installation), its modules loaded now: only that host's commands need them."""
+    from . import hosts
+
+    return hosts.installation_of(hosts.host(name))
 
 
 def event_parser() -> argparse.ArgumentParser:
@@ -217,6 +302,75 @@ def run_event(argv: list[str]) -> int:
     except Exception:
         return claude_hooks.EXIT_BLOCK
     return run_claude_code(args)
+
+
+def run_host_event(name: str, argv: list[str]) -> int:
+    """`hook <host>` with these words after it, for a host of OTHER_HOSTS, without the other commands being loaded.
+
+    As run_event is for Claude Code. A command line that cannot be read ends
+    with the host's blocking exit code and a line on stderr, which is the
+    most a hook can say before it has read its event.
+    """
+    parser = argparse.ArgumentParser(prog=f"agent-sentinel hook {name}",
+                                     description="Answer one hook event of this host, read as JSON on stdin.")
+    _add_host_options(parser)
+    try:
+        args = parser.parse_args(argv)
+    except BaseException:  # argparse leaves with SystemExit, after it wrote why to stderr
+        stderr_lines.write(f"agent-sentinel: the command line of hook {name} could not be read, so the call was "
+                           "not checked and was not made")
+        return claude_hooks.EXIT_BLOCK
+    return run_host(args, name)
+
+
+def run_host(args: argparse.Namespace, name: str) -> int:
+    """Answer one event of another host than Claude Code (hosts.py), as run_claude_code answers Claude Code's.
+
+    Never raises. What is printed while the event is checked is held back;
+    the answer is the line on stdout and the exit code, both the host's own
+    (its adapter writes them). When nothing could be answered, the adapter's
+    refusal for an event it knows nothing about is sent; when not even that
+    can be written, the exit code is the one that blocks on the host.
+    """
+    from . import hosts
+
+    stdout = sys.stdout
+    held = io.StringIO()
+    adapter = None
+    try:
+        adapter = hosts.adapter_of(hosts.host(name))
+        with contextlib.redirect_stdout(held), contextlib.redirect_stderr(held):
+            answer, line = _host_answer(args, adapter)
+    except BaseException:  # even Ctrl+C must not end with an exit code that lets the call through
+        if adapter is None:
+            stderr_lines.write("agent-sentinel: the hook could not start, so the call was not checked and was not made")
+            return claude_hooks.EXIT_BLOCK
+        answer = adapter.failed(None, new_ref())
+        line = _line(answer)
+    try:
+        _send(answer, line, held.getvalue(), stdout)
+    except BaseException:  # the answer could not be written (a closed pipe): nothing was said, so block
+        stderr_lines.write("agent-sentinel: the answer could not be written, so the call was not made")
+        return adapter.exit_block
+    return answer.exit_code
+
+
+def _host_answer(args: argparse.Namespace, adapter: Any) -> tuple[HookAnswer, str | None]:
+    """The answer of a host's adapter to the event on stdin, and the line that goes to stdout for it."""
+    from . import hosts
+
+    data = sys.stdin.buffer.read(hosts.MAX_EVENT_BYTES + 1)
+    try:
+        settings = _hook_settings(args)
+    except Exception as exc:  # e.g. the home folder for the default state folder cannot be worked out
+        audit = Path(os.path.abspath(args.audit)) if args.audit else None
+        unset = HookSettings(Path(os.path.abspath(args.policy)), audit, Path(os.getcwd()),
+                             server_name=adapter.host.name)
+        ref = hosts.log_failure(unset, None, f"the hook could not start: {exc}", hosts.RULE_HOOK_FAILED)
+        answer = adapter.failed(None, ref)
+        return answer, _line(answer)
+    answer = hosts.answer_event(adapter, data, settings, args.event)
+    return answer, _line(answer)
 
 
 # ---- hook claude-code ------------------------------------------------------------------------------
@@ -424,8 +578,12 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
     return {event: [{"matcher": matcher, "hooks": [handler]}] for event, matcher in matchers.items()}
 
 
-def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]],
+                 is_ours: Callable[[Any], bool] | None = None) -> dict[str, Any]:
     """A settings file's "hooks" with agent-sentinel's entries replaced by `ours`; every other hook kept as it is.
+
+    is_ours: what tells agent-sentinel's entries in another host's file (hosts.Installation.is_ours);
+    Claude Code's own (is_our_handler) without it.
 
     An entry is agent-sentinel's when it runs `agent_sentinel hook claude-code`
     (is_our_handler). So installing twice gives the same file, and installing
@@ -434,6 +592,7 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
     installed depends on the policy (UserPromptExpansion), and an entry left
     behind would go on running. An event with nothing else under it goes too.
     """
+    is_ours = is_our_handler if is_ours is None else is_ours
     if existing is None:
         existing = {}
     if not isinstance(existing, dict):
@@ -444,9 +603,9 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
             if not isinstance(groups, list):
                 raise CommandError(f'"hooks.{printable(event, limit=40)}" in the settings file is not a list; '
                                    "fix it by hand first")
-            groups = [group for group in (_without_ours(group) for group in groups) if group is not None]
+            groups = [group for group in (_without_ours(group, is_ours) for group in groups) if group is not None]
         elif isinstance(groups, list):
-            kept = [group for group in (_without_ours(group) for group in groups) if group is not None]
+            kept = [group for group in (_without_ours(group, is_ours) for group in groups) if group is not None]
             if groups and not kept:
                 continue  # only agent-sentinel's entries were under this event
             groups = kept
@@ -456,11 +615,11 @@ def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]]) -> dict[s
     return merged
 
 
-def _without_ours(group: Any) -> Any:
+def _without_ours(group: Any, is_ours: Callable[[Any], bool]) -> Any:
     """A matcher group without agent-sentinel's handlers; None when nothing else was in it."""
     if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
         return group  # not a shape this command wrote: left for its owner
-    kept = [handler for handler in group["hooks"] if not is_our_handler(handler)]
+    kept = [handler for handler in group["hooks"] if not is_ours(handler)]
     if len(kept) == len(group["hooks"]):
         return group
     return {**group, "hooks": kept} if kept else None
@@ -640,6 +799,40 @@ def _change_settings(path: Path, handler: dict[str, Any], hooks: dict[str, list[
     print("Next: start a new Claude Code session (run /hooks in it to see the hooks), then try a call the policy "
           "blocks.")
     print("To undo: copy the backup back, or delete the entries that run 'agent_sentinel hook claude-code'.")
+    return EXIT_OK
+
+
+def uninstall_claude_code(args: argparse.Namespace) -> int:
+    """`hook uninstall claude-code --settings FILE`: show, and with --apply make, the change that takes
+    agent-sentinel's entries out of a Claude Code settings file. Every other hook, and the rest of the file, stays."""
+    import difflib
+
+    from .clients import is_app_state
+    from .config_file import read_config, with_top_level_value, write_config
+
+    path = Path(full_path(args.settings))
+    if is_app_state(path):
+        raise CommandError(f"{path} is Claude Code's own state file, which agent-sentinel never edits")
+    config = read_config(path, for_writing=True)
+    old = config.document.get("hooks")
+    new = merged_hooks(old, {})
+    print(f"Settings file: {shown_path(path)}")
+    if old is None or new == old:
+        print("agent-sentinel has no hook in it. Nothing to change.")
+        return EXIT_OK
+    print('\nThe change (only "hooks" changes; the rest of the file is kept as it is):')
+    shown_old = json.dumps(redact_value(old), indent=2, ensure_ascii=False)
+    shown_new = json.dumps(redact_value(new), indent=2, ensure_ascii=False)
+    for line in difflib.unified_diff(shown_old.splitlines(), shown_new.splitlines(), fromfile="hooks (now)",
+                                     tofile="hooks (without agent-sentinel)", lineterm="", n=2):
+        print(printable(line, limit=1000))
+    if not args.apply:
+        print("\nNothing was changed. To make this change, run the same command with --apply.")
+        return EXIT_OK
+    backup = write_config(config, with_top_level_value(config, "hooks", new))
+    print(f"\nBackup of the original: {shown_path(backup)}")
+    print(f"Wrote {shown_path(path)}. agent-sentinel's hooks are out of it; a running Claude Code session keeps "
+          "the hooks it started with.")
     return EXIT_OK
 
 

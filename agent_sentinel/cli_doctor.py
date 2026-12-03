@@ -42,7 +42,10 @@ sandboxed, and is broken when that containment cannot be set up on this
 machine (containment.check), which includes a bwrap sandbox that would show
 the server the audit key file. --audit-key-file, --audit-required and
 --audit-max-bytes need --audit, as the proxy says; the key file is never
-read here.
+read here. An entry that lets through methods outside the MCP method table
+or extensions the proxy does not implement (--allow-method,
+--allow-extension) gets a warning that names them (wrapping.lets_through),
+and is broken with more of either than the proxy accepts.
 
 How each server is launched (launch_lines, with launch.py): a package of
 advisories.py that is malware fails, one with a known vulnerability warns
@@ -108,9 +111,18 @@ that machine with the user's credentials. Neither is a device path
 (_never_opened). Everything read from a configuration or a policy is
 printed through `printable`.
 
+--format sarif writes one SARIF 2.1.0 log (sarif.py), for a repository's
+code scanning: one result for each [fail] and [warn] line (the [ok] and
+[info] lines are not findings), with a rule id from SARIF_RULES and
+LAUNCH_RULES, and the configuration or policy file it is about as its
+location when that file is inside the current folder; a server's result
+names the line its entry begins at. The home folder is written as "~".
+
 Exit codes: 0 every stdio server is protected; 1 a server is not protected
 or is broken, a configuration cannot be read, a policy does not load, a
-setting switches agent-sentinel's Claude Code hooks off, or something
+setting switches agent-sentinel's Claude Code, Codex CLI or GitHub Copilot
+hooks off (or a file that can do so cannot be read with certainty), an
+entry of those hooks does not run as it was installed, or something
 differs from the --baseline; 2 a --config file does not exist, or the
 --baseline cannot be read.
 """
@@ -141,6 +153,7 @@ from .pins import pending_path
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message
 from .server_env import looks_secret  # the proxy's own test, so that doctor and the proxy agree
+from .server_env import only_a_reference
 from .textutil import printable
 from .wrapping import (
     CONTAIN_OPTIONS,
@@ -153,6 +166,7 @@ from .wrapping import (
     installed_version,
     kind_of,
     launcher_problem,
+    lets_through,
     mentions_proxy,
     python_letters,
     read_proxy_command,
@@ -169,8 +183,9 @@ DESCRIPTION = (
 )
 EPILOG = """\
 exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, a setting
-switches agent-sentinel's Claude Code hooks off, or something differs from the --baseline; 2 a --config file does
-not exist, or the --baseline file is missing or is not a baseline
+switches agent-sentinel's Claude Code, Codex CLI or GitHub Copilot hooks off (or a file that can do so cannot be read
+with certainty), an entry of those hooks does not run as it was installed, or something differs from the --baseline;
+2 a --config file does not exist, or the --baseline file is missing or is not a baseline
 
 A configuration may come from someone else (a project's .mcp.json), so doctor never starts a program it names
 (only the Python running doctor is asked which agent-sentinel it has) and never opens a path on another machine
@@ -195,10 +210,15 @@ _versions: dict[tuple[str, bool], str | None] = {}
 
 @dataclass
 class Line:
-    """One line of the checklist: "ok", "warn", "fail" or "info", and what it says (already printable)."""
+    """One line of the checklist: "ok", "warn", "fail" or "info", and what it says (already printable).
+
+    `rule`: the rule id of the check that wrote it, where the line alone does not say (a launch check, a
+    secret in the file, the control plane); the other lines get theirs from where they stand (sarif_findings).
+    """
 
     level: str
     text: str
+    rule: str = field(default="", compare=False)
 
 
 @dataclass
@@ -221,6 +241,7 @@ class ServerReport:
     env_file: str | None = None
     approvers: list[str] = field(default_factory=list)
     audit_key: str | None = None
+    line: int | None = None  # where the entry begins in the configuration file, when that is certain
 
 
 @dataclass
@@ -251,6 +272,8 @@ class Extras:
 
     control_plane: list[Line] = field(default_factory=list)
     claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
+    codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
+    copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
@@ -262,7 +285,8 @@ class Extras:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", action="append", default=[], metavar="FILE",
                         help="check this configuration file (repeat for more; default: every one `clients` finds)")
-    parser.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
+    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
+                        help="output format (default text); sarif: a SARIF 2.1.0 log for code scanning")
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument("--save-baseline", metavar="FILE",
                           help="record what the configurations and Claude Code's settings and ~/.claude.json hold "
@@ -274,6 +298,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--claude-code-version", type=_claude_code_version, metavar="VERSION",
                         help="the version of Claude Code, as `claude --version` prints it (2.1.334), to judge what "
                              "its hooks do; doctor never starts Claude Code to ask")
+    parser.add_argument("--codex-version", type=_codex_version, metavar="VERSION",
+                        help="the version of Codex CLI, as `codex --version` prints it (0.173.0), to judge what its "
+                             "hooks do; doctor never starts Codex to ask")
+    parser.add_argument("--copilot-version", type=_copilot_version, metavar="VERSION",
+                        help="the version of the GitHub Copilot CLI, as `copilot --version` prints it (1.0.119), to "
+                             "judge what its hooks do; doctor never starts Copilot to ask")
 
 
 # How a version of Claude Code is written: three numbers, each short, at the start of what it prints.
@@ -287,6 +317,47 @@ def _claude_code_version(text: str) -> tuple[int, int, int]:
         raise argparse.ArgumentTypeError("--claude-code-version takes a version of three numbers, such as 2.1.334")
     major, minor, patch = (int(part) for part in found.groups())
     return major, minor, patch
+
+
+# How a version of Codex is written: three numbers, each short, wherever the line it prints has them.
+_CODEX_VERSION = re.compile(r"(?<![\d.])v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?![\d.])")
+
+
+def _codex_version(text: str) -> tuple[int, int, int]:
+    """The three numbers of a Codex version: "0.173.0", or the line `codex --version` prints."""
+    found = _CODEX_VERSION.search(text[:200])
+    if found is None:
+        raise argparse.ArgumentTypeError("--codex-version takes a version of three numbers, such as 0.173.0")
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
+
+
+def codex_lines(version: tuple[int, int, int] | None) -> list[Line]:
+    """What doctor says about the Codex CLI hooks; nothing where Codex has not been used (codex_config.py)."""
+    from . import codex_config  # here: only a machine with Codex needs what reads its files
+
+    if not codex_config.codex_present():
+        return []
+    return [Line(level, text) for level, text in codex_config.doctor_lines(version)]
+
+
+def _copilot_version(text: str) -> tuple[int, int, int]:
+    """The three numbers of a Copilot CLI version: "1.0.119", or the line `copilot --version` prints."""
+    found = _CODEX_VERSION.search(text[:200])  # written the same way: three short numbers
+    if found is None:
+        raise argparse.ArgumentTypeError("--copilot-version takes a version of three numbers, such as 1.0.119")
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
+
+
+def copilot_lines(version: tuple[int, int, int] | None) -> list[Line]:
+    """What doctor says about the GitHub Copilot hooks; nothing where Copilot has not been used
+    (copilot_config.py)."""
+    from . import copilot_config  # here: only a machine with Copilot needs what reads its files
+
+    if not copilot_config.copilot_present():
+        return []
+    return [Line(level, text) for level, text in copilot_config.doctor_lines(version)]
 
 
 def run(args: argparse.Namespace) -> int:
@@ -322,10 +393,17 @@ def run(args: argparse.Namespace) -> int:
         key = doctor_baseline.new_key()
         doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
         extras.saved_baseline = str(target)
-    switched_off = any(line.level == "fail" for line in extras.claude_code)
+    extras.codex = codex_lines(args.codex_version)
+    extras.copilot = copilot_lines(args.copilot_version)
+    switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
+    elif args.format == "sarif":
+        from . import sarif  # here: only this output needs it
+
+        print(sarif.dumps(sarif.log("doctor", sarif_findings(reports, policies, shared, extras), sarif_rules(),
+                                    exit_code=code, properties={"summary": dict(counts(reports))})))
     else:
         print_report(reports, policies, shared, code, extras)
     return code
@@ -393,7 +471,7 @@ def _work_tree_top(path: Path) -> Path | None:
 def check_config(path: Path, client: str | None, scope: str, note: str) -> ConfigReport:
     report = ConfigReport(client, path, scope, note)
     try:
-        config = read_config(path)
+        config = read_config(path, comments=client in CLIENTS and CLIENTS[client].comments)
     except ConfigError as exc:
         report.error = printable(str(exc).splitlines()[0], limit=300)
         return report
@@ -404,12 +482,48 @@ def check_config(path: Path, client: str | None, scope: str, note: str) -> Confi
         report.error = f"\"{key}\" is not an object"
         return report
     project = project_of(path) if scope == "project" else None
+    lines = entry_lines(config.text)
     for name, entry in servers.items():
         report.servers.append(check_server(name, entry, client, project))
+        report.servers[-1].line = lines.get(name)
     report.lines += session_group_lines(report.servers, _sessions_folder())
     if client == "claude-desktop":
         report.extensions = clients.desktop_extensions(path)
     return report
+
+
+# A string of a JSON text, whole, and after it what makes it a key whose value is an object: "name": {
+# Read one string after another from the start of a text that parsed as JSON, no match begins inside a string.
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"(\s*:\s*\{)?')
+# The most object-valued keys looked at in one file, and the longest key (as written) that is read.
+MAX_ENTRY_KEYS = 10_000
+MAX_ENTRY_KEY_CHARS = 512
+
+
+def entry_lines(text: str) -> dict[str, int]:
+    """The line each object-valued key of a JSON text begins at, for the keys written exactly once.
+
+    For the location of a server's entry in a SARIF log. `text` must have
+    parsed as JSON (a configuration that was read has). It is not parsed
+    again: a key written in two places of the file is left out, so a line
+    is given only when it is certain. One pass, at most MAX_ENTRY_KEYS keys.
+    """
+    found: dict[str, int | None] = {}
+    line, last, keys = 1, 0, 0
+    for match in _JSON_STRING.finditer(text):
+        if match.group(1) is None or match.end() - match.start() > MAX_ENTRY_KEY_CHARS:
+            continue
+        keys += 1
+        if keys > MAX_ENTRY_KEYS:
+            break
+        try:
+            key = json.loads(text[match.start():match.start(1)])
+        except ValueError:
+            continue
+        line += text.count("\n", last, match.start())
+        last = match.start()
+        found[key] = None if key in found else line
+    return {key: at for key, at in found.items() if at is not None}
 
 
 def _sessions_folder() -> Path | None:
@@ -985,6 +1099,14 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
     for repeated in sorted({described for described in approvers if approvers.count(described) > 1}):
         lines.append(Line("fail", f"--approve-with {printable(repeated, limit=120)} is given twice, so the proxy "
                                   "will not start"))
+    for option in ("--allow-method", "--allow-extension"):
+        times = len(proxy.values(option))
+        if times > mcp_proxy.protocol.MAX_EXTRA_NAMES:
+            lines.append(Line("fail", f"{option} is given {times} times, and the proxy accepts at most "
+                                      f"{mcp_proxy.protocol.MAX_EXTRA_NAMES}, so it will not start"))
+    widened = lets_through(proxy)
+    if widened:  # not a failure: the operator's own choice, and one that widens what passes
+        lines.append(Line("warn", widened))
     given = sum(1 for option, _ in proxy.options if option == "--approve-with")
     asks_through = approvers if len(set(approvers)) == given else []
     if asks_through:
@@ -1170,6 +1292,16 @@ def _check_env_redirects(lines: list[Line], proxy: ProxyCommand, entry: dict[str
 
 # ---- how a server is launched, and secrets ---------------------------------------------------------------
 
+# The rule id of each launch check (launch_lines), and what it means. inspect reports the same checks.
+LAUNCH_RULES = {
+    "launch.malware": "A server is started from a package that the built-in advisory list names as malware",
+    "launch.vulnerable-package": "A server is started from a package version with a published vulnerability",
+    "launch.typosquat": "A server's package is named one letter away from a popular MCP package",
+    "launch.unpinned-package": "A package runner fetches a server's package without an exact version",
+    "launch.risky-command": "A server's launch command does something risky (inline code, a shell operator, sudo, "
+                            "a download piped to a runner, a privileged container, a credential file)",
+}
+
 def launch_lines(words: list[str]) -> list[Line]:
     """doctor's launch checks of a server command (launch.py; wrap, clients and inspect say the same).
 
@@ -1183,14 +1315,16 @@ def launch_lines(words: list[str]) -> list[Line]:
     lines = []
     # Each package a runner fetches, behind wrappers too: cmd /c npx ..., env ..., sh -c "npx ...", npm exec.
     for ref in launch.runner_packages(words):
-        lines += [Line(level, text) for level, text in launch.advisory_findings(ref)]
+        lines += [Line(level, text, "launch.malware" if level == "fail" else "launch.vulnerable-package")
+                  for level, text in launch.advisory_findings(ref)]
         squatted = launch.typosquat_of(ref)
         if squatted:
             subject = (f"the word {_piece(ref.spec, 120)!r}, which may be the package this command runs,"
                        if ref.unsure else f"the package {_piece(ref.spec, 120)!r}")
             lines.append(Line("warn", f"{subject} is named one letter away from "
                                       f"the popular {squatted!r}: a typosquat runs someone else's code under a "
-                                      "name you meant to trust. Check that it is the package you mean"))
+                                      "name you meant to trust. Check that it is the package you mean",
+                              "launch.typosquat"))
         found = launch.unpinned_spec(ref)
         if found is not None:
             package, pinned = found
@@ -1200,10 +1334,11 @@ def launch_lines(words: list[str]) -> list[Line]:
                     "is, it" if ref.unsure else f"the package {_piece(package, 80)!r}")
             lines.append(Line("warn", f"{what} is not pinned to an exact "
                                       "version: a new release would run without review. Pin it, for example "
-                                      f"{_piece(pinned, 80)}"))
+                                      f"{_piece(pinned, 80)}", "launch.unpinned-package"))
     risks = launch.launch_risks(words)
     if risks:
-        lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}"))
+        lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}",
+                          "launch.risky-command"))
     return lines
 
 
@@ -1255,7 +1390,12 @@ def _windows_word(word: str) -> str:
 
 
 def _secret_lines(entry: Any) -> list[Line]:
-    """Env (and header) names that look like secrets, and arguments that hold one. Never a value."""
+    """Env (and header) names that look like secrets, and arguments that hold one. Never a value.
+
+    A value that is only a reference the client fills in (`${VAR}`,
+    server_env.only_a_reference) is no secret in the file and is not named;
+    a reference with any other text beside it is.
+    """
     if not isinstance(entry, dict):
         return []
     lines = []
@@ -1263,18 +1403,18 @@ def _secret_lines(entry: Any) -> list[Line]:
         values = entry.get(key)
         if not isinstance(values, dict):
             continue
-        named = [name for name in values if looks_secret(str(name))
-                 or (isinstance(values[name], str) and find_secrets(values[name]))]
+        named = [name for name in values if not only_a_reference(values[name]) and (
+            looks_secret(str(name)) or (isinstance(values[name], str) and find_secrets(values[name])))]
         if named:
             shown = ", ".join(printable(name, limit=60) for name in named[:10])
             lines.append(Line("warn", f"{key} holds {shown} in plain text in this file (values not shown); anything "
-                                      "that can read the file can read them"))
+                                      "that can read the file can read them", "doctor.secret-in-config"))
     args = entry.get("args")
     if isinstance(args, list):
         kinds = sorted({kind for arg in args if isinstance(arg, str) for kind in find_secrets(arg)})
         if kinds:
             lines.append(Line("warn", f"an argument holds what looks like a {', '.join(kinds)}: it shows in process "
-                                      "lists and in this file. Pass it in env instead"))
+                                      "lists and in this file. Pass it in env instead", "doctor.secret-in-config"))
     return lines
 
 
@@ -1379,7 +1519,8 @@ def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyR
     index = control_plane.FolderIndex([*files, *code])
     for report in reports:
         for server in report.servers:
-            server.lines += [Line("warn", text) for text in control_plane.server_reaches(server.command[1:], index)]
+            server.lines += [Line("warn", text, "doctor.control-plane")
+                             for text in control_plane.server_reaches(server.command[1:], index)]
     lines: list[Line] = []
     budget = control_plane.Budget()
     loaded = [(policy.path, policy.policy) for policy in policies.values() if policy.policy is not None]
@@ -1502,6 +1643,14 @@ def _print_extras(extras: Extras) -> None:
         print("\nClaude Code hooks (what can switch them off, or decide a call before them):")
         for line in extras.claude_code:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.codex:
+        print("\nCodex CLI hooks (installed, approved, and what can switch them off):")
+        for line in extras.codex:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.copilot:
+        print("\nGitHub Copilot hooks (installed, and what can switch them off or let a call run unchecked):")
+        for line in extras.copilot:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
         if not extras.drift:
@@ -1570,6 +1719,8 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
+        "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
+        "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1577,3 +1728,102 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "summary": {status: counts(reports)[status] for status in STATUSES},
         "exit_code": code,
     }
+
+
+# ---- SARIF output ------------------------------------------------------------------------------------------
+
+# The rule id of everything doctor reports as a finding (a [fail] or a [warn] line), and what it means.
+# With LAUNCH_RULES these are all the ids a result of doctor can name: sarif_findings chooses among them,
+# and a test holds every line doctor can write to one of them.
+SARIF_RULES = {
+    "doctor.config-unreadable": "A client configuration cannot be read, so its servers were not checked",
+    "doctor.server-unprotected": "A server is started without the proxy, or behind a proxy in monitor mode",
+    "doctor.server-broken": "A wrapped server's proxy would not start, or something else may start in its place",
+    "doctor.server-remote": "A remote server (a URL): the proxy speaks stdio only and cannot protect it",
+    "doctor.server-warning": "A wrapped server's entry leaves a protection out (pins, audit log, a name, an approver)",
+    "doctor.secret-in-config": "A configuration holds a secret in plain text (names are shown, never values)",
+    "doctor.session-group": "The wrapped servers of one client do not share one session group",
+    "doctor.desktop-extension": "Desktop Extensions cannot be wrapped, so they are not protected",
+    "doctor.policy-does-not-load": "A policy does not load, so the proxy that names it will not start",
+    "doctor.policy-warning": "A policy loads, with a setting that is probably a mistake",
+    "doctor.shared-pins": "Several servers share one pins file",
+    "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
+    "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
+    "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
+    "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
+    "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
+    "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",
+    "doctor.copilot-hooks": "An entry of agent-sentinel's Copilot hooks leaves a call unchecked, or cannot be read",
+    "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
+    "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
+}
+_SARIF_HELP = (
+    "agent-sentinel doctor checks, without changing anything, that every MCP server in the client configurations "
+    "is protected by the proxy and that the proxy would start. Run `agent-sentinel doctor` (with --config FILE "
+    "for one file) to see the whole checklist; each [fail] line says how to fix what it names."
+)
+# The levels of a line that are findings: an [ok] or [info] line says nothing is wrong.
+_FINDING_LEVELS = ("fail", "warn")
+
+
+def sarif_rules() -> list[tuple[str, str, str]]:
+    """Every rule a result of doctor can name: (id, one line, help)."""
+    return [(rule, summary, _SARIF_HELP) for rule, summary in {**SARIF_RULES, **LAUNCH_RULES}.items()]
+
+
+def server_rule(status: str, line: Line) -> str:
+    """The rule id of one [fail] or [warn] line of a server: the line's own, or one from where it stands."""
+    if line.rule:
+        return line.rule
+    if status == "remote":
+        return "doctor.server-remote"
+    if line.level != "fail":
+        return "doctor.server-warning"
+    return "doctor.server-unprotected" if status == "unprotected" else "doctor.server-broken"
+
+
+def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport],
+                   shared: list[tuple[str, list[str]]],
+                   extras: Extras | None = None) -> list[tuple[str, str, str, str | None, int | None]]:
+    """What doctor found, as plain data for sarif.log: (rule, level, message, file, line).
+
+    One finding for each [fail] and [warn] line of the text output, in its
+    order. The file is the configuration a line is about, the policy, or the
+    baseline; lines about the machine as a whole (the control plane, Claude
+    Code's settings) have none. Every text is already printable.
+    """
+    extras = extras or Extras()
+    found: list[tuple[str, str, str, str | None, int | None]] = []
+    for report in reports:
+        path = str(report.path)
+        if report.error:
+            found.append(("doctor.config-unreadable", "fail", f"cannot be read: {report.error}", path, None))
+        for server in report.servers:
+            found += [(server_rule(server.status, line), line.level, f"{server.name}: {line.text}", path, server.line)
+                      for line in server.lines if line.level in _FINDING_LEVELS]
+        found += [(line.rule or "doctor.session-group", line.level, line.text, path, None)
+                  for line in report.lines if line.level in _FINDING_LEVELS]
+        if report.extensions:
+            names = ", ".join(printable(name, limit=40) for name in report.extensions[:10])
+            found.append(("doctor.desktop-extension", "warn", f"{len(report.extensions)} Desktop Extension(s), which "
+                          f"cannot be wrapped, so NOT protected: {names}", path, None))
+    for policy in policies.values():
+        if not policy.loads:
+            found.append(("doctor.policy-does-not-load", "fail", f"the policy does not load: {policy.summary}",
+                          policy.path, None))
+        found += [("doctor.policy-warning", "warn", warning, policy.path, None) for warning in policy.warnings]
+    for path, names in shared:
+        found.append(("doctor.shared-pins", "warn", f"{len(names)} servers share the pins file {shown_path(path)}: "
+                      f"{', '.join(names)}. Give each server its own (wrap does)", None, None))
+    found += [(line.rule or "doctor.control-plane", line.level, line.text, None, None)
+              for line in extras.control_plane if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.claude-code-hooks-off" if line.level == "fail" else "doctor.claude-code-hooks"),
+               line.level, line.text, None, None) for line in extras.claude_code if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.codex-hooks-off" if line.level == "fail" else "doctor.codex-hooks"),
+               line.level, line.text, None, None) for line in extras.codex if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.copilot-hooks-off" if line.level == "fail" else "doctor.copilot-hooks"),
+               line.level, line.text, None, None) for line in extras.copilot if line.level in _FINDING_LEVELS]
+    found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
+    found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
+              for text in extras.baseline_warnings]
+    return found

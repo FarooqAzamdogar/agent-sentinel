@@ -187,6 +187,21 @@ def looks_secret(name: str) -> bool:
     return any(part.upper() in _SECRET_WORDS for part in _NAME_PARTS.findall(name))
 
 
+# A value of a server entry's "env" or "headers" that is only a reference the client fills in when it starts
+# the server: ${VAR}, ${env:VAR}, ${input:name}, and "Bearer " before one.
+_REFERENCE = re.compile(r"(?:Bearer )?\$\{(?:env:|input:)?[A-Za-z_][A-Za-z0-9_.-]{0,127}\}")
+
+
+def only_a_reference(value: object) -> bool:
+    """Whether a configured value is only a reference the client fills in, and so holds no secret itself.
+
+    A value with a default (${VAR:-text}), or with any other text beside the
+    reference, is not one: that text is in the file. The one test for both
+    `doctor` and `scan-repo`.
+    """
+    return isinstance(value, str) and _REFERENCE.fullmatch(value) is not None
+
+
 def named_variables(
     environment: Mapping[str, str], pass_names: Iterable[str] = (), added: Iterable[str] = (),
     windows: bool = sys.platform == "win32",

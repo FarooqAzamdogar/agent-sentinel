@@ -27,7 +27,8 @@ KEPT: dict[str, dict[str, str]] = {
     # check's --server, added in 0.6, made "--s" ambiguous with --show-rules, which 0.5.0 already had.
     "check": {"--h": "--help", "--s": "--show-rules"},
     # doctor's --claude-code-version, added in 0.7, made "--c" ambiguous with --config.
-    "doctor": {"--c": "--config"},
+    # doctor's --codex-version, added in 0.8, made "--co" ambiguous with --config too.
+    "doctor": {"--c": "--config", "--co": "--config"},
     "hook claude-code": {"--a": "--audit", "--au": "--audit", "--aud": "--audit", "--audi": "--audit"},
     "hook install": {
         "--au": "--audit", "--aud": "--audit", "--audi": "--audit",

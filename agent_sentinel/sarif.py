@@ -1,0 +1,376 @@
+"""Findings as a SARIF 2.1.0 log, the format GitHub's code scanning reads (--format sarif of doctor, inspect,
+scan and scan-repo).
+
+A command hands over its findings as plain data and gets one log back:
+
+    from agent_sentinel import sarif
+
+    findings = [sarif.Finding("doctor.server-unprotected", "fail", "files: NOT protected", ".mcp.json", 3)]
+    rules = [sarif.Rule("doctor.server-unprotected", "A server is started without the proxy")]
+    print(sarif.dumps(sarif.log("doctor", findings, rules, base=os.getcwd(), exit_code=1)))
+
+A finding is five things: a rule id, a level, a message, the file it is about
+(or None) and a line in it (or None). `Finding` is a named tuple, so a plain
+tuple in that order works too, and so does a mapping with those five keys.
+The level is the command's own word: "fail", "warn" and "info" (doctor),
+"high", "medium" and "low" (scan), or SARIF's "error", "warning" and "note".
+A word this module does not know counts as "error": a finding is never made
+smaller by a level nobody mapped. A sixth thing is optional: `suppressed`,
+why a person accepted the finding (scan-repo's accept file). Such a finding
+stays in the log as a result with one entry in `suppressions` (kind
+"external", status "accepted", the reason as its justification), which is
+how SARIF marks a result that was looked at and set aside (section 3.35).
+
+What the log holds, and why:
+
+* One run. `tool.driver` has the name, the version and a `rules` entry for
+  every rule id a result names; a rule the caller did not describe gets a
+  plain description, so that a result never names a rule the log lacks.
+* The file as a relative URI with forward slashes and `uriBaseId`
+  "%SRCROOT%", when it is inside `base` (the folder the command was run in:
+  in CI, the checked-out repository). GitHub reads a relative URI as a path
+  from the repository's root. A file outside that folder gets no
+  `physicalLocation`: its path, with the home folder written as "~", is the
+  name of a logical location. GitHub shows only results that have a file.
+* Everything a finding says may be text an attacker wrote (a server's name,
+  a tool's description, the content of a scanned file). The message, the
+  rule id and the logical location go through `printable`, the built-in
+  secret formats are redacted once more (leaks.redact: the commands mask
+  what they quote, this is a second net), and the home folder's path
+  becomes "~" wherever it is written: as the system spells it, as it
+  resolves, and on Windows in the short (8.3) spelling Windows gives for
+  the whole path, when it gives one. `dumps` writes ASCII only.
+* Bounds: at most MAX_RESULTS results (the gravest first when there are
+  more, and `invocations[0].toolExecutionNotifications` says how many were
+  left out), MAX_MESSAGE_CHARS characters of a message (at most twice that
+  as written, when its escapes are long), MAX_NOTES notifications. They keep
+  a log below the limits GitHub documents, which are the GITHUB_* constants
+  below.
+* `partialFingerprints.primaryLocationLineHash`: GitHub tells one alert
+  from another by it, and fills it in itself only in its own upload action.
+  Here it is a hash of the rule id, the file and the message, then ":" and
+  a count for results that share all three. It does not change from one
+  run to the next unless one of the three does.
+
+What this was written from, read on 2026-12-03:
+
+* https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning
+  (the properties code scanning requires and uses, the limits, how relative
+  paths and fingerprints are read);
+* the OASIS standard "Static Analysis Results Interchange Format (SARIF)
+  Version 2.1.0" (sections 3.13 sarifLog, 3.14 run, 3.19 toolComponent,
+  3.20 invocation, 3.27 result, 3.28 location, 3.29 physicalLocation, 3.30
+  region, 3.33 logicalLocation, 3.35 suppression, 3.49 reportingDescriptor,
+  3.58 notification), from memory of its text: it was not fetched that day.
+  What GitHub does with a result that has a suppression was not read.
+
+No log has been uploaded to GitHub yet: what it does with one is taken from
+its documentation, and `tests/test_sarif.py` holds the log to that.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+from typing import Any, Iterable, Mapping, NamedTuple, Sequence
+from urllib.parse import quote
+
+from . import __version__
+from .leaks import redact
+from .textutil import printable
+
+SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+VERSION = "2.1.0"
+TOOL_NAME = "agent-sentinel"
+INFORMATION_URI = "https://github.com/FarooqAzamdogar/agent-sentinel"
+# The base a relative URI is relative to: the root of the checked-out sources.
+SOURCE_ROOT = "%SRCROOT%"
+
+# GitHub's documented limits for an uploaded log (the page named above, read 2026-12-03). A log over one
+# of the maximum values is rejected; of more results than GITHUB_SHOWN_RESULTS it keeps the gravest.
+GITHUB_MAX_GZIP_BYTES = 10 * 1024 * 1024
+GITHUB_MAX_RUNS = 20
+GITHUB_MAX_RESULTS = 25_000
+GITHUB_SHOWN_RESULTS = 5_000
+GITHUB_MAX_RULES = 25_000
+GITHUB_MAX_RULE_NAME_CHARS = 255
+GITHUB_MAX_RULE_TEXT_CHARS = 1024
+
+# This module's own bounds, each within GitHub's.
+MAX_RESULTS = GITHUB_SHOWN_RESULTS
+MAX_MESSAGE_CHARS = 1000
+MAX_RULE_ID_CHARS = 128
+MAX_RULE_TEXT_CHARS = 500  # before `printable` writes its escapes: at most GITHUB_MAX_RULE_TEXT_CHARS after
+MAX_PATH_CHARS = 1000
+MAX_LINE = 10_000_000
+MAX_NOTES = 50
+# How much of a longer message is read at all, and how much of that piece's end is then dropped (see _shown).
+_READ_CHARS = 16 * MAX_MESSAGE_CHARS
+_EDGE_CHARS = 2 * MAX_MESSAGE_CHARS
+
+# A command's own word for how grave a finding is, as a SARIF level.
+LEVELS = {
+    "error": "error", "warning": "warning", "note": "note",
+    "fail": "error", "warn": "warning", "info": "note",
+    "high": "error", "medium": "warning", "low": "note",
+}
+_GRAVEST_FIRST = {"error": 0, "warning": 1, "note": 2}
+_FIELDS = ("rule", "level", "message", "file", "line", "suppressed")
+
+
+class Finding(NamedTuple):
+    """One finding as plain data. `file`: a path (relative ones are read from `base`), or None for no file."""
+
+    rule: str
+    level: str
+    message: str
+    file: str | None = None
+    line: int | None = None
+    suppressed: str | None = None  # why a person accepted it; None or "" for a finding nobody accepted
+
+
+class Rule(NamedTuple):
+    """What a rule id means: one line, and the longer text a reader gets as the rule's help (the line, if none)."""
+
+    id: str
+    summary: str
+    help: str = ""
+
+
+def as_finding(record: Any) -> Finding:
+    """A finding from what a caller holds: a Finding, a tuple in its order, or a mapping with its keys."""
+    if isinstance(record, Mapping):
+        return Finding(*(record.get(name) for name in _FIELDS))
+    return Finding(*record)
+
+
+def log(command: str, findings: Iterable[Any], rules: Iterable[Rule] = (), *, base: str | None = None,
+        exit_code: int | None = None, successful: bool = True, notes: Sequence[str] = (),
+        properties: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The SARIF log of one run of `command` (its name: "doctor", "scan", "scan-repo").
+
+    `findings`: see Finding and as_finding. `rules`: what the rule ids mean.
+    `base`: the folder the command was run in (default: the current one).
+    `exit_code` and `successful` go into the run's one invocation, with
+    `notes`: what the command has to say that is no finding (a file it could
+    not read, a list it cut short). `properties`: the command's own summary,
+    plain JSON data that holds no untrusted text.
+    """
+    base = os.getcwd() if base is None else base
+    homes = _home_spellings()
+    known = {rule.id: rule for rule in (Rule(*rule) for rule in rules)}
+    kept, left_out = _kept(as_finding(record) for record in findings)
+    results, used, seen = [], {}, {}
+    for finding in kept:
+        rule_id = _rule_id(finding.rule)
+        used.setdefault(rule_id, len(used))
+        results.append(_result(finding, rule_id, used[rule_id], base, homes, seen))
+    notifications = [_notification(_shown(note, homes), "note") for note in list(notes)[:MAX_NOTES]]
+    if len(notes) > MAX_NOTES:
+        notifications.append(_notification(f"{len(notes) - MAX_NOTES} more notes were left out.", "warning"))
+    if left_out:
+        notifications.append(_notification(
+            f"{left_out} result(s) were left out: a log holds at most {MAX_RESULTS}, the gravest first.", "warning"))
+    invocation: dict[str, Any] = {"executionSuccessful": bool(successful)}
+    if exit_code is not None:
+        invocation["exitCode"] = int(exit_code)
+    if notifications:
+        invocation["toolExecutionNotifications"] = notifications
+    run: dict[str, Any] = {
+        "tool": {"driver": {
+            "name": TOOL_NAME,
+            "version": __version__,
+            "semanticVersion": __version__,
+            "informationUri": INFORMATION_URI,
+            "rules": [_descriptor(rule_id, known.get(rule_id)) for rule_id in used],
+        }},
+        "automationDetails": {"id": f"{TOOL_NAME}/{_rule_id(command)}/"},
+        "invocations": [invocation],
+        "results": results,
+        "columnKind": "unicodeCodePoints",
+    }
+    if left_out or properties:
+        run["properties"] = {**(dict(properties) if properties else {}), **({"resultsLeftOut": left_out}
+                                                                            if left_out else {})}
+    return {"$schema": SCHEMA, "version": VERSION, "runs": [run]}
+
+
+def dumps(document: Mapping[str, Any]) -> str:
+    """A log as text: ASCII only, so that it is valid JSON whatever the console's encoding."""
+    return json.dumps(document, ensure_ascii=True, indent=2)
+
+
+# ---- the parts of a log ------------------------------------------------------------------------------
+
+def _kept(findings: Iterable[Finding]) -> tuple[list[Finding], int]:
+    """At most MAX_RESULTS findings, and how many were left out. In their own order unless some are left
+    out; then the gravest come first, each level in its own order."""
+    found = list(findings)
+    if len(found) <= MAX_RESULTS:
+        return found, 0
+    found.sort(key=lambda finding: _GRAVEST_FIRST[_level(finding.level)])
+    return found[:MAX_RESULTS], len(found) - MAX_RESULTS
+
+
+def _level(word: Any) -> str:
+    return LEVELS.get(word, "error") if isinstance(word, str) else "error"
+
+
+def _rule_id(text: Any) -> str:
+    """A rule id as the log writes it: printable, bounded, never empty."""
+    shown = printable(text, limit=MAX_RULE_ID_CHARS) if isinstance(text, str) else ""
+    return shown.strip()[:GITHUB_MAX_RULE_NAME_CHARS] or "unknown"
+
+
+def _descriptor(rule_id: str, rule: Rule | None) -> dict[str, Any]:
+    summary = _rule_text(rule.summary if rule is not None else "") or f"agent-sentinel's rule {rule_id}"
+    text = _rule_text(rule.help if rule is not None else "") or summary
+    return {
+        "id": rule_id,
+        "shortDescription": {"text": summary},
+        "fullDescription": {"text": summary},
+        "help": {"text": text},
+        "helpUri": INFORMATION_URI + "#readme",
+    }
+
+
+def _rule_text(text: Any) -> str:
+    shown = printable(text, limit=MAX_RULE_TEXT_CHARS) if isinstance(text, str) else ""
+    return shown[:GITHUB_MAX_RULE_TEXT_CHARS]
+
+
+def _result(finding: Finding, rule_id: str, rule_index: int, base: str, homes: Sequence[str],
+            seen: dict[str, int]) -> dict[str, Any]:
+    message = _shown(finding.message, homes) or "(no message)"
+    result: dict[str, Any] = {
+        "ruleId": rule_id,
+        "ruleIndex": rule_index,
+        "level": _level(finding.level),
+        "message": {"text": message},
+    }
+    uri = relative_uri(finding.file, base) if isinstance(finding.file, str) and finding.file else None
+    if uri is not None:
+        physical: dict[str, Any] = {"artifactLocation": {"uri": uri, "uriBaseId": SOURCE_ROOT}}
+        line = finding.line
+        if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= MAX_LINE:
+            physical["region"] = {"startLine": line}
+        result["locations"] = [{"physicalLocation": physical}]
+    elif isinstance(finding.file, str) and finding.file:
+        name = _bounded(printable(without_home(finding.file[:MAX_PATH_CHARS], homes), limit=MAX_PATH_CHARS),
+                        MAX_PATH_CHARS)
+        result["locations"] = [{"logicalLocations": [{"fullyQualifiedName": name, "kind": "resource"}]}]
+    if isinstance(finding.suppressed, str) and finding.suppressed:
+        result["suppressions"] = [{"kind": "external", "status": "accepted",
+                                   "justification": _shown(finding.suppressed, homes)}]
+    digest = hashlib.sha256("\0".join((rule_id, uri or "", message)).encode("utf-8")).hexdigest()[:16]
+    seen[digest] = seen.get(digest, 0) + 1
+    result["partialFingerprints"] = {"primaryLocationLineHash": f"{digest}:{seen[digest]}"}
+    return result
+
+
+def _notification(text: str, level: str) -> dict[str, Any]:
+    return {"level": level, "message": {"text": text}}
+
+
+def _shown(text: Any, homes: Sequence[str]) -> str:
+    """Text for the log: the home folder as "~", secrets of the built-in formats redacted, printable, bounded."""
+    text = str(text)
+    piece = redact(without_home(text[:_READ_CHARS], homes))  # what follows works on a bounded piece
+    if len(text) > _READ_CHARS:
+        # The cut may have gone through a secret, and half a token is not recognised: its end is left out.
+        piece = piece[:max(len(piece) - _EDGE_CHARS, 0)] + " ... (the rest is left out)"
+    return _bounded(printable(piece, limit=MAX_MESSAGE_CHARS), MAX_MESSAGE_CHARS)
+
+
+def _bounded(shown: str, limit: int) -> str:
+    """Printable text of `limit` characters, at most twice as long with its escapes written out.
+
+    `printable` cuts the text and then writes an escape for each character
+    it does not show, up to ten characters for one. Text that is mostly such
+    characters is cut once more here.
+    """
+    return shown if len(shown) <= 2 * limit else shown[:2 * limit] + " ..."
+
+
+# ---- paths -------------------------------------------------------------------------------------------
+
+def relative_uri(file: str, base: str) -> str | None:
+    """`file` as a URI relative to the folder `base`, or None when it is not inside it.
+
+    With forward slashes and percent-escapes. The file is looked for inside
+    `base` as the system resolves both (a link in the path is followed: GitHub
+    cannot show a result whose path goes through a link), then as the two are
+    written. A path on another machine (\\\\server\\share on Windows) is
+    compared as written only and never looked at: looking at one makes
+    Windows sign in to that machine.
+    """
+    if len(file) > MAX_PATH_CHARS or "\0" in file:
+        return None
+    try:
+        written = (os.path.abspath(os.path.join(base, file)), os.path.abspath(base))
+        pairs = [written]
+        if not any(_on_another_machine(path) for path in written):
+            pairs.insert(0, (os.path.realpath(written[0]), os.path.realpath(written[1])))
+        for full, folder in pairs:
+            relative = os.path.relpath(full, folder)
+            if relative != os.curdir and relative != os.pardir and not relative.startswith(os.pardir + os.sep) \
+                    and not os.path.isabs(relative):
+                return quote(relative.replace(os.sep, "/"), safe="/")
+    except (OSError, ValueError):  # relpath: the two are on different drives
+        pass
+    return None
+
+
+def _on_another_machine(path: str) -> bool:
+    return sys.platform == "win32" and path[:1] in ("\\", "/") and path[1:2] in ("\\", "/", "?")
+
+
+def _home_spellings() -> list[str]:
+    """The ways the user's home folder may be written in a message, longest first. Empty when it is unknown
+    or too short to be told from an ordinary piece of a path (a root)."""
+    home = os.path.expanduser("~")
+    if home == "~" or not os.path.isabs(home):
+        return []
+    spellings = {os.path.normpath(home)}
+    if not _on_another_machine(home):
+        try:
+            spellings.add(os.path.realpath(home))
+        except (OSError, ValueError):
+            pass
+        spellings |= {short for short in map(_short_path, list(spellings)) if short}
+    spellings |= {path.replace("\\", "/") for path in spellings} | {path.replace("\\", "\\\\") for path in spellings}
+    return sorted((path for path in spellings if len(path.strip("\\/")) > 3 and os.path.dirname(path) != path),
+                  key=len, reverse=True)
+
+
+def _short_path(path: str) -> str:
+    """A folder's path in the short (8.3) names Windows keeps for it (C:/Users/LONGNA~1); "" when this is
+    not Windows, the folder is not there, or it has no such names (a volume may keep none).
+
+    Only the spelling Windows gives for the whole path is known: one with some parts short and some long
+    is not recognised.
+    """
+    if sys.platform != "win32" or "\0" in path:
+        return ""
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(MAX_PATH_CHARS)
+        length = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, MAX_PATH_CHARS)
+    except (OSError, ValueError, AttributeError, ImportError):
+        return ""
+    return buffer.value if 0 < length < MAX_PATH_CHARS else ""
+
+
+def without_home(text: str, homes: Sequence[str]) -> str:
+    """`text` with each spelling of the home folder replaced by "~" (on Windows whatever the letters' case).
+
+    Only where the folder's name ends there: /home/sam is not taken out of /home/samuel.
+    """
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    for home in homes:
+        text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text, flags=flags)
+    return text

@@ -79,6 +79,78 @@ def loads(text: str | bytes) -> Any:
                       parse_constant=no_constant)
 
 
+# Characters that some programs read as the end of a line and others do not: the line and paragraph
+# separators (which JavaScript's own grammar ends a line at), next line, vertical tab and form feed.
+_DOUBTFUL_LINE_ENDS = "  \x85\x0b\x0c"
+
+
+def without_comments(text: str) -> str:
+    """JSON with comments (JSONC, as VS Code writes its files) as plain JSON text of the same length.
+
+    A `//` comment up to the end of its line and a `/* */` comment become
+    spaces, and so does a comma that only a `}` or `]` follows (a trailing
+    comma). Line breaks stay, so a line and a column of the result are those
+    of the file. Nothing else is forgiven: what is left is read by `loads`
+    with every hook above. One pass over the text; inside a string nothing
+    is a comment. Raises ValueError for a `/* */` comment that is not closed.
+
+    A `//` comment ends at a line feed, alone or after a carriage return, and
+    nowhere else. Readers do not agree about the other characters that can
+    end a line (_DOUBTFUL_LINE_ENDS, and a carriage return on its own): one
+    that ends the comment there reads what follows as JSON, one that does
+    not reads it as comment, and `"ok": {...}, // note<U+2028>"evil": {...}`
+    then holds a server for the one and none for the other. A file with one
+    of them inside a `//` comment is not read with certainty, so it is not
+    read: ValueError. Elsewhere they are no white space of JSON, which `loads`
+    refuses, or they are inside a string or a `/* */` comment, whose end is
+    not in doubt.
+    """
+    out = list(text)
+    index, size = 0, len(text)
+    last = ""  # the last character outside strings, comments and white space
+    comma = -1  # where a comma stands that may still turn out to be a trailing one
+    while index < size:
+        char = text[index]
+        if char == '"':
+            index += 1
+            while index < size and text[index] != '"':
+                index += 2 if text[index] == "\\" else 1
+            index += 1
+            last, comma = '"', -1
+        elif char == "/" and text[index + 1:index + 2] == "/":
+            end = index
+            while end < size and text[end] not in "\r\n":
+                if text[end] in _DOUBTFUL_LINE_ENDS:
+                    raise ValueError("a // comment holds a character that some readers take for the end of a line")
+                end += 1
+            if text[end:end + 1] == "\r" and text[end + 1:end + 2] != "\n":
+                raise ValueError("a // comment ends at a carriage return with no line feed after it")
+            out[index:end] = " " * (end - index)
+            index = end
+        elif char == "/" and text[index + 1:index + 2] == "*":
+            end = text.find("*/", index + 2)
+            if end == -1:
+                raise ValueError("a /* comment that is not closed")
+            for at in range(index, end + 2):
+                if text[at] not in "\r\n":
+                    out[at] = " "
+            index = end + 2
+        else:
+            if char not in " \t\r\n":
+                if char in "}]" and comma != -1:
+                    out[comma] = " "
+                # A comma with no value before it ("[,]") is no trailing comma: it stays, and is refused.
+                comma = index if char == "," and last not in ("", "[", "{", ",", ":") else -1
+                last = char
+            index += 1
+    return "".join(out)
+
+
+def loads_with_comments(text: str) -> Any:
+    """Parse JSON that may have comments and trailing commas, and is strict JSON otherwise (see `loads`)."""
+    return loads(without_comments(text))
+
+
 def strict_loads(text: str, label: str) -> Any:
     """Parse strict JSON, or raise ValueError with a message for a person that starts with `label`.
 

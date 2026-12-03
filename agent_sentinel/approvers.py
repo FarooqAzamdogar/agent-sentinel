@@ -19,7 +19,12 @@ repeated; for each call the first backend that can ask at that moment is used):
 * "command:<program>": the operator's own program. It gets the request as one
   line of JSON on its standard input (see ApprovalRequest.as_json) and
   approves only by exiting with code 0 after printing exactly "approve". It is
-  started without a shell and without arguments, in its own folder.
+  started without a shell and without arguments, in its own folder. It is
+  not held to MIN_SECONDS_TO_APPROVE: the program is the operator's own and
+  may be an automated check that answers in a moment, and one that means to
+  approve everything would only wait the time out. The proxy records how
+  long each answer took instead (the audit record's "answer_seconds"), and
+  `report` counts the approvals that came sooner than that.
 * "elicitation": a form the MCP client shows its user (elicitation/create),
   used only when the client declared that it can show one. The proxy sends
   the question and reads the answer itself (mcp_proxy.py); this module builds

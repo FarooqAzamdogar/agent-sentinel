@@ -634,7 +634,9 @@ class _WaitingCall:
     is set once the call's question is put to an approver (the dialog or
     program is started, the form is sent to the client): a call that ends
     before that was shown to nobody, and is recorded so. All three are
-    changed under Proxy._state.
+    changed under Proxy._state, and so are `shown_at` and `answered_at`: when
+    (on time.monotonic()) the question was put and when the first answer to
+    it came, for the time the audit record gives (Proxy._seconds_to_answer).
     """
 
     message: JsonObject
@@ -647,6 +649,8 @@ class _WaitingCall:
     answer: Answer | None = None
     cancelled: bool = False
     shown: bool = False
+    shown_at: float | None = None
+    answered_at: float | None = None
 
 
 # ---- small helpers ----------------------------------------------------------
@@ -2498,6 +2502,7 @@ class Proxy:
                 final = self._firewall.finish_approval(
                     waiting.pending, approved, f"{who} ({answer.detail})", asked=answer.asked,
                     remember_refusal=answer is not _CANCELLED, approver=approver,
+                    answer_seconds=self._seconds_to_answer(waiting, answer) if approver is not None else None,
                 )
                 outcome = self._released(waiting, final)
             except Exception as exc:  # a bug must not let the call through
@@ -2575,6 +2580,23 @@ class Proxy:
         if answer is _CANCELLED:
             return answer, "the client", None
         return answer, approver.name, approver.name
+
+    def _seconds_to_answer(self, waiting: _WaitingCall, answer: Answer) -> float | None:
+        """How long the approver took: from when the question was put to it to when its answer came.
+
+        For the audit record only; it decides nothing. A command approver is
+        the operator's own program and may be an automated check, so its
+        answer is not held to the time a person needs, as the dialog's is
+        (MIN_SECONDS_TO_APPROVE): `report` counts the approvals that came
+        sooner. None when no answer of the approver's came (the time ran
+        out, it failed), so that no time is recorded that nobody took.
+        """
+        with self._state:
+            if not answer.asked or waiting.answer is not answer:
+                return None
+            if waiting.shown_at is None or waiting.answered_at is None:
+                return None
+            return max(0.0, waiting.answered_at - waiting.shown_at)
 
     def _take_turn(self, waiting: _WaitingCall, needs: float = 0.0, approver: str = "") -> str | None:
         """Wait for this call's turn to be asked about; None once it has it, else why it is not asked about.
@@ -2658,6 +2680,7 @@ class Proxy:
             timeout = waiting.deadline - time.monotonic()
             waiting.shown = timeout > 0 and not waiting.cancelled
             shown = waiting.shown
+            waiting.shown_at = time.monotonic() if shown else None
         if not shown:  # nothing is started, so nobody was asked (_ask_someone)
             self._give_up_turn()
             return self._await_answer(waiting)
@@ -2692,6 +2715,7 @@ class Proxy:
             shown = waiting.shown
             if shown:
                 self._questions[request_id] = waiting
+                waiting.shown_at = time.monotonic()
         if not shown:  # no form is sent, so nobody was asked (_ask_someone)
             return self._await_answer(waiting)
         timeout = max(1.0, waiting.deadline - time.monotonic())
@@ -2709,6 +2733,7 @@ class Proxy:
         with self._state:
             if waiting.answer is None:
                 waiting.answer = answer
+                waiting.answered_at = time.monotonic()
         waiting.answered.set()
 
     def _await_answer(self, waiting: _WaitingCall) -> Answer:
@@ -4881,6 +4906,13 @@ def _report_extras(args: argparse.Namespace) -> None:
         _warn(f"letting through {len(args.allow_method)} method(s) outside the MCP method table (--allow-method): "
               f"{', '.join(args.allow_method)}. They get only the checks every message gets: client_requests or "
               "server_requests, and the scan of what the server sends", limit=6000)
+        # Not refused: an entry written before 0.8.0 that names such a method must still start.
+        known = [method for method in args.allow_method if protocol.named_in_table(method)]
+        if known:
+            _warn(f"--allow-method names {len(known)} method(s) the MCP method table already has: {', '.join(known)}. "
+                  "Where the table has a method it needs no option, and its checks stay as they are; the option only "
+                  "lets it through from the side, or in the protocol revision, the table does not have it for. "
+                  "Remove it unless that is what you mean", limit=6000)
     if args.allow_extension:
         _warn(f"leaving {len(args.allow_extension)} extension(s) this proxy does not implement in both sides' "
               f"capabilities (--allow-extension): {', '.join(args.allow_extension)}. Their methods still need "

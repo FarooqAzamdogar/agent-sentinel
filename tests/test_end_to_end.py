@@ -1310,6 +1310,9 @@ class TheProxyInALegacySession(EndToEndTest):
         self.assertEqual(asked[0]["digest"], hashlib.sha256(written.encode("utf-8")).hexdigest()[:16])
         self.assertEqual([(r["approver"], r["call_digest"]) for r in answers],
                          [("command", request["digest"]) for request in asked])
+        # 0.8.0: how long the program took to answer, on each answer it gave; none where its time ran out.
+        self.assertGreater(answers[0]["answer_seconds"], 0.0)
+        self.assertEqual(["answer_seconds" in r for r in answers], [True, True, False])
         self.assertIn(f"digest {asked[0]['digest']}", proxy.stderr)
 
     def test_ask_is_approved_through_the_clients_own_form_and_never_reaches_the_server(self):

@@ -2,6 +2,84 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.8.0 (2026-12-03)
+
+This release takes agent-sentinel to two more agents and into CI. The hooks now run under OpenAI's Codex CLI and under GitHub Copilot (the CLI, the cloud agent and VS Code's agent mode), with the same policy, flow rules, secret guard and audit log as under Claude Code. Both adapters were written from the hosts' documentation and source and have not run against the hosts, and neither host fails closed as Claude Code does: read their limits below. A new command, `scan-repo`, checks a repository's agent files before an agent reads them, `doctor`, `inspect`, `scan` and `scan-repo` can print SARIF for GitHub's code scanning, and the repository is a GitHub Action. The release also fixes a gap in the released Claude Code hook: when Copilot or Cursor loaded it from a `.claude/settings.json`, their calls passed unjudged. Policies, pins files, session files and audit logs written by 0.7.0 keep working. Read "Changes that may need action" before you upgrade.
+
+### Other agents starting the Claude Code hook
+
+- **`hook claude-code` refuses the events of another agent.** GitHub Copilot loads a repository's `.claude/settings.json`, and Cursor loads that file and `~/.claude/settings.json`. Either could start agent-sentinel's Claude Code hook with its own payload, which the hook did not read as a call, so the call ran unjudged. The hook now refuses an event it cannot read as Claude Code's, with exit code 2. A Cursor payload that holds only Claude Code's fields cannot be told apart and is judged as a Claude Code call.
+
+### Codex CLI
+
+- **`agent-sentinel hook install codex` puts the hooks into Codex CLI** (written against 0.173.0), and `hook codex` is the command Codex runs. A shell command goes through the command reader. An `apply_patch` is read file by file, and each file it adds, changes, deletes or moves is judged as a write; a patch that cannot be read with certainty is refused. The reader was held to Codex's own parser: what the parser forgives, the reader refuses, and so is a file name that starts with `~` or a URI scheme, and a patch for another environment. MCP tools are judged by the rules for `mcp__server__tool`.
+- **Codex cannot ask a person**, so a rule that says "ask" refuses there, and the operator's stderr line says why. A result the result scan refuses is withheld whole.
+- **Before Codex 0.173.0 a hook that crashes or times out lets the call run.** From 0.173.0 Codex's source has a switch that blocks instead, which the installer writes; the switch is not in Codex's documentation and may change. `doctor --codex-version` says which holds.
+- **Codex skips a hook until you approve it with `/hooks`, without a word.** `doctor` has a section "Codex CLI hooks": it reads the approval's record in `config.toml` (`CODEX_HOME` is honoured) and reports "installed but not trusted", `[features] hooks = false`, also under a profile, and the managed switches. It compares each entry with what the installer writes: a change that stops the hook or its answer is a `[fail]`. What it cannot read with certainty counts against the installation.
+- On Windows, where Codex's documents do not say which shell runs a command, a command is read as bash, PowerShell and cmd, and the strictest verdict holds.
+- The template is `codex` (`init --template codex`), held to a dated table of Codex's tools. Codex's `hooks.json`, `config.toml` and `requirements.toml` are agent configuration in every template.
+
+### GitHub Copilot
+
+- **`agent-sentinel hook install copilot` puts the hooks into GitHub Copilot** (written against CLI 1.0.119; VS Code's agent mode and the cloud agent share the contract), in a file of its own, `~/.copilot/hooks/agent-sentinel.json`; `--managed --out FILE` writes the policy form for an administrator. `hook copilot` is the command Copilot runs.
+- **A hook that times out lets the call run on Copilot, and no setting changes that.** The installer writes a timeout of 120 seconds; a hook call took 0.23 seconds on the machine it was measured on. A crash or another exit code denies.
+- "ask" is passed to Copilot. The cloud agent refuses it, and so does autopilot from 1.0.97; `doctor --copilot-version` warns below that. A result the result scan refuses is replaced.
+- **How Copilot names an MCP tool is not documented, and the adapter does not guess:** a tool it does not know is judged under the name it arrives with, by the policy's default. Under Copilot, MCP calls are best protected by the proxy (`wrap`), which does not depend on the hook.
+- A repository's `disableAllHooks` switches user hooks off; only the policy locations survive it. `doctor`'s section "GitHub Copilot hooks" reports hooks that are installed and switched off, and entries that were changed, and ends with 1 for them.
+- The template is `copilot`. It asks about every write and every `web_fetch`, since the argument names of those tools are not documented, so nothing is written in the cloud agent or in autopilot under it.
+- **`hook uninstall HOST`** removes agent-sentinel's entries, and only those, for `claude-code`, `codex` and `copilot`.
+
+### Commands in the folder they run in
+
+- **A hook reads a shell command in the folder its event names.** In `~/.codex`, `rm hooks.json` was allowed, though `rm ~/.codex/hooks.json` is refused. This held for the Claude Code hook too. All three hooks now give the command reader the event's `cwd`: inside a folder that holds protected files a relative name is read as its path, and a line that may write there is `config_write`. A policy's `deny_args` rules that read text get the same names. A `cwd` that cannot be read counts as protected.
+- **`~/.claude/.credentials.json` and `~/.codex/auth.json` are credential files** in every template and in `policy.example.json`. A test holds the templates of the three hosts to the same protected reads and writes.
+- **Agent commands that change what an agent loads are `config_write`:** `claude plugin install` and its kin, `claude plugin marketplace add`, `claude mcp add`, `claude --plugin-dir`, `--mcp-config`, `--settings` and `--setting-sources`, `codex mcp add`, `codex -c` and `--config`, and `gemini mcp`, `extensions` and `skills` with the subcommands that change something. Reading commands (`claude plugin list`, `claude mcp list`) take no class.
+
+### Checking a repository's agent files
+
+- **`agent-sentinel scan-repo [FOLDER]` checks a repository's agent files before an agent reads them:** instruction files (`AGENTS.md`, `CLAUDE.md`, rules, commands, prompts), skills, hook and settings files, and MCP configurations, of Claude Code, Codex, Copilot, Cursor, Gemini CLI and Windsurf. It reports injection phrasing and hidden characters with file and line; each program a hook or a setting runs, and what the command reader finds in it; settings that widen what the agent may do (`bypassPermissions`, a broad shell allow, `enableAllProjectMcpServers`, plugins, an environment variable that redirects the agent); and, for each server entry, what `doctor`'s launch check says, and whether it runs the repository's own code.
+- **It is a hygiene check with pattern rules, not malware detection.** A clean result does not say that the repository is safe, and the command says so in its last line.
+- **What it did not read is never clean.** It runs nothing, looks nothing up, and follows no link out of the folder. A file it could not check, a hook file in a shape the hosts do not document, a link named like an agent folder, and a `.vscode/mcp.json` whose comments cannot be read with certainty end it with 2 and are named. Folders of version control and of installed packages are not entered, and are counted.
+- A finding is accepted in `.agent-sentinel-accept.json` by rule and file, with the file's SHA-256 if you want the entry to end when the file changes. An accepted finding is still printed and counted, and a pass that rests on the repository's own accept file says so. `--no-accept` reads no accept file.
+- `--fail-on LEVEL`, `--format json` and `--format sarif`; exit codes as `scan` has them. A pre-commit hook, `agent-sentinel-scan-repo`, is in `.pre-commit-hooks.yaml`. It has not run under pre-commit.
+
+### SARIF and a GitHub Action
+
+- **`doctor`, `inspect`, `scan` and `scan-repo` take `--format sarif`** and print one SARIF 2.1.0 log, the format GitHub's code scanning reads: a result for each finding, with a stable rule id, a level, and the file and line where the command knows them. Text is made printable, secrets are masked, the home folder is written as `~`, and a log holds at most 5,000 results. Exit codes do not change with the format.
+- **The repository is a GitHub Action** (`action.yml`) that runs `scan-repo`, `doctor` or `scan` on the checked-out repository and uploads the log. It installs nothing: it runs the copy you pinned. It does not honour the accept file of the repository it checks, so that a pull request cannot accept its own findings; the workflow supplies one through `accept-file`. **It has not run on GitHub.** Pin it to a full commit id.
+
+### `wrap`, approvals and the release
+
+- **`wrap` takes `--allow-method` and `--allow-extension`** and writes them into the entries it wraps, checked as the proxy checks them. A method the table already has is refused. `doctor` and `clients` say what a wrapped entry lets through.
+- **Audit records carry `answer_seconds`**, the time an approver took, and `report` counts the approvals and those that came in under 3 seconds (`approvals` in JSON). A `command:` approver gets no minimum time: an honest automated check answers at once, and a program that means harm can wait.
+- `doctor` and `clients` read a `.vscode/mcp.json` with comments, as VS Code writes it. `wrap` and `unwrap` refuse such a file, since writing it back would lose the comments, and say how to paste an entry instead.
+- `doctor` no longer reports a value that is only a reference (`${VAR}`, `${env:VAR}`, `${input:name}`) as a secret in the file.
+- A release now waits for the tests on Linux and Windows with Python 3.10 to 3.13. The workflow has not run on GitHub.
+
+### Changes that may need action
+
+- **Copilot and Cursor can make no tool call where they load agent-sentinel's Claude Code hook:** in a repository whose `.claude/settings.json` holds the hook, and for Cursor also when `~/.claude/settings.json` holds it. Before, those calls ran unjudged. For Copilot, install its own hooks (`hook install copilot`) and keep the Claude Code hook out of the repository's file (the user file is not read by Copilot). For Cursor there is no adapter yet: switch off "Include Third-Party Plugins, Skills, and Other Configs" in Cursor's settings (Agents, Third-Party Imports), which is how Cursor's documentation says those hooks are loaded, or expect its calls to be refused.
+- **A command run inside a protected folder is asked about or refused**, under Claude Code too: a line that may write, with `~/.claude`, `.git/hooks`, `~/.aws` or a `site-packages` folder as the folder it runs in.
+- **A policy that `init` wrote earlier keeps its old patterns.** It does not protect Codex's and Copilot's files or the two sign-in files. Write the template again and compare, as for 0.7.0.
+- **Policies that ask about or refuse `config_write` now do so for the agent commands** listed above.
+- **`doctor` ends with 1 in more cases:** a Codex hook that is installed and not approved, a Codex or Copilot entry changed so that it does not run, a switch that turns their hooks off, and a wrapped entry with more than 32 `--allow-method` or `--allow-extension` values. It warns about an entry that lets a method or an extension through.
+- `wrap` and `unwrap` refuse a `.vscode/mcp.json` with comments.
+- `report --format json` has a new key, `approvals`; `doctor --format json` has the sections `codex` and `copilot`; `doctor --baseline` reports `fileSuggestion` once.
+
+### Tests
+
+About 4,550 tests. Before the release they were run on Windows with Python 3.10 and 3.13; CI runs them on Linux and Windows with Python 3.10 to 3.13.
+
+### Not verified
+
+- **Nothing in this release ran against Codex, Copilot, Cursor, GitHub's code scanning or pre-commit.** The adapters rest on the hosts' documentation and, for Codex, its source at `rust-v0.173.0`.
+- No host's documents confirm that an event's `cwd` is the folder its shell tool runs in. An event with an empty or relative `cwd` is judged as in an ordinary folder.
+- Codex: which shell runs a command on Windows, whether a profile's `hooks = false` is honoured, and how the approval's hash is made (`doctor` cannot tell an approval of this entry from one of an earlier entry, and warns).
+- Off Windows a Codex hook entry has one command line. When another line is put in its place, nothing shows that the entry was agent-sentinel's, and `doctor` says that no hook was found, as where the hooks were never installed; it does not fail.
+- Copilot: the names and payload of MCP tools, the argument shapes of tools other than the shell (a shell call with any argument but `command` is refused), where folder trust is stored, and Copilot's own sign-in store.
+- The options `claude --settings` and `--setting-sources` and `codex -c` and `--config` were added from memory of the programs' command lines. An agent program started through `node …/cli.js` or a link is not recognised.
+- The Action's upload was held to a summary of GitHub's REST page, not its full text.
+
 ## 0.7.0 (2026-12-03)
 
 This release closes three gaps and adds two helps for the operator. The proxy forwarded any MCP method it did not know, so the methods of newer extensions passed with only a scan of the reply; it now holds each session to a table of methods. The Claude Code hook could not tell a server the user set up from one a project brought along under the same name; a rule can now say where a server may come from. And nothing told you when a setting had switched the hooks off; `doctor` now does. For the operator, `explain` shows what in a call a rule matched and can draft the narrowest exception, and `init --pack` adds ready rules for six common MCP servers. The package's name on PyPI will be `agent-sentinel-mcp`: the name `agent-sentinel` there belongs to another project. Nothing is published yet. Policies, pins files, session files and audit logs written by 0.6.1 keep working. Read "Changes that may need action" before you upgrade.
