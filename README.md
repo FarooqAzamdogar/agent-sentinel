@@ -1737,6 +1737,72 @@ It covers:
 
 Only names are printed and stored; values are kept as keyed hashes. Run it from the same folder with the same `--config` files each time. Wrapping again, or choosing "always allow" in Claude Code, changes what is recorded, so save a new baseline after a change you made yourself. The baseline file is the only file `doctor` writes.
 
+## In CI: SARIF and a GitHub Action
+
+`doctor`, `inspect` and `scan` take `--format sarif` and print one [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, the format that GitHub's code scanning reads. With it the findings show in a repository's Security tab and on its pull requests:
+
+```bash
+agent-sentinel doctor --config .mcp.json --format sarif > doctor.sarif
+agent-sentinel scan --fail-on high --format sarif AGENTS.md docs/*.md > scan.sarif
+```
+
+The exit codes are those of the other formats. What a log holds:
+
+| | Results | Rule id | Level | File and line |
+|---|---|---|---|---|
+| `doctor` | one for each `[fail]` and `[warn]` line; `[ok]` and `[info]` lines are not findings | one of `doctor.*` and `launch.*`, such as `doctor.server-unprotected`, `doctor.server-broken`, `doctor.secret-in-config`, `launch.unpinned-package`, `launch.malware` | fail: `error`, warn: `warning` | the configuration, policy or baseline file; for a server, the line its entry begins at, when the name is written once in the file |
+| `scan` | one for each finding | the detector's rule, such as `instruction_override` | high: `error`, medium: `warning`, low: `note` | the scanned file; no line, the detector knows none |
+| `inspect` | one for each tool or instruction the proxy removes, a refused or unreadable list, and each launch warning | `inspect.*` and `launch.*` | removed: `error`, the rest `warning` | none: a server is not a file |
+
+Things to know:
+
+- **A file is named only when it is inside the folder the command runs in**, as a path from that folder with forward slashes. Run the command at the repository's root. A file elsewhere is named in the result without a place in the repository, and GitHub shows only results that have one. So `inspect`'s log, and `doctor`'s lines about the control plane and Claude Code's settings, do not show on GitHub.
+- **Text is cleaned before it enters the log.** A server's name, a command and a file's content can be written by an attacker: they are made printable, secrets are masked as in the other formats and once more by their built-in formats, and the home folder is written as `~`.
+- **A log holds at most 5,000 results** (the number GitHub shows), the gravest first, and 1,000 characters of a message. When results were left out, the log says how many under `invocations`.
+- **`doctor` in CI judges the configuration as the runner sees it.** A wrapped entry that names a policy in your home folder is "broken" there, because that file is not on the runner. What CI answers well is whether a project's `.mcp.json` starts a server without the proxy, from an unpinned or known-bad package, with a risky command or with a secret written in the file.
+
+### The GitHub Action
+
+The repository is also a GitHub Action that runs `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0 and has not run on GitHub yet**: it was written from GitHub's documentation and is tested here against stand-ins. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
+
+```yaml
+name: agent-sentinel
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  doctor:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # for the upload only; not needed with `upload: false`
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: FarooqAzamdogar/agent-sentinel@FULL_COMMIT_ID
+        with:
+          command: doctor
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `command` | `doctor` | `doctor` or `scan`. `inspect` starts the server it is given, so the action does not offer it. |
+| `files` | for `doctor`: `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, where they exist | The files, one per line: configurations for `doctor`, text files for `scan` (required there). |
+| `fail-on` | any finding | `scan` only: `low`, `medium` or `high`. |
+| `policy` | none | `scan` only: a policy file whose `injection.block_severity` judges the findings. Not together with `fail-on`. |
+| `fail-on-findings` | `true` | Whether the job fails when something is found (exit code 1). An error (exit code 2) always fails it. |
+| `upload` | `true` | Whether the log is uploaded to code scanning. |
+| `token` | the job's token | The token for the upload. |
+| `python-version` | `3.13` | The Python that `actions/setup-python` installs. Empty: the `python` on `PATH` is used (3.10 or newer). |
+
+Its outputs are `sarif-file`, the path of the log, and `exit-code`.
+
+- **Nothing is installed.** agent-sentinel runs from the action's own checked-out copy, which is the commit you pinned: no `pip`, nothing from PyPI, no network before the upload. Python is started with `-I`, so that it takes no module from the repository being checked.
+- **Least permissions.** The job needs `contents: read` to check the repository out, and `security-events: write` for the upload. The step that reads the repository gets no token; the token goes to the upload step alone, which reads only the log. The upload is one request to GitHub's own API, so the action uses no third-party action but `actions/setup-python`, pinned to the commit this repository's own tests use.
+- **Pull requests from forks.** Their token cannot write, so GitHub refuses the upload and the step fails with a line that says so. Use `upload: false` there and read the step's log, or upload `sarif-file` from a workflow of your own.
+- **Inputs are passed through environment variables**, never written into a shell line. Do not build `files` from text a pull request controls (a title, a branch name).
+
 ## What the proxy does with each MCP message
 
 The proxy speaks MCP over stdio. It knows the protocol revisions **2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25** (opened with `initialize`) and **2026-07-28** (no handshake; the version is in each request's `_meta`). A version it does not know is not passed on: in `initialize` it is replaced with 2025-11-25; in `_meta` it is answered with error -32022; a reply naming one is refused.

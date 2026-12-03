@@ -1,0 +1,246 @@
+name: agent-sentinel
+description: >-
+  Check a repository's MCP client configurations (doctor) or scan text files for prompt injection (scan)
+  with agent-sentinel, and upload the findings to GitHub code scanning as SARIF.
+author: FarooqAzamdogar
+branding:
+  icon: shield
+  color: gray-dark
+
+# New in 0.8.0, and NOT RUN ON GITHUB YET: it is written from GitHub's documentation and held to it by
+# tests/test_sarif.py, which is not the same as having run. Read it before you use it.
+#
+# How to use it: pin it to a full commit id, never to a branch or a tag that can move.
+#
+#     permissions:
+#       contents: read
+#       security-events: write      # only for the upload; leave it out with `upload: false`
+#     steps:
+#       - uses: actions/checkout@COMMIT
+#         with:
+#           persist-credentials: false
+#       - uses: FarooqAzamdogar/agent-sentinel@COMMIT
+#         with:
+#           command: doctor
+#
+# What it does, and what it does not:
+#
+# * agent-sentinel runs from this action's own checked-out copy (github.action_path), which is the commit
+#   you pinned. Nothing is installed: no pip, no PyPI, no network. Python is started with -I, so that it
+#   takes no module from the repository being checked, from PYTHONPATH or from the user's packages.
+# * The one third-party action, actions/setup-python, is pinned to the commit that this repository's own
+#   workflows use (a test holds them equal). `python-version: ""` leaves it out: a `python` of 3.10 or
+#   newer must then be on PATH.
+# * Every input reaches a script through an environment variable. None is written into a shell line.
+# * The step that reads the repository gets no token. The token is given only to the upload step, which
+#   reads nothing but the log the step before wrote. The upload is one request to GitHub's own API
+#   (POST /repos/OWNER/REPO/code-scanning/sarifs), so that no further action has to be trusted.
+# * A pull request from a fork gets a token that cannot write: the upload is refused there, and the step
+#   says so. Use `upload: false` for those, and read the step's log.
+# * doctor never starts a server and scan runs nothing. `inspect` starts the server it is given, so this
+#   action does not offer it.
+
+inputs:
+  command:
+    description: "What to run: doctor (check MCP client configurations) or scan (look for prompt injection in text files)."
+    required: false
+    default: doctor
+  files:
+    description: >-
+      The files to check, one per line, relative to the repository's root. For doctor: configuration
+      files (default: those of .mcp.json, .vscode/mcp.json and .cursor/mcp.json that exist). For scan:
+      the text files to scan (required).
+    required: false
+    default: ""
+  fail-on:
+    description: "scan only: the severity from which a finding counts (low, medium or high). Empty: any finding."
+    required: false
+    default: ""
+  policy:
+    description: "scan only: judge the findings with this policy file's injection.block_severity. Not with fail-on."
+    required: false
+    default: ""
+  fail-on-findings:
+    description: "Whether the job fails when the command finds something (its exit code 1). An error (2) always fails."
+    required: false
+    default: "true"
+  upload:
+    description: "Whether to upload the SARIF log to code scanning. Needs the permission security-events: write."
+    required: false
+    default: "true"
+  token:
+    description: "The token for the upload. It is given to the upload step only."
+    required: false
+    default: ${{ github.token }}
+  python-version:
+    description: "The Python that actions/setup-python installs (3.10 or newer). Empty: use the python on PATH."
+    required: false
+    default: "3.13"
+
+outputs:
+  sarif-file:
+    description: "The path of the SARIF log that was written."
+    value: ${{ steps.run.outputs.sarif-file }}
+  exit-code:
+    description: "The exit code of the command: 0 nothing found, 1 something found."
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    # Pinned to an exact commit, the one .github/workflows/tests.yml uses, so that a moved tag cannot change
+    # what runs here.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      if: inputs.python-version != ''
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    # No token here: this step reads files that anyone who can open a pull request wrote.
+    - name: run agent-sentinel
+      id: run
+      shell: bash
+      env:
+        AGENT_SENTINEL_ACTION_PATH: ${{ github.action_path }}
+        AGENT_SENTINEL_COMMAND: ${{ inputs.command }}
+        AGENT_SENTINEL_FILES: ${{ inputs.files }}
+        AGENT_SENTINEL_FAIL_ON: ${{ inputs.fail-on }}
+        AGENT_SENTINEL_POLICY: ${{ inputs.policy }}
+      run: |
+        python -I - <<'RUN'
+        import json
+        import os
+        import subprocess
+        import sys
+
+        COMMANDS = ("doctor", "scan")
+        PROJECT_CONFIGURATIONS = (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json")
+        MAX_FILES = 1000
+        # Start the pinned copy and no other: its folder goes first on the path of an isolated Python.
+        START = ("import sys; sys.path.insert(0, sys.argv[1]); from agent_sentinel.__main__ import main; "
+                 "sys.exit(main(sys.argv[2:]))")
+
+
+        def stop(message):
+            print(f"::error title=agent-sentinel::{message}")
+            sys.exit(2)
+
+
+        def setting(name):
+            return os.environ.get(name, "").strip()
+
+
+        command = setting("AGENT_SENTINEL_COMMAND")
+        if command not in COMMANDS:
+            stop("the input 'command' must be one of: " + ", ".join(COMMANDS))
+        files = [line.strip() for line in setting("AGENT_SENTINEL_FILES").splitlines() if line.strip()]
+        if len(files) > MAX_FILES:
+            stop(f"the input 'files' names more than {MAX_FILES} files")
+        if any(name.startswith("-") for name in files):
+            stop("a name in the input 'files' starts with '-': write it as ./NAME")
+        words = [command, "--format", "sarif"]
+        if command == "doctor":
+            files = files or [name for name in PROJECT_CONFIGURATIONS if os.path.isfile(name)]
+            if not files:
+                stop("no configuration file was found (" + ", ".join(PROJECT_CONFIGURATIONS) + "): name them in "
+                     "the input 'files'")
+            for name in files:
+                words += ["--config", name]
+        else:
+            if not files:
+                stop("scan needs the input 'files': the text files to scan, one per line")
+            for option, name in (("--fail-on", "AGENT_SENTINEL_FAIL_ON"), ("--policy", "AGENT_SENTINEL_POLICY")):
+                if setting(name):
+                    words += [option, setting(name)]
+            words += files
+
+        action = os.environ["AGENT_SENTINEL_ACTION_PATH"]
+        if not os.path.isfile(os.path.join(action, "agent_sentinel", "__main__.py")):
+            stop("this action's own copy of agent-sentinel was not found")
+        log = os.path.join(os.environ.get("RUNNER_TEMP") or os.getcwd(), f"agent-sentinel-{command}.sarif")
+        with open(log, "wb") as output:
+            done = subprocess.run([sys.executable, "-I", "-c", START, action, *words], stdout=output, timeout=1800)
+        code = done.returncode
+        if code not in (0, 1):
+            stop(f"agent-sentinel {command} ended with exit code {code}; see the lines above")
+        with open(log, encoding="utf-8") as written:
+            results = json.load(written)["runs"][0]["results"]
+        levels = [result.get("level") for result in results]
+        print(f"agent-sentinel {command}: {len(results)} result(s): {levels.count('error')} error, "
+              f"{levels.count('warning')} warning, {levels.count('note')} note; exit code {code}")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+            outputs.write(f"sarif-file={log}\nexit-code={code}\n")
+        RUN
+
+    # The only step that holds the token. It reads the log written above and nothing of the repository.
+    - name: upload to code scanning
+      if: inputs.upload == 'true'
+      shell: bash
+      env:
+        AGENT_SENTINEL_SARIF: ${{ steps.run.outputs.sarif-file }}
+        AGENT_SENTINEL_TOKEN: ${{ inputs.token }}
+      run: |
+        python -I - <<'UPLOAD'
+        import base64
+        import gzip
+        import json
+        import os
+        import re
+        import sys
+        import urllib.error
+        import urllib.request
+
+        # GitHub's limit for one gzip-compressed log (agent_sentinel/sarif.py names the page).
+        MAX_GZIP_BYTES = 10 * 1024 * 1024
+        TIMEOUT_SECONDS = 60
+
+
+        def stop(message):
+            print(f"::error title=agent-sentinel upload::{message}")
+            sys.exit(1)
+
+
+        api = os.environ.get("GITHUB_API_URL", "")
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        commit = os.environ.get("GITHUB_SHA", "")
+        ref = os.environ.get("GITHUB_REF", "")
+        token = os.environ.get("AGENT_SENTINEL_TOKEN", "")
+        if not api.startswith("https://") or not re.fullmatch(r"[\w.-]{1,100}/[\w.-]{1,100}", repository):
+            stop("GITHUB_API_URL or GITHUB_REPOSITORY is not what GitHub sets")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", commit) or not ref.startswith("refs/"):
+            stop("GITHUB_SHA or GITHUB_REF is not what GitHub sets")
+        if not token:
+            stop("there is no token: give the job the permission security-events: write")
+        with open(os.environ["AGENT_SENTINEL_SARIF"], "rb") as written:
+            packed = gzip.compress(written.read())
+        if len(packed) > MAX_GZIP_BYTES:
+            stop(f"the log is {len(packed)} bytes compressed; GitHub takes at most {MAX_GZIP_BYTES}")
+        body = json.dumps({"commit_sha": commit, "ref": ref, "sarif": base64.b64encode(packed).decode("ascii"),
+                           "tool_name": "agent-sentinel"}).encode("ascii")
+        request = urllib.request.Request(
+            f"{api}/repos/{repository}/code-scanning/sarifs", data=body, method="POST",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                     "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28",
+                     "User-Agent": "agent-sentinel-action"})
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
+                status = answer.status
+        except urllib.error.HTTPError as refused:
+            why = {403: " (the token may not write code scanning results: the job needs security-events: write, "
+                        "and a pull request from a fork never has it)",
+                   404: " (code scanning is not available for this repository, or the token cannot see it)"}
+            stop(f"GitHub answered {refused.code}{why.get(refused.code, '')}")
+        except (OSError, ValueError) as problem:
+            stop(f"the log could not be sent: {type(problem).__name__}")
+        print(f"uploaded the SARIF log to code scanning (HTTP {status})")
+        UPLOAD
+
+    - name: fail when something was found
+      shell: bash
+      env:
+        AGENT_SENTINEL_EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+        AGENT_SENTINEL_FAIL: ${{ inputs.fail-on-findings }}
+      run: |
+        if [ "$AGENT_SENTINEL_EXIT_CODE" = "1" ] && [ "$AGENT_SENTINEL_FAIL" = "true" ]; then
+          echo "::error title=agent-sentinel::the command found something (exit code 1): see the code scanning alerts, or the log above"
+          exit 1
+        fi

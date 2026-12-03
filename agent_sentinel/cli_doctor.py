@@ -108,6 +108,13 @@ that machine with the user's credentials. Neither is a device path
 (_never_opened). Everything read from a configuration or a policy is
 printed through `printable`.
 
+--format sarif writes one SARIF 2.1.0 log (sarif.py), for a repository's
+code scanning: one result for each [fail] and [warn] line (the [ok] and
+[info] lines are not findings), with a rule id from SARIF_RULES and
+LAUNCH_RULES, and the configuration or policy file it is about as its
+location when that file is inside the current folder; a server's result
+names the line its entry begins at. The home folder is written as "~".
+
 Exit codes: 0 every stdio server is protected; 1 a server is not protected
 or is broken, a configuration cannot be read, a policy does not load, a
 setting switches agent-sentinel's Claude Code hooks off, or something
@@ -195,10 +202,15 @@ _versions: dict[tuple[str, bool], str | None] = {}
 
 @dataclass
 class Line:
-    """One line of the checklist: "ok", "warn", "fail" or "info", and what it says (already printable)."""
+    """One line of the checklist: "ok", "warn", "fail" or "info", and what it says (already printable).
+
+    `rule`: the rule id of the check that wrote it, where the line alone does not say (a launch check, a
+    secret in the file, the control plane); the other lines get theirs from where they stand (sarif_findings).
+    """
 
     level: str
     text: str
+    rule: str = field(default="", compare=False)
 
 
 @dataclass
@@ -221,6 +233,7 @@ class ServerReport:
     env_file: str | None = None
     approvers: list[str] = field(default_factory=list)
     audit_key: str | None = None
+    line: int | None = None  # where the entry begins in the configuration file, when that is certain
 
 
 @dataclass
@@ -262,7 +275,8 @@ class Extras:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", action="append", default=[], metavar="FILE",
                         help="check this configuration file (repeat for more; default: every one `clients` finds)")
-    parser.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
+    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
+                        help="output format (default text); sarif: a SARIF 2.1.0 log for code scanning")
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument("--save-baseline", metavar="FILE",
                           help="record what the configurations and Claude Code's settings and ~/.claude.json hold "
@@ -326,6 +340,11 @@ def run(args: argparse.Namespace) -> int:
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
+    elif args.format == "sarif":
+        from . import sarif  # here: only this output needs it
+
+        print(sarif.dumps(sarif.log("doctor", sarif_findings(reports, policies, shared, extras), sarif_rules(),
+                                    exit_code=code, properties={"summary": dict(counts(reports))})))
     else:
         print_report(reports, policies, shared, code, extras)
     return code
@@ -404,12 +423,48 @@ def check_config(path: Path, client: str | None, scope: str, note: str) -> Confi
         report.error = f"\"{key}\" is not an object"
         return report
     project = project_of(path) if scope == "project" else None
+    lines = entry_lines(config.text)
     for name, entry in servers.items():
         report.servers.append(check_server(name, entry, client, project))
+        report.servers[-1].line = lines.get(name)
     report.lines += session_group_lines(report.servers, _sessions_folder())
     if client == "claude-desktop":
         report.extensions = clients.desktop_extensions(path)
     return report
+
+
+# A string of a JSON text, whole, and after it what makes it a key whose value is an object: "name": {
+# Read one string after another from the start of a text that parsed as JSON, no match begins inside a string.
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"(\s*:\s*\{)?')
+# The most object-valued keys looked at in one file, and the longest key (as written) that is read.
+MAX_ENTRY_KEYS = 10_000
+MAX_ENTRY_KEY_CHARS = 512
+
+
+def entry_lines(text: str) -> dict[str, int]:
+    """The line each object-valued key of a JSON text begins at, for the keys written exactly once.
+
+    For the location of a server's entry in a SARIF log. `text` must have
+    parsed as JSON (a configuration that was read has). It is not parsed
+    again: a key written in two places of the file is left out, so a line
+    is given only when it is certain. One pass, at most MAX_ENTRY_KEYS keys.
+    """
+    found: dict[str, int | None] = {}
+    line, last, keys = 1, 0, 0
+    for match in _JSON_STRING.finditer(text):
+        if match.group(1) is None or match.end() - match.start() > MAX_ENTRY_KEY_CHARS:
+            continue
+        keys += 1
+        if keys > MAX_ENTRY_KEYS:
+            break
+        try:
+            key = json.loads(text[match.start():match.start(1)])
+        except ValueError:
+            continue
+        line += text.count("\n", last, match.start())
+        last = match.start()
+        found[key] = None if key in found else line
+    return {key: at for key, at in found.items() if at is not None}
 
 
 def _sessions_folder() -> Path | None:
@@ -1170,6 +1225,16 @@ def _check_env_redirects(lines: list[Line], proxy: ProxyCommand, entry: dict[str
 
 # ---- how a server is launched, and secrets ---------------------------------------------------------------
 
+# The rule id of each launch check (launch_lines), and what it means. inspect reports the same checks.
+LAUNCH_RULES = {
+    "launch.malware": "A server is started from a package that the built-in advisory list names as malware",
+    "launch.vulnerable-package": "A server is started from a package version with a published vulnerability",
+    "launch.typosquat": "A server's package is named one letter away from a popular MCP package",
+    "launch.unpinned-package": "A package runner fetches a server's package without an exact version",
+    "launch.risky-command": "A server's launch command does something risky (inline code, a shell operator, sudo, "
+                            "a download piped to a runner, a privileged container, a credential file)",
+}
+
 def launch_lines(words: list[str]) -> list[Line]:
     """doctor's launch checks of a server command (launch.py; wrap, clients and inspect say the same).
 
@@ -1183,14 +1248,16 @@ def launch_lines(words: list[str]) -> list[Line]:
     lines = []
     # Each package a runner fetches, behind wrappers too: cmd /c npx ..., env ..., sh -c "npx ...", npm exec.
     for ref in launch.runner_packages(words):
-        lines += [Line(level, text) for level, text in launch.advisory_findings(ref)]
+        lines += [Line(level, text, "launch.malware" if level == "fail" else "launch.vulnerable-package")
+                  for level, text in launch.advisory_findings(ref)]
         squatted = launch.typosquat_of(ref)
         if squatted:
             subject = (f"the word {_piece(ref.spec, 120)!r}, which may be the package this command runs,"
                        if ref.unsure else f"the package {_piece(ref.spec, 120)!r}")
             lines.append(Line("warn", f"{subject} is named one letter away from "
                                       f"the popular {squatted!r}: a typosquat runs someone else's code under a "
-                                      "name you meant to trust. Check that it is the package you mean"))
+                                      "name you meant to trust. Check that it is the package you mean",
+                              "launch.typosquat"))
         found = launch.unpinned_spec(ref)
         if found is not None:
             package, pinned = found
@@ -1200,10 +1267,11 @@ def launch_lines(words: list[str]) -> list[Line]:
                     "is, it" if ref.unsure else f"the package {_piece(package, 80)!r}")
             lines.append(Line("warn", f"{what} is not pinned to an exact "
                                       "version: a new release would run without review. Pin it, for example "
-                                      f"{_piece(pinned, 80)}"))
+                                      f"{_piece(pinned, 80)}", "launch.unpinned-package"))
     risks = launch.launch_risks(words)
     if risks:
-        lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}"))
+        lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}",
+                          "launch.risky-command"))
     return lines
 
 
@@ -1268,13 +1336,13 @@ def _secret_lines(entry: Any) -> list[Line]:
         if named:
             shown = ", ".join(printable(name, limit=60) for name in named[:10])
             lines.append(Line("warn", f"{key} holds {shown} in plain text in this file (values not shown); anything "
-                                      "that can read the file can read them"))
+                                      "that can read the file can read them", "doctor.secret-in-config"))
     args = entry.get("args")
     if isinstance(args, list):
         kinds = sorted({kind for arg in args if isinstance(arg, str) for kind in find_secrets(arg)})
         if kinds:
             lines.append(Line("warn", f"an argument holds what looks like a {', '.join(kinds)}: it shows in process "
-                                      "lists and in this file. Pass it in env instead"))
+                                      "lists and in this file. Pass it in env instead", "doctor.secret-in-config"))
     return lines
 
 
@@ -1379,7 +1447,8 @@ def check_control_plane(reports: list[ConfigReport], policies: dict[str, PolicyR
     index = control_plane.FolderIndex([*files, *code])
     for report in reports:
         for server in report.servers:
-            server.lines += [Line("warn", text) for text in control_plane.server_reaches(server.command[1:], index)]
+            server.lines += [Line("warn", text, "doctor.control-plane")
+                             for text in control_plane.server_reaches(server.command[1:], index)]
     lines: list[Line] = []
     budget = control_plane.Budget()
     loaded = [(policy.path, policy.policy) for policy in policies.values() if policy.policy is not None]
@@ -1577,3 +1646,94 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "summary": {status: counts(reports)[status] for status in STATUSES},
         "exit_code": code,
     }
+
+
+# ---- SARIF output ------------------------------------------------------------------------------------------
+
+# The rule id of everything doctor reports as a finding (a [fail] or a [warn] line), and what it means.
+# With LAUNCH_RULES these are all the ids a result of doctor can name: sarif_findings chooses among them,
+# and a test holds every line doctor can write to one of them.
+SARIF_RULES = {
+    "doctor.config-unreadable": "A client configuration cannot be read, so its servers were not checked",
+    "doctor.server-unprotected": "A server is started without the proxy, or behind a proxy in monitor mode",
+    "doctor.server-broken": "A wrapped server's proxy would not start, or something else may start in its place",
+    "doctor.server-remote": "A remote server (a URL): the proxy speaks stdio only and cannot protect it",
+    "doctor.server-warning": "A wrapped server's entry leaves a protection out (pins, audit log, a name, an approver)",
+    "doctor.secret-in-config": "A configuration holds a secret in plain text (names are shown, never values)",
+    "doctor.session-group": "The wrapped servers of one client do not share one session group",
+    "doctor.desktop-extension": "Desktop Extensions cannot be wrapped, so they are not protected",
+    "doctor.policy-does-not-load": "A policy does not load, so the proxy that names it will not start",
+    "doctor.policy-warning": "A policy loads, with a setting that is probably a mistake",
+    "doctor.shared-pins": "Several servers share one pins file",
+    "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
+    "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
+    "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
+    "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
+    "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
+}
+_SARIF_HELP = (
+    "agent-sentinel doctor checks, without changing anything, that every MCP server in the client configurations "
+    "is protected by the proxy and that the proxy would start. Run `agent-sentinel doctor` (with --config FILE "
+    "for one file) to see the whole checklist; each [fail] line says how to fix what it names."
+)
+# The levels of a line that are findings: an [ok] or [info] line says nothing is wrong.
+_FINDING_LEVELS = ("fail", "warn")
+
+
+def sarif_rules() -> list[tuple[str, str, str]]:
+    """Every rule a result of doctor can name: (id, one line, help)."""
+    return [(rule, summary, _SARIF_HELP) for rule, summary in {**SARIF_RULES, **LAUNCH_RULES}.items()]
+
+
+def server_rule(status: str, line: Line) -> str:
+    """The rule id of one [fail] or [warn] line of a server: the line's own, or one from where it stands."""
+    if line.rule:
+        return line.rule
+    if status == "remote":
+        return "doctor.server-remote"
+    if line.level != "fail":
+        return "doctor.server-warning"
+    return "doctor.server-unprotected" if status == "unprotected" else "doctor.server-broken"
+
+
+def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport],
+                   shared: list[tuple[str, list[str]]],
+                   extras: Extras | None = None) -> list[tuple[str, str, str, str | None, int | None]]:
+    """What doctor found, as plain data for sarif.log: (rule, level, message, file, line).
+
+    One finding for each [fail] and [warn] line of the text output, in its
+    order. The file is the configuration a line is about, the policy, or the
+    baseline; lines about the machine as a whole (the control plane, Claude
+    Code's settings) have none. Every text is already printable.
+    """
+    extras = extras or Extras()
+    found: list[tuple[str, str, str, str | None, int | None]] = []
+    for report in reports:
+        path = str(report.path)
+        if report.error:
+            found.append(("doctor.config-unreadable", "fail", f"cannot be read: {report.error}", path, None))
+        for server in report.servers:
+            found += [(server_rule(server.status, line), line.level, f"{server.name}: {line.text}", path, server.line)
+                      for line in server.lines if line.level in _FINDING_LEVELS]
+        found += [(line.rule or "doctor.session-group", line.level, line.text, path, None)
+                  for line in report.lines if line.level in _FINDING_LEVELS]
+        if report.extensions:
+            names = ", ".join(printable(name, limit=40) for name in report.extensions[:10])
+            found.append(("doctor.desktop-extension", "warn", f"{len(report.extensions)} Desktop Extension(s), which "
+                          f"cannot be wrapped, so NOT protected: {names}", path, None))
+    for policy in policies.values():
+        if not policy.loads:
+            found.append(("doctor.policy-does-not-load", "fail", f"the policy does not load: {policy.summary}",
+                          policy.path, None))
+        found += [("doctor.policy-warning", "warn", warning, policy.path, None) for warning in policy.warnings]
+    for path, names in shared:
+        found.append(("doctor.shared-pins", "warn", f"{len(names)} servers share the pins file {shown_path(path)}: "
+                      f"{', '.join(names)}. Give each server its own (wrap does)", None, None))
+    found += [(line.rule or "doctor.control-plane", line.level, line.text, None, None)
+              for line in extras.control_plane if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.claude-code-hooks-off" if line.level == "fail" else "doctor.claude-code-hooks"),
+               line.level, line.text, None, None) for line in extras.claude_code if line.level in _FINDING_LEVELS]
+    found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
+    found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
+              for text in extras.baseline_warnings]
+    return found

@@ -16,6 +16,12 @@ stricter rules for what a server says about itself (detector.METADATA), as
 the proxy reads a tools/list reply or an initialize reply: use them to look
 at a server's tools before it is installed.
 
+--format sarif writes one SARIF 2.1.0 log (sarif.py), for a repository's code
+scanning: one result per finding, with the detector's rule as its rule id,
+the severity as its level (high: error, medium: warning, low: note) and the
+file as its location. The detector knows no line. A file that could not be
+read is a notification of the run, and text read from stdin has no location.
+
 Exit codes. Without --policy or --fail-on they are as before 0.5: 1 when
 anything is found, at any severity. With either option, 1 only when a finding
 reaches the threshold, so the command can gate a CI job. 2 when a file cannot
@@ -60,6 +66,12 @@ PROFILES = {"result": RESULT, "description": METADATA, "instructions": METADATA}
 MAX_FILES = 1_000
 # The threshold the firewall uses when a policy does not set one.
 DEFAULT_THRESHOLD = Policy().block_severity
+# What every rule of the detector gets as its help in a SARIF log.
+RULE_HELP = (
+    "agent-sentinel scan found text that matches one of its detector's pattern rules for prompt injection. Read "
+    "the text before an agent does. The rules are patterns: a match is not proof of an attack, and a clean scan "
+    "is not proof that the text is safe."
+)
 _CLEAN = "No injection patterns found. (Pattern rules only: this is not proof the text is safe.)"
 
 
@@ -89,7 +101,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="what the text is: a tool's result (the default), a tool's description, or a server's "
                              "instructions (these two are read with the stricter rules for what a server says "
                              "about itself)")
-    parser.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
+    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
+                        help="output format (default text); sarif: a SARIF 2.1.0 log for code scanning")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -104,11 +117,18 @@ def run(args: argparse.Namespace) -> int:
     scanned = [_scan_one(name, PROFILES[args.read_as]) for name in names]
     blocked = [item for item in scanned if _reaches(item.findings, threshold.severity)]
     show = Firewall(threshold.policy).shown_excerpt if threshold.policy is not None else shown_excerpt
+    code = _exit_code(scanned, blocked, threshold)
     if args.format == "json":
         _print_json(scanned, blocked, threshold, show)
+    elif args.format == "sarif":
+        _print_sarif(scanned, blocked, threshold, show, code)
     else:
         _print_text(scanned, blocked, threshold, show)
+    return code
 
+
+def _exit_code(scanned: list[_Scanned], blocked: list[_Scanned], threshold: _Threshold) -> int:
+    """The same for every output format."""
     if any(item.error for item in scanned):
         return EXIT_ERROR
     if threshold.source == "default":  # as before 0.5: any finding at all
@@ -203,3 +223,29 @@ def _print_json(scanned: list[_Scanned], blocked: list[_Scanned], threshold: _Th
     }
     # ASCII only: valid JSON whatever the console's encoding, and no raw control characters.
     print(json.dumps(output, ensure_ascii=True, indent=2))
+
+
+def sarif_findings(scanned: list[_Scanned], show: Callable[[str], str]) -> list[tuple[str, str, str, str | None, None]]:
+    """The findings as plain data for sarif.log: (rule, severity, message, file, line).
+
+    The rule is the detector's own name for it, the message is the excerpt
+    as the other formats show it (secrets masked, printable). Text from
+    stdin has no file, and the detector knows no line.
+    """
+    return [(finding.rule, finding.severity, f"{finding.rule}: {_excerpt(finding, show)}",
+             None if item.name == "stdin" else item.name, None)
+            for item in scanned for finding in item.findings]
+
+
+def _print_sarif(scanned: list[_Scanned], blocked: list[_Scanned], threshold: _Threshold,
+                 show: Callable[[str], str], code: int) -> None:
+    from . import sarif  # here: only this output needs it
+
+    errors = [item.error for item in scanned if item.error]
+    rules = [sarif.Rule(rule, f"The detector's rule {rule}: a pattern of prompt injection in text", RULE_HELP)
+             for rule in dict.fromkeys(finding.rule for item in scanned for finding in item.findings)]
+    document = sarif.log("scan", sarif_findings(scanned, show), rules, exit_code=code, successful=not errors,
+                         notes=errors, properties={"verdict": "blocked" if blocked else "passed",
+                                                   "threshold": threshold.severity,
+                                                   "thresholdFrom": threshold.source})
+    print(sarif.dumps(document))
