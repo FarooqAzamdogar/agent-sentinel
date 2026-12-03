@@ -118,11 +118,18 @@ SHELL_FIELDS = ("bash", "powershell", "command")
 MAX_COMMAND_CHARS = 16 * 1024
 # How many files of one hooks folder doctor reads.
 MAX_HOOK_FILES = 200
+# The words `hook install copilot` may write after "hook copilot": the options that take a value, and the switches.
+WRITTEN_OPTIONS = ("--policy", "--audit", "--state-dir", "--audit-key-file", "--audit-max-bytes", EVENT_OPTION)
+WRITTEN_SWITCHES = ("--no-log-args", "--audit-required")
+# How many fields or words that the installer does not write doctor names for one entry.
+MAX_SHOWN_DIFFERENCES = 5
+AGAIN = "Install the hooks again: agent-sentinel hook install copilot"
 
 # The Copilot CLI versions that brought what the hooks rest on (its changelog).
 USER_HOOKS_SINCE = (0, 0, 422)  # hook files in the user's own folder
 ASK_SINCE = (1, 0, 4)  # the "ask" decision, and disableAllHooks
 ERRORS_DENY_SINCE = (1, 0, 57)  # a preToolUse hook that fails denies the call
+ASK_IN_AUTOPILOT_SINCE = (1, 0, 97)  # autopilot mode refuses a call whose hook answers "ask"
 EXIT_CODES_ON_WINDOWS_SINCE = (1, 0, 117)  # a PowerShell hook's own exit code reaches Copilot
 WRITTEN_AGAINST = (1, 0, 119)
 
@@ -336,13 +343,15 @@ def is_ours(entry: Any) -> bool:
 
 def named_event(entry: Any) -> str | None:
     """The event one of agent-sentinel's entries names with --event; None when it names none, or not one."""
-    names = set()
-    for words in command_words(entry):
-        if hosts.runs_our_hook(words, HOST):
-            given = [words[index + 1] for index, word in enumerate(words[:-1]) if word == EVENT_OPTION]
-            given += [word[len(EVENT_OPTION) + 1:] for word in words if word.startswith(EVENT_OPTION + "=")]
-            names.add(given[-1] if given else None)
+    names = {_named_in(words) for words in command_words(entry) if hosts.runs_our_hook(words, HOST)}
     return names.pop() if len(names) == 1 else None
+
+
+def _named_in(words: list[str]) -> str | None:
+    """The event the words of a hook command name with --event (the last, as the command line reads it)."""
+    given = [words[index + 1] for index, word in enumerate(words[:-1]) if word == EVENT_OPTION]
+    given += [word[len(EVENT_OPTION) + 1:] for word in words if word.startswith(EVENT_OPTION + "=")]
+    return given[-1] if given else None
 
 
 def entry_problems(event: str, entry: dict[str, Any], matcher: Any = None,
@@ -357,22 +366,28 @@ def entry_problems(event: str, entry: dict[str, Any], matcher: Any = None,
         return [("warn", f"it is written under {shown}, an event this hook does not answer: every such event ends "
                          "with exit code 2, which denies a call only for preToolUse and permissionRequest")]
     problems: list[Finding] = []
-    named = named_event(entry)
-    if named != event:
-        said = f"names {printable(named, limit=40)}" if named else "names no event, or not one"
-        problems.append(("fail", f"its command {said} with {EVENT_OPTION}, and it is written under {shown}: the "
-                                 "hook refuses what it is sent there"))
     if entry.get("type", "command") != "command":
         problems.append(("fail", "its \"type\" is not \"command\", so Copilot does not run it as a command"))
     windows = (platform or sys.platform) == "win32"
-    if not any(isinstance(entry.get(key), str) for key in (("powershell", "command") if windows
-                                                           else ("bash", "command"))):
+    here, there = ("powershell", "bash") if windows else ("bash", "powershell")
+    runs = here if isinstance(entry.get(here), str) else "command" if isinstance(entry.get("command"), str) else None
+    if runs is None:
+        named = named_event(entry)
+        if named != event:
+            problems.append(("fail", _other_event(named, shown)))
         if "exec" in entry:
             problems.append(("info", "it is written with \"exec\", which only the Copilot CLI runs: the cloud agent "
                                      "ignores such an entry"))
         else:
-            problems.append(("fail", f"it has no \"{'powershell' if windows else 'bash'}\" and no \"command\", so "
-                                     "Copilot has nothing to run on this system"))
+            problems.append(("fail", f"it has no \"{here}\" and no \"command\", so Copilot has nothing to run on "
+                                     "this system"))
+    else:
+        problems += _line_problems(runs, entry[runs], True, platform, event)
+    if isinstance(entry.get(there), str):
+        problems += _line_problems(there, entry[there], False, platform, event)
+    elif runs == here and not isinstance(entry.get("command"), str):
+        problems.append(("warn", f"it has no \"{there}\" where `hook install copilot` writes one, so Copilot has "
+                                 "nothing to run for it on a system that reads that line"))
     timeout = entry.get("timeoutSec", entry.get("timeout"))
     if timeout is None:
         problems.append(("warn", f"it has no \"timeoutSec\", so Copilot waits {DEFAULT_TIMEOUT_SECONDS} seconds and "
@@ -380,14 +395,108 @@ def entry_problems(event: str, entry: dict[str, Any], matcher: Any = None,
     elif isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         problems.append(("warn", "its \"timeoutSec\" is no number, so doctor cannot tell how long Copilot waits "
                                  "before it lets the call run"))
+    elif timeout <= 0:
+        problems.append(("fail", f"its \"timeoutSec\" is {timeout:g}, which leaves the hook no time to answer, and "
+                                 "Copilot lets a call run when its hook has not answered in time"))
     elif timeout < HOOK_TIMEOUT_SECONDS:
         problems.append(("warn", f"its \"timeoutSec\" is {timeout:g}: after that long Copilot lets the call run. "
                                  f"`hook install copilot` writes {HOOK_TIMEOUT_SECONDS}"))
+    elif timeout > HOOK_TIMEOUT_SECONDS:
+        problems.append(("warn", f"its \"timeoutSec\" is {timeout:g} where `hook install copilot` writes "
+                                 f"{HOOK_TIMEOUT_SECONDS}: a hook that hangs holds a call that much longer"))
     for holder in (entry.get("matcher"), matcher):
-        if event == copilot_hooks.PRE_TOOL_USE and holder is not None:
-            said = printable(holder, limit=80) if isinstance(holder, str) else "a value that is no text"
-            problems.append(("warn", f"its matcher is {said}: calls of the tools it leaves out are not checked. "
+        if holder is None:
+            continue
+        said = printable(holder, limit=80) if isinstance(holder, str) else "a value that is no text"
+        if event == copilot_hooks.PRE_TOOL_USE:
+            problems.append(("fail", f"its matcher is {said}: calls of the tools it leaves out are not checked. "
                                      "`hook install copilot` writes preToolUse without a matcher"))
+        elif event == copilot_hooks.POST_TOOL_USE:
+            problems.append(("fail", f"its matcher is {said}: what the tools it leaves out return is not scanned. "
+                                     "`hook install copilot` writes postToolUse without a matcher"))
+        else:
+            problems.append(("warn", f"its matcher is {said} where `hook install copilot` writes none, so Copilot "
+                                     "may not run it for every session"))
+    written = hook_entry(event, [])
+    unknown = [key for key in entry if key not in written and key not in ("command", "exec", "args", "timeout",
+                                                                         "matcher")]
+    for key in unknown[:MAX_SHOWN_DIFFERENCES]:
+        problems.append(("warn", f"it has \"{printable(key, limit=40)}\", a field `hook install copilot` does not "
+                                 "write, which may decide whether or how Copilot runs the entry"))
+    return problems
+
+
+def line_words(key: str, line: str) -> list[str] | None:
+    """The words of one command line of an entry, when the WHOLE line is what `hook install copilot` writes for
+    those words (posix_line for "bash", powershell_line for "powershell", either for "command"); None for any
+    other line.
+
+    A line that starts the hook and then goes on (`... | Out-Null; exit 0`, `... >/dev/null; exit 0`) is not
+    such a line: what follows the hook decides what Copilot is answered.
+    """
+    if len(line) > MAX_COMMAND_CHARS:
+        return None
+    from .launch import shell_words
+
+    readers = {"bash": ((shell_words, posix_line),), "powershell": ((powershell_words, powershell_line),)}
+    for read, write in readers.get(key, (*readers["bash"], *readers["powershell"])):
+        words = read(line)
+        try:
+            if words and write(words) == line:
+                return words
+        except CommandError:
+            continue
+    return None
+
+
+def _other_event(named: str | None, under: str) -> str:
+    said = f"names {printable(named, limit=40)}" if named else "names no event, or not one"
+    return (f"its command {said} with {EVENT_OPTION}, and it is written under {under}: the hook refuses what it is "
+            "sent there")
+
+
+def _line_problems(key: str, line: str, runs_here: bool, platform: str | None, event: str) -> list[Finding]:
+    """What is wrong with one command line of an entry: "fail" for the line Copilot runs on this system, "warn"
+    for the other system's."""
+    words = line_words(key, line)
+    if words is None or not hosts.runs_our_hook(words, HOST):
+        where = ("which is the line Copilot runs on this system, so the hook does not run here or its answer is "
+                 "lost" if runs_here else "which Copilot runs on a system that reads that line (the cloud agent "
+                 "reads \"bash\"): the hook does not run there or its answer is lost")
+        return [("fail" if runs_here else "warn",
+                 f"its \"{key}\" is not the command line `hook install copilot` writes (it does not start "
+                 f"agent-sentinel's hook, or more than the hook's command is on the line), {where}")]
+    problems: list[Finding] = []
+    if _named_in(words) != event:
+        problems.append(("fail" if runs_here else "warn",
+                         f"in \"{key}\", {_other_event(_named_in(words), printable(event, limit=40))}"))
+    return problems + [("warn", f"its \"{key}\" {problem}") for problem in _words_problems(words, platform)]
+
+
+def _words_problems(words: list[str], platform: str | None) -> list[str]:
+    """What the words of a line that runs the hook hold that hosts.hook_words does not write."""
+    from . import home
+    from .wrapping import ISOLATED_MODULE, PLAIN_MODULE, command_start
+
+    problems = []
+    start = command_start(words) or 0
+    if words[1:start] not in (ISOLATED_MODULE, PLAIN_MODULE):
+        problems.append("starts agent-sentinel another way than `hook install copilot` writes (the full path of a "
+                        "Python, then -I -m agent_sentinel)")
+    elif not home.is_absolute(words[0], platform):
+        problems.append(f"starts {printable(words[0], limit=120)} by name and not by its full path, so whatever has "
+                        "that name first on PATH would run")
+    rest, unknown, at = words[start + 2:], [], 0
+    while at < len(rest):
+        if rest[at] in WRITTEN_OPTIONS and at + 1 < len(rest):
+            at += 2
+            continue
+        if rest[at] not in WRITTEN_SWITCHES:
+            unknown.append(printable(rest[at], limit=40))
+        at += 1
+    if unknown:
+        problems.append("has words `hook install copilot` does not write "
+                        f"({', '.join(unknown[:MAX_SHOWN_DIFFERENCES])})")
     return problems
 
 
@@ -754,6 +863,7 @@ class _Read:
     def __init__(self) -> None:
         self.lines: list[Finding] = []
         self.unread: list[str] = []
+        self.unreadable: dict[str, str] = {}  # each file that could not be read with certainty, and why
         self._documents: dict[str, dict[str, Any] | None] = {}
 
     def document(self, path: str | Path) -> dict[str, Any] | None:
@@ -769,12 +879,25 @@ class _Read:
                 found = read_config(Path(path)).document
             except ConfigError as exc:
                 self.unread.append(path)
-                self.lines.append(("warn", f"{printable(path, limit=300)} cannot be read with certainty "
-                                           f"({printable(str(exc).splitlines()[0], limit=200)}), so doctor cannot "
-                                           "tell whether hooks are in it or whether it switches hooks off. Copilot "
-                                           "rejects a hooks file that is not valid JSON"))
+                self.unreadable[path] = printable(str(exc).splitlines()[0], limit=200)
         self._documents[path] = found
         return found
+
+    def unread_lines(self, switches: tuple[str, ...] = ()) -> list[Finding]:
+        """A line for each file that could not be read. `switches`: the files that can switch agent-sentinel's
+        hooks off, where a file that cannot be read counts as one that does: a failure."""
+        lines: list[Finding] = []
+        for path, why in self.unreadable.items():
+            shown = printable(path, limit=300)
+            if path in switches:
+                lines.append(("fail", f"{shown} cannot be read with certainty ({why}), and it is a file that can "
+                                      "switch agent-sentinel's hooks off, so doctor cannot tell whether they run. "
+                                      "Repair the file"))
+            else:
+                lines.append(("warn", f"{shown} cannot be read with certainty ({why}), so doctor cannot tell "
+                                      "whether hooks are in it or whether it switches hooks off. Copilot rejects a "
+                                      "hooks file that is not valid JSON"))
+        return lines
 
     def folder(self, folder: str | Path) -> list[str]:
         """The *.json files of a hooks folder, by name; at most MAX_HOOK_FILES, and the rest is said."""
@@ -852,6 +975,7 @@ def doctor_lines(version: tuple[int, int, int] | None = None, environ: Mapping[s
                               "and refuses them, so in this folder Copilot's tool calls are denied. Keep the Claude "
                               "Code hooks in your own ~/.claude/settings.json, which Copilot does not read"))
     if not found:
+        lines += read.unread_lines()
         own = printable(str(user / HOOKS_FOLDER), limit=300) if user is not None else f"~/{FOLDER}/{HOOKS_FOLDER}"
         lines.append(("warn" if read.unread else "info",
                       f"no agent-sentinel hook was found in Copilot's hook files (the policy folder, {own}, "
@@ -859,7 +983,12 @@ def doctor_lines(version: tuple[int, int, int] | None = None, environ: Mapping[s
                       "Copilot: agent-sentinel hook install copilot --policy POLICY"))
         return lines
     in_policy = any(layer == "policy" for _, _, layer, _, _ in found)
-    lines += _switch_lines(read, settings, user, managed, in_policy)
+    switches = _switch_lines(read, settings, user, managed, in_policy)
+    # Policy hooks stay on whatever a repository's, a user's or an administrator's settings say.
+    lines += read.unread_lines(() if in_policy else (
+        *(path for path, _ in settings), *([str(user / SETTINGS_FILE)] if user is not None else []),
+        *([managed] if managed is not None else [])))
+    lines += switches
     checked = False
     for what, path, layer, entries, document in found:
         lines += _file_lines(what, path, layer, entries, document, user, platform)
@@ -920,18 +1049,25 @@ def _switch_lines(read: _Read, settings: list[tuple[str, bool]], user: Path | No
                           "this repository the Copilot CLI skips every hook from every other source, a user's own "
                           f"included. {spared}"))
         elif value is True:
-            lines.append(("info" if in_policy else "warn",
+            lines.append(("info" if in_policy else "fail",
                           f"{shown} has \"{DISABLE_ALL_HOOKS}\": true. Copilot's documentation does not say whether "
                           f"it reads the switch from this file, so doctor counts it as set. {spared}"))
         elif value is None:
-            lines.append(("warn", f"\"{DISABLE_ALL_HOOKS}\" in {shown} is no true or false, so doctor cannot tell "
-                                  "whether hooks are switched off in this repository"))
+            lines.append(("warn" if in_policy else "fail",
+                          f"\"{DISABLE_ALL_HOOKS}\" in {shown} is no true or false, so doctor cannot tell "
+                          "whether hooks are switched off in this repository"))
     if user is not None:
         own = str(user / SETTINGS_FILE)
-        if switch_of(read.document(own) or {}) is not False:
-            lines.append(("warn", f"{printable(own, limit=300)} sets \"{DISABLE_ALL_HOOKS}\". Copilot's "
-                                  "documentation does not say what the switch does in a user's settings, so doctor "
-                                  "cannot tell whether your hooks run"))
+        value = switch_of(read.document(own) or {})
+        if value is True:
+            lines.append(("warn" if in_policy else "fail",
+                          f"{printable(own, limit=300)} has \"{DISABLE_ALL_HOOKS}\": true. Copilot's "
+                          "documentation does not say what the switch does in a user's settings, so doctor counts "
+                          "it as set: your hooks may not run. Remove the line"))
+        elif value is None:
+            lines.append(("warn" if in_policy else "fail",
+                          f"\"{DISABLE_ALL_HOOKS}\" in {printable(own, limit=300)} is no true or false, so "
+                          "doctor cannot tell whether your hooks run"))
     if managed is not None:
         document = read.document(managed)
         for key in MANAGED_ONLY_SWITCHES:
@@ -942,8 +1078,9 @@ def _switch_lines(read: _Read, settings: list[tuple[str, bool]], user: Path | No
                                       "administrator can install agent-sentinel's as policy hooks: agent-sentinel "
                                       "hook install copilot --managed"))
             elif value is None:
-                lines.append(("warn", f"\"{key}\" in the administrator's settings ({printable(managed, limit=300)}) "
-                                      "is no true or false, so doctor cannot tell whether a user's hooks run"))
+                lines.append(("warn" if in_policy else "fail",
+                              f"\"{key}\" in the administrator's settings ({printable(managed, limit=300)}) "
+                              "is no true or false, so doctor cannot tell whether a user's hooks run"))
     return lines
 
 
@@ -958,7 +1095,7 @@ def _file_lines(what: str, path: str, layer: str, entries: list[Any], document: 
         lines.append(("fail", f"switched off: {shown} has \"{DISABLE_ALL_HOOKS}\": true at its top, so Copilot skips "
                               "the whole file. Remove the line"))
     elif off is None:
-        lines.append(("warn", f"\"{DISABLE_ALL_HOOKS}\" at the top of {shown} is no true or false, so doctor cannot "
+        lines.append(("fail", f"\"{DISABLE_ALL_HOOKS}\" at the top of {shown} is no true or false, so doctor cannot "
                               "tell whether Copilot skips the file"))
     if layer == "policy":
         lines.append(("ok", "policy hooks: a repository's settings do not switch them off and a user cannot disable "
@@ -975,7 +1112,8 @@ def _file_lines(what: str, path: str, layer: str, entries: list[Any], document: 
                               "were loaded"))
     for event, entry, matcher in entries:
         for level, problem in entry_problems(event, entry, matcher, platform):
-            lines.append((level, f"the {printable(event, limit=40)} entry in {shown}: {problem}"))
+            again = "" if level == "info" else f". {AGAIN}"
+            lines.append((level, f"the {printable(event, limit=40)} entry in {shown}: {problem}{again}"))
     return lines
 
 
@@ -986,7 +1124,9 @@ def _version_lines(version: tuple[int, int, int] | None, platform: str | None = 
     needs = (f"a preToolUse hook that cannot start or crashes denies the call from Copilot CLI "
              f"{version_text(ERRORS_DENY_SINCE)} on" + (f", and a PowerShell hook's exit code reaches Copilot from "
                                                         f"{version_text(EXIT_CODES_ON_WINDOWS_SINCE)} on" if windows
-                                                        else "") + "; an older one lets the call run")
+                                                        else "") + "; an older one lets the call run. The CLI's "
+             f"autopilot mode refuses a call whose hook answers \"ask\" from {version_text(ASK_IN_AUTOPILOT_SINCE)} "
+             "on")
     if version is None:
         return [("info", f"doctor does not start Copilot, so it does not know its version: {needs}. To have it "
                          "judged, give what `copilot --version` prints with --copilot-version. (VS Code and the "
@@ -999,11 +1139,19 @@ def _version_lines(version: tuple[int, int, int] | None, platform: str | None = 
         return [("fail", f"{this} is older than {version_text(ASK_SINCE)}, the first that knows a hook's \"ask\" "
                          f"and \"{DISABLE_ALL_HOOKS}\": a call the policy asks a person about may run unasked, and "
                          "a failed hook lets the call run. Update Copilot")]
+    lines: list[Finding] = []
     if version < floor:
-        return [("warn", f"{this} is older than {version_text(floor)}: {needs}. The hook's own refusals are still "
-                         "read. Update Copilot")]
-    return [("ok", f"{this}: a preToolUse hook that cannot start, crashes or ends with another exit code denies the "
-                   "call. One that runs past its timeout still lets it run")]
+        lines.append(("warn", f"{this} is older than {version_text(floor)}: {needs}. The hook's own refusals are "
+                              "still read. Update Copilot"))
+    else:
+        lines.append(("ok", f"{this}: a preToolUse hook that cannot start, crashes or ends with another exit code "
+                            "denies the call. One that runs past its timeout still lets it run"))
+    if version < ASK_IN_AUTOPILOT_SINCE:
+        lines.append(("warn", f"{this} is older than {version_text(ASK_IN_AUTOPILOT_SINCE)}, the first whose "
+                              "autopilot mode is recorded to refuse a call whose hook answers \"ask\": in autopilot "
+                              "a call the policy asks a person about is not known to be refused, and may run "
+                              "unasked. Update Copilot, or use a policy that asks about nothing"))
+    return lines
 
 
 INSTALLATION = hosts.Installation(host=HOST, install=install, uninstall=uninstall, is_ours=is_ours,

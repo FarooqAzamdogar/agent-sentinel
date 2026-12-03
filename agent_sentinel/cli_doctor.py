@@ -120,7 +120,9 @@ names the line its entry begins at. The home folder is written as "~".
 
 Exit codes: 0 every stdio server is protected; 1 a server is not protected
 or is broken, a configuration cannot be read, a policy does not load, a
-setting switches agent-sentinel's Claude Code hooks off, or something
+setting switches agent-sentinel's Claude Code, Codex CLI or GitHub Copilot
+hooks off (or a file that can do so cannot be read with certainty), an
+entry of those hooks does not run as it was installed, or something
 differs from the --baseline; 2 a --config file does not exist, or the
 --baseline cannot be read.
 """
@@ -181,8 +183,9 @@ DESCRIPTION = (
 )
 EPILOG = """\
 exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, a setting
-switches agent-sentinel's Claude Code hooks off, or something differs from the --baseline; 2 a --config file does
-not exist, or the --baseline file is missing or is not a baseline
+switches agent-sentinel's Claude Code, Codex CLI or GitHub Copilot hooks off (or a file that can do so cannot be read
+with certainty), an entry of those hooks does not run as it was installed, or something differs from the --baseline;
+2 a --config file does not exist, or the --baseline file is missing or is not a baseline
 
 A configuration may come from someone else (a project's .mcp.json), so doctor never starts a program it names
 (only the Python running doctor is asked which agent-sentinel it has) and never opens a path on another machine
