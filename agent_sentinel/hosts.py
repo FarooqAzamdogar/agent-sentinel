@@ -1,7 +1,7 @@
 """What the hook adapters for agent hosts share: the table of hosts, and one judgement for all of them.
 
 A host is a program that runs an agent and calls a hook command at fixed
-points of its work: Claude Code, Codex CLI. Each has its own contract: the
+points of its work: Claude Code, Codex CLI, GitHub Copilot. Each has its own contract: the
 names of its events, the JSON it hands the hook, the JSON and exit codes it
 reads back, and the files its hooks are written in. An adapter is the module
 that knows one host's contract and nothing else. Everything a host does NOT
@@ -98,6 +98,7 @@ HOSTS: dict[str, Host] = {
     row.name: row for row in (
         Host("claude-code", "Claude Code"),
         Host("codex", "Codex CLI", adapter="codex_hooks", installation="codex_config"),
+        Host("copilot", "GitHub Copilot", adapter="copilot_hooks", installation="copilot_config"),
     )
 }
 
@@ -148,6 +149,13 @@ class Adapter:
                     policy file changed during the session; None gives `failed`.
     origin:         (event) -> more fields for the audit records of the event's call (printable, short).
     exit_block:     the exit code that blocks on this host when not even an answer could be written.
+    read_named_event: for a host whose input does not name its event (Copilot): (the input, the event the
+                    hook entry names with --event, or None) -> the event, as read_event gives it. Used in
+                    place of read_event. A host without it is given no --event.
+    new_session_sources: for a host that names its session start or the start's sources otherwise than
+                    Claude Code does (Copilot): the sources that begin a session with an empty context, so
+                    that the policy such a session begins with is recorded anew. None: the event and its
+                    sources are named as Claude Code's are.
     """
 
     host: Host
@@ -159,6 +167,8 @@ class Adapter:
     policy_changed: Callable[[str, str, str], HookAnswer] | None = None
     origin: Callable[[dict[str, Any]], dict[str, str]] | None = None
     exit_block: int = claude_hooks.EXIT_BLOCK
+    read_named_event: Callable[[bytes, str | None], dict[str, Any]] | None = None
+    new_session_sources: tuple[str, ...] | None = None
 
     @property
     def events(self) -> tuple[str, ...]:
@@ -239,17 +249,26 @@ def settings_for(row: Host, settings: HookSettings) -> HookSettings:
     return dataclasses.replace(settings, server_name=row.name)
 
 
-def answer_event(adapter: Adapter, data: bytes, settings: HookSettings) -> HookAnswer:
+def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: str | None = None) -> HookAnswer:
     """The answer to one event of a host: the raw bytes from stdin, judged, in the host's output form.
 
     The same steps, in the same order, as the Claude Code adapter takes
     (claude_hooks.answer_event). Whatever fails on the way is a refusal in
     the host's own form (adapter.failed), with an audit record that names
     the problem; the agent reads a generic text and the record's ref.
+
+    named: the event the hook entry names (--event), for a host whose input
+    does not say (Adapter.read_named_event). Refused for any other host.
     """
     settings = settings_for(adapter.host, settings)
     try:
-        event = adapter.read_event(data)
+        if adapter.read_named_event is not None:
+            event = adapter.read_named_event(data, named)
+        elif named is not None:
+            raise MalformedEvent(f"hook {adapter.host.name} takes no --event: {adapter.host.title} names the event "
+                                 "in its input")
+        else:
+            event = adapter.read_event(data)
     except MalformedEvent as exc:
         # Not decided by the policy file, as in the Claude Code adapter: an event that could not be read is
         # not trusted to say which session it belongs to.
@@ -284,7 +303,7 @@ def _policy_change_refusal(adapter: Adapter, settings: HookSettings, firewall: F
     """
     name, title = event["hook_event_name"], adapter.host.title
     try:
-        change = claude_hooks.policy_change(settings, firewall, event)
+        change = claude_hooks.policy_change(settings, firewall, _in_claude_codes_names(adapter, event))
         if change is None:
             return None
     except (PolicyRecordError, ValueError) as exc:
@@ -306,6 +325,16 @@ def _policy_change_refusal(adapter: Adapter, settings: HookSettings, firewall: F
     if adapter.policy_changed is None:
         return adapter.failed(name, ref)
     return adapter.policy_changed(name, ref, told)
+
+
+def _in_claude_codes_names(adapter: Adapter, event: dict[str, Any]) -> dict[str, Any]:
+    """An event as claude_hooks.policy_change reads one: a session start under Claude Code's name for it, with
+    a source of Claude Code's that says whether the session begins anew. Any other event as it is."""
+    if adapter.new_session_sources is None or event["hook_event_name"] != adapter.session_start:
+        return event
+    new = event.get("source") in adapter.new_session_sources
+    return {**event, "hook_event_name": claude_hooks.SESSION_START,
+            "source": claude_hooks.NEW_SESSION_SOURCES[0] if new else "resume"}
 
 
 def _answer_with(adapter: Adapter, firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
@@ -429,6 +458,11 @@ def begin_session(firewall: Firewall, event: dict[str, Any], title: str, new: bo
 def blocked_text(public_reason: str) -> str:
     """What the agent reads for a block: the same words on every host and in the proxy (firewall.agent_text)."""
     return claude_hooks.blocked_text(public_reason)
+
+
+def ask_text(decision: Decision) -> str:
+    """What a host's own prompt shows for a call the policy asks a person about: no rule, and the ref."""
+    return claude_hooks._ask_text(decision)
 
 
 def with_ref(text: str, ref: str) -> str:

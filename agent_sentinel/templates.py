@@ -118,7 +118,8 @@ AGENT_CONFIG_PATTERN = (
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
     r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI)\.md\b"
-    r"|(^|[\\/:])\.github" + FOLDER_STREAM + r"[\\/]copilot-instructions\.md\b"
+    r"|(^|[\\/:])\.github" + FOLDER_STREAM + r"[\\/](copilot-instructions\.md|hooks|copilot)\b"
+    r"|(^|[\\/:])\.copilot" + FOLDER_STREAM + r"[\\/](hooks|settings\.json|config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
     r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json)\b"
     r"|(^|[\\/:])\.cursorrules\b"
@@ -186,7 +187,8 @@ OWN_INSTALL_PATTERN = (
 # The folders in the home folder that hold agents' own settings, and agent-sentinel's.
 # A "type": "path" entry with these roots also refuses every Windows short name
 # ("CLAUDE~1") and every value it cannot read with certainty.
-HOME_CONFIG_ROOTS = ("~/.claude", "~/.cursor", "~/.codeium", "~/.gemini", "~/.codex", "~/.agent-sentinel")
+HOME_CONFIG_ROOTS = ("~/.claude", "~/.cursor", "~/.codeium", "~/.gemini", "~/.codex", "~/.copilot",
+                     "~/.agent-sentinel")
 # Folders of keys that no tool of an agent needs: a "type": "path" deny for the
 # arguments that name a file, beside the text pattern, because it refuses
 # short names ("SSH~1\\ID_ED2~1") and spellings such as %USERPROFILE%.
@@ -335,6 +337,27 @@ CODEX_PATHS_ARGUMENT = "paths"
 # whose own tool calls come to the hooks one by one.
 CODEX_PLAIN_TOOLS = ("update_plan", "spawn_agent")
 CODEX_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
+# GitHub Copilot's own tools as a hook's input names them in the camelCase payload (copilot_hooks.py), from
+# GitHub's hooks reference ("Tool names for hook matching") and the examples beside it, read on the day
+# below; a test holds the copilot template to the table as it does for Codex. NOT every tool Copilot has, and
+# no tool of an MCP server: how Copilot names those for a hook is not documented, so one gets the policy's
+# default under whatever name it arrives with. To update: read the reference's table, add every name it lists
+# here, and the test says which need a decision.
+COPILOT_TOOL_TABLE_DATE = "2026-12-03"
+COPILOT_DOCUMENTED_TOOLS = ("bash", "powershell", "view", "create", "edit", "glob", "grep", "task", "web_fetch",
+                            "ask_user", "str_replace_editor", "apply_patch", "rg", "web_search", "update_todo")
+# Each shell tool and the shell that reads its command (copilot_hooks.SHELL_TOOLS; a test holds the two
+# together). {"command": TEXT} is the one argument shape the reference records, for these two tools only: the
+# argument names of every other tool are NOT documented, so their rules judge all the arguments ("arg": "*")
+# and cannot tell the file a call names from the text it writes.
+COPILOT_SHELL_TOOLS = {"bash": "bash", "powershell": "powershell"}
+COPILOT_READ_TOOLS = ("view",)
+COPILOT_SEARCH_TOOLS = ("glob", "grep", "rg")
+COPILOT_WRITE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
+# Tools that neither read nor send anything the flow rules care about: starting a subagent (whose own tool
+# calls come to the hooks one by one), a question to the person, the task list.
+COPILOT_PLAIN_TOOLS = ("task", "ask_user", "update_todo")
+COPILOT_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
 # The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
 # skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
 # and the name cannot tell the two apart), or a name that holds "mcp__", as its permission rules write
@@ -632,6 +655,56 @@ def _codex() -> dict[str, Any]:
     return policy
 
 
+def _copilot() -> dict[str, Any]:
+    """A policy for the GitHub Copilot hooks (`hook install copilot`), with Copilot's own tool names.
+
+    "allow" lets Copilot's own permission rules decide; "ask" shows its
+    prompt in the CLI, and is a refusal in the cloud agent and in autopilot
+    mode, where nobody is there to ask. The shell tools are judged as in the
+    claude-code template, each by its own shell. For every other tool the
+    names of the arguments are not documented, so nothing here can be said
+    about "the path" of a call:
+
+      * a tool that writes asks a person every time, and is refused when
+        any argument names the code agent-sentinel runs from;
+      * a tool that reads is allowed, and what the baseline refuses in any
+        argument of any call (credential files, agent-sentinel's folder)
+        is all that keeps it out of one. A search is asked about when an
+        argument spells a hidden name with wildcards;
+      * web_fetch asks, and never names this machine or the local network.
+
+    The tools of MCP servers have no rule: nothing says under what name
+    Copilot hands one to a hook, so each gets the default until a rule names
+    it as the audit log shows it. `agent-sentinel wrap` protects an MCP
+    server without depending on that.
+    """
+    policy = _baseline()
+    tools = policy["tools"]
+    for name, shell in COPILOT_SHELL_TOOLS.items():
+        tools[name] = {
+            "action": "allow", "labels": ["private"],
+            "deny_args": [{"arg": "command", "pattern": CONTROL_SETTING_PATTERN, "action": "ask"}],
+            "command": {"shell": shell, "ask_classes": list(COMMAND_CLASSES_ASKED),
+                        "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
+        }
+    tools.update(_rules(COPILOT_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
+    tools.update(_rules(COPILOT_SEARCH_TOOLS, {
+        "action": "allow", "labels": ["private"],
+        "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN, "action": "ask"}]}))
+    tools.update(_rules(COPILOT_WRITE_TOOLS, {
+        "action": "ask", "labels": [], "deny_args": [{"arg": "*", "pattern": OWN_INSTALL_PATTERN}]}))
+    tools["web_fetch"] = {"action": "ask", "labels": ["untrusted", "sink"],
+                          "deny_args": [{"arg": "*", "pattern": LOCAL_NETWORK_URL}]}
+    tools["web_search"] = {"action": "allow", "labels": ["untrusted", "sink"]}  # a query leaves the machine
+    tools.update(_rules(COPILOT_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    # A result that reads like instructions reaches the model with a notice to treat it as data (postToolUse
+    # additionalContext); one that holds a secret reaches it with the secret replaced (modifiedResult).
+    policy["injection"]["warn_severity"] = "medium"
+    policy["secrets"]["in_results"] = "redact"
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
+    return policy
+
+
 _NEXT_COMMON = (
     "Check the tool names against your servers: agent-sentinel inspect --policy {policy} -- <server command>",
     "Validate it: agent-sentinel validate {policy}",
@@ -717,6 +790,19 @@ TEMPLATES: dict[str, Template] = {
             (
                 "Validate it: agent-sentinel validate {policy}",
                 "Install the hooks: agent-sentinel hook install codex --policy {policy}",
+            ),
+        ),
+        Template(
+            "copilot",
+            "For the GitHub Copilot hooks: Copilot's own tools. Shell commands (bash, powershell) are judged as in "
+            "claude-code. The argument names of its other tools are not documented, so every write is asked about "
+            "(refused when it names the code agent-sentinel runs from), web_fetch is asked about, and reads are "
+            "kept from credential files by text alone. An \"ask\" is a refusal in the cloud agent and in autopilot. "
+            "MCP tools get the default until you add rules for them.",
+            _copilot(),
+            (
+                "Validate it: agent-sentinel validate {policy}",
+                "Install the hooks: agent-sentinel hook install copilot --policy {policy}",
             ),
         ),
     )

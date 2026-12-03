@@ -35,12 +35,16 @@ and the state folder, in exec form (no shell), with "onFailure": "block" so
 that a hook that cannot start, crashes or times out blocks the call. That
 field needs Claude Code v2.1.295 or later; older versions let the call through.
 
-The other hosts (hosts.py has the table; Codex CLI is the first)
-----------------------------------------------------------------
+The other hosts (hosts.py has the table: Codex CLI and GitHub Copilot)
+----------------------------------------------------------------------
 
     agent-sentinel hook codex --policy FILE [the options of hook claude-code]
         What Codex runs. Reads one hook event as JSON on stdin and prints the
         answer in Codex's own form (codex_hooks.py).
+
+    agent-sentinel hook copilot --event NAME --policy FILE [the options of hook claude-code]
+        What GitHub Copilot runs (copilot_hooks.py). Copilot's input does not
+        name its event, so the entry does: --event preToolUse.
 
     agent-sentinel hook install codex --policy FILE [--settings FILE] [--scan-all-results] [--apply]
     agent-sentinel hook install codex --policy FILE --managed --out FILE
@@ -48,14 +52,19 @@ The other hosts (hosts.py has the table; Codex CLI is the first)
         own hooks file (Codex: hooks.json). What is written is the host's
         (codex_config.py).
 
+    agent-sentinel hook install copilot --policy FILE [--settings FILE] [--apply]
+    agent-sentinel hook install copilot --policy FILE --managed --out FILE
+        For Copilot the file is one of agent-sentinel's own in the user's
+        hooks folder (~/.copilot/hooks/agent-sentinel.json) unless --settings
+        names another (copilot_config.py).
+
     agent-sentinel hook uninstall HOST --settings FILE [--apply]
         Shows, and with --apply makes, the change that takes agent-sentinel's
         entries out of that file, after a backup. Every other entry stays.
 
 A host's modules are loaded only for that host's calls: `hook claude-code`
-loads none of them. Cursor, VS Code Copilot and the Antigravity CLI use other
-formats, and several of them let a call through when a hook fails. Supporting
-them is later work.
+loads none of them. Cursor and the Antigravity CLI use other formats, and let
+a call through when a hook fails. Supporting them is later work.
 """
 
 from __future__ import annotations
@@ -91,8 +100,9 @@ DESCRIPTION = (
     "Enforce the policy inside Claude Code, through its hooks: tool calls and what they return, what MCP servers "
     "ask the user (elicitation), and changes to its settings. 'hook install claude-code' prints the settings to "
     "add (and with --settings FILE --apply, adds them); 'hook claude-code' is what Claude Code runs for each event. "
-    "'hook install codex' and 'hook codex' do the same for OpenAI's Codex CLI, in its own format; 'hook uninstall' "
-    "takes agent-sentinel's entries out of a file again."
+    "'hook install codex' and 'hook codex' do the same for OpenAI's Codex CLI, and 'hook install copilot' and 'hook "
+    "copilot' for GitHub Copilot, each in its own format; 'hook uninstall' takes agent-sentinel's entries out of a "
+    "file again."
 )
 EPILOG = """\
 examples:
@@ -106,14 +116,16 @@ examples:
       show the change to Codex's hooks file; add --apply to make it, then approve the hooks in Codex with /hooks
   agent-sentinel hook uninstall codex --settings ~/.codex/hooks.json --apply
       take agent-sentinel's entries out of that file again (after a backup)
+  agent-sentinel hook install copilot --policy ~/.agent-sentinel/policy.json
+      show the change to agent-sentinel's own file in Copilot's hooks folder; add --apply to make it
 
-Cursor, VS Code (Copilot) and the Antigravity CLI are not supported yet.
+Cursor and the Antigravity CLI are not supported yet.
 """
 
 # The hosts besides Claude Code that `hook NAME`, `hook install NAME` and `hook uninstall NAME` take. Each is a
 # row of hosts.HOSTS with an adapter (a test holds the two together); the names are written here so that
 # answering a Claude Code event does not load that table.
-OTHER_HOSTS = ("codex",)
+OTHER_HOSTS = ("codex", "copilot")
 # How long Claude Code waits for one hook run, in seconds. A timeout blocks the call ("onFailure": "block").
 HOOK_TIMEOUT_SECONDS = 60
 # What the PostToolUse hooks scan by default: what comes from the web and from MCP servers, MCP resources
@@ -143,31 +155,34 @@ OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="hook_command", required=True,
-                                     metavar="{claude-code,codex,install,uninstall}")
+                                     metavar="{claude-code,codex,copilot,install,uninstall}")
     run_parser = commands.add_parser(
         "claude-code", help="answer one Claude Code hook event (what Claude Code runs; the event comes on stdin)",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
     )
     _add_paths(run_parser)
     for name in OTHER_HOSTS:
-        _add_paths(commands.add_parser(
+        _add_host_options(commands.add_parser(
             name, help="answer one hook event of this host, in its own form (what it runs; the event comes on stdin)",
             description="Answer one hook event of this host, read as JSON on stdin, in the host's own form.",
         ))
     install = commands.add_parser(
-        "install", help="print the hooks to add for Claude Code or Codex; with --settings FILE --apply, add them",
+        "install", help="print the hooks to add for Claude Code, Codex or Copilot; with --settings FILE --apply, add "
+                        "them",
         description=(
-            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex. With --settings FILE, show "
-            "the change to that file; with --apply too, make it, after a backup."
+            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex or GitHub Copilot. With "
+            "--settings FILE, show the change to that file; with --apply too, make it, after a backup."
         ),
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    install.add_argument("client", choices=("claude-code", *OTHER_HOSTS), help="the host: claude-code or codex")
+    install.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
+                         help="the host: claude-code, codex or copilot")
     _add_paths(install)
     install.add_argument("--settings", metavar="FILE",
                          help="the file to change: a Claude Code settings file, e.g. ~/.claude/settings.json, or "
                               "for codex its hooks file, e.g. ~/.codex/hooks.json (without it, the hooks are only "
-                              "printed)")
+                              "printed); for copilot a hooks file, by default agent-sentinel's own in the user's "
+                              "hooks folder (~/.copilot/hooks/agent-sentinel.json)")
     results = install.add_mutually_exclusive_group()
     results.add_argument("--scan-all-results", action="store_true",
                          help="scan what every tool returns, not only WebFetch, WebSearch, MCP tools and MCP "
@@ -187,10 +202,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "uninstall", help="take agent-sentinel's hooks out of a host's file again; with --apply, write the change",
         description=(
             "Show the change that takes agent-sentinel's own hook entries out of a Claude Code settings file or a "
-            "Codex hooks file; with --apply, make it, after a backup. Every other entry stays as it is."
+            "Codex or Copilot hooks file; with --apply, make it, after a backup. Every other entry stays as it is."
         ),
     )
-    uninstall.add_argument("client", choices=("claude-code", *OTHER_HOSTS), help="the host: claude-code or codex")
+    uninstall.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
+                           help="the host: claude-code, codex or copilot")
     uninstall.add_argument("--settings", metavar="FILE", required=True, help="the file to take the hooks out of")
     uninstall.add_argument("--apply", action="store_true", help="write the change (after a backup)")
 
@@ -215,6 +231,14 @@ def _add_paths(parser: argparse.ArgumentParser) -> None:
                         help="past about this size, move the audit log to FILE.1 (then FILE.2, ...) and start it "
                              "again, its chain continuing; nothing is deleted "
                              f"({audit_chain.MIN_MAX_BYTES} to {audit_chain.MAX_MAX_BYTES})")
+
+
+def _add_host_options(parser: argparse.ArgumentParser) -> None:
+    """The options of `hook <host>` for a host of OTHER_HOSTS: those of `hook claude-code`, and the event's name."""
+    _add_paths(parser)
+    parser.add_argument("--event", metavar="NAME",
+                        help="the event this hook entry is written under, for a host whose input does not name it "
+                             "(copilot: preToolUse, postToolUse, sessionStart); `hook install` writes it")
 
 
 def _audit_max_bytes(text: str) -> int:
@@ -289,7 +313,7 @@ def run_host_event(name: str, argv: list[str]) -> int:
     """
     parser = argparse.ArgumentParser(prog=f"agent-sentinel hook {name}",
                                      description="Answer one hook event of this host, read as JSON on stdin.")
-    _add_paths(parser)
+    _add_host_options(parser)
     try:
         args = parser.parse_args(argv)
     except BaseException:  # argparse leaves with SystemExit, after it wrote why to stderr
@@ -345,7 +369,7 @@ def _host_answer(args: argparse.Namespace, adapter: Any) -> tuple[HookAnswer, st
         ref = hosts.log_failure(unset, None, f"the hook could not start: {exc}", hosts.RULE_HOOK_FAILED)
         answer = adapter.failed(None, ref)
         return answer, _line(answer)
-    answer = hosts.answer_event(adapter, data, settings)
+    answer = hosts.answer_event(adapter, data, settings, args.event)
     return answer, _line(answer)
 
 

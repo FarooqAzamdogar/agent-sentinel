@@ -269,6 +269,7 @@ class Extras:
     control_plane: list[Line] = field(default_factory=list)
     claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
     codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
+    copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
@@ -296,6 +297,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--codex-version", type=_codex_version, metavar="VERSION",
                         help="the version of Codex CLI, as `codex --version` prints it (0.173.0), to judge what its "
                              "hooks do; doctor never starts Codex to ask")
+    parser.add_argument("--copilot-version", type=_copilot_version, metavar="VERSION",
+                        help="the version of the GitHub Copilot CLI, as `copilot --version` prints it (1.0.119), to "
+                             "judge what its hooks do; doctor never starts Copilot to ask")
 
 
 # How a version of Claude Code is written: three numbers, each short, at the start of what it prints.
@@ -333,6 +337,25 @@ def codex_lines(version: tuple[int, int, int] | None) -> list[Line]:
     return [Line(level, text) for level, text in codex_config.doctor_lines(version)]
 
 
+def _copilot_version(text: str) -> tuple[int, int, int]:
+    """The three numbers of a Copilot CLI version: "1.0.119", or the line `copilot --version` prints."""
+    found = _CODEX_VERSION.search(text[:200])  # written the same way: three short numbers
+    if found is None:
+        raise argparse.ArgumentTypeError("--copilot-version takes a version of three numbers, such as 1.0.119")
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
+
+
+def copilot_lines(version: tuple[int, int, int] | None) -> list[Line]:
+    """What doctor says about the GitHub Copilot hooks; nothing where Copilot has not been used
+    (copilot_config.py)."""
+    from . import copilot_config  # here: only a machine with Copilot needs what reads its files
+
+    if not copilot_config.copilot_present():
+        return []
+    return [Line(level, text) for level, text in copilot_config.doctor_lines(version)]
+
+
 def run(args: argparse.Namespace) -> int:
     _versions.clear()
     saved = doctor_baseline.load(Path(full_path(args.baseline))) if args.baseline else None
@@ -367,7 +390,8 @@ def run(args: argparse.Namespace) -> int:
         doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
         extras.saved_baseline = str(target)
     extras.codex = codex_lines(args.codex_version)
-    switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex))
+    extras.copilot = copilot_lines(args.copilot_version)
+    switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
@@ -1614,6 +1638,10 @@ def _print_extras(extras: Extras) -> None:
         print("\nCodex CLI hooks (installed, approved, and what can switch them off):")
         for line in extras.codex:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.copilot:
+        print("\nGitHub Copilot hooks (installed, and what can switch them off or let a call run unchecked):")
+        for line in extras.copilot:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
         if not extras.drift:
@@ -1683,6 +1711,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
+        "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,

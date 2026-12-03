@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT))
 os.environ.pop("CLAUDE_CONFIG_DIR", None)
 # Likewise CODEX_HOME, which moves the folder `doctor` reads Codex's hooks and configuration from.
 os.environ.pop("CODEX_HOME", None)
+# And COPILOT_HOME, which moves the folder GitHub Copilot's hooks and settings are read from.
+os.environ.pop("COPILOT_HOME", None)
 
 from agent_sentinel import Policy  # noqa: E402
 from agent_sentinel.auditlog import META_EVENTS  # noqa: E402

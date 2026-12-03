@@ -2041,8 +2041,8 @@ _CD_PROGRAMS =frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-loc
 # line that changes into one and then writes may write a file there by a plain relative name. The name
 # may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
 _PROTECTED_FOLDER = LazyPattern(
-    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|agent-sentinel)" + FOLDER_STREAM
-    + r"([\\/]|$)"
+    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|copilot|agent-sentinel)"
+    + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
     re.IGNORECASE,
 )
@@ -2174,7 +2174,8 @@ _PROTECTED_FOLDERS = (
     _Folder(".windsurf", whole="both"),
     _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml"), whole="write"),
     _Folder(".git", ("hooks", "config")),
-    _Folder(".github", ("copilot-instructions.md",)),
+    _Folder(".copilot", ("hooks", "settings.json", "config.json"), whole="write"),
+    _Folder(".github", ("copilot-instructions.md", "hooks", "copilot")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
     _Folder(".ssh", ("config", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"), whole="both"),
     _Folder(".aws", ("credentials", "config"), whole="both"),

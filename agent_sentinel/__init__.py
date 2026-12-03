@@ -44,6 +44,8 @@ Module map:
     hosts.py          the table of hosts, and what their hook adapters share: one judgement for all of them
     codex_hooks.py    Codex CLI's hook contract: its events read in, its answers written out
     codex_config.py   Codex CLI's hook files: what `hook install codex` writes and `doctor` reads
+    copilot_hooks.py  GitHub Copilot's hook contract: its events read in, its answers written out
+    copilot_config.py GitHub Copilot's hook files: what `hook install copilot` writes and `doctor` reads
 
   The command line
     __main__.py       the `agent-sentinel` command line: the parser, then one module per command
