@@ -22,6 +22,12 @@ checked (too large, unreadable, not strict JSON, a link out of the folder,
 past a limit) or the options or the accept file are wrong; the other files
 are still checked. A finding the accept file names (repo_scan.ACCEPT_FILE)
 is not counted, but it is still printed, marked, and counted as accepted.
+
+--format sarif writes one SARIF 2.1.0 log (sarif.py), for a repository's code
+scanning: one result per finding with its rule id, level, file and line. An
+accepted finding is a result too, with a suppression that says so. A file
+that was not checked is a notification of the run, which then did not
+succeed. The exit code is the same in every format.
 """
 
 from __future__ import annotations
@@ -73,7 +79,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--accept-file", metavar="FILE",
                         help=f"the file that names accepted findings (default: {repo_scan.ACCEPT_FILE} in FOLDER, "
                              "when there is one)")
-    parser.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
+    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
+                        help="output format (default text); sarif: a SARIF 2.1.0 log for code scanning")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -91,6 +98,8 @@ def run(args: argparse.Namespace) -> int:
     verdict = {EXIT_ERROR: "error", EXIT_FAIL: "failed", EXIT_OK: "passed"}[code]
     if args.format == "json":
         print(json.dumps(as_json(scan, args, verdict, accept_file), ensure_ascii=True, indent=2))
+    elif args.format == "sarif":
+        _print_sarif(scan, args, verdict, accept_file, folder, code)
     else:
         _print_text(scan, args, verdict, len(counted), accept_file)
     return code
@@ -157,6 +166,52 @@ def _verdict(verdict: str, fail_on: str | None, counted: int, not_read: int) -> 
     if verdict == "failed":
         return f"Result: FAILED ({threshold}; {counted} finding(s) counted)"
     return f"Result: passed ({threshold}; nothing counted)"
+
+
+def sarif_findings(scan: repo_scan.RepoScan, folder: str, accept_file: str | None) -> list[tuple]:
+    """The findings as plain data for sarif.log: (rule, level, message, file, line, why it was accepted).
+
+    Every finding is in the list, an accepted one too: it carries why, and
+    the log marks it as suppressed. The file is the one in the scanned
+    folder, so that the log names it by its path from the folder the command
+    runs in (in CI, the repository's root).
+    """
+    where = f"accepted in {accept_file} for " if accept_file is not None else "accepted for "
+    return [(finding.rule, finding.level, finding.message, os.path.join(folder, *finding.file.split("/")),
+             finding.line, where + finding.accepted_for if finding.accepted else None)
+            for finding in scan.findings]
+
+
+def sarif_notes(scan: repo_scan.RepoScan, accept_file: str | None) -> list[str]:
+    """What the run has to say that is no finding, as the text output says it."""
+    notes = [f"not checked: {skipped.file}: {skipped.why}" for skipped in scan.not_read]
+    if scan.not_read_count > len(scan.not_read):
+        notes.append(f"not checked: {scan.not_read_count - len(scan.not_read)} more file(s)")
+    notes += [f"an entry of {printable(accept_file, limit=200)} accepts nothing ({why}): {entry.rule} in "
+              f"{printable(entry.file, limit=200)}" for entry, why in scan.unused_accepted]
+    if scan.not_entered_count:
+        notes.append(f"not entered: {scan.not_entered_count} folder(s) (version control, installed packages, "
+                     "virtual environments)")
+    if scan.binary_files:
+        notes.append(f"not read as text: {scan.binary_files} file(s) beside a skill or in a rules folder that start "
+                     "like a binary file")
+    return notes + [NOTE]
+
+
+def _print_sarif(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, accept_file: str | None,
+                 folder: str, code: int) -> None:
+    from . import sarif  # here: only this output needs it
+
+    rules = [sarif.Rule(rule, repo_scan.rule_of(rule).summary, NOTE)
+             for rule in dict.fromkeys(finding.rule for finding in scan.findings)]
+    document = sarif.log(
+        "scan-repo", sarif_findings(scan, folder, accept_file), rules, exit_code=code,
+        successful=not scan.not_read_count, notes=sarif_notes(scan, accept_file),
+        properties={"verdict": verdict, "threshold": args.fail_on,
+                    "thresholdFrom": "fail-on" if args.fail_on else "default", "files": len(scan.files),
+                    "accepted": sum(finding.accepted for finding in scan.findings),
+                    "notChecked": scan.not_read_count})
+    print(sarif.dumps(document))
 
 
 def as_json(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, accept_file: str | None) -> dict:

@@ -33,13 +33,19 @@ What is reported (RULES, one table of rule ids)
 * Hook and settings files: each command a hook runs, and each setting that
   runs a program (PROGRAM_SETTINGS), with the command made printable and its
   recognisable secrets masked; and each class commands.read_command finds
-  in it, or that the command cannot be read with certainty.
+  in it, or that the command cannot be read with certainty. Hooks are read
+  in the shapes the hosts document (COMMAND_KEYS, _hook_entries); a hook
+  that runs no command line (OTHER_HANDLERS) and a setting that switches
+  hooks off (HOOKS_SWITCH) are reported; a Codex config.toml is reported
+  and not read (_check_toml). Hooks in a shape no host documents make the
+  file one that could not be checked.
 * MCP configurations: for each server entry what `doctor` says about how it
   is started, from the same functions (launch.advisory_findings,
   typosquat_of, unpinned_spec, launch_risks; cli_doctor's secret lines): a
   package on the advisory list, a name one letter from a popular one, a
   package without an exact version, a risky command, a remote URL, secrets
-  written in the file.
+  written in the file (a value that is only a reference such as ${VAR} is
+  none). VS Code's file may have comments and trailing commas.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -110,8 +116,7 @@ MAX_TOTAL_BYTES = 32 * 1024 * 1024  # of all agent files together
 MAX_LOCATED_FILE_BYTES = 256 * 1024  # a larger file's findings get no line
 MAX_LOCATING_BYTES = 8 * 1024 * 1024  # scanned again in one run to find the lines of findings
 MAX_HOOK_COMMANDS = control_plane.MAX_HOOK_ENTRIES  # commands of one hook file that are reported
-MAX_HOOK_NODES = 20_000  # objects and lists of one file's "hooks" that are looked into
-MAX_HOOK_DEPTH = 12  # how deep under "hooks" a command is looked for
+MAX_HOOK_NODES = 20_000  # hook entries of one file that are looked at
 MAX_SERVERS = 1_000  # server entries of one MCP configuration that are checked
 MAX_NAMED = 100  # files not read, and folders not entered, that are named; the rest are counted
 MAX_SHOWN_COMMAND_CHARS = 300  # of a command quoted in a finding
@@ -154,6 +159,12 @@ def _project_mcp_files() -> list[str]:
     return [location.path.as_posix() for location in locations if location.scope == "project"]
 
 
+# Codex also takes hooks written under [hooks] in a config.toml beside its hooks.json. The file is TOML,
+# which Python 3.10 cannot read: it is reported, never read (_check_toml).
+CODEX_CONFIG = ".codex/config.toml"
+# Each file of this folder is a hook file of GitHub Copilot, and "disableAllHooks" in one is about itself.
+COPILOT_HOOKS_FOLDER = ".github/hooks/"
+
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
     *(AgentFiles(INSTRUCTIONS, name) for name in (
@@ -167,8 +178,9 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
                                                             ".github")),
     # Hook and settings files: they name programs the agent's host runs.
     *(AgentFiles(HOOKS, path.as_posix()) for path in control_plane.PROJECT_SETTINGS),
-    AgentFiles(HOOKS, ".codex/hooks.json"), AgentFiles(HOOKS, ".cursor/hooks.json"),
-    AgentFiles(HOOKS, ".github/hooks/", ending=".json"),
+    AgentFiles(HOOKS, ".codex/hooks.json"), AgentFiles(HOOKS, CODEX_CONFIG), AgentFiles(HOOKS, ".cursor/hooks.json"),
+    AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER, ending=".json"),
+    AgentFiles(HOOKS, ".github/copilot/settings.json"), AgentFiles(HOOKS, ".github/copilot/settings.local.json"),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in _project_mcp_files()),
 )
@@ -181,9 +193,35 @@ SETTINGS_THAT_RUN_NOTHING = (
     "allowedMcpServers", "deniedMcpServers", "enabledPlugins", "extraKnownMarketplaces", "sandbox",
 )
 PROGRAM_SETTINGS = tuple(key for key in doctor_baseline.SETTINGS_KEYS if key not in SETTINGS_THAT_RUN_NOTHING)
-# The members of a hook entry that hold a command line, and the shell each is read as: Claude Code, Codex and
-# Cursor write "command"; GitHub Copilot's hook files write "bash" and "powershell".
-COMMAND_KEYS = (("command", "bash"), ("bash", "bash"), ("powershell", "powershell"))
+# What a hook file holds, host by host, as the hosts' own documentation gives it (the pages are named in
+# agent-sentinel-adapters-research of 2026-12-03, sections 1.4, 2.4 and 3.4, and only what that research
+# marks as read from a primary source is relied on):
+#
+#   Claude Code, .claude/settings*.json    {"hooks": {EVENT: [{"matcher": ..., "hooks": [HANDLER]}]}}
+#   Codex, .codex/hooks.json               the same groups; HANDLER has "type" ("command", "mcp_tool"; "prompt"
+#                                          and "agent" are parsed and skipped), "command", and "commandWindows",
+#                                          which replaces "command" on Windows. Or [hooks] in .codex/config.toml.
+#   GitHub Copilot, .github/hooks/*.json   {"version": 1, "hooks": {EVENT: [HANDLER]}}, or the groups above;
+#   and "hooks" in .github/copilot/        HANDLER has "bash" and "powershell", or "command" (given to both), or
+#   settings*.json, .claude/settings*.json "exec" with "args" (no shell); "type" may be "http" ("url") or "prompt".
+#   Cursor, .cursor/hooks.json             {"version": 1, "hooks": {EVENT: [HANDLER]}}; HANDLER has "command";
+#                                          "type" may be "prompt". It reads .claude/settings*.json too.
+#
+# The members of a handler that hold a command line, and the shell each is read as. "command" is read as a
+# POSIX shell reads it, on every host. Codex gives "commandWindows" to cmd (COMSPEC /C).
+COMMAND_KEYS = (("command", "bash"), ("bash", "bash"), ("powershell", "powershell"), ("commandWindows", "cmd"))
+EXEC_KEY = "exec"  # GitHub Copilot: a program started without a shell, with the words of "args"
+# The types of handler that run no command line, and what each does. One is reported, not read.
+OTHER_HANDLERS = {
+    "mcp_tool": "calls a tool of an MCP server",
+    "http": "sends what the agent does to a URL",
+    "prompt": "gives a prompt to a model",
+    "agent": "starts an agent",
+}
+# A setting at the top of a hook or settings file that switches hooks off. GitHub Copilot reads it in each
+# hook file (for that file) and in a repository's settings files, Claude Code's included, where it switches
+# off every hook of a session in the repository, the user's own too.
+HOOKS_SWITCH = "disableAllHooks"
 
 # Folders that are never entered: version control's own, and installed packages. A folder that holds a
 # pyvenv.cfg is a virtual environment and is not entered either (_Run.files).
@@ -251,6 +289,10 @@ RULES: tuple[Rule, ...] = (
     Rule(TEXT_RULES + "*", None, "the detector's pattern rules found this in text the agent is given"),
     Rule("hook.runs-program", "medium", "this file runs a program when the agent starts or acts (a hook)"),
     Rule("setting.runs-program", "medium", "this file runs a program when the agent starts (a setting)"),
+    Rule("hook.other-handler", "medium", "a hook that runs no command line (an MCP tool, a URL, a prompt, an "
+                                         "agent): what it does is not read"),
+    Rule("hook.toml-not-read", None, "a Codex config.toml, which can hold hooks: TOML is not read"),
+    Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
     *(Rule(COMMAND_RULES + kind, "high" if kind in (commands.OBFUSCATION, commands.ENCODED_HOST) else "medium",
            f"a command this file runs {commands.CLASS_TEXT[kind]}") for kind in commands.CLASSES),
     Rule(COMMAND_RULES + commands.UNREADABLE, "medium",
@@ -617,7 +659,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == HOOKS:
+        if kind == HOOKS and parts[-1].lower().endswith(".toml"):
+            _check_toml(run, parts, data)
+        elif kind == HOOKS:
             _check_hooks(run, parts, data)
         elif kind == MCP:
             _check_mcp(run, parts, data)
@@ -685,16 +729,28 @@ def _line_of(run: _Run, rule: str, lines: list[bytes], prefixes: dict[int, froze
 
 # ---- hook and settings files -----------------------------------------------------------------------------
 
-def _json_object(run: _Run, parts: tuple[str, ...], data: bytes) -> tuple[dict[str, Any], str] | None:
-    """A file's JSON object and its text; None (after saying why in not_read) when it cannot be read strictly."""
+def _json_object(run: _Run, parts: tuple[str, ...], data: bytes,
+                 comments: bool = False) -> tuple[dict[str, Any], str] | None:
+    """A file's JSON object and its text; None (after saying why in not_read) when it cannot be read strictly.
+
+    With `comments` the file may have comments and trailing commas (jsonutil.without_comments) and is
+    strict JSON otherwise; the text returned has spaces in their place, so a line of it is a line of the file.
+    """
     try:
         text = data.decode("utf-8-sig")
+        if comments:
+            text = jsonutil.without_comments(text)
         document = jsonutil.loads(text)
     except UnicodeDecodeError:
         run.not_read(parts, "not UTF-8 text, so it was not checked")
         return None
     except (ValueError, RecursionError):  # what the error says may quote the file, which can hold tokens
-        run.not_read(parts, "not strict JSON (comments, trailing commas or repeated keys), so it was not checked")
+        if comments:
+            run.not_read(parts, "not JSON, even with comments and trailing commas allowed (repeated keys are "
+                                "not), so it was not checked")
+        else:
+            run.not_read(parts, "not strict JSON (comments, trailing commas or repeated keys), so it was not "
+                                "checked")
         return None
     if not isinstance(document, dict):
         run.not_read(parts, "not a JSON object at the top, so it was not checked")
@@ -737,55 +793,132 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         else:
             run.add("setting.runs-program", parts, f"the setting \"{key}\" is set, and names what the agent runs, "
                                                    "in a form this check does not read: read it yourself")
-    found, complete = _hook_commands(document.get("hooks"))
-    for event, command, shell, written in found:
+    if document.get(HOOKS_SWITCH) not in (None, False):
+        own = _holds(tuple(part.lower() for part in parts[:-1]), AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER).parts)
+        what = ("the hooks of this file" if own else
+                "every hook of a session in this repository, the user's own protecting hooks included")
+        run.add("setting.disables-hooks", parts, f"the setting \"{HOOKS_SWITCH}\" switches off {what}",
+                _line_in(text, HOOKS_SWITCH, taken))
+    if "hooks" not in document:
+        return
+    read = _hook_entries(document["hooks"])
+    for event, shown, command, shell, written in read.commands:
         line = _line_in(text, written, taken)
         run.add("hook.runs-program", parts, f"this file runs a program when the agent starts or acts (hook "
-                                            f"{printable(event, limit=60)}): {_shown_command(command)}", line)
+                                            f"{printable(event, limit=60)}): {_shown_command(shown)}", line)
         _check_command(run, parts, command, shell, line)
-    if not complete:
-        run.not_read(parts, f"its hooks hold more than {MAX_HOOK_COMMANDS} commands, or lie deeper than "
-                            f"{MAX_HOOK_DEPTH} levels, so only part of the file was checked")
+    for event, kind, target in read.others:
+        named = f": {_shown_command(target)}" if target else ""
+        run.add("hook.other-handler", parts, f"a hook of the type \"{kind}\" (hook {printable(event, limit=60)}) "
+                                             f"{OTHER_HANDLERS[kind]}{named}. This check does not read what it "
+                                             "does: read it yourself", _line_in(text, target, taken) if target
+                else None)
+    if read.unknown:
+        run.not_read(parts, f"its hooks are written in a shape this check does not know ({read.unknown}), so it "
+                            "could not be checked")
+    if not read.complete:
+        run.not_read(parts, f"its hooks hold more than {MAX_HOOK_COMMANDS} commands or {MAX_HOOK_NODES} entries, "
+                            "so only part of the file was checked")
 
 
-def _hook_commands(hooks: Any) -> tuple[list[tuple[str, str, str, str]], bool]:
-    """(event, command, shell, the command as the file writes it) of each command under a file's "hooks", and
-    whether all of it was looked at.
+@dataclass
+class _HookEntries:
+    """What a file's "hooks" holds, as far as it was read."""
 
-    The hosts write hooks in shapes of their own (an event's list of matcher
-    groups with handlers; an event's list of commands), so the shape is not
-    relied on: every object under "hooks" that has a command line in one of
-    COMMAND_KEYS counts, with the event it stands under. A handler's "args"
-    are its command's further words.
+    commands: list[tuple[str, str, str, str, str]] = field(default_factory=list)  # see _hook_entries
+    others: list[tuple[str, str, str]] = field(default_factory=list)  # (event, type, the URL or "")
+    unknown: str = ""  # the first thing that is in no shape a host documents; "" when there is none
+    complete: bool = True  # False when a limit was reached before the end
+
+
+def _hook_entries(hooks: Any) -> _HookEntries:
+    """The handlers under a file's "hooks", in the shapes the hosts document (see COMMAND_KEYS).
+
+    `commands` has (event, the command to show, the command to read, the shell to read it as, the text the
+    file writes) for each command line. "hooks" is an object of events; an event is a list; an item of it
+    is a handler, or a group whose "hooks" is a list of handlers. A handler is an object that has a command
+    line, or a type of OTHER_HANDLERS. Anything else is not guessed at: `unknown` says what was met, and
+    the file then counts as not checked. A command line is taken wherever a handler has one, whatever its
+    type says.
     """
-    found: list[tuple[str, str, str, str]] = []
+    read = _HookEntries()
+    if not isinstance(hooks, dict):
+        read.unknown = "\"hooks\" is not an object"
+        return read
     nodes = 0
-    complete = True
 
-    def look(event: str, node: Any, depth: int) -> None:
-        nonlocal nodes, complete
-        if not isinstance(node, (dict, list)):
-            return
-        nodes += 1
-        if depth > MAX_HOOK_DEPTH or nodes > MAX_HOOK_NODES or len(found) >= MAX_HOOK_COMMANDS:
-            complete = False
-            return
-        if isinstance(node, list):
-            for item in node:
-                look(event, item, depth + 1)
-            return
-        for key, shell in COMMAND_KEYS:
-            written = node.get(key)
-            if isinstance(written, str) and written.strip() and len(found) < MAX_HOOK_COMMANDS:
-                command, args = written, node.get("args") if key == "command" else None
-                if isinstance(args, list) and args and all(isinstance(word, str) for word in args):
-                    command = shell_line([written, *args], "linux")
-                found.append((event, command, "powershell" if node.get("shell") == "powershell" else shell, written))
-        for key, value in node.items():
-            look(event if depth else str(key), value, depth + 1)
+    def unknown(what: str) -> None:
+        read.unknown = read.unknown or what
 
-    look("", hooks, 0)
-    return found, complete
+    for event, items in hooks.items():
+        event = str(event)
+        if not isinstance(items, list):
+            unknown(f"the event {printable(event, limit=60)} is not a list")
+            continue
+        for item in items:
+            handlers = [item]
+            if isinstance(item, dict) and "hooks" in item:
+                handlers = item["hooks"]
+                if not isinstance(handlers, list):
+                    unknown(f"a group of the event {printable(event, limit=60)} has \"hooks\" that are not a list")
+                    continue
+                if _command_lines(item):
+                    handlers = [{key: value for key, value in item.items() if key != "hooks"}, *handlers]
+            for handler in handlers:
+                nodes += 1
+                if nodes > MAX_HOOK_NODES or len(read.commands) >= MAX_HOOK_COMMANDS:
+                    read.complete = False
+                    return read
+                if not isinstance(handler, dict):
+                    unknown(f"an entry of the event {printable(event, limit=60)} is not an object")
+                    continue
+                lines = _command_lines(handler)
+                read.commands.extend((event, *line) for line in lines[:MAX_HOOK_COMMANDS - len(read.commands)])
+                kind = handler.get("type", "command")
+                if isinstance(kind, str) and kind in OTHER_HANDLERS:
+                    url = handler.get("url")
+                    read.others.append((event, kind, url if isinstance(url, str) else ""))
+                elif kind != "command":
+                    unknown(f"an entry of the event {printable(event, limit=60)} has a type that is not known")
+                elif not lines:
+                    unknown(f"an entry of the event {printable(event, limit=60)} has no command")
+    return read
+
+
+def _command_lines(handler: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+    """(the command to show, the command to read, the shell, the text as written) of each command line a
+    handler holds. A handler's "args" are the further words of its "command" or its "exec"."""
+    found = []
+    args = handler.get("args")
+    words = args if isinstance(args, list) and args and all(isinstance(word, str) for word in args) else []
+    for key, shell in (*COMMAND_KEYS, (EXEC_KEY, "bash")):
+        written = handler.get(key)
+        if not isinstance(written, str) or not written.strip():
+            continue
+        command = written
+        if key == EXEC_KEY or (key == "command" and words):
+            command = shell_line([written, *words], "linux")
+        if shell == "cmd":
+            # cmd's text is read as what a "cmd /c" runs; PowerShell's reading keeps the backslashes of its paths.
+            found.append((command, "cmd /c " + command, "powershell", written))
+        else:
+            found.append((command, command, "powershell" if handler.get("shell") == "powershell" else shell,
+                          written))
+    return found
+
+
+def _check_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A Codex config.toml: reported, not read. Whether it holds hooks is told by the word alone."""
+    lines = data.decode("utf-8", "replace").split("\n")
+    at = next((number for number, line in enumerate(lines, 1) if "hooks" in line), None)
+    if at is not None:
+        run.add("hook.toml-not-read", parts, "holds hooks; not read: Codex runs the hooks written under [hooks] in "
+                                             "this file, and this check does not read TOML. Read it yourself", at,
+                "medium")
+    else:
+        run.add("hook.toml-not-read", parts, "not read: Codex takes its settings from this file in a project it "
+                                             "trusts, and this check does not read TOML. The word \"hooks\" is not "
+                                             "in it", None, "low")
 
 
 def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, line: int | None) -> None:
@@ -807,12 +940,34 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
 
 # ---- MCP configurations ----------------------------------------------------------------------------------
 
+# The clients that write their configuration as JSON with comments (JSONC): VS Code. Such a file is read
+# with jsonutil.loads_with_comments; every other file is strict JSON.
+CLIENTS_WITH_COMMENTS = frozenset({"vscode"})
+# An "env" or "headers" value that is only a reference the client fills in when it starts the server
+# (${VAR}, ${env:VAR}, ${input:name}, and "Bearer " before one): it holds no secret. A value with a default
+# (${VAR:-text}) or any other text beside the reference is not one.
+_REFERENCE = re.compile(r"(?:Bearer )?\$\{(?:env:|input:)?[A-Za-z_][A-Za-z0-9_.-]{0,127}\}")
+
+
+def _without_references(entry: Any) -> Any:
+    """A server entry without the "env" and "headers" members whose value is only a reference."""
+    if not isinstance(entry, dict):
+        return entry
+    kept = dict(entry)
+    for key in ("env", "headers"):
+        values = entry.get(key)
+        if isinstance(values, dict):
+            kept[key] = {name: value for name, value in values.items()
+                         if not (isinstance(value, str) and _REFERENCE.fullmatch(value))}
+    return kept
+
+
 def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    read = _json_object(run, parts, data)
+    client = clients.client_for_file(Path(*parts))
+    read = _json_object(run, parts, data, comments=client in CLIENTS_WITH_COMMENTS)
     if read is None:
         return
     document, text = read
-    client = clients.client_for_file(Path(*parts))
     if client is not None:
         key = clients.CLIENTS[client].servers_key
     else:
@@ -839,7 +994,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
 
     server = f"server '{printable(name, limit=60)}'"
     kind = wrapping.kind_of(entry)
-    for found in cli_doctor._secret_lines(entry):
+    for found in cli_doctor._secret_lines(_without_references(entry)):
         run.add("mcp.secret-in-file", parts, f"{server}: {found.text}", line)
     if kind == "remote":
         run.add("mcp.remote-server", parts, f"{server} is a remote server (a URL): the proxy speaks stdio only, so "

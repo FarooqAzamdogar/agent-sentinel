@@ -1,7 +1,7 @@
 name: agent-sentinel
 description: >-
-  Check a repository's MCP client configurations (doctor) or scan text files for prompt injection (scan)
-  with agent-sentinel, and upload the findings to GitHub code scanning as SARIF.
+  Check a repository's agent files (scan-repo), its MCP client configurations (doctor) or text files for
+  prompt injection (scan) with agent-sentinel, and upload the findings to GitHub code scanning as SARIF.
 author: FarooqAzamdogar
 branding:
   icon: shield
@@ -21,7 +21,7 @@ branding:
 #           persist-credentials: false
 #       - uses: FarooqAzamdogar/agent-sentinel@COMMIT
 #         with:
-#           command: doctor
+#           command: scan-repo
 #
 # What it does, and what it does not:
 #
@@ -37,23 +37,44 @@ branding:
 #   (POST /repos/OWNER/REPO/code-scanning/sarifs), so that no further action has to be trusted.
 # * A pull request from a fork gets a token that cannot write: the upload is refused there, and the step
 #   says so. Use `upload: false` for those, and read the step's log.
-# * doctor never starts a server and scan runs nothing. `inspect` starts the server it is given, so this
-#   action does not offer it.
+# * scan-repo and scan run nothing and doctor never starts a server. `inspect` starts the server it is
+#   given, so this action does not offer it.
+#
+# The upload was held to two pages of GitHub's documentation, read on 2026-12-03:
+#
+# * https://docs.github.com/en/rest/code-scanning/code-scanning ("Upload an analysis as SARIF data"). That
+#   part of the page was read through a summary of it, not word for word. It gives: the body members
+#   `commit_sha`, `ref` and `sarif` are required, and `tool_name`, `checkout_uri`, `started_at` and
+#   `validate` are not; `sarif` is the log compressed with gzip and then written as Base64; `ref` is the
+#   full reference, refs/heads/BRANCH, refs/tags/TAG, refs/pull/NUMBER/merge or refs/pull/NUMBER/head; an
+#   upload to a pull request's reference shows in the pull request's check, one to a branch in the Security
+#   tab; the answers are 202 (accepted), 400 (the `sarif` is not valid), 403 (the repository is archived or
+#   code scanning is not enabled for it), 404, 413 (the `sarif` is too large) and 503. GITHUB_SHA and
+#   GITHUB_REF are sent as GitHub sets them: for a push the pushed commit and refs/heads/BRANCH, for a pull
+#   request the merge commit and refs/pull/NUMBER/merge, which belong together. The page does not say which
+#   commit a pull request's upload must name.
+# * https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/uploading-a-sarif-file-to-github
+#   (read whole): `security-events: write` is "required for all workflows"; `actions: read` and
+#   `contents: read` are "only required for workflows in private repositories". That is said of GitHub's
+#   own upload action; this action asks GitHub for nothing but the one upload.
 
 inputs:
   command:
-    description: "What to run: doctor (check MCP client configurations) or scan (look for prompt injection in text files)."
+    description: >-
+      What to run: scan-repo (check the repository's agent files: instructions, skills, hooks and MCP
+      configurations), doctor (check MCP client configurations) or scan (look for prompt injection in text
+      files).
     required: false
-    default: doctor
+    default: scan-repo
   files:
     description: >-
       The files to check, one per line, relative to the repository's root. For doctor: configuration
       files (default: those of .mcp.json, .vscode/mcp.json and .cursor/mcp.json that exist). For scan:
-      the text files to scan (required).
+      the text files to scan (required). scan-repo finds its files itself and takes none.
     required: false
     default: ""
   fail-on:
-    description: "scan only: the severity from which a finding counts (low, medium or high). Empty: any finding."
+    description: "scan-repo and scan: the level from which a finding counts (low, medium or high). Empty: any finding."
     required: false
     default: ""
   policy:
@@ -112,7 +133,7 @@ runs:
         import subprocess
         import sys
 
-        COMMANDS = ("doctor", "scan")
+        COMMANDS = ("scan-repo", "doctor", "scan")
         PROJECT_CONFIGURATIONS = (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json")
         MAX_FILES = 1000
         # Start the pinned copy and no other: its folder goes first on the path of an isolated Python.
@@ -138,7 +159,15 @@ runs:
         if any(name.startswith("-") for name in files):
             stop("a name in the input 'files' starts with '-': write it as ./NAME")
         words = [command, "--format", "sarif"]
-        if command == "doctor":
+        if command == "scan-repo":
+            if files:
+                stop("scan-repo finds the agent files itself: leave the input 'files' empty")
+            if setting("AGENT_SENTINEL_POLICY"):
+                stop("the input 'policy' is for scan only")
+            if setting("AGENT_SENTINEL_FAIL_ON"):
+                words += ["--fail-on", setting("AGENT_SENTINEL_FAIL_ON")]
+            words += ["."]
+        elif command == "doctor":
             files = files or [name for name in PROJECT_CONFIGURATIONS if os.path.isfile(name)]
             if not files:
                 stop("no configuration file was found (" + ", ".join(PROJECT_CONFIGURATIONS) + "): name them in "
@@ -192,6 +221,7 @@ runs:
         # GitHub's limit for one gzip-compressed log (agent_sentinel/sarif.py names the page).
         MAX_GZIP_BYTES = 10 * 1024 * 1024
         TIMEOUT_SECONDS = 60
+        ACCEPTED = 202  # the one answer GitHub gives to an upload it took
 
 
         def stop(message):
@@ -206,8 +236,12 @@ runs:
         token = os.environ.get("AGENT_SENTINEL_TOKEN", "")
         if not api.startswith("https://") or not re.fullmatch(r"[\w.-]{1,100}/[\w.-]{1,100}", repository):
             stop("GITHUB_API_URL or GITHUB_REPOSITORY is not what GitHub sets")
-        if not re.fullmatch(r"[0-9a-f]{40,64}", commit) or not ref.startswith("refs/"):
-            stop("GITHUB_SHA or GITHUB_REF is not what GitHub sets")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", commit):
+            stop("GITHUB_SHA is not what GitHub sets")
+        # The references the upload takes: a branch, a tag, or a pull request's merge or head.
+        if not re.fullmatch(r"refs/(heads|tags)/[^\s\x00-\x20\x7f]{1,255}|refs/pull/[0-9]{1,12}/(merge|head)", ref):
+            stop("GITHUB_REF is not a branch, a tag or a pull request (refs/heads/..., refs/tags/..., "
+                 "refs/pull/NUMBER/merge): code scanning takes no other reference")
         if not token:
             stop("there is no token: give the job the permission security-events: write")
         with open(os.environ["AGENT_SENTINEL_SARIF"], "rb") as written:
@@ -225,13 +259,19 @@ runs:
             with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
                 status = answer.status
         except urllib.error.HTTPError as refused:
-            why = {403: " (the token may not write code scanning results: the job needs security-events: write, "
-                        "and a pull request from a fork never has it)",
-                   404: " (code scanning is not available for this repository, or the token cannot see it)"}
+            why = {400: " (GitHub does not take the log as valid SARIF)",
+                   403: " (the token may not write code scanning results: the job needs security-events: write, "
+                        "and a pull request from a fork never has it; or the repository is archived, or code "
+                        "scanning is not enabled for it)",
+                   404: " (code scanning is not available for this repository, or the token cannot see it)",
+                   413: " (the log is too large)",
+                   503: " (the service is not available now: run the job again)"}
             stop(f"GitHub answered {refused.code}{why.get(refused.code, '')}")
         except (OSError, ValueError) as problem:
             stop(f"the log could not be sent: {type(problem).__name__}")
-        print(f"uploaded the SARIF log to code scanning (HTTP {status})")
+        if status != ACCEPTED:
+            stop(f"GitHub answered {status}, and an upload it takes is answered with {ACCEPTED}")
+        print(f"uploaded the SARIF log to code scanning (HTTP {status}); GitHub reads it after this step")
         UPLOAD
 
     - name: fail when something was found

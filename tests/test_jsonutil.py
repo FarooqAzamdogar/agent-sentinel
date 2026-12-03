@@ -59,6 +59,35 @@ class Reading(unittest.TestCase):
         self.assertIn("appears twice", str(caught.exception))
 
 
+class JsonWithComments(unittest.TestCase):
+    """without_comments and loads_with_comments: JSONC as VS Code writes it, and nothing more."""
+
+    def test_comments_and_trailing_commas_are_read_and_the_text_keeps_its_length_and_lines(self):
+        text = '{\r\n  // one\n  "a": [1, 2, /* two\n lines */ ], // three\n  "b": {"c": null,},\n}\n'
+        plain = jsonutil.without_comments(text)
+        self.assertEqual(len(plain), len(text))
+        self.assertEqual([at for at, char in enumerate(plain) if char in "\r\n"],
+                         [at for at, char in enumerate(text) if char in "\r\n"])
+        self.assertEqual(plain.index('"b"'), text.index('"b"'))
+        self.assertEqual(jsonutil.loads_with_comments(text), {"a": [1, 2], "b": {"c": None}})
+
+    def test_plain_json_is_left_as_it_is(self):
+        for text in ('{"a": [1, 2.5, true, null, "x"]}', "[]", "", '"a // b /* c */ d,]"', '{"a\\"//": "\\\\"}'):
+            with self.subTest(text=text):
+                self.assertEqual(jsonutil.without_comments(text), text)
+
+    def test_nothing_else_is_forgiven(self):
+        for text in ('{"a": 1, "a": 2}', '{"a": NaN}', "[,]", "[1,,]", "{,}", '{"a":,}', "[1 2]", "{'a': 1}",
+                     "[1] # x", "[1] /* open", "[1] /", "/ / x\n[1]", '{"a": 1e999}', '["open]', "// only"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    jsonutil.loads_with_comments(text)
+
+    def test_a_comment_inside_a_string_is_text(self):
+        self.assertEqual(jsonutil.loads_with_comments('["a // b", "/* c */", "d\\\\", "e\\",]"] // f'),
+                         ["a // b", "/* c */", "d\\", 'e",]'])
+
+
 class EveryReaderIsStrict(TempFolderTest):
     def test_a_policy_with_nan_or_a_huge_number_does_not_load(self):
         for name, text in LOOSE.items():
