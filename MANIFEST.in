@@ -13,6 +13,7 @@
 # another kind stays out. A new kind of file needs a rule here.
 
 include .gitattributes .gitignore
+include .pre-commit-hooks.yaml
 include CHANGELOG.md CONTRIBUTING.md SECURITY.md policy.example.json
 recursive-include .github *.yml
 recursive-include docs *.css *.html *.js *.png *.svg *.txt *.woff2 *.xml .nojekyll
