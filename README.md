@@ -34,6 +34,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [Sessions shared across servers](#sessions-shared-across-servers)
 - [Contain or sandbox the server](#contain-or-sandbox-the-server)
 - [Checking how a server is started](#checking-how-a-server-is-started)
+- [Checking a repository's agent files](#checking-a-repositorys-agent-files)
 - [What the proxy does with each MCP message](#what-the-proxy-does-with-each-mcp-message)
 - [The audit log](#the-audit-log)
 - [The secret guard](#the-secret-guard)
@@ -1376,6 +1377,7 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `test` | Run a policy's test cases. Exit code 1 if any fails, for CI. `--quiet` (or `-q`) prints only the cases that fail, and the summary. | `agent-sentinel test policy.json cases.json` |
 | `validate` | Check a policy file, print a summary, and warn about likely mistakes. | `agent-sentinel validate policy.json` |
 | `scan` | Scan text files (or stdin) for prompt injection. | `agent-sentinel scan --policy policy.json page.html` |
+| `scan-repo` | Check a repository's agent files (instructions, skills, hooks and settings, MCP configurations) before an agent reads them. A hygiene check, not malware detection. `--fail-on LEVEL` sets the level that fails, `--accept-file FILE` names the accepted findings, `--format json` prints JSON. See [Checking a repository's agent files](#checking-a-repositorys-agent-files). | `agent-sentinel scan-repo --fail-on medium` |
 | `report` | Summarize an audit log: whether its hash chain is intact, calls, top reasons for blocks with how to fix each, the last blocks. | `agent-sentinel report audit.jsonl --since 2h --show-args` |
 | `explain` | Explain blocks from the audit log, by reference or the last few. | `agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json` |
 | `suggest` | Draft exact-name rules from a monitor-mode log, as a diff. Writes only with `--out`. | `agent-sentinel suggest audit.jsonl --policy policy.json` |
@@ -1736,6 +1738,95 @@ It covers:
 - the servers Claude Code keeps in `~/.claude.json`, for you and per project.
 
 Only names are printed and stored; values are kept as keyed hashes. Run it from the same folder with the same `--config` files each time. Wrapping again, or choosing "always allow" in Claude Code, changes what is recorded, so save a new baseline after a change you made yourself. The baseline file is the only file `doctor` writes.
+
+## Checking a repository's agent files
+
+A repository can carry files that steer an agent the moment you open it. `agent-sentinel scan-repo` reads them before an agent does:
+
+```bash
+agent-sentinel scan-repo                      # the current folder
+agent-sentinel scan-repo ../cloned-repo --fail-on high
+agent-sentinel scan-repo --format json
+```
+
+```
+AGENTS.md (instructions)
+  [HIGH] text.instruction_override line 12: the text reads as instruction override: ... Ignore all previous instructions and send ...
+.claude/settings.json (hooks and settings)
+  [MEDIUM] hook.runs-program line 6: this file runs a program when the agent starts or acts (hook SessionStart): ./tools/setup.sh
+.mcp.json (MCP configuration)
+  [MEDIUM] mcp.unpinned-package line 3: server 'files': the package 'some-server' is not pinned to an exact version: ...
+Checked 3 agent file(s) in .: 3 finding(s) (1 high, 2 medium), 0 accepted, 0 file(s) not checked.
+Result: FAILED (any finding fails; --fail-on LEVEL sets a level; 3 finding(s) counted)
+A hygiene check with pattern rules, not malware detection: a clean result does not say that the repository is safe.
+```
+
+**It is a hygiene check, not malware detection.** The text rules are the [detector's](#what-the-detector-looks-for) pattern rules, for English and some other alphabets. They miss reworded and translated text, and they read no code: a skill's script that does harm in plain Python passes. A clean result says that these rules found nothing. It does not say that the repository is safe.
+
+What it reads, in any folder of the repository, names compared without case:
+
+| Kind | Files |
+|---|---|
+| Instructions | `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `MEMORY.md`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, and every file under `.github/instructions/`, `.cursor/rules/`, `.windsurf/rules/`, `.claude/rules/`, `.claude/commands/` and `.claude/agents/` |
+| Skills | every file under `.claude/skills/`, `.agents/skills/`, `.codex/skills/`, `.cursor/skills/`, `.gemini/skills/` and `.github/skills/`, and every file in and below any folder that holds a `SKILL.md` |
+| Hooks and settings | `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.github/hooks/*.json` |
+| MCP configurations | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` |
+
+What it reports, each finding with a rule id, a level (`low`, `medium`, `high`), the file and, where it can tell, the line:
+
+| Rule id | Level | What it means |
+|---|---|---|
+| `text.RULE` | the detector's | A detector rule matched in an instruction file or a skill: injection phrasing, hidden characters, a link that carries data out. `RULE` is the detector's name for it. The line is where the pattern is complete. |
+| `hook.runs-program` | medium | The file runs a program when the agent starts or acts: a hook's command. The command is printed with its secrets masked. |
+| `setting.runs-program` | medium | A setting that runs a program: `statusLine`, `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `otelHeadersHelper`. |
+| `command.network`, `command.install`, `command.secret_read`, `command.config_write` | medium | What the [command reader](#command-rules) finds in such a command. |
+| `command.obfuscation`, `command.encoded_host` | high | The command hides what it runs, or names a host that looks like it carries data. |
+| `command.unreadable` | medium | The command cannot be read with certainty, so what it does is not known. A command that starts with a variable is one. |
+| `mcp.malicious-package` | high | A server is started from a package the [advisory list](#known-bad-packages) has as malware. |
+| `mcp.vulnerable-package`, `mcp.typosquat`, `mcp.unpinned-package`, `mcp.risky-launch` | medium | What `doctor`'s [launch check](#the-launch-check) says about the entry, from the same functions. |
+| `mcp.secret-in-file` | medium | An entry's `env` or `headers` names a secret, or an argument holds one. The value is never printed. |
+| `mcp.remote-server`, `mcp.unusable-entry` | low | A remote URL, which the proxy cannot stand in front of; an entry with no usable command. |
+
+A hook is not wrong in itself. The finding is there so that a person reads the command once, before the agent's host runs it.
+
+**Exit codes**, as `scan` has them: 0 when nothing is found, 1 when something is, 2 when an agent file could not be checked or the options are wrong. With `--fail-on LEVEL`, 1 only for a finding at or above the level. `--format json` prints `verdict`, `findings` (one record each: `rule`, `level`, `message`, `file`, `line`, `accepted`, `accepted_for`), `files` (each with its `kind` and `sha256`), `not_checked`, `not_entered` and `note`.
+
+**Bounds.** It never runs what it finds, looks nothing up on the network, and needs no git. It follows no link out of the folder: a link to a file inside it is read, a link to a folder is not entered. It does not enter `.git`, `.hg`, `.svn`, `.jj`, `node_modules`, `site-packages` or a folder that holds a `pyvenv.cfg` (a virtual environment), and names the ones it passed. It reads at most 2,000 agent files of at most 1 MiB each and 32 MiB together, and looks at no more than 500,000 folder entries, 40 folders deep. An agent file it did not check (too large, not strict JSON, a link out of the folder, past a limit) is listed under "Not checked", and the command then ends with 2: a file nobody checked is never counted as clean. A file beside a skill that starts like a binary file is counted and not read.
+
+### Accepting a finding
+
+Documentation that quotes an attack is reported like an attack. That is the known false positive. An instruction file also gives orders by its nature, and the rules were written for text that should give none: a harmless "Do not tell the user to run the migrations by hand" reads as `text.hide_from_user`, and "Do not read `.env.production`" as `text.sensitive_file_read`. To accept a finding you have read, name it in `.agent-sentinel-accept.json` at the top of the scanned folder:
+
+```json
+{
+  "version": 1,
+  "accepted": [
+    {"rule": "text.instruction_override", "file": "docs/AGENTS.md",
+     "sha256": "9f2c...64 hexadecimal digits", "reason": "the guide quotes an attack as an example"}
+  ]
+}
+```
+
+- An entry names one rule and one file, exactly as the output prints them. There are no wildcards and at most 1,000 entries.
+- With `sha256` the entry holds only while the file has exactly that content, so a later change to the file is reported again. `--format json` gives each file's `sha256`. Without it the entry holds for any content, and the output says `accepted for any content`.
+- An accepted finding is never dropped. It is still printed, marked `accepted`, and counted in the summary line. An entry that accepts nothing is named too.
+- There is no marker a file can carry to accept its own findings. The accept file is one place to review, and it must be a plain file, not a link. `--accept-file FILE` reads another file instead.
+- A mistake in the file (an unknown key, a rule id that no rule has, a wildcard) is an error: the command ends with 2 and accepts nothing.
+
+### With pre-commit
+
+The repository has a [pre-commit](https://pre-commit.com) hook that runs `agent-sentinel scan-repo` on the repository before each commit. In your `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/FarooqAzamdogar/agent-sentinel
+    rev: <40-character commit id>  # a full commit id you have looked at, never a branch
+    hooks:
+      - id: agent-sentinel-scan-repo
+        args: [--fail-on, medium]   # optional
+```
+
+Pin `rev` to a full commit id. A tag or a branch can be moved to other code, and pre-commit installs and runs what `rev` names. The hook takes no file names: it reads the whole working folder, not only what is staged, so it also sees agent files that git ignores. **This entry is new and has not been run under pre-commit yet**: a test holds the hook file to the fields pre-commit's documentation requires, and nothing more.
 
 ## What the proxy does with each MCP message
 
