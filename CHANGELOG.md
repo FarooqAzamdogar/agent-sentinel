@@ -2,6 +2,52 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.9.0 (2026-12-04)
+
+This release brings the hooks to a fourth agent and the proxy to remote servers. Cursor gets a hook adapter with the same policy, flow rules, secret guard and audit log as the other three. It is **experimental**: Cursor's documentation is moving to a new product name and describes two surfaces that read the same hooks file under different rules, and the adapter has not run against Cursor. `wrap --bridge` puts a remote server, which until now was listed as "NOT protected", behind the proxy through a stdio bridge pinned to one exact version; agent-sentinel itself still speaks no HTTP and holds no sign-in tokens. The GitHub Action and the checks of the release build now run on every push, and the first such run found a test that would have stopped the first release. Policies, pins files, session files, audit logs and wrapped entries written by 0.8.0 keep working. Read "Changes that may need action" before you upgrade.
+
+### Cursor (experimental)
+
+- **`agent-sentinel hook install cursor` puts the hooks into Cursor's `~/.cursor/hooks.json`**, written against Cursor's hook documentation as read on 2026-12-03 and 2026-12-04 (the Agents Window contract). `hook cursor` is the command Cursor runs; `--settings FILE` writes a project's `.cursor/hooks.json`, and says that the agent can edit a project file; `--managed --out FILE` writes the enterprise form for an administrator. Every entry has `"failClosed": true` and an explicit timeout (4 seconds, 30 for results; a call took 0.27 to 0.43 seconds where it was measured).
+- **A shell command and an MCP call are judged twice, with the same verdict**: in `beforeShellExecution` or `beforeMCPExecution`, and in `preToolUse`, which is all a hosted cloud agent fires. Only `preToolUse` counts toward session limits. Where `preToolUse` does not name the MCP server, the strictest verdict any server name could get holds. A missing or unexpected server name in `beforeMCPExecution` is refused.
+- A refusal prints Cursor's deny form and exits with 2, the one deny signal every surface that may run the file honours. "ask" is passed on for shell and MCP calls only; elsewhere Cursor cannot ask, and the call is refused. A refused MCP result is replaced; the result of another tool cannot be withheld on Cursor, and is recorded and marks the session.
+- The Terminal UI (`grok`) reads the same file under looser rules and is not supported: its payload is refused. The e-mail address Cursor sends with every call is never logged or kept; Cursor's version is recorded.
+- `doctor` has a section "Cursor hooks" (user, project and enterprise files): installed, `failClosed` and a timeout on every entry, every event covered. The template is `cursor`, held to a dated table of Cursor's tools. Cursor's hooks files, the enterprise paths included, are agent configuration in every template.
+
+### Remote servers through a bridge
+
+- **`wrap --bridge` puts a remote server behind the proxy** by starting the npm package mcp-remote 0.17.1 with `npx` as the server's command. The pin is the newest release that was at least seven days old on the day it was set and that no advisory counts, so that a bad release has time to be noticed first. TLS, the sign-in and the tokens are mcp-remote's; the proxy checks every MCP message between the client and the bridge. `--bridge-allow-http` allows an `http://` address.
+- **Only what it can read with certainty is bridged.** An entry with an unknown key, a WebSocket address, a password, user name or secret-looking query in its address, or (on Windows) a character `cmd.exe` reads, is left alone with a line that says why. A header's value is moved into the entry's `env` and the bridge is given a reference, never the secret, for the clients whose form mcp-remote documents (Claude Desktop and Cursor); elsewhere an entry with headers is left alone.
+- `unwrap` gives back the remote entry exactly as it was. `doctor` and `clients` say "protected, through the bridge mcp-remote 0.17.1" with the address and any credential removed; an unpinned bridge, or one at a version with an advisory, fails with the rule `doctor.server-bridge`.
+- The advisory list adds CVE-2026-108716 for mcp-remote (the device-code sign-in sent secrets over plain HTTP; fixed in 0.16.6) and is dated 2026-12-04.
+
+### The Action and the release build on GitHub
+
+- **The Action runs on every push** (`.github/workflows/action-runs.yml`), on Linux and Windows, for `scan-repo`, `doctor` and `scan`, on a folder with nothing to find and one with a finding of each kind, without the upload; a check after each run reads the outputs, the SARIF log and whether the step failed. The upload runs only when that workflow is started by hand.
+- **The checks of the release build run on every push** (`.github/workflows/release-build.yml`): the pinned build tools, the commit's time, the two files, the source archive against the tracked files, the tests from the archive, the wheel installed with no index. A test keeps its steps the same as `release.yml`'s. When the tests from the archive fail, each failure gets a public annotation.
+- **Fixed:** a test of `doctor`'s bytecode note failed wherever `SOURCE_DATE_EPOCH` is set, as it is in the release build, because Python then writes bytecode checked by a hash. It would have stopped the first release. The test now asks for bytecode checked by time and size.
+
+### Other changes
+
+- CONTRIBUTING has a checklist for testing the hooks and the bridge against the real programs: the same five steps on every host, what only a run can tell for each, and how to record a payload without keeping anything personal.
+- Code that nothing used was removed (helpers only tests called now live in the tests).
+
+### Changes that may need action
+
+- **Hook templates refuse writes to Cursor's enterprise hooks files** (`/etc/cursor/hooks.json`, `/Library/Application Support/Cursor/hooks.json`, `C:\ProgramData\Cursor\hooks.json`) as agent configuration. A policy that `init` wrote earlier keeps its old patterns: write the template again and compare.
+- If you followed 0.8.0's advice and switched off Cursor's "Include Third-Party Plugins, Skills, and Other Configs" because of the Claude Code hook, you can install Cursor's own hooks (`hook install cursor`) instead.
+- **Wording:** `doctor`'s summary says `remote (not protected)` and `clients` says `remote (NOT protected)`, where both said `remote (cannot be protected)`; the remote line names the `--bridge` fix, and the text of the rule `doctor.server-remote` changed. `doctor --format json` has a new status `bridged`, a per-server key `bridge`, a summary count `bridged` and a section `cursor`.
+
+### Tests
+
+About 4,700 tests. Before the release they were run on Windows with Python 3.10 and 3.13; CI runs them on Linux and Windows with Python 3.10 to 3.13, and from the source archive on Linux.
+
+### Not verified
+
+- **Nothing in this release ran against Cursor or the `grok` Terminal UI, and the bridge was never started.** Cursor's adapter rests on its documentation; the order of `preToolUse` and the dedicated events, the `tool_input` of tools other than the shell, the default timeout and which PowerShell runs a hook on Windows are not documented. The PowerShell command line was run under Windows PowerShell 5.1 with a stand-in script, not under PowerShell 7.
+- mcp-remote's expansion of `${NAME}` in a `--header` value rests on its README's examples and a release note.
+- The Action's upload to code scanning has still not run; it runs only when started by hand.
+
 ## 0.8.0 (2026-12-03)
 
 This release takes agent-sentinel to two more agents and into CI. The hooks now run under OpenAI's Codex CLI and under GitHub Copilot (the CLI, the cloud agent and VS Code's agent mode), with the same policy, flow rules, secret guard and audit log as under Claude Code. Both adapters were written from the hosts' documentation and source and have not run against the hosts, and neither host fails closed as Claude Code does: read their limits below. A new command, `scan-repo`, checks a repository's agent files before an agent reads them, `doctor`, `inspect`, `scan` and `scan-repo` can print SARIF for GitHub's code scanning, and the repository is a GitHub Action. The release also fixes a gap in the released Claude Code hook: when Copilot or Cursor loaded it from a `.claude/settings.json`, their calls passed unjudged. Policies, pins files, session files and audit logs written by 0.7.0 keep working. Read "Changes that may need action" before you upgrade.
