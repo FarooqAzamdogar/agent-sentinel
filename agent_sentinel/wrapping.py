@@ -70,7 +70,9 @@ in front of it, and it is broken for doctor and clients, whatever version it
 names (runner_problem).
 
 Remote entries ("url", "serverUrl", or a type such as "http") cannot be
-wrapped: the proxy speaks stdio only.
+wrapped as they are: the proxy speaks stdio only. `wrap --bridge` first
+turns one into a stdio entry that starts a stdio-to-HTTP bridge (bridge.py),
+and wraps that; status_of calls such an entry "bridged".
 """
 
 from __future__ import annotations
@@ -712,7 +714,7 @@ def _harmless_python_option(flag: str, value: str) -> bool:
 
 
 def status_of(entry: Any, project: str | os.PathLike[str] | None = None) -> str:
-    """"protected", "unprotected", "remote" or "broken", from the entry alone.
+    """"protected", "bridged", "unprotected", "remote" or "broken", from the entry alone.
 
     What `clients` counts; doctor checks the same and more (does the policy
     load, does the program exist). Monitor mode blocks nothing, so it is not
@@ -724,6 +726,9 @@ def status_of(entry: Any, project: str | os.PathLike[str] | None = None) -> str:
     can change what starts as the proxy (env_redirects). `project` is the
     project folder of a project's configuration (see launcher_problem); no
     file is looked at but, on Windows, a bare launcher's name in that folder.
+    An entry that wrap --bridge wrote is "bridged" (protected, through the
+    bridge) when its bridge is pinned and has no known advisory, and broken
+    otherwise (bridge.state_of).
     """
     kind = kind_of(entry)
     if kind != "stdio":
@@ -736,7 +741,14 @@ def status_of(entry: Any, project: str | os.PathLike[str] | None = None) -> str:
         return "broken"
     if launcher_problem(proxy, project) or env_redirects(entry, proxy):
         return "broken"
-    return "unprotected" if proxy.has("--monitor") else "protected"
+    if proxy.has("--monitor"):
+        return "unprotected"
+    from .bridge import state_of  # here: only doctor, clients and wrap read a bridged entry
+
+    bridged = state_of(entry, proxy.server)
+    if bridged is not None:
+        return "broken" if bridged.problem else "bridged"
+    return "protected"
 
 
 # ---- wrapping ------------------------------------------------------------------------------

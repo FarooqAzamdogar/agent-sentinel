@@ -1,0 +1,193 @@
+name: release build
+
+# The checks of release.yml's build job, on every push of any branch, so that they have run before a tag
+# needs them. release.yml runs only for a pushed version tag, so without this they would first run at a
+# release.
+#
+# This job builds the two files with the pinned tools and the time of the pushed commit
+# (SOURCE_DATE_EPOCH), checks that they are named for the distribution at the package's version, writes
+# the source archive again with that time and no owner, compares it with the files git tracks, runs the
+# whole test suite from the unpacked archive, and installs the wheel with no index and starts it from an
+# empty folder. It leaves out what only a release has: the tag, the check that its commit is on main, the
+# upload of the files and the publish job. It asks for no identity token, uses no secret, keeps the files
+# nowhere and writes nothing.
+#
+# Every step below that has a name, but the first and the last, has the name of a step of release.yml's
+# build job and the same `run` text: tests/test_integration.py holds them equal, so that a change to one
+# file and not the other fails the tests. The steps are copied rather than shared, so that release.yml
+# stays one file that says all it checks. The first step gives TAG the value the tag of this version would
+# have, from agent_sentinel/__init__.py, which is what release.yml's first check requires of the tag:
+# release.yml's steps read TAG from the tag, and here from that step. The last one, only when a step
+# failed, names that step in an annotation.
+
+on:
+  push:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and check the package as a release does
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        # Named, so that a step stops at the first command that fails, in a pipe too (bash -eo pipefail).
+        shell: bash
+    steps:
+      # Actions are pinned to exact commits so that a moved tag cannot change what runs here.
+      # The other workflows pin the same commit of each action they share with this file; a test holds them equal.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: give TAG the version in agent_sentinel/__init__.py, as its tag would name it
+        id: version
+        run: |
+          version="$(python -c 'import agent_sentinel; print(agent_sentinel.__version__)')"
+          case "$version" in
+            "" | *[!0-9.]*)
+              echo "Cannot read the package version '$version'." >&2
+              exit 1
+              ;;
+          esac
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+      - name: take the time for the files from the tagged commit
+        id: time
+        run: |
+          epoch="$(git log -1 --format=%ct HEAD)"
+          case "$epoch" in
+            "" | *[!0-9]*)
+              echo "Cannot read the time of the tagged commit; nothing is published." >&2
+              exit 1
+              ;;
+          esac
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+      - name: build the source archive and the wheel
+        id: build
+        run: |
+          python -m pip install build==1.3.0 pyproject_hooks==1.2.0 packaging==25.0 setuptools==80.10.2
+          python -m build --no-isolation
+      - name: the two files must be this distribution at the version of the tag
+        id: file-names
+        run: |
+          version="${TAG#v}"
+          for file in "dist/agent_sentinel_mcp-$version.tar.gz" "dist/agent_sentinel_mcp-$version-py3-none-any.whl"; do
+            if [ ! -f "$file" ]; then
+              echo "The build did not give $file; nothing is published." >&2
+              exit 1
+            fi
+          done
+          if ! [ "$(ls dist | wc -l)" -eq 2 ]; then
+            echo "The build gave more than the two files; nothing is published." >&2
+            exit 1
+          fi
+      - name: give the source archive the commit's time and no owner
+        id: repack
+        run: |
+          python - <<'REPACK'
+          import glob
+          import gzip
+          import io
+          import os
+          import tarfile
+
+          epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+          (archive,) = glob.glob("dist/*.tar.gz")
+          with tarfile.open(archive, "r:gz") as source:
+              members = source.getmembers()
+              if not all(member.isfile() or member.isdir() for member in members):
+                  raise SystemExit("the source archive holds something that is neither a file nor a folder")
+              contents = {member.name: source.extractfile(member).read() for member in members if member.isfile()}
+
+          with open(archive, "wb") as raw:
+              with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=epoch) as packed:
+                  with tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as target:
+                      for member in sorted(members, key=lambda member: member.name):
+                          entry = tarfile.TarInfo(member.name)  # no owner, no group
+                          entry.mtime = epoch
+                          if member.isdir():
+                              entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                              target.addfile(entry)
+                          else:
+                              entry.size = len(contents[member.name])
+                              entry.mode = 0o755 if member.mode & 0o100 else 0o644
+                              target.addfile(entry, io.BytesIO(contents[member.name]))
+          REPACK
+      - name: the source archive must hold the files git tracks, and no other
+        id: tracked-files
+        run: |
+          mkdir "$RUNNER_TEMP/sdist"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist" --strip-components=1
+          git -c core.quotepath=off ls-files | LC_ALL=C sort > "$RUNNER_TEMP/tracked.txt"
+          (cd "$RUNNER_TEMP/sdist" && find . -type f) | sed 's|^\./||' \
+            | grep -v -x -e 'PKG-INFO' -e 'setup\.cfg' -e 'agent_sentinel_mcp\.egg-info/.*' \
+            | LC_ALL=C sort > "$RUNNER_TEMP/packed.txt"
+          diff "$RUNNER_TEMP/tracked.txt" "$RUNNER_TEMP/packed.txt"
+      - name: run the tests from the unpacked source archive
+        id: tests-from-the-archive
+        run: |
+          cd "$RUNNER_TEMP/sdist"
+          python -m unittest discover tests
+      - name: install the wheel in an empty environment and start it
+        id: wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/python" -m pip install --no-index dist/*.whl
+          mkdir "$RUNNER_TEMP/empty"
+          cd "$RUNNER_TEMP/empty"
+          installed="$("$RUNNER_TEMP/smoke/bin/agent-sentinel" --version)"
+          if [ "$installed" != "agent-sentinel ${TAG#v}" ]; then
+            echo "The installed command says '$installed', not the version of the tag $TAG; nothing is published." >&2
+            exit 1
+          fi
+          "$RUNNER_TEMP/smoke/bin/agent-sentinel" validate "$GITHUB_WORKSPACE/policy.example.json"
+          "$RUNNER_TEMP/smoke/bin/agent-sentinel" demo
+      # In the log, so that two builds of one commit can be compared.
+      - name: print the SHA-256 of each file
+        id: sha256
+        run: sha256sum dist/*
+      # A failed run shows only "exit code 1" on its summary page, and its log can be downloaded only by someone
+      # with admin rights to the repository. This names the check that failed in an annotation, which anyone
+      # can read there: by its id above.
+      - name: say which check failed
+        if: failure()
+        env:
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          python - <<'REPORT'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          failed = [step for step, result in json.loads(os.environ["OUTCOMES"]).items()
+                    if result.get("outcome") == "failure"]
+          for step in failed:
+              print(f"::error title=release build::the check '{step}' of release-build.yml failed")
+
+          # The tests print what failed only in the log. Run them again from the archive, and give each failure
+          # (at most 20) an annotation of its own, as tests.yml does for the checkout.
+          if "tests-from-the-archive" in failed:
+              ran = subprocess.run([sys.executable, "-m", "unittest", "discover", "tests", "-v"],
+                                   cwd=os.path.join(os.environ["RUNNER_TEMP"], "sdist"),
+                                   capture_output=True, text=True, errors="replace", timeout=2400)
+              blocks, block = [], None
+              for line in ran.stderr.splitlines():
+                  if line.startswith(("FAIL: ", "ERROR: ")):
+                      block = [line]
+                      blocks.append(block)
+                  elif line.startswith(("Ran ", "=" * 20)):
+                      block = None
+                  elif block is not None and line.strip() and not line.startswith("-" * 20):
+                      block.append(line.rstrip())
+              for head, *detail in blocks[:20]:
+                  text = "%0A".join(part.replace("%", "%25") for part in detail[-12:])[:3000]
+                  print(f"::error title={head[:200].replace('%', '%25')}::{text or '(no detail)'}")
+              summary = [line for line in ran.stderr.splitlines() if line.startswith(("Ran ", "OK", "FAILED"))]
+              print(f"::error title=tests from the archive::{' / '.join(summary[-2:]) or 'no summary'}")
+          REPORT

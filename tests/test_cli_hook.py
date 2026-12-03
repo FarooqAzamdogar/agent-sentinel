@@ -527,7 +527,7 @@ class TheCommandClaudeCodeRuns(InstallTest):
         loaded = set(err.split())
         self.assertLessEqual({"cli_hook", "claude_hooks", "firewall", "policy", "hook_state"}, loaded)
         for module in ("mcp_proxy", "cli_doctor", "cli_wrap", "cli_init", "launch", "containment", "control_plane",
-                       "clients", "config_file", "wrapping", "pins", "server_probe"):
+                       "clients", "config_file", "wrapping", "bridge", "pins", "server_probe"):
             self.assertNotIn(module, loaded)
 
     # What answering one plain PreToolUse event loads, of the package: the budget. A module added here is

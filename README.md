@@ -28,6 +28,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [Claude Code hooks](#claude-code-hooks)
 - [Codex CLI](#codex-cli)
 - [GitHub Copilot](#github-copilot)
+- [Cursor (experimental)](#cursor-experimental)
 - [Use it as a library](#use-it-as-a-library)
 - [Write a policy](#write-a-policy) and the [policy reference](#policy-reference)
 - [Commands](#commands)
@@ -35,6 +36,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 - [Asking a person (approval)](#asking-a-person-approval)
 - [Sessions shared across servers](#sessions-shared-across-servers)
 - [Contain or sandbox the server](#contain-or-sandbox-the-server)
+- [Remote servers through a bridge](#remote-servers-through-a-bridge)
 - [Checking how a server is started](#checking-how-a-server-is-started)
 - [Checking a repository's agent files](#checking-a-repositorys-agent-files)
 - [In CI: SARIF and a GitHub Action](#in-ci-sarif-and-a-github-action)
@@ -154,12 +156,13 @@ Two are for the [Claude Code hooks](#claude-code-hooks) and use Claude Code's to
 | `claude-code` | Claude Code's own tools. Credential folders stay out of reach. A write to an agent's settings or instruction files is asked about. So is a Bash or PowerShell command that reaches the network, installs packages, writes agent settings or hides what it runs. MCP tools are asked about. Once the agent has read both web content and private files, nothing more may be sent out. |
 | `claude-code-strict` | Like `claude-code`, but it refuses what that template asks about, and also any command that names a credential file or a host that looks like it carries data. WebFetch URLs must be short. After untrusted content, a person is asked before anything is sent out. Medium injection findings are blocked, and results that hold a secret are withheld. |
 
-Two more are for the hooks of other hosts and use those hosts' tool names. Both adapters were written from documentation and have not been run against their host:
+Three more are for the hooks of other hosts and use those hosts' tool names. Their adapters were written from documentation and have not been run against their host:
 
 | Template | What it allows |
 |---|---|
 | `codex` | For the [Codex CLI](#codex-cli) hooks: Codex's shell tool (`Bash`) and its patch tool (`apply_patch`, every file write), with credential folders kept out of reach. Codex cannot ask a person from a hook, so what `claude-code` asks about is refused here. MCP tools get the default until you add rules for them. |
 | `copilot` | For the [GitHub Copilot](#github-copilot) hooks: Copilot's own tools. `bash` and `powershell` commands are judged as in `claude-code`. The argument names of its other tools are not documented, so every write and every `web_fetch` is asked about, and reads are kept from credential files by text alone. An "ask" is a refusal in the cloud agent and in autopilot mode. MCP tools get the default until you add rules for them. |
+| `cursor` | For the [Cursor](#cursor-experimental) hooks (experimental): Cursor's own tools. `Shell` commands are judged as in `codex`. The argument names of its other tools are not documented, so a write or delete is refused when any argument names agent settings, hooks or instruction files, and reads are kept from credential files by text alone. Cursor cannot ask in preToolUse, so what `claude-code` asks about is refused here. MCP tools get the default until you add `mcp__*__<tool>` rules. |
 
 Every template with tools that write (`starter`, `strict`, `claude-code`, `claude-code-strict`) refuses, without asking, a write to the code agent-sentinel itself runs from: the `agent_sentinel` package in a `site-packages` or `dist-packages` folder, and the `.pth`, `.start`, `sitecustomize` and `usercustomize` files there, which Python runs at every start. A Bash or PowerShell command that writes there is asked about (`claude-code`) or refused (`claude-code-strict`). Reading them stays allowed, and so do model files called `*.pth` anywhere else. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) says what this does not cover, and [A hardened install](#a-hardened-install) how to cover it.
 
@@ -241,7 +244,7 @@ What `wrap` does and does not do:
 
   A line that starts `WARNING (doctor fails this)` names a package known to be malware. See [Checking how a server is started](#checking-how-a-server-is-started).
 - It warns when the policy would let the agent write the configuration file it is editing, because the agent could then take the proxy out again.
-- Remote servers (`url`, http, sse) and Claude Desktop Extensions cannot be wrapped. They are listed as **NOT protected**.
+- Remote servers (`url`, http, sse) and Claude Desktop Extensions are not wrapped. They are listed as **NOT protected**. With `--bridge`, a remote server whose entry it reads with certainty is put behind the proxy through a stdio bridge; see [Remote servers through a bridge](#remote-servers-through-a-bridge).
 - The backup goes beside the file, or into `backups/` in the home folder when the file is inside a git (or hg, svn, jj) project. That folder gets a `.gitignore` that ignores everything in it, so git and jj never commit a backup, even when your home folder is itself a repository. If the home folder is inside a Mercurial or Subversion working copy, which reads no `.gitignore`, `wrap` stops without changing anything: set `AGENT_SENTINEL_HOME` to a folder outside it.
 - To undo: `agent-sentinel unwrap --client claude-desktop --apply`, or copy the backup back.
 
@@ -257,7 +260,7 @@ Quit the client completely and start it again (Claude Desktop: also quit it from
 agent-sentinel doctor
 ```
 
-`doctor` reads every client configuration and says for each server: **protected**, **NOT protected**, **remote** (cannot be protected) or **broken** (the proxy would not start, or the entry could start something else in its place). It also checks that the policies load and that the logs and pins can be written. It changes nothing and starts no server. Exit code 0 means every stdio server is protected.
+`doctor` reads every client configuration and says for each server: **protected**, **NOT protected**, **protected through the bridge** (a remote server that `wrap --bridge` put behind the proxy), **remote** (not protected) or **broken** (the proxy would not start, or the entry could start something else in its place). It also checks that the policies load and that the logs and pins can be written. It changes nothing and starts no server. Exit code 0 means every stdio server is protected.
 
 It also looks at things around the servers. Each of these is a `[warn]` line unless it says otherwise:
 
@@ -275,7 +278,7 @@ It also looks at things around the servers. Each of these is a `[warn]` line unl
 Lines you may see:
 
 ```
-  [info] package advisories: the built-in list of 11 entries, last updated 2026-12-02. doctor looks nothing up on the network, so a package it does not flag may still have a newer advisory
+  [info] package advisories: the built-in list of 12 entries, last updated 2026-12-04. doctor looks nothing up on the network, so a package it does not flag may still have a newer advisory
   [warn] fetch   the package 'mcp-server-fetch' is not pinned to an exact version: a new release would run without review. Pin it, for example mcp-server-fetch==1.2.3
   [warn] remote  npx mcp-remote@0.1.10 has a known vulnerability, fixed in 0.1.16: ... Update it to 0.1.16 or later
   [warn] files   npx @modelcontextprotocol/server-filesystem@2026.8.31 has a known vulnerability, and its release line ended at 2026.8.31 without the fix, which is in 2.4.0: ... Change it to 2.4.0, or to a later version numbered like that one
@@ -439,7 +442,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "file_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])cursor(:[^\\\\/\\s]{0,40})?[\\\\/]hooks\\.json\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -471,7 +474,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "file_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])cursor(:[^\\\\/\\s]{0,40})?[\\\\/]hooks\\.json\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -503,7 +506,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "file_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "file_path",
-          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])cursor(:[^\\\\/\\s]{0,40})?[\\\\/]hooks\\.json\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -535,7 +538,7 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         { "arg": "notebook_path", "type": "path", "roots": ["~/.ssh", "~/.aws", "~/.agent-sentinel"] },
         {
           "arg": "notebook_path",
-          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
+          "pattern": "(^|[\\\\/:])\\.claude(:[^\\\\/\\s]{0,40})?[\\\\/](settings(\\.local)?\\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\\b|(^|[\\\\/:])\\.mcp\\.json\\b|(^|[\\\\/:])(CLAUDE(\\.local)?|AGENTS|MEMORY|GEMINI)\\.md\\b|(^|[\\\\/:])\\.github(:[^\\\\/\\s]{0,40})?[\\\\/](copilot-instructions\\.md|hooks|copilot)\\b|(^|[\\\\/:])\\.copilot(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|settings\\.json|config\\.json)\\b|(^|[\\\\/:])\\.vscode(:[^\\\\/\\s]{0,40})?[\\\\/](settings|tasks|launch)\\.json\\b|(^|[\\\\/:])\\.cursor(:[^\\\\/\\s]{0,40})?[\\\\/](rules|cli\\.json|hooks\\.json)\\b|(^|[\\\\/:])cursor(:[^\\\\/\\s]{0,40})?[\\\\/]hooks\\.json\\b|(^|[\\\\/:])\\.cursorrules\\b|(^|[\\\\/:])\\.(gemini|windsurf)(:[^\\\\/\\s]{0,40})?([\\\\/]|$)|(^|[\\\\/:])mcp_config\\.json\\b|(^|[\\\\/:])\\.codex(:[^\\\\/\\s]{0,40})?[\\\\/](config\\.toml|hooks\\.json|requirements\\.toml)\\b|(^|[\\\\/:])\\.git(:[^\\\\/\\s]{0,40})?[\\\\/](hooks|config)\\b|(^|[\\\\/:])\\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\\b|(^|[\\\\/:])([\\w.]+_)?profile\\.ps1\\b",
           "action": "ask"
         },
         {
@@ -697,7 +700,7 @@ Good to know:
 - `hook install` warns when the policy would let the agent write the settings file it is changing, or when the audit key file is inside the project. It also says what happens if the policy file changes during a session.
 - Each session's flow marks, rate-limit counts, session limits, settings snapshot and the hash of the policy it began with are kept in `hook-state/` in the home folder (`--state-dir` to change it). Since 0.6 it also holds the last 512 characters of the last tool output, with the secrets the guard knows replaced, so that an injection split over two outputs is seen. The folder is made owner-only, and files of sessions not used for 30 days are removed. Keep it out of the agent's reach.
 - Every hook run is a new Python process, so each tool call takes a little longer (about 0.1 to 0.3 seconds).
-- Of the other hosts, Codex CLI and GitHub Copilot have hooks here (see [Codex CLI](#codex-cli) and [GitHub Copilot](#github-copilot)). Hooks for Cursor and the Antigravity CLI are not built yet.
+- Of the other hosts, Codex CLI, GitHub Copilot and, experimentally, Cursor have hooks here (see [Codex CLI](#codex-cli), [GitHub Copilot](#github-copilot) and [Cursor](#cursor-experimental)). Hooks for the Antigravity CLI are not built yet.
 
 ### A managed install
 
@@ -961,6 +964,68 @@ The result is that Copilot or Cursor can make no tool call in a folder where the
 - In the cloud agent only the repository's `.github/hooks` are loaded and `powershell` lines are ignored; agent-sentinel, the policy and this Python would have to be inside the agent's machine.
 
 [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "GitHub Copilot hooks".
+
+## Cursor (experimental)
+
+**This adapter is experimental.** It was written from the documentation only: Cursor's hooks reference for the Agents Window, its pages on third-party hooks, the Terminal UI and minimum versions, as they were on 3 and 4 December 2026. It has not been run against Cursor, and its tests send events in the shape those pages describe. Read [the limits](#limits-of-the-cursor-adapter) before you rely on it.
+
+**Without `"failClosed": true` a hook that crashes, times out or prints nothing lets the call run.** `hook install cursor` writes `"failClosed": true` on every entry, and then each of those blocks the call. Hooks set in the vendor's team dashboard cannot carry `"failClosed"`, so do not hand agent-sentinel's hooks out that way.
+
+Cursor's Agents Window (the desktop app) runs hooks, and agent-sentinel answers six of them:
+
+- **preToolUse** sees every tool call and is where a call is counted against rate limits, session limits and flow rules. A refused call gets the deny answer (`"permission": "deny"`, with `user_message` and `agent_message`) and exit code 2. The reason is generic, with a reference (`(ref 7f3a9c21)`), never a rule's name.
+- **beforeShellExecution and beforeMCPExecution** judge the same shell and MCP calls again, with the same verdict, but count nothing: a call seen twice is counted once. These two are the only events where Cursor can ask a person, so a policy's "ask" is answered `ask` there. Everywhere else it is a refusal, and stderr says Cursor cannot ask there.
+- **beforeReadFile** judges a file the agent reads, and each attachment, as the tool `Read`.
+- **postToolUse** scans what every tool returned. A poisoned MCP result is replaced (`updated_mcp_tool_output`). The result of any other tool cannot be replaced from a hook: it is recorded, the model is told it was withheld (`additional_context`), and the session is marked as having read it, so the flow rules hold.
+- **sessionStart** begins the session's state. Cursor's `conversation_id` is the session.
+
+MCP tools are named `mcp__<server>__<tool>`, as in Claude Code. In beforeMCPExecution Cursor names the server, and a missing or unusable server name is refused. In preToolUse it does not (`MCP:<tool>`), so the call is judged by **the strictest verdict any server's name could get** for that tool: a rule that allows one server's `fetch` lets the call through there only when no other server's `fetch` would be refused, so write `mcp__*__fetch`. Cursor does not say where a server was configured, so a rule with `"sources"` refuses every call.
+
+The hook reads each event strictly. An event it does not know, a field of the wrong type, an event over the size limit or input that is not JSON is refused with the deny answer and exit code 2. Only the shell's arguments (`command`, `working_directory`) have a recorded shape. `Read`, `Write`, `Delete`, `Grep`, `Task`, `WebFetch` and `WebSearch` are judged by the tool's name, the policy's default and rules that read every argument (`"arg": "*"`); a rule that needs an argument by its name refuses the call. The Terminal UI's payload (camelCase) is refused, with a line on stderr that the Terminal UI is not supported. `user_email` and `CURSOR_USER_EMAIL` are never logged, printed or kept; `cursor_version` is kept in the audit record, and no version is refused.
+
+### Install the Cursor hooks
+
+```
+agent-sentinel init --template cursor --out ~/.agent-sentinel/cursor-policy.json
+agent-sentinel hook install cursor --policy ~/.agent-sentinel/cursor-policy.json
+agent-sentinel hook install cursor --policy ~/.agent-sentinel/cursor-policy.json --apply
+```
+
+The second command shows the change to `~/.cursor/hooks.json` and writes nothing. The third writes it (`"version": 1`) after a backup. Another program's entries are kept, a second install changes nothing, and a file that cannot be read with certainty is refused and left as it is.
+
+- **The entries** are for sessionStart, preToolUse, postToolUse, beforeShellExecution, beforeMCPExecution and beforeReadFile, with no matcher. Each runs this Python by its full path with `hook cursor`, has `"failClosed": true` and an explicit `timeout`: 4 seconds, and 30 for postToolUse. Measured on one Windows machine by the method of `benchmarks/hook_speed.py`, a call took 0.27 to 0.35 seconds at the median and 0.43 at most; a 1 MiB result took 1.2 seconds to scan. On Windows the line is `& 'C:\path\python.exe' '-I' ... ; exit $LASTEXITCODE`, which Windows PowerShell 5.1 and PowerShell 7 read alike, with a `'` in a path doubled.
+- **`--settings FILE`** names another hooks file, such as a project's `.cursor/hooks.json`. A project's hooks protect that project alone, and the agent can edit the file unless the enterprise ".cursor directory protection" is on; the command says so.
+- **`hook uninstall cursor --settings FILE [--apply]`** takes agent-sentinel's entries out again and leaves the rest.
+- **`--managed --out FILE`** writes a new file for an administrator to put at `/etc/cursor/hooks.json`, `/Library/Application Support/Cursor/hooks.json` or `C:\ProgramData\Cursor\hooks.json`. agent-sentinel never writes those paths itself.
+- **Audit records** of these calls carry `"server": "cursor"`, the event and Cursor's own tool name. Each event a call passes writes a record, so a shell call has two.
+
+### The cursor template
+
+`agent-sentinel init --template cursor` writes a policy with Cursor's tool names. The table of tools it knows is dated 2026-12-04 (`templates.CURSOR_DOCUMENTED_TOOLS`) and a test holds the template to it.
+
+| Tool | What the template does |
+|---|---|
+| `Shell` | Allowed. Refused: a command that reaches the network, installs packages, writes agent settings or hides what it runs; a command the reader cannot read; a command that names a credential the baseline protects. |
+| `Read`, `Grep` | Allowed, and kept from credential files by text. A search whose argument spells a hidden name with wildcards is refused. |
+| `Write`, `Delete` | Allowed. Refused when any argument names agent settings, hooks or instruction files (Cursor's hooks files among them), a setting that decides where requests go, or the code agent-sentinel runs from. |
+| `Task` | Allowed. A subagent's own tool calls come to the hooks one by one. |
+| `WebFetch`, `WebSearch` | Allowed. A fetch of this machine or the local network is refused. |
+| `mcp__*` and every other tool | No rule, so the default refuses it. Add `mcp__*__<tool>` for each MCP tool the agent should use. |
+
+It asks about nothing, because every call passes preToolUse, where Cursor cannot ask. A result that holds a secret is withheld, and once untrusted content and private data have both been read, nothing more is sent out.
+
+### What doctor shows for Cursor
+
+`agent-sentinel doctor` has a section "Cursor hooks, experimental" when the account or the current folder has a `.cursor` folder. It reads the user's, the project's and the enterprise hooks file, and never starts Cursor. It says where the hooks are installed, and fails an entry without `"failClosed": true`, an event left uncovered or a command line that is not the one install writes; an entry without a `timeout` is a warning, and so is an installation in the project's file only. Lines of their own say that a crash or timeout without `"failClosed"` lets the call run, that dashboard team hooks cannot set it, and that the grok Terminal UI reads the same `.cursor/hooks.json` under looser rules (`GROK_CURSOR_HOOKS_ENABLED=0` or `[compat.cursor] hooks = false` switch it off). A `[fail]` line makes doctor exit with code 1; `--format json` has the lines under `"cursor"`, and SARIF uses `doctor.cursor-hooks-off` and `doctor.cursor-hooks`.
+
+### Limits of the Cursor adapter
+
+- It has never run against Cursor. Hooks came in Cursor 1.7 (2025-09-29) and preToolUse in 2.4 (2026-01-22). The vendor's minimum-version page ("Current schedule as of October 26, 2026") allows only 3.12 from 22 November 2026 and 3.18 from 14 December 2026.
+- What Cursor does with `updated_mcp_tool_output` is not recorded; the hook sends `{"content": [{"type": "text", "text": ...}]}`. Whether an "allow" skips Cursor's own prompt, which PowerShell runs the hook and how it encodes stdin are not recorded either.
+- Hosted cloud agents run only preToolUse and postToolUse, for backend MCP tools, and hand postToolUse `{"redacted": true}`, which the hook withholds.
+- The grok Terminal UI is not supported; its calls are refused.
+
+[SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "Cursor hooks (experimental)".
 
 ## Use it as a library
 
@@ -1535,10 +1600,10 @@ Run `agent-sentinel COMMAND --help` for every option.
 | Command | What it does | Example |
 |---|---|---|
 | `proxy` | Run an MCP server behind the firewall (what a client starts). | `agent-sentinel proxy --policy /full/path/policy.json -- npx -y some-server` |
-| `init` | Write a first policy from a template (`starter`, `strict`, `readonly`, `monitor`, `claude-code`, `claude-code-strict`, `codex`, `copilot`), or draft one from a server's tools. Never overwrites a file. | `agent-sentinel init --template starter` |
+| `init` | Write a first policy from a template (`starter`, `strict`, `readonly`, `monitor`, `claude-code`, `claude-code-strict`, `codex`, `copilot`, `cursor`), or draft one from a server's tools. Never overwrites a file. | `agent-sentinel init --template starter` |
 | `inspect` | Start a server, list its tools, and show what the proxy (and a policy) would do with each. Calls no tool. Warns about a risky launch, and refuses to start a package known to be malware. `--format json` prints the same as JSON. | `agent-sentinel inspect --policy policy.json -- python my_server.py` |
 | `clients` | List the MCP client configurations on this machine and how many servers are protected, with a line for each server whose launch looks risky. | `agent-sentinel clients` |
-| `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME`, `--no-session-group`, `--allow-method METHOD` and `--allow-extension ID` choose what the entries get, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
+| `wrap` | Put the proxy in front of each server in a client's configuration. Shows a diff; `--apply` writes it after a backup. `--approve-with BACKEND`, `--contain`, `--session-group NAME`, `--no-session-group`, `--allow-method METHOD` and `--allow-extension ID` choose what the entries get, `--bridge` (with `--bridge-allow-http` for an `http://` address) puts remote servers behind it through a stdio bridge, and `--audit FILE` and `--pins-dir DIR` where the log and the pins files go. | `agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply` |
 | `unwrap` | Give each wrapped server its own command back. | `agent-sentinel unwrap --client cursor --apply` |
 | `doctor` | Check, without changing anything, that every server is protected and would start, how each is launched, who can reach agent-sentinel's own files and the installation it runs from, and what can switch its Claude Code hooks off. `--save-baseline FILE` records the configurations; `--baseline FILE` fails on any change since. `--claude-code-version VERSION` tells it which Claude Code to judge the hooks by; `--codex-version` and `--copilot-version` do the same for the Codex CLI and GitHub Copilot hooks. | `agent-sentinel doctor --format json` |
 | `hook install claude-code` | Print (or, with `--settings FILE --apply`, add) the Claude Code hooks. `--managed --out FILE` writes them as a managed-settings file for an administrator to put in place. | `agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json` |
@@ -1547,7 +1612,9 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `hook codex` | Answer one Codex CLI hook event (what Codex runs). | `agent-sentinel hook codex --policy policy.json < event.json` |
 | `hook install copilot` | Show (and, with `--apply`, make) the change that puts the [GitHub Copilot](#github-copilot) hooks into agent-sentinel's own hooks file in `~/.copilot/hooks`, or into `--settings FILE`. `--managed --out FILE` writes them as a file for an administrator to put into Copilot's policy folder. | `agent-sentinel hook install copilot --policy ~/.agent-sentinel/copilot-policy.json` |
 | `hook copilot` | Answer one GitHub Copilot hook event (what Copilot runs). `--event NAME` says which event the entry stands under. | `agent-sentinel hook copilot --policy policy.json --event preToolUse < event.json` |
-| `hook uninstall` | Take agent-sentinel's entries out of a hooks or settings file of `claude-code`, `codex` or `copilot`, and leave the rest. | `agent-sentinel hook uninstall copilot --settings FILE --apply` |
+| `hook install cursor` | Experimental. Show (and, with `--apply`, make) the change that puts the [Cursor](#cursor-experimental) hooks into `~/.cursor/hooks.json`, or into `--settings FILE`. `--managed --out FILE` writes them as a file for an administrator to put at Cursor's enterprise path. | `agent-sentinel hook install cursor --policy ~/.agent-sentinel/cursor-policy.json` |
+| `hook cursor` | Experimental. Answer one Cursor hook event (what Cursor runs). | `agent-sentinel hook cursor --policy policy.json < event.json` |
+| `hook uninstall` | Take agent-sentinel's entries out of a hooks or settings file of `claude-code`, `codex`, `copilot` or `cursor`, and leave the rest. | `agent-sentinel hook uninstall copilot --settings FILE --apply` |
 | `pins list` / `show` | Show what a proxy has pinned: tools, prompts, templates, instructions and, with `--pin-server`, the server itself. | `agent-sentinel pins list --pins ~/.agent-sentinel/pins/claude-desktop-github-1a2b3c4d.json` |
 | `pins diff` | Show what changed in a tool, prompt or template the proxy removed, or with `--server` in the server itself. Exit code 1 when a change waits. | `agent-sentinel pins diff --pins PINS create_issue` |
 | `pins accept` / `forget` | On a terminal only: accept the new definition, or forget a pin. `--server` does the same for the server pin. Then restart the client. | `agent-sentinel pins accept --pins PINS create_issue` |
@@ -1842,6 +1909,38 @@ Both sandboxes hide these places under your home folder: `.ssh`, `.aws`, `.azure
 - **Memory and CPU limits are per process**, not for the whole tree. On Windows they are applied just after the server starts.
 - `doctor` shows `contained` or `sandboxed (bwrap)` for each such entry, and fails an entry whose containment cannot work on this machine.
 
+## Remote servers through a bridge
+
+The proxy speaks stdio. A remote server (an entry with `url`, or `serverUrl` for Windsurf) is reached by the client over HTTP, so the proxy is not in front of it, and `doctor` calls it **remote** (not protected). `wrap --bridge` puts it there. The entry is changed to start the proxy, and the proxy starts [mcp-remote](https://github.com/punkpeye/mcp-remote), a stdio-to-HTTP bridge, which connects to the address:
+
+```bash
+agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --bridge
+```
+
+After the proxy's `--`, the entry starts `npx -y mcp-remote@0.17.1 https://mcp.example.com/mcp --transport http-first`. Without `--bridge`, `wrap` leaves remote entries alone, as before.
+
+What the bridge adds: every message between the client and the remote server goes through the proxy, as for a local server. The policy, the injection checks, the pins and the audit log apply to it.
+
+What it does not add, and what it costs:
+
+- **The connection is the bridge's.** TLS, the sign-in (OAuth) and the tokens are mcp-remote's work, not agent-sentinel's. mcp-remote keeps its tokens in its own folder, `~/.mcp-auth` (or where `MCP_REMOTE_CONFIG_DIR` points). agent-sentinel neither reads nor guards that folder: keep the agent's tools out of it as you would of any folder of keys.
+- **You trust more.** `npx` downloads the bridge from the npm registry when the entry first starts. The set of things you trust grows by Node.js, npx, the npm registry and the mcp-remote package. That package has one maintainer on npm, and its releases are published from GitHub Actions with npm provenance. The version is pinned exactly, to the newest release that was at least seven days old when the pin was set and that no known advisory counts, so that a bad or hijacked release has time to be noticed first. `doctor` fails a bridged entry whose bridge is not pinned or is at a version with a known advisory.
+- **The bridge has had serious flaws.** mcp-remote before 0.1.16 let a malicious server run a command on your machine through the sign-in flow (CVE-2025-6514, command injection). From 0.8.0 to before 0.16.6, its device-code sign-in sent the client's secret and received tokens without requiring HTTPS (CVE-2026-108716). The pinned version is past both. A flaw found later in the bridge is out of the proxy's sight: the proxy checks the MCP messages on stdio, not what the bridge does with the server's HTTP answers.
+- **It has not been run.** The project's tests check the entry `wrap` writes, the command line, the way back and what `doctor` and `clients` say. They never start the bridge or connect to a server.
+
+What is bridged. Anything else is skipped, with a line that says why, and stays NOT protected:
+
+- An entry with only the keys `type`, `url` (or `serverUrl`) and `headers`. Another key, such as `disabled` or `oauth`, is not known to mean the same for the stdio entry.
+- `type` `http`, `streamable-http` or `streamablehttp` gives `--transport http-only`; `sse` gives `sse-only`; no `type` gives mcp-remote's own default, `http-first`, written out. WebSocket is not bridged. If the entry had a `type`, the bridged one has `"type": "stdio"`.
+- An `https://` address. An `http://` one only with `--bridge-allow-http`, which also gives mcp-remote its `--allow-http`.
+- Never an address with a user name, password or token in it (a query parameter whose name looks like a secret): the address is on the bridge's command line, which other programs of yours can read.
+- On Windows, never an address with `&`, `%` or `!`. `npx` is a batch file there, cmd.exe reads those characters, and the proxy refuses to pass them to a batch file.
+- Headers, for Claude Desktop and Cursor only. Each value moves into the entry's `"env"` as `AGENT_SENTINEL_BRIDGE_HEADER_<NAME>`, and the bridge gets `--header Name:${AGENT_SENTINEL_BRIDGE_HEADER_<NAME>}`, the form mcp-remote's README gives for those clients; mcp-remote fills in the value itself. The secret is never on the command line. Claude Code fills in `${...}` in `args` from its own environment, and for VS Code and Windsurf it is not known, so there an entry with headers is skipped.
+
+`AGENT_SENTINEL_BRIDGE` in the entry's `"env"` marks it as written by `wrap --bridge`. `unwrap` reads it and gives back the remote entry exactly as it was. If the bridged entry was changed since, `unwrap` gives back its command, the bridge's, as it does for any wrapped entry, and says so; the backup `wrap` made holds the original. An entry that starts mcp-remote behind the proxy without the mark (written by hand) is judged as any wrapped server.
+
+`doctor` and `clients` say **protected, through the bridge mcp-remote 0.17.1** with the address, any credential in it removed. `doctor --format json` gives such a server the status `bridged` and a `bridge` key (package, spec, version, address, protected), and its summary a `bridged` count. A bridge that is not pinned or has an advisory is a `[fail]` with the rule `doctor.server-bridge`.
+
 ## Checking how a server is started
 
 Most MCP servers are started with a package runner: `npx -y some-server`. That line downloads and runs code, and it is the first thing an attacker would change. Four checks look at it.
@@ -1869,7 +1968,7 @@ agent-sentinel carries a short list of published advisories about MCP packages:
 | A pinned version of a listed package that cannot be compared with the list (a number with more than 18 digits, for example) | `[warn]`: it is counted as affected, and the warning says it could not be compared |
 | A name one letter away from a popular MCP package (a possible typosquat) | `[warn]` |
 
-**The list is a snapshot, dated 2026-12-02, and it goes stale between releases.** It holds 11 entries about 8 packages, not a database: the reference servers `mcp-server-git`, `mcp-server-fetch`, `@modelcontextprotocol/server-filesystem`, `@modelcontextprotocol/server-everything` and `@modelcontextprotocol/server-memory`, the tools `@modelcontextprotocol/inspector` and `mcp-remote`, and the `postmark-mcp` backdoor. `doctor` prints the date and the number of entries near the top of its report, so you can see how old it is. It never looks anything up on the network. A package that is not on the list is not thereby safe, and neither is a version of a listed package that `doctor` does not warn about: an advisory published after that date is not in it. Use `npm audit`, `pip-audit` or the GitHub advisory database for the packages you run, and read the security advisories of each package's own repository too, because an advisory can be published there weeks before those databases hold it. On 2026-11-26 the GitHub advisory database held none of the advisories that the reference servers and the Inspector had published since October, and PyPI's own records, which `pip-audit` reads, held none of those for `mcp-server-git` and `mcp-server-fetch`.
+**The list is a snapshot, dated 2026-12-04, and it goes stale between releases.** It holds 12 entries about 8 packages, not a database: the reference servers `mcp-server-git`, `mcp-server-fetch`, `@modelcontextprotocol/server-filesystem`, `@modelcontextprotocol/server-everything` and `@modelcontextprotocol/server-memory`, the tools `@modelcontextprotocol/inspector` and `mcp-remote`, and the `postmark-mcp` backdoor. `doctor` prints the date and the number of entries near the top of its report, so you can see how old it is. It never looks anything up on the network. A package that is not on the list is not thereby safe, and neither is a version of a listed package that `doctor` does not warn about: an advisory published after that date is not in it. Use `npm audit`, `pip-audit` or the GitHub advisory database for the packages you run, and read the security advisories of each package's own repository too, because an advisory can be published there weeks before those databases hold it. On 2026-11-26 the GitHub advisory database held none of the advisories that the reference servers and the Inspector had published since October, and PyPI's own records, which `pip-audit` reads, held none of those for `mcp-server-git` and `mcp-server-fetch`.
 
 A version is judged by its number and by the release line it belongs to, which is why a package can have two entries. `@modelcontextprotocol/server-filesystem` and `@modelcontextprotocol/server-everything` were numbered by date (`2025.1.14` to `2026.8.31`) and then went back to semantic versions at `1.0.0`. The dated releases never got the later fixes, so `doctor` warns about `@2026.8.31` and names `2.4.0` (for the other, `2.3.1`) as the version to change to, although a package manager ranks that number lower and will not offer it as an update. For the same reason the warning about an older release of these two (`@0.6.2`, `@2.3.0`) says `Update it to 2.4.0 or later, but not to 2025.1.14 to 2026.8.31`: by their numbers the dated releases are "later" too, and they do not have the fix. The Inspector has fixes in two lines: `1.0.7` for the 0.x and 1.0 releases, `2.17.0` for 2.x. A range (`@^2026.1.0`) is read only for its highest version and is never matched against a line that ended without a fix: it gets the warning for a package without an exact version.
 
@@ -2048,7 +2147,7 @@ Things to know:
 
 ### The GitHub Action
 
-The repository is also a GitHub Action that runs `scan-repo`, `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0 and has not run on GitHub yet**: it was written from GitHub's documentation and is tested here against stand-ins. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
+The repository is also a GitHub Action that runs `scan-repo`, `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0, and runs on every push in `.github/workflows/action-runs.yml`**: on Linux and Windows, `scan-repo`, `doctor` and `scan`, each on a folder with nothing to find and on one with a finding of each kind, with `upload: false`; a step then checks its outputs, its log, and whether it failed as its inputs say it should. The upload runs there only when that workflow is started by hand: it was written from GitHub's documentation and is tested here against a stand-in for GitHub. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
 
 ```yaml
 name: agent-sentinel
@@ -2693,7 +2792,7 @@ See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/mai
 python -m unittest discover tests -v
 ```
 
-There are about 4,550 tests. They need nothing but Python and take about ten minutes on a current machine, longer on a hosted runner. The tests for the Linux and macOS sandboxes and for file permissions skip themselves on other systems.
+There are about 4,700 tests. They need nothing but Python and take about ten minutes on a current machine, longer on a hosted runner. The tests for the Linux and macOS sandboxes and for file permissions skip themselves on other systems.
 
 ## Ideas for what to build next
 

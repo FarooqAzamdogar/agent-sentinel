@@ -46,6 +46,8 @@ Module map:
     codex_config.py   Codex CLI's hook files: what `hook install codex` writes and `doctor` reads
     copilot_hooks.py  GitHub Copilot's hook contract: its events read in, its answers written out
     copilot_config.py GitHub Copilot's hook files: what `hook install copilot` writes and `doctor` reads
+    cursor_hooks.py   Cursor's hook contract (experimental): its events read in, its answers written out
+    cursor_config.py  Cursor's hooks files: what `hook install cursor` writes and `doctor` reads
 
   The command line
     __main__.py       the `agent-sentinel` command line: the parser, then one module per command
@@ -60,6 +62,7 @@ Module map:
     clients.py        the MCP clients and where their configurations are
     config_file.py    reading and editing a client's configuration file safely
     wrapping.py       putting the proxy in front of one server entry, and taking it out
+    bridge.py         the stdio bridge (mcp-remote, pinned) wrap --bridge starts for a remote server, declared once
     launch.py         what a server's launch command runs, and what is risky about it (doctor, wrap, pins)
     advisories.py     known-bad MCP packages and popular names, as dated data (goes stale between releases)
     control_plane.py  whether the agent can reach agent-sentinel's own files, and what can switch the Claude
@@ -71,7 +74,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that

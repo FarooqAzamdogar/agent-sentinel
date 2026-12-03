@@ -313,6 +313,9 @@ SHELL_STARTUP_FILES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".zs
                                  ".profile"})
 POWERSHELL_PROFILE_ENDING = "profile.ps1"
 VERSION_CONTROL_FOLDER = ".git"
+#   * `cursor/hooks.json` (no dot): Cursor's enterprise hooks file, which it reads from a system folder
+#     (/etc/cursor, C:\ProgramData\Cursor), never from a repository.
+CURSOR_ENTERPRISE_HOOKS = "cursor/hooks.json"
 
 
 def _protected(lowered: tuple[str, ...]) -> bool:
@@ -325,7 +328,7 @@ def _protected(lowered: tuple[str, ...]) -> bool:
     for found in _AGENT_CONFIG.finditer(path):
         named = found.group().strip("/")
         if (named in SHELL_STARTUP_FILES or named.endswith(POWERSHELL_PROFILE_ENDING)
-                or named.startswith(VERSION_CONTROL_FOLDER + "/")):
+                or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS):
             continue
         if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
             return True

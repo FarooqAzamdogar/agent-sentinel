@@ -7,8 +7,11 @@ For each configuration file (those `clients` finds, or the ones given with
 --config), each server is one of:
 
     protected     the proxy is in front of it, and it would start
+    bridged       a remote server that wrap --bridge put behind the proxy through the stdio bridge
+                  (bridge.py), pinned to an exact version with no known advisory: protected too
     unprotected   it starts the server directly, or the proxy runs in monitor mode (which blocks nothing)
-    remote        a URL: the proxy speaks stdio only, so it cannot be protected
+    remote        a URL: the proxy speaks stdio only, so it is not in front of it (wrap --bridge can put
+                  it there)
     broken        wrapped, but the proxy would not start or would not find what it needs:
                   no policy, a relative or missing policy, a policy that does not load,
                   an unreadable pins file, an env file it cannot use, a command that is
@@ -24,7 +27,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   UV_INDEX_URL for uvx, USERPROFILE for any: wrapping.env_redirects);
                   in a project's configuration, also a Python started without -I,
                   and on Windows a launcher written without a folder when the project
-                  folder holds a program of that name
+                  folder holds a program of that name; or bridged, but the bridge is not
+                  pinned to an exact version, has a known advisory, or is not the
+                  command wrap --bridge wrote (bridge.state_of)
 
 A project's configuration is one kept in a project and shared through its
 repository: .mcp.json, .vscode/mcp.json, a project's .cursor/mcp.json, and
@@ -139,7 +144,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import __version__, advisories, clients, config_file, containment, control_plane, doctor_baseline
+from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shell_line, shown_command, shown_path
@@ -197,7 +202,7 @@ examples:
   agent-sentinel doctor --save-baseline ~/.agent-sentinel/baseline.json      later: --baseline FILE
 """
 
-STATUSES = ("protected", "unprotected", "remote", "broken")
+STATUSES = ("protected", "bridged", "unprotected", "remote", "broken")
 MAX_POLICY_WARNINGS_SHOWN = 20
 # The largest policy or pins file doctor reads (both are small; a configuration could name anything).
 MAX_CHECKED_FILE_BYTES = 16 * 1024 * 1024
@@ -241,6 +246,7 @@ class ServerReport:
     approvers: list[str] = field(default_factory=list)
     audit_key: str | None = None
     line: int | None = None  # where the entry begins in the configuration file, when that is certain
+    bridge: bridge.Bridge | None = None  # for an entry that wrap --bridge wrote (bridge.state_of)
 
 
 @dataclass
@@ -273,6 +279,7 @@ class Extras:
     claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
     codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
     copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
+    cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
@@ -359,6 +366,16 @@ def copilot_lines(version: tuple[int, int, int] | None) -> list[Line]:
     return [Line(level, text) for level, text in copilot_config.doctor_lines(version)]
 
 
+def cursor_lines() -> list[Line]:
+    """What doctor says about the Cursor hooks (experimental); nothing where Cursor has not been used
+    (cursor_config.py). No page says how a shell reads Cursor's version, so none is asked for."""
+    from . import cursor_config  # here: only a machine with Cursor needs what reads its files
+
+    if not cursor_config.cursor_present():
+        return []
+    return [Line(level, text) for level, text in cursor_config.doctor_lines()]
+
+
 def run(args: argparse.Namespace) -> int:
     _versions.clear()
     saved = doctor_baseline.load(Path(full_path(args.baseline))) if args.baseline else None
@@ -395,6 +412,8 @@ def run(args: argparse.Namespace) -> int:
     extras.codex = codex_lines(args.codex_version)
     extras.copilot = copilot_lines(args.copilot_version)
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
+    extras.cursor = cursor_lines()
+    switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
@@ -702,8 +721,11 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
     shown_name = printable(name, limit=60)
     kind = kind_of(entry)
     if kind == "remote":
+        fix = (f"agent-sentinel wrap --client {client} --policy POLICY --bridge" if client
+               else "agent-sentinel wrap --bridge")
         report = ServerReport(shown_name, "remote", [Line(
-            "warn", "NOT protected: a remote server (a URL); the proxy speaks stdio only, so it cannot be protected")])
+            "warn", "NOT protected: a remote server (a URL); the proxy speaks stdio only, so it is not in front of it. "
+                    f"To put it there through a stdio bridge: {fix}")])
         report.lines += _secret_lines(entry)
         return report
     if kind == "broken":
@@ -728,6 +750,9 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
     report = ServerReport(shown_name, "protected", command=proxy.server)
     _check_wrapped(report, proxy, entry, project)
     report.lines += launch_lines(proxy.server) + _secret_lines(entry)
+    report.bridge = bridge.state_of(entry, proxy.server)
+    if report.bridge is not None and report.bridge.problem:
+        report.lines.insert(0, Line("fail", f"NOT protected: {report.bridge.problem}", "doctor.server-bridge"))
     if any(line.level == "fail" for line in report.lines):
         report.status = "broken"
     elif proxy.has("--monitor"):
@@ -735,6 +760,9 @@ def check_server(name: str, entry: Any, client: str | None, project: Path | None
         report.lines.insert(0, Line("fail", f"NOT protected: monitor mode (--monitor) logs what the proxy would block "
                                             f"and blocks nothing: {_shown(proxy.server)}. Unwrap, then wrap again "
                                             "without --monitor"))
+    elif report.bridge is not None:
+        report.status = "bridged"
+        report.lines.insert(0, Line("ok", report.bridge.protected_text()))
     else:
         report.lines.insert(0, Line("ok", f"protected: {_shown(proxy.server)}"))
     return report
@@ -1451,7 +1479,7 @@ def _add_policy_result(server: ServerReport, policies: dict[str, PolicyReport]) 
         server.status = "broken"
         server.lines = [line for line in server.lines if line.level != "ok"]
     elif (loaded is not None and loaded.policy is not None and loaded.policy.may_ask()
-          and server.status == "protected" and not server.asks_through):
+          and server.status in ("protected", "bridged") and not server.asks_through):
         # Not for an entry in monitor mode (nothing is asked there) or a broken one (it has its own lines).
         server.lines.append(Line("warn", "the policy says \"ask\" for some calls, and the entry has no --approve-with, "
                                          "so the proxy refuses them instead of asking a person. To have it ask: "
@@ -1624,8 +1652,10 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         _print_extras(extras)
     found = counts(reports)
     extensions = sum(len(report.extensions) for report in reports)
-    print(f"\nSummary: {found['protected']} protected, {found['unprotected']} NOT protected, {found['remote']} remote "
-          f"(cannot be protected), {found['broken']} broken"
+    print(f"\nSummary: {found['protected']} protected"
+          + (f", {found['bridged']} protected through the bridge" if found["bridged"] else "")
+          + f", {found['unprotected']} NOT protected, {found['remote']} remote (not protected), "
+            f"{found['broken']} broken"
           + (f"; {extensions} Desktop Extension(s), which cannot be wrapped" if extensions else "") + ".")
     if code:
         print("Exit code 1: see the [fail] lines.")
@@ -1649,6 +1679,10 @@ def _print_extras(extras: Extras) -> None:
     if extras.copilot:
         print("\nGitHub Copilot hooks (installed, and what can switch them off or let a call run unchecked):")
         for line in extras.copilot:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.cursor:
+        print("\nCursor hooks, experimental (installed, failing closed, and what can let a call run unchecked):")
+        for line in extras.cursor:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
@@ -1705,6 +1739,9 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
                 "pins": printable(server.pins, limit=500) if server.pins else None,
                 "audit": printable(server.audit, limit=500) if server.audit else None,
                 "containment": server.containment,
+                "bridge": None if server.bridge is None else {
+                    "package": bridge.PACKAGE, "spec": server.bridge.spec, "version": server.bridge.version,
+                    "address": server.bridge.address, "protected": server.bridge.problem is None},
                 "findings": [{"level": line.level, "text": line.text} for line in server.lines],
             } for server in report.servers],
             "findings": [{"level": line.level, "text": line.text} for line in report.lines],
@@ -1720,6 +1757,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
         "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
+        "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1738,7 +1776,9 @@ SARIF_RULES = {
     "doctor.config-unreadable": "A client configuration cannot be read, so its servers were not checked",
     "doctor.server-unprotected": "A server is started without the proxy, or behind a proxy in monitor mode",
     "doctor.server-broken": "A wrapped server's proxy would not start, or something else may start in its place",
-    "doctor.server-remote": "A remote server (a URL): the proxy speaks stdio only and cannot protect it",
+    "doctor.server-remote": "A remote server (a URL) that is not behind the proxy (wrap --bridge can put it there)",
+    "doctor.server-bridge": "A remote server's stdio bridge is not pinned, has a known advisory, or is not as wrap "
+                            "--bridge wrote it",
     "doctor.server-warning": "A wrapped server's entry leaves a protection out (pins, audit log, a name, an approver)",
     "doctor.secret-in-config": "A configuration holds a secret in plain text (names are shown, never values)",
     "doctor.session-group": "The wrapped servers of one client do not share one session group",
@@ -1753,6 +1793,8 @@ SARIF_RULES = {
     "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
     "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",
     "doctor.copilot-hooks": "An entry of agent-sentinel's Copilot hooks leaves a call unchecked, or cannot be read",
+    "doctor.cursor-hooks-off": "Cursor does not run agent-sentinel's hooks on every call, or an entry fails open",
+    "doctor.cursor-hooks": "agent-sentinel's Cursor hooks leave something unchecked, or a file cannot be read",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -1822,6 +1864,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.codex if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.copilot-hooks-off" if line.level == "fail" else "doctor.copilot-hooks"),
                line.level, line.text, None, None) for line in extras.copilot if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.cursor-hooks-off" if line.level == "fail" else "doctor.cursor-hooks"),
+               line.level, line.text, None, None) for line in extras.cursor if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]

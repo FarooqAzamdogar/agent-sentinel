@@ -814,7 +814,7 @@ class TheCommands(EndToEndTest):
 
         code, out, _ = self.cli("clients")
         self.assertEqual(code, 0)
-        self.assertIn("2 server(s): 1 NOT protected, 1 remote (cannot be protected)", out)
+        self.assertIn("2 server(s): 1 NOT protected, 1 remote (NOT protected)", out)
         code, out, _ = self.cli("doctor", "--format", "json")
         statuses = {s["name"]: s["status"] for c in json.loads(out)["configs"] for s in c["servers"]}
         self.assertEqual((code, statuses), (1, {"notes": "unprotected", "remote": "remote"}))
