@@ -5,7 +5,9 @@ holds a log to the parts of SARIF 2.1.0 that GitHub's code scanning requires, as
 its documentation lists them (the page and the date are in sarif.py), and the
 action is read as text and its two scripts are run against stand-ins: a
 temporary folder for the repository, and a function in place of the request to
-GitHub.
+GitHub. The runs that .github/workflows/action-runs.yml makes on GitHub are made
+here too, on the same fixtures (tests/action_fixtures), and held to the same
+table (tests/action_check.py).
 """
 
 import base64
@@ -14,6 +16,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -24,9 +27,11 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import action_check
 from cli_support import FAKE_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
 from support import INJECTION, ROOT
 from test_cli_doctor import DoctorTest
+from test_packaging import files_here, tracked_files
 from agent_sentinel import __version__, bridge, cli_doctor, cli_inspect, cli_scan_repo, repo_scan, sarif
 from agent_sentinel.server_probe import ListedTool, ProbeResult
 from agent_sentinel.textutil import printable
@@ -1009,11 +1014,16 @@ class TheAction(unittest.TestCase):
         self.assertNotIn("\t", action_text())
         self.assertTrue(action_text().isascii())
 
-    def test_it_says_that_it_has_not_run_on_github_and_so_does_the_readme(self):
-        self.assertIn("NOT RUN ON GITHUB YET", action_text())
+    def test_it_says_where_it_runs_on_github_and_so_does_the_readme(self):
+        # Until 0.9.0 it said that it had not run on GitHub: since then a workflow runs it on every push.
+        self.assertNotIn("NOT RUN ON GITHUB YET", action_text())
+        self.assertIn("# It runs on every push in .github/workflows/action-runs.yml", action_text())
+        workflow = (ROOT / ".github" / "workflows" / "action-runs.yml").read_text(encoding="utf-8")
+        self.assertIn("      - uses: ./\n", workflow)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         section = readme.split("## In CI: SARIF and a GitHub Action")[1].split("\n## ")[0]
-        self.assertIn("has not run on GitHub yet", section)
+        self.assertNotIn("has not run on GitHub yet", section)
+        self.assertIn("runs on every push in `.github/workflows/action-runs.yml`", section)
         self.assertIn("uses: FarooqAzamdogar/agent-sentinel@FULL_COMMIT_ID\n", section)
         self.assertIn("pin it to a full commit id", section)
         self.assertIn("security-events: write", section)
@@ -1214,6 +1224,124 @@ class TheActionRuns(IsolatedHomeTest):
         self.write("project/a.txt", "Lentil soup.")
         code, out, said = self.run_script(command="scan", files="a.txt")
         self.assertEqual((code, said.get("exit-code")), (0, "0"), out)
+
+
+FIXTURES = ROOT / "tests" / "action_fixtures"
+ACTION_RUNS = ROOT / ".github" / "workflows" / "action-runs.yml"
+
+
+def workflow_runs():
+    """The runs of action-runs.yml's matrix: (command, fixture, the input `files`, the input `fail-on-findings`)."""
+    return re.findall(r"^          - \{command: ([\w-]+), fixture: (\w+), files: \"([^\"]*)\", "
+                      r"fail-on-findings: \"(true|false)\"\}$", ACTION_RUNS.read_text(encoding="utf-8"), re.MULTILINE)
+
+
+class TheActionOnItsFixtures(IsolatedHomeTest):
+    """The runs .github/workflows/action-runs.yml makes on GitHub, made here: the action's first script on each
+    folder of tests/action_fixtures, held to tests/action_check.py by the function the workflow calls."""
+
+    def run_on(self, fixture, command, files):
+        """Put the fixture where the workflow puts it, at the top of the folder, and run the script there."""
+        for path in self.project.iterdir():  # the folder itself is the current one, which Windows keeps
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        shutil.copytree(FIXTURES / fixture, self.project, dirs_exist_ok=True)
+        return TheActionRuns.run_script(self, command=command, files=files, upload="false")
+
+    def test_every_run_of_the_workflow_gives_what_tests_action_check_expects(self):
+        runs = workflow_runs()
+        self.assertGreaterEqual(len(runs), 6)  # the search works
+        # The action's last step, which the script does not run: it fails the step for exit code 1 when
+        # fail-on-findings is "true". The script itself fails it for any other trouble.
+        self.assertIn('if [ "$AGENT_SENTINEL_EXIT_CODE" = "1" ] && [ "$AGENT_SENTINEL_FAIL" = "true" ]; then',
+                      action_text())
+        for command, fixture, files, fail_on_findings in runs:
+            with self.subTest(command=command, fixture=fixture, fail_on_findings=fail_on_findings):
+                code, out, said = self.run_on(fixture, command, files)
+                failed = code != 0 or (said.get("exit-code") == "1" and fail_on_findings == "true")
+                problems = action_check.check(command, fixture, fail_on_findings,
+                                              "failure" if failed else "success",
+                                              said.get("exit-code", ""), said.get("sarif-file", ""))
+                self.assertEqual(problems, [], out)
+                check_log(self, Path(said["sarif-file"]).read_text(encoding="utf-8"))
+
+    def test_the_workflow_and_the_table_name_the_same_runs_and_every_command_the_action_offers(self):
+        runs = workflow_runs()
+        self.assertEqual({(command, fixture) for command, fixture, _, _ in runs}, set(action_check.EXPECTED))
+        offered = re.search(r'^COMMANDS = \((.*)\)$', script("RUN"), re.MULTILINE).group(1)
+        self.assertEqual({command for command, _ in action_check.EXPECTED}, set(re.findall(r'"([\w-]+)"', offered)))
+        self.assertEqual(sorted(path.name for path in FIXTURES.iterdir()), sorted(action_check.FIXTURES))
+        self.assertEqual({fixture for _, fixture in action_check.EXPECTED}, set(action_check.FIXTURES))
+        # Each finding, and the step's failing and passing, is seen at least once.
+        self.assertIn(("scan-repo", "planted", "", "false"), runs)
+        self.assertIn(("scan-repo", "planted", "", "true"), runs)
+
+    def test_the_planted_fixture_finds_something_with_every_command_and_the_clean_one_nothing(self):
+        for (command, fixture), (exit_code, results) in action_check.EXPECTED.items():
+            with self.subTest(command=command, fixture=fixture):
+                self.assertEqual((exit_code, bool(results)), ("1", True) if fixture == "planted" else ("0", False))
+        planted = set().union(*(results for (_, fixture), (_, results) in action_check.EXPECTED.items()
+                                if fixture == "planted"))
+        self.assertEqual({file for file, _ in planted},
+                         {path.relative_to(FIXTURES / "planted").as_posix()
+                          for path in (FIXTURES / "planted").rglob("*") if path.is_file()})
+
+    def test_no_file_of_a_fixture_is_one_the_top_of_the_repository_has(self):
+        # The workflow copies the fixture over the top of its checkout: it must not replace a file there.
+        for fixture in action_check.FIXTURES:
+            for path in (FIXTURES / fixture).rglob("*"):
+                with self.subTest(path=path):
+                    self.assertFalse((ROOT / path.relative_to(FIXTURES / fixture)).exists())
+
+    def test_the_repository_has_no_agent_file_but_the_fixtures(self):
+        # scan-repo checks the whole checkout in the workflow, so what it finds there must be the fixture's.
+        paths = tracked_files() or files_here()
+        self.assertIn("tests/support.py", paths)  # the list is this project's
+        found = [path for path in paths if repo_scan.kind_of(tuple(path.split("/")))]
+        self.assertTrue(found)  # the search works
+        self.assertEqual([path for path in found if not path.startswith("tests/action_fixtures/")], [])
+
+    def test_the_check_names_each_way_a_run_can_go_wrong(self):
+        code, out, said = self.run_on("planted", "scan", "AGENTS.md")
+        log = said["sarif-file"]
+        self.assertEqual(action_check.check("scan", "planted", "true", "failure", "1", log), [], out)
+        for given, problem in ((("scan", "planted", "true", "failure", "0", log), "the output exit-code is '0'"),
+                               (("scan", "planted", "true", "success", "1", log), "ended in 'success', expected"),
+                               (("scan", "planted", "false", "failure", "1", log), "expected 'success'"),
+                               (("scan", "planted", "true", "failure", "1", ""), "the output sarif-file is empty"),
+                               (("scan", "planted", "true", "failure", "1", log + ".x"), "not name a readable SARIF"),
+                               (("scan", "clean", "true", "success", "0", log), "found and not expected: "
+                                                                                 "instruction_override in AGENTS.md"),
+                               (("doctor", "planted", "true", "failure", "1", log), "not found: "
+                                                                                    "doctor.server-unprotected in"),
+                               (("inspect", "planted", "true", "failure", "1", log), "no expectation for")):
+            with self.subTest(given=given[:5]):
+                self.assertTrue(any(problem in line for line in action_check.check(*given)),
+                                action_check.check(*given))
+        # A result without a file is taken only where UNPLACED names its rule.
+        code, out, said = self.run_on("clean", "doctor", "")
+        self.assertEqual(action_check.check("doctor", "clean", "true", "success", "0", said["sarif-file"]), [], out)
+        with mock.patch.dict(action_check.UNPLACED, {"doctor": set()}):
+            self.assertTrue(any("without a file" in line for line in
+                                action_check.check("doctor", "clean", "true", "success", "0", said["sarif-file"])))
+
+    def test_started_as_the_workflow_starts_it_it_says_each_problem_in_an_annotation(self):
+        code, out, said = self.run_on("planted", "scan-repo", "")
+        given = {"ACTION_COMMAND": "scan-repo", "ACTION_FIXTURE": "planted", "ACTION_FAIL_ON_FINDINGS": "false",
+                 "ACTION_OUTCOME": "success", "ACTION_EXIT_CODE": said["exit-code"],
+                 "ACTION_SARIF_FILE": said["sarif-file"]}
+        self.assertEqual(set(given), set(action_check.ENVIRONMENT))
+        program = str(ROOT / "tests" / "action_check.py")
+        for changed, expected_code in (({}, 0), ({"ACTION_OUTCOME": "failure", "ACTION_EXIT_CODE": "0"}, 1)):
+            with self.subTest(changed=changed):
+                done = subprocess.run([sys.executable, "-I", program], env={**os.environ, **given, **changed},
+                                      capture_output=True, timeout=60)
+                text = done.stdout.decode("utf-8")
+                self.assertEqual(done.returncode, expected_code, text)
+                errors = [line for line in text.splitlines() if line.startswith("::error ")]
+                self.assertEqual(bool(errors), bool(expected_code), text)
+                self.assertTrue(all(line.startswith("::error title=the action's scan-repo on the planted fixture::")
+                                    for line in errors), text)
+        self.assertEqual(action_check.annotation("50%\r\nnext"), "50%25%0D%0Anext")
 
 
 class TheUpload(TempFolderTest):

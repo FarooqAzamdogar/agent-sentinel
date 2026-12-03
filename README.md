@@ -2147,7 +2147,7 @@ Things to know:
 
 ### The GitHub Action
 
-The repository is also a GitHub Action that runs `scan-repo`, `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0 and has not run on GitHub yet**: it was written from GitHub's documentation and is tested here against stand-ins. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
+The repository is also a GitHub Action that runs `scan-repo`, `doctor` or `scan` on the checked-out repository and uploads the log. **It is new in 0.8.0, and runs on every push in `.github/workflows/action-runs.yml`**: on Linux and Windows, `scan-repo`, `doctor` and `scan`, each on a folder with nothing to find and on one with a finding of each kind, with `upload: false`; a step then checks its outputs, its log, and whether it failed as its inputs say it should. The upload runs there only when that workflow is started by hand: it was written from GitHub's documentation and is tested here against a stand-in for GitHub. Read [action.yml](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/action.yml) before you use it, and pin it to a full commit id (the 40 characters `git rev-parse HEAD` prints for the release you reviewed), never to a branch or a tag, which can move:
 
 ```yaml
 name: agent-sentinel

@@ -7,8 +7,13 @@ branding:
   icon: shield
   color: gray-dark
 
-# New in 0.8.0, and NOT RUN ON GITHUB YET: it is written from GitHub's documentation and held to it by
-# tests/test_sarif.py, which is not the same as having run. Read it before you use it.
+# New in 0.8.0. Read it before you use it.
+#
+# It runs on every push in .github/workflows/action-runs.yml, from this repository's checkout: on Linux and
+# Windows, scan-repo, doctor and scan, each on a folder with nothing to find and on one with a finding of
+# each kind, with `upload: false`. A step then checks its outputs, its log, and whether it failed as its
+# inputs say it should. The upload runs there only when that workflow is started by hand; it is written
+# from GitHub's documentation and held to it by tests/test_sarif.py.
 #
 # How to use it: pin it to a full commit id, never to a branch or a tag that can move.
 #
