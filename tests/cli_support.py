@@ -100,6 +100,12 @@ class IsolatedHomeTest(TempFolderTest):
         running.start()
         self.addCleanup(running.stop)
         self._stand_in_for_managed_settings()
+        # Cursor's enterprise hooks file (/etc/cursor, %ProgramData%\Cursor) is a system location too.
+        self.cursor_enterprise = self.folder / "enterprise-cursor" / "hooks.json"
+        enterprise = mock.patch("agent_sentinel.cursor_config.enterprise_file",
+                                side_effect=lambda *_args, **_kwargs: str(self.cursor_enterprise))
+        enterprise.start()
+        self.addCleanup(enterprise.stop)
         environment = mock.patch.dict(os.environ, {
             "HOME": str(self.user), "USERPROFILE": str(self.user), "APPDATA": str(self.appdata),
             "LOCALAPPDATA": str(self.local_appdata), "XDG_CONFIG_HOME": str(self.user / ".config"),

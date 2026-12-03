@@ -145,7 +145,8 @@ class TheTableOfAgentFiles(unittest.TestCase):
                                as_file or inside)
         # No agent files of a repository, each for the reason repo_scan gives beside SHELL_STARTUP_FILES.
         self.assertEqual(sorted(name for name, kind in kinds.items() if kind is None), sorted(
-            [".git/hooks", ".git/config", "profile.ps1", *repo_scan.SHELL_STARTUP_FILES]))
+            [".git/hooks", ".git/config", "profile.ps1", repo_scan.CURSOR_ENTERPRISE_HOOKS,
+             *repo_scan.SHELL_STARTUP_FILES]))
         # Agent files the scan reports as not read ("file.not-read"): their format is not known to it.
         self.assertEqual(sorted(name for name, kind in kinds.items() if kind == repo_scan.OTHER), [
             ".claude/dev-mods", ".claude/hooks", ".claude/plugins", ".codex/requirements.toml",

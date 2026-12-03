@@ -72,6 +72,8 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `codex_config.py` | Codex CLI's hook files: what `hook install codex` writes and `hook uninstall` takes out, the strict TOML reader, and what `doctor` reads about approval and switches. | audit_chain, cli_common, cli_hook, clients, codex_hooks, config_file, control_plane, home, hosts, launch, leaks, textutil |
 | `copilot_hooks.py` | GitHub Copilot's hook contract: the one of its two payloads it reads (and the event its entry names), a shell call's one recorded shape, its answers written out. | firewall, hosts, jsonutil, policy, textutil |
 | `copilot_config.py` | GitHub Copilot's hook files: what `hook install copilot` writes (a line for bash and one for PowerShell) and `hook uninstall` takes out, and what `doctor` reads about the switches that turn hooks off. | audit_chain, cli_common, cli_hook, clients, config_file, control_plane, copilot_hooks, home, hosts, launch, leaks, textutil |
+| `cursor_hooks.py` | Cursor's hook contract (experimental): its six events read in, the Terminal UI's payload refused, an MCP call judged by the strictest verdict any server's name could get, a second sighting of a call that counts nothing, its answers written out. | claude_hooks, commands, firewall, hosts, jsonutil, policy, session, textutil |
+| `cursor_config.py` | Cursor's hooks files: what `hook install cursor` writes (`failClosed` and a timeout on every entry, a PowerShell line on Windows) and `hook uninstall` takes out, and what `doctor` reads in the user's, the project's and the enterprise file. | audit_chain, cli_common, cli_hook, clients, config_file, control_plane, copilot_config, cursor_hooks, home, hosts, launch, leaks, textutil, wrapping |
 
 ### The command line
 

@@ -23,6 +23,8 @@ os.environ.pop("CLAUDE_CONFIG_DIR", None)
 os.environ.pop("CODEX_HOME", None)
 # And COPILOT_HOME, which moves the folder GitHub Copilot's hooks and settings are read from.
 os.environ.pop("COPILOT_HOME", None)
+# And the variable that switches the grok Terminal UI's Cursor hooks off, which `doctor` names.
+os.environ.pop("GROK_CURSOR_HOOKS_ENABLED", None)
 
 from agent_sentinel import Policy  # noqa: E402
 from agent_sentinel.auditlog import META_EVENTS  # noqa: E402

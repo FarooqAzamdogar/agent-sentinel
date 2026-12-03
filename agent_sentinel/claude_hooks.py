@@ -1019,11 +1019,14 @@ def _log_note(
 
 # ---- the tool events -------------------------------------------------------------------------------
 
-def _call_decision(firewall: Firewall, event: dict[str, Any]) -> Decision:
-    """The firewall's decision on the call an event carries; an "ask" comes back pending (defer_ask)."""
+def _call_decision(firewall: Firewall, event: dict[str, Any], count: bool = True) -> Decision:
+    """The firewall's decision on the call an event carries; an "ask" comes back pending (defer_ask).
+
+    count: False for a sighting of a call that another event counts (Firewall.check_call).
+    """
     tool, call_id = event["tool_name"], event.get("tool_use_id")
     try:
-        return firewall.check_call(tool, event["tool_input"], defer_ask=True, call_id=call_id)
+        return firewall.check_call(tool, event["tool_input"], defer_ask=True, call_id=call_id, count=count)
     except RateLimitStateError as exc:
         return firewall.refuse(
             tool, f"the rate limits could not be counted: {exc}", public_reason=_UNCHECKED_CALL,

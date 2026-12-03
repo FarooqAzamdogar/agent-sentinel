@@ -578,6 +578,7 @@ class Firewall:
         *,
         defer_ask: bool = False,
         call_id: str | None = None,
+        count: bool = True,
     ) -> Decision:
         """Decide whether the agent may call `tool` with `args`.
 
@@ -604,6 +605,9 @@ class Firewall:
                    has one (a hook gets the client's tool_use_id). Default: a new
                    random id. Either way it is in `decision.call_id`; pass it to
                    scan_result for the call's result.
+        count:     False for a second sighting of a call that another check counts (a host that sends one
+                   call to two hooks, as Cursor does): the rate limits and the session limits are neither
+                   read nor counted, and everything else is judged as always.
 
         The arguments are checked as JSON: every check (the secret guard, the
         policy, an approver, the audit record) reads the copy that
@@ -633,7 +637,7 @@ class Firewall:
         # From here on `args` is the JSON copy: the session limits (their counts, max_distinct values and
         # identical-call hashes) and approval memory read it too, so a Path and its text are one value.
         try:
-            decision = self._decide_call(tool, args, defer_ask, call_id)
+            decision = self._decide_call(tool, args, defer_ask, call_id, count)
         except _Uncheckable as exc:
             return self.refuse(tool, str(exc), public_reason=_UNCHECKED_CALL_REFUSAL, rule=RULE_SESSION,
                                call_id=call_id)
@@ -1278,7 +1282,8 @@ class Firewall:
 
     # ---- internals: calls ---------------------------------------------------
 
-    def _decide_call(self, tool: str, args: dict[str, Any], defer_ask: bool, call_id: str) -> Decision:
+    def _decide_call(self, tool: str, args: dict[str, Any], defer_ask: bool, call_id: str,
+                     count: bool = True) -> Decision:
         # The secret guard runs first, so that its answer does not depend on the
         # policy. If it ran after, "looks like a secret" would tell a probing
         # agent that the policy would have let the call through.
@@ -1306,9 +1311,9 @@ class Firewall:
         # A call a session limit refuses is refused before the rate limits count it: a refused call takes no
         # place in them, so repeating it cannot crowd out the calls that are allowed. Counted on a copy here;
         # the counts are kept below, once the rate limits have let the call through too.
-        limits = self._session_limits(tool, args)
-        full = self._full_session_limit(limits, tool, args)
-        if full is None:
+        limits = self._session_limits(tool, args) if count else []
+        full = self._full_session_limit(limits, tool, args) if count else None
+        if full is None and count:
             now = time.monotonic() if self._rate_clock is None else self._rate_clock()
             bucket = self._limiter.over_limit(self.policy.call_limits(tool), now)
             if bucket is not None:
