@@ -2502,5 +2502,71 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         self.assertEqual(set(fields), set(self.handler))
 
 
+class DevinLoadsTheClaudeCodeHook(DoctorTest):
+    """Devin Local and Devin CLI load Claude Code's settings files by default, and `hook claude-code` refuses every
+    call they send it: doctor's "Claude Code hooks" section says so where Devin is used."""
+
+    def setUp(self):
+        super().setUp()
+        policy = self.write_private("user/.agent-sentinel/hook-policy.json", templates.template("claude-code"))
+        handler = cli_hook.hook_handler(sys.executable, True, str(policy), str(self.home / "audit.jsonl"),
+                                        str(self.home / "hook-state"))
+        self.hooks = cli_hook.hook_groups(handler)
+        self.config_path = self.config({"s": self.wrapped("s")})
+        self.devin = cli_doctor.devin_folder()  # in the temporary home: APPDATA on Windows, ~/.config elsewhere
+
+    def section(self):
+        code, out, err = run_cli("doctor", "--config", self.config_path, "--format", "json")
+        self.assertIn(code, (0, 1), err)
+        lines = json.loads(out)["claude_code"]
+        return code, " | ".join(f"[{line['level']}] {line['text']}" for line in lines)
+
+    def test_a_hook_devin_loads_is_a_warning_that_says_how_to_turn_the_loading_off(self):
+        settings = self.write("user/.claude/settings.json", {"hooks": self.hooks})
+        self.devin.mkdir(parents=True)
+        code, text = self.section()
+        self.assertEqual(code, 0, "a warning: Claude Code's own calls are still judged")
+        self.assertIn(f"[warn] Devin Local and Devin CLI load agent-sentinel's Claude Code hook from {settings}", text)
+        self.assertIn("refuses every call they send it", text)
+        self.assertIn(f'"read_config_from": {{"claude": false}} in {self.devin / "config.json"}', text)
+        # A project's settings are loaded too.
+        settings.unlink()
+        self.write("project/.claude/settings.json", {"hooks": self.hooks})
+        self.assertIn("Devin Local and Devin CLI load", self.section()[1])
+
+    def test_nothing_is_said_without_devin_without_the_hook_or_with_the_loading_turned_off(self):
+        self.write("user/.claude/settings.json", {"hooks": self.hooks})
+        self.assertNotIn("Devin", self.section()[1])
+        self.devin.mkdir(parents=True)
+        self.write(str((self.devin / "config.json").relative_to(self.folder)),
+                   {"read_config_from": {"claude": False, "cursor": True}})
+        self.assertNotIn("Devin", self.section()[1])
+        self.write("user/.claude/settings.json", {"model": "opus"})
+        (self.devin / "config.json").unlink()
+        self.assertNotIn("Devin", self.section()[1])
+
+    def test_a_devin_config_that_cannot_be_read_or_leaves_the_loading_on_is_a_warning(self):
+        self.write("user/.claude/settings.json", {"hooks": self.hooks})
+        self.devin.mkdir(parents=True)
+        config = self.devin / "config.json"
+        for content, unreadable in (('{"read_config_from": {"claude": true}}', False),
+                                    ('{"read_config_from": {}}', False),
+                                    ('{"read_config_from": {"claude": "false"}}', False), ("{not json", True),
+                                    ('{"a": 1, "a": 2}', True)):
+            with self.subTest(content):
+                config.write_text(content, encoding="utf-8")
+                text = self.section()[1]
+                self.assertIn("Devin Local and Devin CLI load", text)
+                self.assertEqual("cannot be read" in text, unreadable)
+
+    def test_devins_folder_is_found_as_devin_documents_it_on_each_system(self):
+        self.assertEqual(cli_doctor.devin_folder({"APPDATA": r"C:\Users\me\AppData\Roaming"}, "win32"),
+                         Path(r"C:\Users\me\AppData\Roaming") / "devin")
+        self.assertIsNone(cli_doctor.devin_folder({"APPDATA": "relative"}, "win32"))
+        self.assertIsNone(cli_doctor.devin_folder({}, "win32"))
+        self.assertEqual(cli_doctor.devin_folder({"HOME": "/home/me"}, "linux"), Path("/home/me") / ".config" / "devin")
+        self.assertEqual(cli_doctor.devin_folder({"HOME": "/Users/me"}, "darwin"), Path("/Users/me/.config/devin"))
+
+
 if __name__ == "__main__":
     unittest.main()

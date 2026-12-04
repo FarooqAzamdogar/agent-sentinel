@@ -499,7 +499,8 @@ class WhatInstallSaysAboutClaudeCodesOwnTools(InstallTest):
 class TheCommandClaudeCodeRuns(InstallTest):
     """`hook claude-code` starts anew for every event, so it loads only what answering one needs."""
 
-    EVENT = {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_use_id": "t",
+    EVENT = {"session_id": "s", "transcript_path": "/t.jsonl", "cwd": "/p", "hook_event_name": "PreToolUse",
+             "tool_name": "Read", "tool_use_id": "t",
              "tool_input": {"file_path": "notes.txt"}, "permission_mode": "default"}
 
     def run_event(self, *words, event=None, code=None):

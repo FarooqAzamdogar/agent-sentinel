@@ -1633,7 +1633,7 @@ class TheHooksAuditOptions(LogTest):
         self.state = self.folder / "state"
 
     def hook(self, event, *options, audit=None):
-        event = {"session_id": "s-1", **event}
+        event = {"session_id": "s-1", "transcript_path": "/t.jsonl", "cwd": "/p", **event}
         code, out, err = run_cli("hook", "claude-code", "--policy", self.policy, "--audit", audit or self.audit,
                                  "--state-dir", self.state, *options, stdin=json.dumps(event).encode())
         self.assertIn(code, (0, 2))

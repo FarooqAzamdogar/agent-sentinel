@@ -158,7 +158,8 @@ class TheAuditTrailOfTheHook(EndToEndTest):
         ]
         for event in events:
             code, out, err = self.cli("hook", "claude-code", *options,
-                                      stdin=json.dumps({"session_id": "s-1", **event}).encode())
+                                      stdin=json.dumps({"session_id": "s-1", "transcript_path": "/t.jsonl", "cwd": "/p",
+                                                        **event}).encode())
             self.assertEqual(code, 0, err)
         records = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([record["event"] for record in records], ["chain_start", "session_start", "call", "call"])

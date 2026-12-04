@@ -100,6 +100,7 @@ HOSTS: dict[str, Host] = {
         Host("codex", "Codex CLI", adapter="codex_hooks", installation="codex_config"),
         Host("copilot", "GitHub Copilot", adapter="copilot_hooks", installation="copilot_config"),
         Host("cursor", "Cursor", adapter="cursor_hooks", installation="cursor_config"),
+        Host("gemini", "Gemini CLI", adapter="gemini_hooks", installation="gemini_config"),
     )
 }
 

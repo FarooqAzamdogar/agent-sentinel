@@ -917,6 +917,126 @@ TEMPLATES["cursor"] = Template(
 )
 
 
+# Gemini CLI's own tools as its tools reference lists them (https://geminicli.com/docs/reference/tools/), read
+# on the day below with the shell, file system and web fetch pages that give their arguments; a test holds the
+# gemini template to the table as it does for Codex. An MCP tool is judged as mcp__<server>__<tool>, with the
+# server Gemini CLI names (gemini_hooks.py). To update: read the reference's list, add every name here, and
+# the test says which need a decision.
+GEMINI_TOOL_TABLE_DATE = "2026-12-04"
+GEMINI_DOCUMENTED_TOOLS = (
+    "run_shell_command", "glob", "grep_search", "list_directory", "read_file", "read_many_files", "replace",
+    "write_file", "ask_user", "write_todos", "tracker_create_task", "tracker_update_task", "tracker_get_task",
+    "tracker_list_tasks", "tracker_add_dependency", "tracker_visualize", "list_mcp_resources", "read_mcp_resource",
+    "activate_skill", "get_internal_docs", "enter_plan_mode", "exit_plan_mode", "complete_task", "update_topic",
+    "google_web_search", "web_fetch",
+)
+GEMINI_SHELL_TOOL = "run_shell_command"
+# The tools whose argument names the pages give, and the argument that names the file or folder.
+GEMINI_READ_TOOLS: dict[str, str] = {"read_file": "file_path", "list_directory": "dir_path"}
+GEMINI_SEARCH_TOOLS: dict[str, tuple[str, str]] = {"glob": ("path", "pattern"), "grep_search": ("path", "include")}
+GEMINI_WRITE_TOOLS: dict[str, str] = {"write_file": "file_path", "replace": "file_path"}
+# Tools that neither read nor send anything the flow rules care about: questions to the person, the to-do
+# list, plan mode, the end of a subagent's task, the session's topic.
+GEMINI_PLAIN_TOOLS = ("ask_user", "write_todos", "enter_plan_mode", "exit_plan_mode", "complete_task", "update_topic")
+# Tools that bring text this machine holds into the conversation: a skill's instructions, Gemini CLI's docs.
+GEMINI_LOCAL_TEXT_TOOLS = ("activate_skill", "get_internal_docs")
+# The task tracker is marked experimental there, and its inputs were not read: refused until a rule names it.
+GEMINI_TOOLS_WITHOUT_A_RULE = ("tracker_create_task", "tracker_update_task", "tracker_get_task", "tracker_list_tasks",
+                               "tracker_add_dependency", "tracker_visualize")
+# web_fetch takes no URL argument: its one argument is a prompt that holds the URLs, anywhere in the text. A
+# URL there is refused when its host is this machine or a name of the local network (an IP address, a name
+# without a dot, a local suffix, the cloud metadata service), or when its host part cannot be read with
+# certainty (a user name, a backslash, "%", a character beyond ASCII, more than MAX_URL_HOST_CHARS). Every
+# repetition is bounded, so the search stays linear on any text. URLs without a scheme are not seen.
+MAX_URL_HOST_CHARS = 255
+_HOST_END = r"\.?(:[0-9]{0,5})?([/?#\s\"'<>)\]]|$)"
+LOCAL_URL_IN_TEXT = (
+    r"(?<![a-z0-9+.-])(https?|wss?|ftp):[/\\]{0,8}("
+    # (?-i: ...): no case folding here, through which "s" and "k" would match the class (as U+017F and U+212A).
+    r"[^/?#\s]{0," + str(MAX_URL_HOST_CHARS) + r"}(?-i:[@\\%\u0080-\U0010ffff])"
+    r"|[^/?#\s]{" + str(MAX_URL_HOST_CHARS + 1) + r"}"
+    r"|\["
+    r"|[0-9.]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
+    + r"|[^./?#:@\s\\]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
+    + r"|[^/?#:@\s\\]{0," + str(MAX_URL_HOST_CHARS) + r"}\.(localhost|local|internal|home\.arpa)" + _HOST_END
+    + r"|metadata\.goog" + _HOST_END + r")"
+)
+
+
+def _gemini() -> dict[str, Any]:
+    """A policy for the Gemini CLI hooks (`hook install gemini`, experimental), with Gemini CLI's own tool names.
+
+    Gemini CLI documents no "ask" answer for a hook, so this template asks
+    about nothing, and what the claude-code template asks about it refuses,
+    as the codex template does. The tools pages give the argument names, so
+    the rules read the file a call names:
+
+      * run_shell_command is judged as Codex's Bash, by the reader of the
+        shell Gemini CLI runs it with (PowerShell on Windows, bash elsewhere);
+      * read_file, list_directory, glob and grep_search stay out of the
+        credential folders, and a search may not start above one nor spell a
+        hidden name with wildcards in its file pattern;
+      * write_file and replace are refused for agent settings, hooks and
+        instruction files, the home folders of agents' settings, the code
+        agent-sentinel runs from and the credential folders;
+      * web_fetch never names this machine or the local network in its prompt.
+
+    MCP tools have no rule and get the default; a rule for one is written
+    mcp__<server>__<tool>. The task tracker's tools have none either.
+    """
+    policy = _baseline()
+    tools = policy["tools"]
+    tools[GEMINI_SHELL_TOOL] = {
+        "action": "allow", "labels": ["private"],
+        "deny_args": [{"arg": "command", "pattern": CONTROL_SETTING_PATTERN}],
+        "command": {"shell": "bash", "deny_classes": list(COMMAND_CLASSES_ASKED), "unreadable": "block",
+                    "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
+    }
+    for name, argument in GEMINI_READ_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": ["private"],
+                       "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    for name, (folder, files) in GEMINI_SEARCH_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": ["private"],
+                       "deny_args": [{"arg": folder, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True},
+                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN}]}
+    # Its arguments are not on the pages read: every one is held to the hidden-name pattern, and the baseline's
+    # text patterns keep credential files out by text alone.
+    tools["read_many_files"] = {"action": "allow", "labels": ["private"],
+                                "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN}]}
+    for name, argument in GEMINI_WRITE_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": [],
+                       "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)},
+                                     *write_protection((argument,), "block")]}
+    tools["web_fetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
+                          "deny_args": [{"arg": "*", "pattern": LOCAL_URL_IN_TEXT}]}
+    # A search query, a resource URI and a server name all leave the machine.
+    for name in ("google_web_search", "list_mcp_resources", "read_mcp_resource"):
+        tools[name] = {"action": "allow", "labels": ["untrusted", "sink"]}
+    tools.update(_rules(GEMINI_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    tools.update(_rules(GEMINI_LOCAL_TEXT_TOOLS, {"action": "allow", "labels": ["private"]}))
+    # A result that reads like instructions reaches the model with a notice to treat it as data (AfterTool
+    # additionalContext). One that holds a secret is refused: Gemini CLI takes no redacted copy from a hook.
+    policy["injection"]["warn_severity"] = "medium"
+    policy["secrets"]["in_results"] = "block"
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
+    return policy
+
+
+TEMPLATES["gemini"] = Template(
+    "gemini",
+    "For the Gemini CLI hooks (experimental, written from the documentation and not run against Gemini CLI): "
+    "Gemini CLI's own tools. Shell commands are judged as in codex, reads and searches stay out of credential "
+    "folders, writes are refused for agent settings, hooks and instruction files and the code agent-sentinel runs "
+    "from, and web_fetch never reaches the local network. Gemini CLI cannot ask from a hook, so what claude-code "
+    "asks about is refused here. MCP tools get the default until you add rules for them.",
+    _gemini(),
+    (
+        "Validate it: agent-sentinel validate {policy}",
+        "Install the hooks: agent-sentinel hook install gemini --policy {policy}",
+    ),
+)
+
+
 def template(name: str, roots: tuple[str, ...] = ()) -> dict[str, Any]:
     """A fresh copy of the named template's policy. KeyError for an unknown name.
 

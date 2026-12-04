@@ -146,7 +146,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
@@ -284,6 +284,7 @@ class Extras:
     codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
     copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
+    gemini: list[Line] = field(default_factory=list)  # the Gemini CLI hooks (experimental): installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
@@ -380,6 +381,69 @@ def cursor_lines() -> list[Line]:
     return [Line(level, text) for level, text in cursor_config.doctor_lines()]
 
 
+def gemini_lines() -> list[Line]:
+    """What doctor says about the Gemini CLI hooks (experimental); nothing where Gemini CLI has not been used
+    (gemini_config.py). Gemini CLI is never started to ask its version."""
+    from . import gemini_config  # here: only a machine with Gemini CLI needs what reads its files
+
+    if not gemini_config.gemini_present():
+        return []
+    return [Line(level, text) for level, text in gemini_config.doctor_lines()]
+
+
+# Devin Local and Devin CLI (formerly Windsurf): the folder of the user's config.json, and the setting in it that
+# makes them load Claude Code's hooks ("read_config_from": {"claude": ...}, true when not set). From Devin's
+# hooks overview and its read_config_from page, read 2026-12-04.
+DEVIN_FOLDER = "devin"
+DEVIN_CONFIG = "config.json"
+
+
+def devin_folder(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path | None:
+    """Where Devin keeps the user's config.json: %APPDATA%\\devin on Windows, ~/.config/devin elsewhere."""
+    environ = os.environ if environ is None else environ
+    platform = platform or sys.platform
+    if platform == "win32":
+        appdata = environ.get("APPDATA", "")
+        return Path(appdata) / DEVIN_FOLDER if appdata and home.is_absolute(appdata, platform) else None
+    user = home.user_folder(environ, platform)
+    return user / ".config" / DEVIN_FOLDER if user is not None else None
+
+
+def devin_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str, str] | None = None,
+                platform: str | None = None) -> list[Line]:
+    """A warning when Devin is used here and loads a Claude Code settings file that runs agent-sentinel's hook.
+
+    Devin loads the user's and the project's Claude Code settings files by
+    default and sends their hooks payloads that are not Claude Code's;
+    `hook claude-code` refuses them (claude_hooks._other_host), so every
+    tool call of Devin's that the hook sees is refused. Nothing when the
+    user's Devin config sets read_config_from.claude to false.
+    """
+    folder = devin_folder(environ, platform)
+    try:
+        if folder is None or not folder.is_dir():
+            return []
+    except OSError:
+        return []
+    files = [item for item in settings if control_plane.our_hook_entries(item.document)[0]]
+    if not files:
+        return []
+    config = folder / DEVIN_CONFIG
+    try:
+        document = read_config(config).document if config.is_file() else {}
+    except (OSError, ConfigError):
+        document = None
+    switch = document.get("read_config_from") if isinstance(document, dict) else None
+    if isinstance(switch, dict) and switch.get("claude") is False:
+        return []
+    named = ", ".join(printable(str(item.path)) for item in files[:3])
+    why = ("" if document is not None else
+           f" ({printable(str(config))} cannot be read, so whether it turns that off cannot be told)")
+    return [Line("warn", f"Devin Local and Devin CLI load agent-sentinel's Claude Code hook from {named}{why}, and "
+                         "`hook claude-code` refuses every call they send it, as another host's. To use Devin here, "
+                         f"set \"read_config_from\": {{\"claude\": false}} in {printable(str(config))}")]
+
+
 def run(args: argparse.Namespace) -> int:
     _versions.clear()
     saved = doctor_baseline.load(Path(full_path(args.baseline))) if args.baseline else None
@@ -400,6 +464,7 @@ def run(args: argparse.Namespace) -> int:
     if uses_claude_code:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
+        extras.claude_code += devin_lines(settings)
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -418,6 +483,8 @@ def run(args: argparse.Namespace) -> int:
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     extras.cursor = cursor_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
+    extras.gemini = gemini_lines()
+    switched_off = switched_off or any(line.level == "fail" for line in extras.gemini)
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
@@ -1720,6 +1787,10 @@ def _print_extras(extras: Extras) -> None:
         print("\nCursor hooks, experimental (installed, failing closed, and what can let a call run unchecked):")
         for line in extras.cursor:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.gemini:
+        print("\nGemini CLI hooks, experimental (installed, switched off, and what lets a call run unchecked):")
+        for line in extras.gemini:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
         if not extras.drift:
@@ -1794,6 +1865,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
         "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
+        "gemini": [{"level": line.level, "text": line.text} for line in extras.gemini],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1835,6 +1907,10 @@ SARIF_RULES = {
     "doctor.copilot-hooks": "An entry of agent-sentinel's Copilot hooks leaves a call unchecked, or cannot be read",
     "doctor.cursor-hooks-off": "Cursor does not run agent-sentinel's hooks on every call, or an entry fails open",
     "doctor.cursor-hooks": "agent-sentinel's Cursor hooks leave something unchecked, or a file cannot be read",
+    "doctor.gemini-hooks-off": "Gemini CLI does not run agent-sentinel's hooks on every call, or a setting switches "
+                               "them off",
+    "doctor.gemini-hooks": "agent-sentinel's Gemini CLI hooks leave something unchecked, fail open, or a file "
+                           "cannot be read",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -1906,6 +1982,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.copilot if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.cursor-hooks-off" if line.level == "fail" else "doctor.cursor-hooks"),
                line.level, line.text, None, None) for line in extras.cursor if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.gemini-hooks-off" if line.level == "fail" else "doctor.gemini-hooks"),
+               line.level, line.text, None, None) for line in extras.gemini if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]
