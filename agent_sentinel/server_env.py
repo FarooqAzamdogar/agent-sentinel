@@ -198,6 +198,13 @@ def looks_secret(name: str) -> bool:
 # Words that, anywhere in a name, say that the value is meant to be seen: NEXT_PUBLIC_..._KEY,
 # STRIPE_PUBLISHABLE_KEY.
 _PUBLIC_WORDS = frozenset(("PUBLIC", "PUBLISHABLE"))
+# Words that, as the last word of a name (digits aside), say that the value is where a secret is kept:
+# POSTGRES_PASSWORD_FILE (the Docker images' way of passing a secret), SSL_KEY_PATH.
+_PLACE_WORDS = frozenset(("FILE", "PATH"))
+# A GPG key's fingerprint (40 hex digits) is public: the python Docker images set GPG_KEY to that of the
+# release manager's key. A bare fingerprint is not guarded under a name with one of these words in it.
+_FINGERPRINT_WORDS = frozenset(("GPG", "PGP", "GNUPG", "FINGERPRINT"))
+_FINGERPRINT = re.compile(r"[0-9A-Fa-f]{40}")
 MIN_GUARDED_CHARS = 16  # shorter values are guarded only when the policy names them
 MAX_GUARDED_CHARS = 4096
 MAX_GUARDED_VARIABLES = 100  # the first, by name
@@ -206,6 +213,15 @@ MIN_GUARDED_ENTROPY = 3.0  # bits per character: "aaaaaaaaaaaaaaaaaaaa" and "tru
 # or holds a URL says where a secret is, and is written in harmless commands and documents. It starts like
 # a path, and has a "." or a second separator and no "+" (a key in base64 can start with "/" too).
 _PATH_START = re.compile(r"[/\\~]|\.\.?[/\\]|[A-Za-z]:[/\\]")
+# A relative path or a file name ("certs/server.key", "service-account.json", "secrets/db_password") is a
+# place too: parts of letters, digits and "._-" between separators, the last a file name with one of these
+# endings, or every letter small. A generated key in base64 has "/" in it, but no "." and both cases.
+_PATH_PART = re.compile(r"[A-Za-z0-9_.-]+")
+_PATH_SEPARATOR = re.compile(r"[/\\]")
+_FILE_EXTENSIONS = frozenset((
+    "key", "pem", "crt", "cer", "der", "csr", "p8", "p12", "pfx", "jks", "keystore", "pub", "ppk", "gpg", "asc",
+    "pgp", "kdbx", "json", "txt", "env", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "properties", "enc",
+))
 
 
 def guarded_by_name(name: str) -> bool:
@@ -214,28 +230,49 @@ def guarded_by_name(name: str) -> bool:
     Narrower than looks_secret: the name's last word (digits aside) is one of
     its words (GITHUB_TOKEN, OPENAI_API_KEY, AWS_SECRET_ACCESS_KEY, MYSQL_PWD,
     apiKey2), or it has PASSWORD, PASSWD or PASSPHRASE in it (PGPASSWORD); and
-    no word of it is PUBLIC or PUBLISHABLE. AWS_ACCESS_KEY_ID, TOKEN_URL,
-    API_KEY_FILE, SSH_AUTH_SOCK and NEXT_PUBLIC_API_KEY are not.
+    no word of it is PUBLIC or PUBLISHABLE, and its last word is not FILE or
+    PATH. AWS_ACCESS_KEY_ID, TOKEN_URL, API_KEY_FILE, POSTGRES_PASSWORD_FILE,
+    SSH_AUTH_SOCK and NEXT_PUBLIC_API_KEY are not.
     """
     if not looks_secret(name):
         return False
     words = [part.upper() for part in _NAME_PARTS.findall(name[:MAX_NAME_CHARS_READ])]
     if _PUBLIC_WORDS.intersection(words):
         return False
+    named = [word for word in words if not word.isdigit()]
+    if named and named[-1] in _PLACE_WORDS:
+        return False
     upper = name[:MAX_NAME_CHARS_READ].upper()
     if any(word in upper for word in _SECRET_INSIDE_WORDS):
         return True
-    named = [word for word in words if not word.isdigit()]
     return bool(named) and named[-1] in _SECRET_WORDS
 
 
 def _names_a_place(value: str) -> bool:
-    """Whether a value is a path or holds a URL (see _PATH_START)."""
+    """Whether a value is a path or a file name, or holds a URL (see _PATH_START and _PATH_PART)."""
     if "://" in value:
         return True
-    if not _PATH_START.match(value) or "+" in value:
+    if _PATH_START.match(value) and "+" not in value:
+        return "." in value or sum(value.count(separator) for separator in "/\\") >= 2 or value.startswith("~")
+    parts = _PATH_SEPARATOR.split(value)
+    if not all(_PATH_PART.fullmatch(part) for part in parts):
         return False
-    return "." in value or sum(value.count(separator) for separator in "/\\") >= 2 or value.startswith("~")
+    name, dot, extension = parts[-1].rpartition(".")
+    if name and dot and extension.lower() in _FILE_EXTENSIONS:
+        return True
+    return len(parts) >= 2 and value == value.lower()
+
+
+def _a_public_fingerprint(name: str, value: str) -> bool:
+    """Whether a value is a bare GPG key fingerprint under a name that says it is one (see _FINGERPRINT_WORDS).
+
+    Not under a name with PASSWORD, PASSWD or PASSPHRASE in it: a passphrase
+    can be written in hex too.
+    """
+    upper = name[:MAX_NAME_CHARS_READ].upper()
+    if any(word in upper for word in _SECRET_INSIDE_WORDS) or not _FINGERPRINT.fullmatch(value):
+        return False
+    return not _FINGERPRINT_WORDS.isdisjoint(part.upper() for part in _NAME_PARTS.findall(name[:MAX_NAME_CHARS_READ]))
 
 
 def _entropy(text: str) -> float:
@@ -254,7 +291,8 @@ def secret_values(environ: Mapping[str, str], skip: Iterable[str] = (), windows:
     A variable counts when guarded_by_name says so of its name, and its value
     has MIN_GUARDED_CHARS to MAX_GUARDED_CHARS characters, at least
     MIN_GUARDED_ENTROPY bits of entropy per character, and does not name a file,
-    a folder or a URL. Names in `skip` (those the policy names already) are
+    a folder or a URL, nor is a GPG key's public fingerprint under a name that
+    says so (GPG_KEY). Names in `skip` (those the policy names already) are
     left out, and so is a value already taken. At most MAX_GUARDED_VARIABLES
     variables, the first by name, so that the same environment always gives
     the same ones.
@@ -271,7 +309,7 @@ def secret_values(environ: Mapping[str, str], skip: Iterable[str] = (), windows:
         value = value.strip()
         if not MIN_GUARDED_CHARS <= len(value) <= MAX_GUARDED_CHARS or value in taken:
             continue
-        if _names_a_place(value) or _entropy(value) < MIN_GUARDED_ENTROPY:
+        if _names_a_place(value) or _a_public_fingerprint(name, value) or _entropy(value) < MIN_GUARDED_ENTROPY:
             continue
         values[name] = value
         taken.add(value)
