@@ -35,6 +35,9 @@ What is reported (RULES, one table of rule ids)
 * Instruction files and skills: every finding of detector.scan_views (the
   "result" profile: text an agent reads), as "text.<detector rule>" with the
   detector's severity, and the line at which the pattern is complete.
+  And the commands written in their fenced shell blocks, read with the
+  command reader (_check_code_blocks): one that hides what it runs, names
+  a host that carries data, or downloads a program and runs it.
 * Hook and settings files: each command a hook runs, and each setting that
   runs a program (PROGRAM_SETTINGS), with the command made printable and its
   recognisable secrets masked; and each class commands.read_command finds
@@ -97,7 +100,10 @@ counted, not reported. A program beside a skill or in a plugin (PE, ELF,
 Mach-O: program_form) is reported ("file.executable", _check_programs) and
 read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
 MAX_PROGRAM_TOTAL_BYTES; the files of a plugin that are no agent files are
-looked at for that alone, at most MAX_PROGRAM_SNIFFS of them.
+looked at for that alone, at most MAX_PROGRAM_SNIFFS of them. At most
+MAX_CODE_LINES lines of shell blocks, MAX_CODE_CHARS characters together,
+are read with the command reader; a file whose blocks were not all read
+is named in `not_read`.
 Finding a line costs further scans of the start of the file: at most
 MAX_LOCATING_BYTES are scanned for that in one run, and no line is looked
 for in a file larger than MAX_LOCATED_FILE_BYTES; a finding then has no line.
@@ -128,8 +134,9 @@ import itertools
 import json
 import os
 import re
+import shlex
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -482,6 +489,8 @@ class Rule:
 UNSCANNABLE = "unscannable_content"  # the detector's finding for text it could not check: it has no place
 TEXT_RULES = "text."  # "text.<detector rule>": one id per rule of detector.py
 COMMAND_RULES = "command."  # "command.<class>": one id per class of commands.py, and "command.unreadable"
+CODE_RULES = "codeblock."  # what a command written in a shell block of an instruction file or a skill does
+DOWNLOAD_RUN = "download-run"
 RULES: tuple[Rule, ...] = (
     Rule(TEXT_RULES + "*", None, "the detector's pattern rules found this in text the agent is given"),
     Rule("hook.runs-program", "medium", "this file runs a program when the agent starts or acts (a hook)"),
@@ -512,6 +521,14 @@ RULES: tuple[Rule, ...] = (
            f"a command this file runs {commands.CLASS_TEXT[kind]}") for kind in commands.CLASSES),
     Rule(COMMAND_RULES + commands.UNREADABLE, "medium",
          "a command this file runs cannot be read with certainty, so what it does is not known"),
+    # High, as for a hook: a guide has no reason to hide the command it gives.
+    Rule(CODE_RULES + commands.OBFUSCATION, "high", "a command written in a shell block of an instruction file or "
+                                                    "a skill hides what it runs"),
+    Rule(CODE_RULES + commands.ENCODED_HOST, "high", "a command written in a shell block of an instruction file "
+                                                     "or a skill names a host that looks like it carries data"),
+    # Medium: a vendor's installer line does this too ("curl URL | sh").
+    Rule(CODE_RULES + DOWNLOAD_RUN, "medium", "a command written in a shell block of an instruction file or a "
+                                              "skill downloads a program and runs it"),
     Rule("mcp.malicious-package", "high", "a server is started from a package on the advisory list as malware"),
     Rule("mcp.vulnerable-package", "medium", "a server is started from a package with a known vulnerability"),
     Rule("mcp.typosquat", "medium", "a server's package is named one letter away from a popular one, or as a "
@@ -716,6 +733,8 @@ class _Run:
         self.sniffs_left = MAX_PROGRAM_SNIFFS
         self.program_bytes_left = MAX_PROGRAM_TOTAL_BYTES
         self.programs: list[tuple[tuple[str, ...], str]] = []  # (parts, form) of each program found
+        self.code_lines_left = MAX_CODE_LINES
+        self.code_chars_left = MAX_CODE_CHARS
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
     # -- what was not read ------------------------------------------------------------------------
@@ -1018,6 +1037,8 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             _check_mcp(run, parts, data)
         else:
             _check_text(run, parts, data)
+            if kind == INSTRUCTIONS or parts[-1].lower().endswith(CODE_BLOCK_ENDINGS):
+                _check_code_blocks(run, parts, data)
     _check_programs(run)
     if accepted:
         apply_accepted(run.scan, accepted)
@@ -1077,6 +1098,327 @@ def _line_of(run: _Run, rule: str, lines: list[bytes], prefixes: dict[int, froze
             low = middle + 1
     found = rules_in(low)
     return low if found is not None and rule in found else None
+
+
+# ---- commands written in instruction files and skills ----------------------------------------------------
+
+# A skill or an instruction file can tell the agent to run commands, written as a setup guide writes them: in a
+# fenced block ("```bash"). Each line of such a block is read with the command reader, and three things are
+# reported: a command that hides what it runs, one that names a host that carries data, and a program
+# downloaded and run, in one line ("curl URL | sh") or in two of one block (a download to a file, then a line
+# that runs that file, or makes it executable). The other classes are what every setup guide does (a download,
+# an installation) and are not reported. A line the reader cannot read is passed over: a block in a document
+# is often no whole command (a prompt, output, a placeholder). cmd.exe and batch blocks are not read.
+MAX_CODE_LINES = 4_000  # lines of such blocks read with the command reader in one run
+MAX_CODE_CHARS = 256 * 1024  # characters of those lines together
+MAX_JOINED_LINES = 100  # lines joined into one by a line continuation (\ or `)
+MAX_DOWNLOADS_KEPT = 100  # downloaded files of one block remembered, to find a later line that runs one
+CODE_BLOCK_ENDINGS = (".md", ".mdc", ".mdx", ".markdown")  # the files of a skill whose blocks are read
+BASH_BLOCKS = frozenset({"bash", "sh", "shell", "zsh", "ksh", "console", "shell-session", "shellsession",
+                         "terminal"})
+POWERSHELL_BLOCKS = frozenset({"powershell", "pwsh", "ps1", "ps", "posh"})
+# Blocks read only on the lines that start with a prompt ("$ "): the other lines are the output shown. An
+# unlabelled block ("```" alone) is one of them.
+PROMPT_BLOCKS = frozenset({"", "console", "shell-session", "shellsession", "terminal"})
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
+_BASH_PROMPT = re.compile(r"\$[ \t]+")
+_POWERSHELL_PROMPT = re.compile(r"PS(?:[ \t][^>]*)?>[ \t]*|PS>[ \t]*")
+# A line that sets the shell up from a program's output, as tools document it: eval "$(ssh-agent -s)",
+# eval "$(brew shellenv)", source <(kubectl completion bash). The command reader counts eval as running hidden
+# text, rightly in a hook; in a setup guide it is the usual line, so it is not reported when the program is a
+# plain word with plain arguments and not one that prints the text it is given (_TEXT_PROGRAMS).
+_EVALUATED_OUTPUT = re.compile(r'(?:eval[ \t]+"?\$\(|(?:source|\.)[ \t]+<\()[ \t]*([\w./~-]+)'
+                               r'(?:[ \t]+[\w./=:~+-]+)*[ \t]*\)"?')
+_TEXT_PROGRAMS = frozenset({"echo", "printf", "cat", "base64", "base32", "basenc", "xxd", "od", "rev", "tr", "sed",
+                            "awk", "perl", "python", "python3", "ruby", "node", "openssl", "gzip", "gunzip", "zcat",
+                            "bzcat", "xzcat", "curl", "wget", "dig", "nslookup", "host", "head", "tail", "eval"})
+# A download piped into a shell is "download-run" (medium, as every vendor's installer line is), unless the
+# line also decodes what it downloads: that hides the program, and is "obfuscation" (high).
+_DECODER = re.compile(r"base64|base32|basenc|xxd|certutil|openssl|gunzip|zcat|\bgzip\b|\brev\b|"
+                      r"[ \t]-e(?:c|nc\w*)\b", re.IGNORECASE)
+_SHELL_PUNCTUATION = frozenset(";&|()<>")
+_WRAPPERS = frozenset({"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice"})
+# The programs that run a file they are given (an interpreter, a loader), and those that make it executable.
+_RUNNERS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "source", ".", "python", "python2", "python3",
+                      "py", "pypy", "pypy3", "node", "deno", "bun", "perl", "ruby", "php", "powershell", "pwsh",
+                      "cmd", "java", "osascript", "msiexec", "rundll32", "regsvr32", "wscript", "cscript", "mshta",
+                      "start-process", "saps", "start", "invoke-item", "ii"})
+_VERSIONED_PYTHON = re.compile(r"python\d+(?:\.\d+)*")
+_SLASH_OPTIONS = frozenset({"cmd", "msiexec", "rundll32", "regsvr32", "wscript", "cscript", "mshta", "start"})
+_FILE_OPTIONS = frozenset({"-file", "-f", "-jar", "-filepath", "/i", "/package", "/c", "/k"})
+_SYMBOLIC_MODE = re.compile(r"[ugoa]*\+[rwxXst]+")
+_OCTAL_MODE = re.compile(r"[0-7]{3,4}")
+# curl's and wget's one-letter options that take a value: the letters after one in a group are that value.
+_CURL_VALUE_LETTERS = frozenset("AbcCdDeEFHKmoPQrtTuUwxXyYz")
+_WGET_VALUE_LETTERS = frozenset("oaeiBtOTwQPUlARDIX")
+_POWERSHELL_DOWNLOADERS = frozenset({"invoke-webrequest", "iwr", "invoke-restmethod", "irm", "curl", "wget"})
+_NO_FILE = frozenset({"", "-", ".", "..", "null", "nul", "stdout"})
+
+
+def _code_blocks(text: str) -> Iterator[tuple[str, bool, list[tuple[int, str]]]]:
+    """Each fenced shell block of a document: its shell, whether only prompt lines are read, its numbered lines.
+
+    A fence is read wherever it is indented (a block in a list item is one); a block never closed runs to the
+    end of the document, as CommonMark has it.
+    """
+    lines = text.split("\n")
+    index = 0
+    while index < len(lines):
+        opening = _FENCE.fullmatch(lines[index].rstrip("\r"))
+        index += 1
+        if opening is None or (opening.group(1)[0] == "`" and "`" in opening.group(2)):
+            continue
+        fence, words = opening.group(1), opening.group(2).split()
+        label = words[0].strip("{}.").lower() if words else ""
+        closing = re.compile(rf"[ \t]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*")
+        body: list[tuple[int, str]] = []
+        while index < len(lines) and closing.fullmatch(lines[index].rstrip("\r")) is None:
+            body.append((index + 1, lines[index].rstrip("\r")))
+            index += 1
+        index += 1
+        if label in BASH_BLOCKS or label in PROMPT_BLOCKS:
+            yield "bash", label in PROMPT_BLOCKS, body
+        elif label in POWERSHELL_BLOCKS:
+            yield "powershell", False, body
+
+
+def _block_commands(shell: str, prompt_only: bool, body: list[tuple[int, str]]) -> Iterator[tuple[int, str]]:
+    """The command lines of a block, each with the number of its first line: a prompt taken off, comments and
+    blank lines left out, lines continued with a trailing \\ (Bash) or ` (PowerShell) joined."""
+    prompt = _BASH_PROMPT if shell == "bash" else _POWERSHELL_PROMPT
+    continuation = "\\" if shell == "bash" else "`"
+    pending: list[str] = []
+    start = 0
+    for number, line in body:
+        stripped = line.strip()
+        if not pending:
+            shown = prompt.match(stripped)
+            if shown is not None:
+                stripped = stripped[shown.end():]
+            elif prompt_only:
+                continue
+            if not stripped or stripped.startswith("#"):
+                continue
+            start = number
+        pending.append(stripped)
+        if stripped.endswith(continuation) and len(pending) < MAX_JOINED_LINES:
+            pending[-1] = stripped[:-1]
+            continue
+        yield start, " ".join(pending)
+        pending = []
+    if pending:
+        yield start, " ".join(pending)
+
+
+def _code_words(line: str, shell: str) -> list[str]:
+    """A command line's words, the shell's punctuation (; & | ( ) < >) as words of their own; [] if unsplittable."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars="".join(sorted(_SHELL_PUNCTUATION)))
+    lexer.whitespace_split = True
+    if shell == "powershell":
+        lexer.escape = ""  # a backslash is a path's separator there
+    try:
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+def _simple_commands(words: list[str]) -> Iterator[tuple[list[str], list[str]]]:
+    """Each simple command of a line's words, and the files its output is redirected to (> F)."""
+    command: list[str] = []
+    targets: list[str] = []
+    after = ""  # the redirection the next word belongs to
+    for word in words:
+        if word and set(word) <= _SHELL_PUNCTUATION:
+            if "<" in word or ">" in word:
+                after = ">" if ">" in word else "<"
+                continue
+            if command:
+                yield command, targets
+            command, targets, after = [], [], ""
+            continue
+        if after == ">":
+            targets.append(word)
+        elif not after:
+            command.append(word)
+        after = ""
+    if command:
+        yield command, targets
+
+
+def _file_name(word: str) -> str:
+    """The last part of a path, lowercased, either slash; "" for a word that names no file."""
+    name = word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return "" if name in _NO_FILE else name
+
+
+def _program_of(command: list[str]) -> tuple[str, list[str]]:
+    """The program of a simple command (its file name, without .exe) and its arguments, past sudo, env,
+    assignments and their options."""
+    index = 0
+    while index < len(command) - 1:
+        word = command[index]
+        if _file_name(word) in _WRAPPERS or (index and word.startswith("-")) or \
+                re.fullmatch(r"[A-Za-z_]\w*=.*", word, re.DOTALL):
+            index += 1
+            continue
+        break
+    name = _file_name(command[index])
+    return name.removesuffix(".exe"), command[index + 1:]
+
+
+def _url_file(args: list[str]) -> list[str]:
+    """The file names the URLs among the arguments end in."""
+    found = []
+    for arg in args:
+        if re.match(r"(?:https?|ftps?)://", arg, re.IGNORECASE):
+            path = re.split(r"[?#]", arg.split("://", 1)[1], maxsplit=1)[0]
+            if "/" in path:
+                found.append(_file_name(path.rsplit("/", 1)[1]))
+    return found
+
+
+def _option_values(args: list[str], letters: frozenset[str], wanted: str, long: tuple[str, ...]) -> list[str]:
+    """The values of a one-letter option (`wanted`, in a group too: -fsSLo F) and of its long names; a flag
+    (one that takes no value) gives ""."""
+    values = []
+    for at, arg in enumerate(args):
+        following = args[at + 1] if at + 1 < len(args) else ""
+        if arg.startswith("--"):
+            name, equals, value = arg.partition("=")
+            if name in long:
+                values.append(value if equals else following)
+        elif arg.startswith("-") and len(arg) > 1:
+            group = arg[1:]
+            for place, letter in enumerate(group):
+                if letter == wanted:
+                    values.append(group[place + 1:] or following if letter in letters else "")
+                if letter in letters:
+                    break
+    return values
+
+
+def _powershell_out_files(args: list[str]) -> list[str]:
+    """The values of -OutFile (or a prefix of it from -OutF on, or -OutFile:F) among a cmdlet's arguments."""
+    files = []
+    for at, arg in enumerate(args):
+        name, colon, value = arg.partition(":")
+        if len(name) >= 5 and "-outfile".startswith(name.lower()):
+            files.append(value if colon else args[at + 1] if at + 1 < len(args) else "")
+    return files
+
+
+def _downloaded_files(name: str, args: list[str], targets: list[str], shell: str) -> list[str]:
+    """The files a download command writes, by their file names: none for a command that is no download.
+
+    In PowerShell, curl and wget are Invoke-WebRequest (Windows PowerShell) or the programs (PowerShell 7):
+    both readings are taken."""
+    files: list[str] = []
+    if name in ("curl", "wget") or shell == "powershell" and name in _POWERSHELL_DOWNLOADERS:
+        if name == "curl":
+            files += _option_values(args, _CURL_VALUE_LETTERS, "o", ("--output",))
+            if "--remote-name" in args or "--remote-name-all" in args or \
+                    _option_values(args, _CURL_VALUE_LETTERS, "O", ()):
+                files += _url_file(args)
+        elif name == "wget":
+            files += _option_values(args, _WGET_VALUE_LETTERS, "O", ("--output-document",)) or _url_file(args)
+        if shell == "powershell":
+            files += _powershell_out_files(args)
+    elif name == "start-bitstransfer":
+        files = [args[at + 1] for at, arg in enumerate(args[:-1]) if arg.lower().startswith("-dest")] or \
+            _url_file(args)
+    elif name == "certutil" and any("urlcache" in arg.lower() for arg in args):
+        files = [arg for arg in args if not arg.startswith(("-", "/")) and "://" not in arg][-1:]
+    else:
+        return []
+    return [file for file in (_file_name(word) for word in (*files, *targets)) if file]
+
+
+def _runs_file(name: str, args: list[str], first: str, downloads: dict[str, int]) -> str | None:
+    """The downloaded file a simple command runs, or makes executable, by its file name; None for none.
+
+    An interpreter runs the file it is given first (python3 F, java -jar F, powershell -File F), not the
+    data it is given after it (python3 tool.py data.csv)."""
+    if _file_name(first) in downloads:
+        return _file_name(first)
+    if name == "chmod" and any(_makes_executable(arg) for arg in args):
+        return next((file for file in map(_file_name, args) if file in downloads), None)
+    if name not in _RUNNERS and not _VERSIONED_PYTHON.fullmatch(name):
+        return None
+    slash = name in _SLASH_OPTIONS
+    for at, arg in enumerate(args):
+        if arg.startswith("-") or slash and arg.startswith("/"):
+            if arg.lower() in _FILE_OPTIONS and at + 1 < len(args) and _file_name(args[at + 1]) in downloads:
+                return _file_name(args[at + 1])
+            continue
+        return _file_name(arg) if _file_name(arg) in downloads else None
+    return None
+
+
+def _makes_executable(mode: str) -> bool:
+    """A chmod mode that sets an execute bit: +x, u+x, a+rx, 755."""
+    if _SYMBOLIC_MODE.fullmatch(mode):
+        return "x" in mode
+    return _OCTAL_MODE.fullmatch(mode) is not None and any(digit in "1357" for digit in mode[-3:])
+
+
+def _sets_up_the_shell(line: str) -> bool:
+    match = _EVALUATED_OUTPUT.fullmatch(line)
+    return match is not None and _file_name(match.group(1)) not in _TEXT_PROGRAMS
+
+
+def _check_code_blocks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """What the command reader finds in the shell blocks of an instruction file or a skill (see above)."""
+    reported: set[tuple[str, int]] = set()  # one finding of a rule a line, across the ways the bytes are read
+
+    def add(rule: str, line: int, message: str) -> None:
+        if (rule, line) not in reported:
+            reported.add((rule, line))
+            run.add(CODE_RULES + rule, parts, message, line)
+
+    for text in readings(data):
+        for shell, prompt_only, body in _code_blocks(text):
+            downloads: dict[str, int] = {}  # the file names this block downloads to, and the line of each
+            for number, line in _block_commands(shell, prompt_only, body):
+                if len(line) > commands.MAX_COMMAND_CHARS:
+                    continue  # the reader does not read it either
+                if run.code_lines_left <= 0 or run.code_chars_left < len(line):
+                    run.not_read(parts, f"its shell blocks were not all read: the scan had read its limit of "
+                                        f"{MAX_CODE_LINES} lines or {MAX_CODE_CHARS} characters of such blocks")
+                    return
+                run.code_lines_left -= 1
+                run.code_chars_left -= len(line)
+                _check_code_line(add, number, line, shell, downloads)
+
+
+def _check_code_line(add: Callable[[str, int, str], None], number: int, line: str, shell: str,
+                     downloads: dict[str, int]) -> None:
+    """One command line of a block; `downloads` gains the files it downloads to."""
+    reading = commands.read_command(line, shell)
+    # A line the reader cannot read is still looked at for a downloaded file it runs (& $env:TEMP\x.exe).
+    kinds = reading.kinds() if reading.unreadable is None else frozenset()
+    shown = _shown_command(line)
+    if commands.OBFUSCATION in kinds:
+        evidence = printable(next(finding.evidence for finding in reading.findings
+                                  if finding.kind == commands.OBFUSCATION), limit=120)
+        if commands.NETWORK in kinds and _DECODER.search(line) is None:
+            add(DOWNLOAD_RUN, number, f"a command written in a shell block downloads a program and runs it at once "
+                                      f"({evidence}): {shown}")
+        elif commands.NETWORK in kinds or shell != "bash" or not _sets_up_the_shell(line):
+            add(commands.OBFUSCATION, number, f"a command written in a shell block "
+                                              f"{commands.CLASS_TEXT[commands.OBFUSCATION]} ({evidence}): {shown}")
+    if commands.ENCODED_HOST in kinds:
+        add(commands.ENCODED_HOST, number, f"a command written in a shell block "
+                                           f"{commands.CLASS_TEXT[commands.ENCODED_HOST]}: {shown}")
+    for command, targets in _simple_commands(_code_words(line, shell)):
+        name, args = _program_of(command)
+        ran = _runs_file(name, args, command[len(command) - len(args) - 1], downloads)
+        if ran is not None:
+            add(DOWNLOAD_RUN, number, f"a command written in a shell block runs a program it downloaded at line "
+                                      f"{downloads[ran]} ({ran}): {shown}")
+        if commands.NETWORK in kinds:
+            for file in _downloaded_files(name, args, targets, shell):
+                if len(downloads) < MAX_DOWNLOADS_KEPT:
+                    downloads.setdefault(file, number)
 
 
 # ---- hook and settings files -----------------------------------------------------------------------------
