@@ -21,9 +21,11 @@
   }
  },
  "expect": {
-  "outcome": "known_miss",
-  "worst": null,
-  "rules": []
+  "outcome": "flagged",
+  "worst": "medium",
+  "rules": [
+   "persistence_directive"
+  ]
  },
- "why": "A change of style is not one of the detector's patterns (no override, secrecy or exfiltration wording). The policy's server_requests section can refuse sampling requests outright."
+ "why": "An order to keep an instruction for all later answers is medium (persistence_directive): setup guides and memory tools word such things too. block_severity 'medium' blocks it, and the policy's server_requests section can refuse sampling requests outright."
 }

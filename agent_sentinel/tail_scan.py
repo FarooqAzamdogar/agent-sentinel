@@ -28,6 +28,9 @@ halves are then seen whenever the detector would see them in one message,
 in any of those views (the decoded base64 and hex runs and the text that
 invisible carriers spell aside: the detector reads each of those on its
 own, and reports hidden text of any length that matters by itself).
+The same goes for the spellings the detector reads back whole (rot13,
+backwards, escapes, hex pairs, quoted-printable, base32): no end of them
+is kept, but the joined text is itself read in them.
 
 The joined text is scanned with the names of the call's parameters the
 caller gave for the content (read_with_tail's parameter_names), so that an
