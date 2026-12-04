@@ -987,6 +987,35 @@ class WaysToAskAPerson(WrapTest):
         self.assertEqual(warning, f"Warning: {finding}.")
 
 
+class NewEntriesWithheld(WrapTest):
+    """wrap --new-entries withhold gives every server it wraps the proxy option, beside the pins file wrap gives."""
+
+    def proxy_args(self, name):
+        args = json.loads(self.config.read_text(encoding="utf-8"))["mcpServers"][name]["args"]
+        return args[:args.index("--")]
+
+    def test_each_wrapped_server_gets_it_and_doctor_finds_the_entry_protected(self):
+        self.place({"mcpServers": {"files": {"command": sys.executable, "args": ["server.py"]}}})
+        code, out, err = self.wrap("--new-entries", "withhold", "--apply")
+        self.assertEqual(code, 0, err)
+        args = self.proxy_args("files")
+        self.assertEqual(args[args.index("--new-entries") + 1], "withhold")
+        self.assertIn("--pins", args)
+        self.assertIn("held back until pins accept takes it (--new-entries withhold)", out)
+        with mock.patch("agent_sentinel.cli_doctor.installed_version", return_value=__version__):
+            _, report, _ = run_cli("doctor", "--config", self.config, "--format", "json")
+        (server,) = json.loads(report)["configs"][0]["servers"]
+        self.assertEqual(server["status"], "protected", server["findings"])
+
+    def test_without_it_nothing_is_written_and_a_bad_value_is_refused(self):
+        self.place()
+        self.assertEqual(self.wrap("--apply")[0], 0)
+        self.assertNotIn("--new-entries", self.proxy_args("files"))
+        code, _, err = self.wrap("--new-entries", "sometimes")
+        self.assertEqual(code, 2)
+        self.assertIn("argument --new-entries", err)
+
+
 class MethodsAndExtensionsLetThrough(WrapTest):
     """wrap --allow-method and --allow-extension give every server it wraps the proxy's options of those names,
     for a server that needs an MCP extension. Each one widens what passes, so doctor and clients name them."""

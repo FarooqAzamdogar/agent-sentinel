@@ -122,6 +122,8 @@ class Startup:
     # proxy --session-group, and the file the group's marks are kept in (None when it was not joined).
     session_group: str | None = None
     session_file: str | None = None
+    # proxy --new-entries withhold: an entry first seen after the pins were written waits for `pins accept`.
+    withhold_new_entries: bool = False
 
 
 def audit_settings(start: Startup) -> str:
@@ -150,7 +152,9 @@ def startup_lines(start: Startup) -> list[str]:
     if not start.pins_enabled:
         lines.append("  pins      off (--no-pins): a tool whose definition changes is not quarantined")
     elif start.pins_path:
-        lines.append(f"  pins      {os.path.abspath(start.pins_path)}")
+        withheld = ("; a tool, prompt or template that is new since the pins were written is held back until pins "
+                    "accept takes it (--new-entries withhold)" if start.withhold_new_entries else "")
+        lines.append(f"  pins      {os.path.abspath(start.pins_path)}{withheld}")
     else:
         lines.append("  pins      in memory: definitions are compared with those first seen since the proxy started")
     lines.append(f"  server    {shown_server_command(start.server_command)}")

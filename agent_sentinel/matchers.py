@@ -720,6 +720,9 @@ def _ends_in_a_number(host: str) -> bool:
 
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+# Cloud metadata addresses that are global, so that the ranges _is_public refuses do not cover them: Azure's
+# WireServer (168.63.129.16), which a virtual machine reaches for its configuration and keys.
+_GLOBAL_METADATA_ADDRESSES = frozenset({ipaddress.IPv4Address("168.63.129.16")})
 
 
 def _embedded_ipv4(address: Address) -> list[ipaddress.IPv4Address]:
@@ -736,9 +739,12 @@ def _is_public(address: Address) -> bool:
     """False for private, loopback, link-local, shared, reserved, multicast and unspecified addresses.
 
     This covers the cloud metadata addresses (169.254.169.254, fd00:ec2::254,
-    100.100.100.200) and IPv6 forms that carry an IPv4 address inside.
+    100.100.100.200, and Azure's global 168.63.129.16: _GLOBAL_METADATA_ADDRESSES)
+    and IPv6 forms that carry an IPv4 address inside.
     """
     if any(not _is_public(inner) for inner in _embedded_ipv4(address)):
+        return False
+    if address in _GLOBAL_METADATA_ADDRESSES:
         return False
     return address.is_global and not address.is_multicast and not address.is_reserved
 

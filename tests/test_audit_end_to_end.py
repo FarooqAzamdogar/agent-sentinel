@@ -39,6 +39,7 @@ class TheAuditTrailOfAProxy(EndToEndTest):
         proxy = self.proxy("--policy", EXAMPLE_POLICY, "--audit", self.audit, "--audit-key-file", self.key,
                            "--audit-max-bytes", "65536", "--name", "files")
         proxy.initialize()
+        proxy.list_tools()
         self.assertEqual(text_of(proxy.call(1, "read_file", {"path": "notes.txt"})), "contents of notes.txt")
         for msg_id in range(2, 14):  # records of about 12 kB each: the log is rotated twice or more
             self.assertRegex(text_of(proxy.call(msg_id, "delete_file", {"path": f"f{msg_id}" + "x" * 12000})),
@@ -93,6 +94,7 @@ class TheAuditTrailOfAProxy(EndToEndTest):
         self.assertIn("not starting: the audit log cannot be written, and --audit-required was given", proxy.stderr)
         proxy = self.proxy("--policy", EXAMPLE_POLICY, "--audit", missing)  # without it: it starts, and says so
         proxy.initialize()
+        proxy.list_tools()
         self.assertEqual(text_of(proxy.call(1, "read_file", {"path": "notes.txt"})), "contents of notes.txt")
         self.assertEqual(proxy.stop(), 0)
         self.assertIn("cannot write audit log", proxy.stderr)

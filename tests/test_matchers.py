@@ -6,6 +6,7 @@ parameters, so no test depends on where it runs or touches a real folder,
 except the few marked as using this machine's own rules.
 """
 
+import ipaddress
 import ntpath
 import os
 import posixpath
@@ -601,6 +602,18 @@ class Urls(unittest.TestCase):
             with self.subTest(host=host):
                 entry_rejected(self, {"arg": "u", "type": "url", "hosts": [host]}, "never allowed")
         rule({"arg": "u", "type": "url", "hosts": ["127.0.0.1", "localhost"]}, deny=True)  # denying them is fine
+
+    def test_the_azure_wireserver_address_cannot_be_allowed(self):
+        # 168.63.129.16 is a global address, so being global is not enough: it is Azure's WireServer, which a
+        # virtual machine reaches for its metadata. Also inside an IPv6 address (mapped, NAT64).
+        for host in ("168.63.129.16", "::ffff:168.63.129.16", "[64:ff9b::a83f:8110]"):
+            with self.subTest(host=host):
+                entry_rejected(self, {"arg": "u", "type": "url", "hosts": [host]}, "never allowed")
+        policy = rule({"arg": "url", "type": "url", "hosts": ["168.63.129.16"]}, deny=True)  # denying it is fine
+        self.assertEqual(verdict(policy, url="http://168.63.129.16/machine?comp=goalstate"), "block")
+        # Its neighbours are ordinary public addresses.
+        self.assertTrue(matchers._is_public(ipaddress.ip_address("168.63.129.17")))
+        rule({"arg": "u", "type": "url", "hosts": ["168.63.129.15"]})
 
     def test_hosts_entries_are_checked(self):
         for host, fragment in [

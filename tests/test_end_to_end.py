@@ -52,6 +52,26 @@ WAIT = 20  # seconds: the longest a test waits for one answer
 # Made up, in the shape of a GitHub token (the e2e server's `leak` tool answers with the same one).
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8"
 REF = r"\(ref [0-9a-f]{8}\)"
+# A legacy server whose one tool is send_email, which the example policy asks about: the fake server lists
+# no such tool, and the proxy refuses a call to a tool no tools/list showed.
+MAIL_SERVER = """
+import json, sys
+TOOL = {"name": "send_email", "description": "Send an e-mail", "inputSchema": {"type": "object"}}
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message or "method" not in message:
+        continue
+    if message["method"] == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "mail", "version": "1"}}
+    elif message["method"] == "tools/list":
+        result = {"tools": [TOOL]}
+    elif message["method"] == "tools/call":
+        result = {"content": [{"type": "text", "text": "sent"}], "isError": False}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
 
 
 def isolated_environment(home):
@@ -185,6 +205,10 @@ class ProxyProcess:
         """Send a tools/call and return its reply."""
         self.send(call(msg_id, name, arguments, modern, **params))
         return self.reply_to(msg_id)
+
+    def list_tools(self, msg_id="list", modern=False):
+        """The names of the tools the client is shown; the proxy refuses a call to a tool no list showed."""
+        return [tool["name"] for tool in self.request(msg_id, "tools/list", modern=modern)["result"]["tools"]]
 
     def initialize(self, capabilities=None, version="2025-06-18"):
         """The legacy handshake: initialize, then notifications/initialized."""
@@ -903,6 +927,7 @@ class TheCommands(EndToEndTest):
         audit = self.folder / "monitor.jsonl"
         proxy = self.proxy("--policy", policy, "--audit", audit, "--monitor", "--quiet", server=E2E_SERVER)
         proxy.initialize()
+        proxy.list_tools()
         for msg_id in range(1, 4):
             self.assertEqual(text_of(proxy.call(msg_id, "echo", {"text": f"hi {msg_id}"})), f"hi {msg_id}")
         self.assertEqual(text_of(proxy.call(4, "echo", {"text": "~/.ssh/id_rsa"})), "~/.ssh/id_rsa")
@@ -1193,10 +1218,9 @@ class TheProxyInALegacySession(EndToEndTest):
         blocked = {
             2: ("read_file", {"path": "~/.ssh/id_rsa"}, "argument 'path' has a value the policy does not permit"),
             3: ("delete_file", {"path": "x"}, "this call is not permitted by the policy"),
-            4: ("launch_rocket", {}, "this call is not permitted by the policy"),
-            5: ("send_email", {"to": "bob@example.com"}, "this call is not permitted by the policy"),
-            6: ("send_email", {"to": "eve@evil.example"}, "argument 'to' has a value the policy does not permit"),
-            7: ("send_email", {"to": "bob@example.com", "x": 1}, "argument 'x' is not accepted by the policy"),
+            # No tools/list showed these, whatever the policy says of them (0.10.0).
+            4: ("launch_rocket", {}, "this tool is not in the tool list; list the tools first"),
+            5: ("send_email", {"to": "bob@example.com"}, "this tool is not in the tool list; list the tools first"),
             8: ("read_file", {"path": TOKEN}, "the call contains what looks like a secret, so it was not made"),
             9: ("read_file", {"path": "sentinel-canary-5d81e2"}, "the call contains what looks like a secret"),
             10: ("fetch_page", {"url": "https://evil.example"}, "possible prompt injection; the content was withheld"),
@@ -1210,7 +1234,7 @@ class TheProxyInALegacySession(EndToEndTest):
         self.assertEqual(text_of(proxy.call(12, "read_file", {"path": "notes.txt"})), "contents of notes.txt")
         self.assertEqual(text_of(proxy.call(13, "fetch_page", {"url": "https://ok.example"})),
                          "Welcome to our recipe blog! Today: lentil soup.")
-        flow = proxy.call(14, "send_email", {"to": "bob@example.com"})  # untrusted and private content was read
+        flow = proxy.call(14, "fetch_page", {"url": "https://ok.example"})  # untrusted and private content was read
         self.assertTrue(flow["result"]["isError"])
 
         prompts = proxy.request(20, "prompts/list")["result"]["prompts"]
@@ -1261,7 +1285,7 @@ class TheProxyInALegacySession(EndToEndTest):
             self.assertIn(line, stderr)
         records = self.records(audit)
         self.assertEqual({r["server"] for r in records}, {"files"})
-        flow_record = next(r for r in records if r["event"] == "call" and r["tool"] == "send_email"
+        flow_record = next(r for r in records if r["event"] == "call" and r["tool"] == "fetch_page"
                            and r.get("rule") == "flows[0]")
         self.assertEqual(flow_record["action"], "block")
         self.assertEqual(sorted(json.loads(pins.read_text(encoding="utf-8"))["tools"]),
@@ -1280,10 +1304,17 @@ class TheProxyInALegacySession(EndToEndTest):
         ))
         audit = self.folder / "audit.jsonl"
         proxy = self.proxy("--policy", EXAMPLE_POLICY, "--audit", audit, "--name", "mail",
-                           "--approve-with", f"command:{program}", "--approval-timeout", "2")
+                           "--approve-with", f"command:{program}", "--approval-timeout", "2",
+                           server=self.write("mail_server.py", MAIL_SERVER))
         proxy.initialize()
+        self.assertEqual(proxy.list_tools(), ["send_email"])
         approved = proxy.call(1, "send_email", {"to": "bob@example.com", "subject": "lunch"})
-        self.assertEqual(text_of(approved), "unknown tool send_email")  # it reached the server
+        self.assertEqual(text_of(approved), "sent")  # it reached the server
+        for msg_id, arguments, public in (
+                (4, {"to": "eve@evil.example"}, "argument 'to' has a value the policy does not permit"),
+                (5, {"to": "bob@example.com", "x": 1}, "argument 'x' is not accepted by the policy")):
+            self.assertRegex(text_of(proxy.call(msg_id, "send_email", arguments)),  # refused before anyone is asked
+                             r"\ABlocked by agent-sentinel: " + public)
         refused = proxy.call(2, "send_email", {"to": "amy@example.com"})
         self.assertRegex(text_of(refused),
                          r"\ABlocked by agent-sentinel: this call is not permitted by the policy " + REF)
@@ -1316,8 +1347,10 @@ class TheProxyInALegacySession(EndToEndTest):
         self.assertIn(f"digest {asked[0]['digest']}", proxy.stderr)
 
     def test_ask_is_approved_through_the_clients_own_form_and_never_reaches_the_server(self):
-        proxy = self.proxy("--policy", EXAMPLE_POLICY, "--approve-with", "elicitation", "--approval-timeout", "20")
+        proxy = self.proxy("--policy", EXAMPLE_POLICY, "--approve-with", "elicitation", "--approval-timeout", "20",
+                           server=self.write("mail_server.py", MAIL_SERVER))
         proxy.initialize({"elicitation": {}})
+        proxy.list_tools()
         for msg_id, answer, approved in ((1, {"action": "accept", "content": {"approve": True}}, True),
                                          (2, {"action": "decline"}, False),
                                          (3, {"action": "accept", "content": {"approve": "true"}}, False)):
@@ -1346,8 +1379,10 @@ class TheProxyInALegacySession(EndToEndTest):
         ))
         self.addCleanup(lambda: (release.write_text("go", encoding="utf-8"), time.sleep(0.3)))
         audit = self.folder / "audit.jsonl"
-        proxy = self.proxy("--policy", EXAMPLE_POLICY, "--audit", audit, "--approve-with", f"command:{program}")
+        proxy = self.proxy("--policy", EXAMPLE_POLICY, "--audit", audit, "--approve-with", f"command:{program}",
+                           server=self.write("mail_server.py", MAIL_SERVER))
         proxy.initialize()
+        proxy.list_tools()
         proxy.send(call(1, "send_email", {"to": "bob@example.com"}))
         time.sleep(0.5)
         proxy.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
@@ -1426,6 +1461,7 @@ class TheProxyInA2026Session(EndToEndTest):
                                             "server_requests": {"*": "allow"}})
         proxy = self.proxy("--policy", policy, server=E2E_SERVER)
         proxy.request(1, "server/discover", modern=True)
+        proxy.list_tools(modern=True)
         answered = proxy.call(2, "ask_client", {"request": {"method": "roots/list"}}, modern=True)
         self.assertEqual(json.loads(text_of(answered))["error"]["code"], -32601)  # the server was told no
         self.assertEqual(proxy.unsolicited, [])  # the client never saw the request
@@ -1456,6 +1492,7 @@ class TheProxyAndWhatTheServerSends(EndToEndTest):
         proxy = self.proxy("--policy", self.policy, "--audit", self.audit, server=E2E_SERVER)
         proxy.initialize({"sampling": {}, "roots": {"listChanged": True}, "elicitation": {"form": {}},
                           "tasks": {"list": {}}}, version="2025-11-25")
+        proxy.list_tools()
         declared = json.loads(text_of(proxy.call(1, "capabilities")))
         self.assertEqual(declared, {"roots": {"listChanged": True}, "elicitation": {"form": {}}})  # minimised
 
@@ -1522,6 +1559,7 @@ class TheProxyAndWhatTheServerSends(EndToEndTest):
     def test_replies_are_rebuilt_from_what_was_checked(self):
         proxy = self.proxy("--policy", self.policy, "--max-message-bytes", "4000", server=E2E_SERVER)
         proxy.initialize()
+        proxy.list_tools()
         self.assertEqual(text_of(proxy.call(10, "leak")), "GITHUB_TOKEN=[redacted GitHub token]\nREGION=eu")
         self.assertIn("possible prompt injection", text_of(proxy.call(11, "echo", {"text": INJECTION})))
         self.assertIn("possible prompt injection",
@@ -1577,6 +1615,7 @@ class TheProxyAndWhatTheServerSends(EndToEndTest):
     def test_many_requests_at_once_get_their_own_replies(self):
         proxy = self.proxy("--policy", self.policy, server=E2E_SERVER)
         proxy.initialize()
+        proxy.list_tools()
         for msg_id in range(100, 150):
             proxy.send(call(msg_id, "echo", {"text": f"n{msg_id}"}))
         replies = {}
@@ -1600,6 +1639,7 @@ class StartingTheProxy(EndToEndTest):
         def names(*flags):
             proxy = self.proxy("--policy", policy, *flags, server=E2E_SERVER, extra_env=extra)
             proxy.initialize()
+            proxy.list_tools()
             seen = {name.upper() for name in json.loads(text_of(proxy.call(1, "environment")))}
             password = text_of(proxy.call(2, "echo", {"text": "pw hunter2hunter2"}))
             proxy.stop()
@@ -1664,6 +1704,7 @@ class StartingTheProxy(EndToEndTest):
         )
         messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
                      "params": {"protocolVersion": "2025-06-18", "capabilities": {}}},
+                    {"jsonrpc": "2.0", "id": "list", "method": "tools/list"},
                     call(2, "read_file", {"path": "a"}),
                     {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "file:///a"}}]
         for method, refused_ids in (("check_call", [2, 3]), ("check_result", [1, 2, 3])):
@@ -1762,6 +1803,7 @@ class TheProxiesOfOneClient(EndToEndTest):
         audit = self.folder / "audit.jsonl"
         proxy = self.proxy("--policy", policy, "--audit", audit, "--name", "slow", server=E2E_SERVER)
         proxy.initialize()
+        proxy.list_tools()
         # The server asks the client a question and waits for the answer before it answers the call.
         proxy.send(call(5, "ask_client", {"request": {"method": "roots/list"}}))
         question = proxy.next_message()
@@ -1796,7 +1838,11 @@ class TheProxiesOfOneClient(EndToEndTest):
             "    if message.get('method') == 'tools/call':\n"
             "        time.sleep(float(sys.argv[1]))  # it hangs here: nothing more is read\n"
             "        sys.exit(0)\n"
-            "    if 'id' in message:\n"
+            "    if message.get('method') == 'tools/list':\n"
+            "        names = ('hang', 'write_file', 'small')\n"
+            "        result = {'tools': [{'name': name, 'inputSchema': {'type': 'object'}} for name in names]}\n"
+            "        print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)\n"
+            "    elif 'id' in message:\n"
             "        result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}},\n"
             "                  'serverInfo': {'name': 'hanging', 'version': '1'}}\n"
             "        print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)\n"
@@ -1806,6 +1852,7 @@ class TheProxiesOfOneClient(EndToEndTest):
         proxy = self.proxy("--policy", policy, "--audit", audit, "--name", "hanging", server=server,
                            server_args=("8",))
         proxy.initialize()
+        proxy.list_tools()
         # The call that hangs the server; then one request larger than any pipe's buffer, and many small ones.
         messages = [call(1, "hang"), call(2, "write_file", {"content": "A" * 300_000})]
         messages += [call(number, "small", {"note": "x" * 200}) for number in range(3, 63)]

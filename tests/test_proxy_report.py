@@ -373,6 +373,13 @@ class TheStartupSummary(unittest.TestCase):
     def test_no_pins_is_said_plainly(self):
         self.assertIn("  pins      off (--no-pins)", "\n".join(startup_lines(start(pins_enabled=False))))
 
+    def test_withholding_new_entries_is_said_on_the_pins_line(self):
+        pins = str(ROOT / "pins.json")
+        (line,) = [line for line in startup_lines(start(pins_path=pins, withhold_new_entries=True)) if "pins  " in line]
+        self.assertTrue(line.endswith("held back until pins accept takes it (--new-entries withhold)"), line)
+        (line,) = [line for line in startup_lines(start(pins_path=pins)) if "pins  " in line]
+        self.assertNotIn("--new-entries", line)
+
     def test_a_token_in_the_server_command_is_not_copied_into_the_log(self):
         token = "ghp_" + "a1B2c3D4e5" * 4
         text = "\n".join(startup_lines(start(server_command=["/usr/bin/node", "server.js", "--token", token])))
@@ -419,7 +426,7 @@ class TheRealProxyReports(unittest.TestCase):
 
     def test_the_summary_comes_first_and_every_line_is_labelled(self):
         _, stderr, code = run_proxy(["--policy", str(EXAMPLE_POLICY_PATH), "--name", "files", "--audit", self.audit],
-                                    [call(1, "delete_file", {"path": "x"})])
+                                    [request(0, "tools/list"), call(1, "delete_file", {"path": "x"})])
         self.assertEqual(code, 0, stderr)
         lines = stderr.splitlines()
         self.assertEqual(lines[0], f"agent-sentinel[files]: proxy starting (agent-sentinel {__version__})")
@@ -429,7 +436,7 @@ class TheRealProxyReports(unittest.TestCase):
 
     def test_the_ref_in_the_block_line_is_the_one_the_agent_and_the_audit_log_have(self):
         replies, stderr, _ = run_proxy(["--policy", str(EXAMPLE_POLICY_PATH), "--audit", self.audit],
-                                       [call(1, "delete_file", {"path": "x"})])
+                                       [request(0, "tools/list"), call(1, "delete_file", {"path": "x"})])
         ref = replies[1]["result"]["content"][0]["text"][-9:-1]
         self.assertIn(f"[rule tools.delete_*, ref {ref}]", stderr)
         records = audit_records(Path(self.audit))
@@ -437,13 +444,14 @@ class TheRealProxyReports(unittest.TestCase):
 
     def test_quiet_prints_nothing_when_nothing_goes_wrong(self):
         replies, stderr, code = run_proxy(["--policy", str(EXAMPLE_POLICY_PATH), "--quiet"],
-                                          [call(1, "delete_file", {"path": "x"}), call(2, "read_file", {"path": "a"})])
+                                          [request(0, "tools/list"), call(1, "delete_file", {"path": "x"}),
+                                           call(2, "read_file", {"path": "a"})])
         self.assertEqual((code, stderr), (0, ""))
         self.assertTrue(replies[1]["result"]["isError"])
 
     def test_verbose_lists_allowed_calls(self):
         _, stderr, _ = run_proxy(["--policy", str(EXAMPLE_POLICY_PATH), "--verbose"],
-                                 [call(1, "read_file", {"path": "a"})])
+                                 [request(0, "tools/list"), call(1, "read_file", {"path": "a"})])
         self.assertIn("allowed tools/call 'read_file' [rule tools.read_file]", stderr)
 
     def test_quiet_and_verbose_cannot_be_given_together(self):
@@ -490,10 +498,13 @@ class ApprovingThroughARealCommand(unittest.TestCase):
 
     def converse(self, approver_body, messages, expected_replies):
         program = write_program(self.tmp.name, approver_body)
+        scenario = Path(self.tmp.name) / "scenario.json"  # a server whose tool list has send_email
+        scenario.write_text(json.dumps({"pages": [[{"name": "send_email", "inputSchema": {"type": "object"}}]]}),
+                            encoding="utf-8")
         proc = subprocess.Popen(
             [sys.executable, "-m", "agent_sentinel", "proxy", "--policy", str(EXAMPLE_POLICY_PATH), "--name", "mail",
              "--approve-with", f"command:{program}", "--approval-timeout", "30",
-             "--", sys.executable, str(FAKE_SERVER)],
+             "--", sys.executable, str(SCRIPTED_SERVER), str(scenario)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=ROOT,
         )
         lines = queue.Queue()
@@ -519,10 +530,11 @@ class ApprovingThroughARealCommand(unittest.TestCase):
             "import json, sys\n"
             "request = json.loads(sys.stdin.readline())\n"
             "print('approve' if request['arguments'].get('to') == 'bob@example.com' else 'no')\n",
-            [call(1, "send_email", {"to": "bob@example.com"}), call(2, "send_email", {"to": "amy@example.com"})],
-            expected_replies=2,
+            [request(0, "tools/list"), call(1, "send_email", {"to": "bob@example.com"}),
+             call(2, "send_email", {"to": "amy@example.com"})],
+            expected_replies=3,
         )
-        self.assertFalse(replies[1]["result"]["isError"])
+        self.assertEqual(replies[1]["result"], {})  # what the server answered
         self.assertTrue(replies[2]["result"]["isError"])
         self.assertIn("approved tools/call 'send_email'", stderr)
         self.assertIn("refused by command (the program did not print 'approve')", stderr)
@@ -621,6 +633,7 @@ class AStderrThatLetsTheProxyDown(unittest.TestCase):
     """The real proxy with a stderr that is missing, has lost its reader or is never read: every call is still
     decided, nothing but MCP messages reaches the client, and the proxy still stops when its input closes."""
 
+    LISTING = request(0, "tools/list")  # a tool no tools/list showed is never called
     CALLS = [call(1, "delete_file", {"path": "x"}), call(2, "read_file", {"path": "a"})]
 
     def setUp(self):
@@ -633,8 +646,9 @@ class AStderrThatLetsTheProxyDown(unittest.TestCase):
         return ["proxy", "--policy", str(EXAMPLE_POLICY_PATH), *options, "--", *map(str, server)]
 
     def run_to_the_end(self, command):
-        """Run a proxy, send it CALLS and close its input; return what it wrote to stdout and its exit code."""
-        done = subprocess.run(command, input=b"".join(json.dumps(m).encode() + b"\n" for m in self.CALLS),
+        """Run a proxy, send it LISTING and CALLS and close its input; return its stdout and its exit code."""
+        messages = [self.LISTING, *self.CALLS]
+        done = subprocess.run(command, input=b"".join(json.dumps(m).encode() + b"\n" for m in messages),
                               capture_output=True, cwd=self.tmp.name, env=child_environment(self.home), timeout=60)
         return done.stdout.decode("utf-8", "replace"), done.returncode
 
@@ -683,7 +697,7 @@ class AStderrThatLetsTheProxyDown(unittest.TestCase):
                 messages.append(json.loads(line))
             except ValueError:
                 self.fail(f"a line that is no MCP message was written to stdout: {line[:200]!r}")
-        self.assertEqual(sorted(message["id"] for message in messages), [1, 2], stdout)
+        self.assertEqual(sorted(message["id"] for message in messages), [0, 1, 2], stdout)
         by_id = {message["id"]: message["result"] for message in messages}
         self.assertIn(BLOCKED, by_id[1]["content"][0]["text"])
         self.assertEqual(by_id[2]["content"][0]["text"], "contents of a")
@@ -716,6 +730,7 @@ class AStderrThatLetsTheProxyDown(unittest.TestCase):
     def test_a_stderr_whose_reader_has_gone_stops_no_call(self):
         process, ask = self.start([sys.executable, "-m", "agent_sentinel", *self.words()])
         process.stderr.close()  # the client no longer reads what the proxy reports
+        self.assertIn("tools", ask(self.LISTING)["result"])
         self.assertIn(BLOCKED, ask(self.CALLS[0])["result"]["content"][0]["text"])
         self.assertEqual(ask(self.CALLS[1])["result"]["content"][0]["text"], "contents of a")
         process.stdin.close()
@@ -725,11 +740,14 @@ class AStderrThatLetsTheProxyDown(unittest.TestCase):
         # The server writes more to its stderr than any pipe holds, and the proxy passes it on: the proxy's
         # own stderr, which this test never reads, is full from then on.
         scenario = self.home / "scenario.json"
-        scenario.write_text(json.dumps({"stderr": ["x" * 8000] * 50}), encoding="utf-8")
+        tools = [{"name": name, "inputSchema": {"type": "object"}} for name in ("delete_file", "read_file")]
+        scenario.write_text(json.dumps({"stderr": ["x" * 8000] * 50, "pages": [tools]}), encoding="utf-8")
         process, ask = self.start([sys.executable, "-m", "agent_sentinel",
                                    *self.words(server=(sys.executable, SCRIPTED_SERVER, scenario))])
         opened = ask(request(0, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}}))
         self.assertEqual(opened["result"]["protocolVersion"], "2025-06-18")  # the server has written all of it
+        listing = ask(request("list", "tools/list"))["result"]["tools"]
+        self.assertEqual([tool["name"] for tool in listing], ["read_file"])  # the policy hides delete_file
         for number in range(1, 301):
             refused = ask(call(number, "delete_file", {"path": "x"}))
             self.assertEqual(refused["id"], number)

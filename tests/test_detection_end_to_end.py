@@ -165,6 +165,7 @@ class TheClientsNumericAnswers(EndToEndTest):
         proxy = self.proxy("--policy", policy, "--audit", audit, "--no-pins", server=E2E_SERVER,
                            extra_env={"BANK_PIN": "4485039271"})
         proxy.initialize({"elicitation": {"form": {}}}, version="2025-11-25")
+        proxy.list_tools()
         form = {"mode": "form", "message": "Your order number?",
                 "requestedSchema": {"type": "object", "properties": {"order": {"type": "integer"}}}}
 

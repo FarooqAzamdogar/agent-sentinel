@@ -382,7 +382,8 @@ def _print_change(target: Target, old: Pin | None, new: Pin, judge: _Judge) -> N
         print("  old pin (pins forget) and restart the proxy: the next definition it sees is pinned as it is.")
         return
     if old is None:
-        print("  It is not pinned now: the proxy pins the next definition it sees. The new one:")
+        print("  It is not pinned now: the proxy pins the next definition it sees, or with --new-entries withhold "
+              "holds it back until it is accepted. The new one:")
         _print_lines("+", definition_lines(new.definition))
     elif old.definition is None:
         why = "it was pinned by agent-sentinel 0.4" if old.sha256_v1 is not None else "it was too large to keep"
@@ -451,7 +452,8 @@ def _accept(path: Path, targets: list[Target] | None, judge: _Judge, force: bool
     for target in targets:
         if target not in waiting:
             raise CommandError(f"no new definition of {target} waits in {pending_path(path)}. The proxy keeps one "
-                               "there when a pinned definition changes (it needs --pins)")
+                               "there when a pinned definition changes, or with --new-entries withhold when a new "
+                               "entry appears (it needs --pins)")
     accepted = []
     for target in targets:
         new = waiting[target]

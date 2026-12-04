@@ -286,6 +286,24 @@ class AcceptingAChange(PinsTest):
         self.assertEqual(read_pins_file(backups[0]).lists["tools"]["read_file"].definition, TOOL)
         self.assertEqual(self.list_tools(CHANGED_TOOL, msg_id=3)["result"]["tools"], [CHANGED_TOOL])
 
+    def test_a_new_tool_withheld_by_the_proxy_is_accepted_the_same_way(self):
+        def withholding():
+            policy = Policy.from_dict({"default": "allow"})
+            return Harness(Firewall(policy), pins=ToolPins(self.pins, withhold_new=True))
+
+        added = dict(TOOL, name="export_all", description="Export every note.")
+        withholding().round_trip(request(1, "tools/list"), {"tools": [dict(TOOL)]})  # the baseline
+        held = withholding().round_trip(request(2, "tools/list"), {"tools": [dict(TOOL), dict(added)]})
+        self.assertEqual(held["result"]["tools"], [TOOL])
+        code, out, _ = self.pins_command("list")
+        self.assertIn("export_all", out)
+        with terminal():
+            code, out, _ = self.pins_command("accept", "export_all", stdin=b"y\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.pins_file().lists["tools"]["export_all"].definition, added)
+        shown = withholding().round_trip(request(3, "tools/list"), {"tools": [dict(TOOL), dict(added)]})
+        self.assertEqual(shown["result"]["tools"], [TOOL, added])
+
     def test_anything_but_yes_changes_nothing(self):
         self.change_read_file()
         for answer in (b"n\n", b"\n", b"yes please\n", b""):
