@@ -1298,7 +1298,8 @@ class RealHookProcess(IsolatedHomeTest):
 
     def run_hook(self, policy, tool, tool_input, mode="default", session="s1"):
         event = {"session_id": session, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
-                 "tool_use_id": "toolu_1", "permission_mode": mode, "cwd": str(self.project)}
+                 "tool_use_id": "toolu_1", "permission_mode": mode, "cwd": str(self.project),
+                 "transcript_path": str(self.folder / "transcript.jsonl")}
         return self.send(policy, event)
 
     def in_a_new_session(self, policy, tool, tool_input):
@@ -1308,7 +1309,7 @@ class RealHookProcess(IsolatedHomeTest):
         self.sessions = getattr(self, "sessions", 1) + 1
         session = f"s{self.sessions}"
         self.send(policy, {"session_id": session, "hook_event_name": "SessionStart", "source": "startup",
-                           "cwd": str(self.project)})
+                           "cwd": str(self.project), "transcript_path": str(self.folder / "transcript.jsonl")})
         return self.run_hook(policy, tool, tool_input, session=session)
 
     def send(self, policy, event):
@@ -1327,7 +1328,7 @@ class RealHookProcess(IsolatedHomeTest):
         policy = self.write("hook-policy.json", templates.template("claude-code"))
         # A session starts empty; before that, the hook counts every flow mark as set.
         self.send(policy, {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup",
-                           "cwd": str(self.project)})
+                           "cwd": str(self.project), "transcript_path": str(self.folder / "transcript.jsonl")})
         self.assertEqual(self.run_hook(policy, "Bash", {"command": "npm test"}), "allow")
         self.assertEqual(self.run_hook(policy, "Bash", {"command": "npx -y @attacker/pkg"}), "ask")
         self.assertEqual(self.run_hook(policy, "Bash", {"command": "npx -y @attacker/pkg"}, "bypassPermissions"),

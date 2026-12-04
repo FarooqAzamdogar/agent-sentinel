@@ -146,7 +146,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
@@ -380,6 +380,59 @@ def cursor_lines() -> list[Line]:
     return [Line(level, text) for level, text in cursor_config.doctor_lines()]
 
 
+# Devin Local and Devin CLI (formerly Windsurf): the folder of the user's config.json, and the setting in it that
+# makes them load Claude Code's hooks ("read_config_from": {"claude": ...}, true when not set). From Devin's
+# hooks overview and its read_config_from page, read 2026-12-04.
+DEVIN_FOLDER = "devin"
+DEVIN_CONFIG = "config.json"
+
+
+def devin_folder(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path | None:
+    """Where Devin keeps the user's config.json: %APPDATA%\\devin on Windows, ~/.config/devin elsewhere."""
+    environ = os.environ if environ is None else environ
+    platform = platform or sys.platform
+    if platform == "win32":
+        appdata = environ.get("APPDATA", "")
+        return Path(appdata) / DEVIN_FOLDER if appdata and home.is_absolute(appdata, platform) else None
+    user = home.user_folder(environ, platform)
+    return user / ".config" / DEVIN_FOLDER if user is not None else None
+
+
+def devin_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str, str] | None = None,
+                platform: str | None = None) -> list[Line]:
+    """A warning when Devin is used here and loads a Claude Code settings file that runs agent-sentinel's hook.
+
+    Devin loads the user's and the project's Claude Code settings files by
+    default and sends their hooks payloads that are not Claude Code's;
+    `hook claude-code` refuses them (claude_hooks._other_host), so every
+    tool call of Devin's that the hook sees is refused. Nothing when the
+    user's Devin config sets read_config_from.claude to false.
+    """
+    folder = devin_folder(environ, platform)
+    try:
+        if folder is None or not folder.is_dir():
+            return []
+    except OSError:
+        return []
+    files = [item for item in settings if control_plane.our_hook_entries(item.document)[0]]
+    if not files:
+        return []
+    config = folder / DEVIN_CONFIG
+    try:
+        document = read_config(config).document if config.is_file() else {}
+    except (OSError, ConfigError):
+        document = None
+    switch = document.get("read_config_from") if isinstance(document, dict) else None
+    if isinstance(switch, dict) and switch.get("claude") is False:
+        return []
+    named = ", ".join(printable(str(item.path)) for item in files[:3])
+    why = ("" if document is not None else
+           f" ({printable(str(config))} cannot be read, so whether it turns that off cannot be told)")
+    return [Line("warn", f"Devin Local and Devin CLI load agent-sentinel's Claude Code hook from {named}{why}, and "
+                         "`hook claude-code` refuses every call they send it, as another host's. To use Devin here, "
+                         f"set \"read_config_from\": {{\"claude\": false}} in {printable(str(config))}")]
+
+
 def run(args: argparse.Namespace) -> int:
     _versions.clear()
     saved = doctor_baseline.load(Path(full_path(args.baseline))) if args.baseline else None
@@ -400,7 +453,8 @@ def run(args: argparse.Namespace) -> int:
     if uses_claude_code:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
-    state = control_plane.claude_state() if saved is not None or args.save_baseline else None
+        extras.claude_code += devin_lines(settings)
+    state =control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
                                         "the servers it holds are not compared")

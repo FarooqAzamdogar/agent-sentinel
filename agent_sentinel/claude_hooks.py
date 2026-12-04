@@ -229,6 +229,18 @@ ELICITATION_EVENTS = (ELICITATION, ELICITATION_RESULT)
 _HANDLED_IN_LOWER_CASE = frozenset(name.lower() for name in HANDLED_EVENTS)
 # Fields Cursor sends with every hook event and Claude Code with none (_other_host).
 _CURSOR_FIELDS = ("cursor_version", "conversation_id", "generation_id")
+# Fields Claude Code sends with every hook event: its hooks reference lists them among the "Common input fields"
+# with no word that an event may lack them, and the example input of every event it shows has both (read
+# 2026-12-04). An event this hook checks that lacks either, or has an empty one, is another host's
+# (_other_host): Devin Local and Devin CLI load Claude Code's settings files by default and send neither field.
+ALWAYS_SENT_FIELDS = ("transcript_path", "cwd")
+# Tool names another host that loads Claude Code's settings files gives its own tools, and Claude Code's tools
+# reference does not list (its names are "the exact strings" of matchers, so case counts). Devin Local and
+# Devin CLI, from their lifecycle hooks page (read 2026-12-04): the shell, file and notebook tools.
+OTHER_HOSTS_TOOLS = frozenset({
+    "exec", "get_output", "write_to_process", "kill_shell", "read", "write", "edit", "apply_patch",
+    "notebook_read", "notebook_edit",
+})
 
 # The exit codes Claude Code reads: 0 applies the JSON answer; 2 blocks. Any
 # other code is a "non-blocking error" that lets the call through, so the
@@ -495,12 +507,12 @@ def checked_event(event: Any, *, needs_session: bool = True) -> dict[str, Any]:
     name = event.get("hook_event_name")
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")
-    other = _other_host(event)
+    other = _other_host(event, from_the_command=needs_session)
     if other is not None:
         # Before anything is judged: the tool names and arguments of that host are not Claude Code's, so a rule
         # written for Claude Code would not see what it looks for, and the answer would be in a form the host may
         # not read. The name goes with a handled event, so that a call is refused in the event's own form.
-        raise MalformedEvent(f"the event is {other}'s, not Claude Code's: this command answers Claude Code only",
+        raise MalformedEvent(f"the event is {other}, not Claude Code's: this command answers Claude Code only",
                              name if name in HANDLED_EVENTS else None)
     if name not in HANDLED_EVENTS:
         if name.lower() in _HANDLED_IN_LOWER_CASE:
@@ -577,22 +589,43 @@ def _checked_prompt_expansion(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
-def _other_host(event: dict[str, Any]) -> str | None:
-    """Which other host an event comes from, when it carries that host's own fields; None for Claude Code's.
+def _other_host(event: dict[str, Any], *, from_the_command: bool = True) -> str | None:
+    """Whose an event is, when it is told from Claude Code's ("Cursor's"); None for Claude Code's.
 
     GitHub Copilot loads a repository's .claude/settings.json and Cursor loads
     the user's, so either can start `hook claude-code` with its own payload
     (their hooks references, read 2026-12-03). Told by the fields those pages
     give and Claude Code's reference does not: Cursor sends its version and
     the ids of the conversation with every hook; Copilot sends a `timestamp`
-    and, unlike Claude Code, no `transcript_path`. A payload of either host
-    without those fields cannot be told from Claude Code's and is judged as
-    one (SECURITY.md, "Another host starting the Claude Code hook").
+    and, unlike Claude Code, no `transcript_path`.
+
+    Devin Local and Devin CLI (formerly Windsurf) load the user's and the
+    project's Claude Code settings files by default and send neither
+    `transcript_path` nor `cwd`, and name their tools `exec`, `read` ...
+    (their hooks pages, read 2026-12-04). So an event this hook checks that
+    lacks a field of ALWAYS_SENT_FIELDS, has an empty one, or names a tool of
+    OTHER_HOSTS_TOOLS, is refused too. Not in the Agent SDK
+    (from_the_command false): its callbacks are called by the application
+    that registered them, and no other host can start them.
+
+    A payload of another host with all of Claude Code's fields and none of its
+    own cannot be told from Claude Code's and is judged as one (SECURITY.md,
+    "Another host starting the Claude Code hook").
     """
     if any(key in event for key in _CURSOR_FIELDS):
-        return "Cursor"
+        return "Cursor's"
     if "timestamp" in event and "transcript_path" not in event:
-        return "GitHub Copilot (which `agent-sentinel hook copilot` answers)"
+        return "GitHub Copilot's (which `agent-sentinel hook copilot` answers)"
+    if not from_the_command or event.get("hook_event_name") not in HANDLED_EVENTS:
+        return None
+    tool = event.get("tool_name")
+    if isinstance(tool, str) and tool in OTHER_HOSTS_TOOLS:
+        return (f"another host's (Claude Code has no tool named {tool}; Devin Local and Devin CLI, which load "
+                "Claude Code's settings files, name their tools so)")
+    for key in ALWAYS_SENT_FIELDS:
+        if not isinstance(event.get(key), str) or not event[key]:
+            return (f"another host's (it has no {key}, which Claude Code sends with every event; Devin Local and "
+                    "Devin CLI, which load Claude Code's settings files, send none)")
     return None
 
 

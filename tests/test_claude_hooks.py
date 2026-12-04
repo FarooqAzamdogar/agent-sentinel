@@ -259,7 +259,8 @@ class ACommandInTheFolderItRunsIn(HookTest):
     def test_a_projects_folder_and_a_worktrees_checkout_change_no_answer(self):
         self.start_session()
         for cwd in ("/home/user/my-project", "/home/user/my-project/.claude/worktrees/fix-1",
-                    r"C:\Users\ADALOV~1\AppData\Local\Temp\proj", "/home/user/.local/share/proj", None):
+                    r"C:\Users\ADALOV~1\AppData\Local\Temp\proj", "/home/user/.local/share/proj"):
+            # (An event without a cwd is not Claude Code's: EventsOfAnotherHost in test_hook_events.py.)
             for command in ("npm test", "rm settings.json", "echo x > out.txt", "git commit -m 'x'", "make"):
                 with self.subTest(cwd=cwd, command=command):
                     self.assertIsNone(self.asked(command, cwd))
@@ -870,6 +871,7 @@ class AnswersThatCannotBeWritten(HookTest):
         for depth in sorted(depth for depth in depths if depth > 0):
             body = "[" * depth + '"ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"' + "]" * depth
             event = ('{"hook_event_name": "PostToolUse", "session_id": "deep", "tool_name": "mcp__github__get_issue", '
+                     '"transcript_path": "/t.jsonl", "cwd": "/p", '
                      '"tool_use_id": "t", "tool_input": {}, "tool_response": %s}' % body).encode("utf-8")
             code, answer, err = self.hook(event)
             self.assertNotIn("Traceback", err)

@@ -956,6 +956,8 @@ Since 0.8.0 `hook claude-code` refuses such an event and never lets it pass by s
 
 The result is that Copilot or Cursor can make no tool call in a folder where they load the Claude Code hook. To use Copilot there, install the Copilot hooks and keep the Claude Code hooks in your own `~/.claude/settings.json`, which Copilot does not read. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) says what is not known, under "Another host starting the Claude Code hook".
 
+Devin Local and Devin CLI (formerly Windsurf) load the hooks in `~/.claude/settings.json` and a project's `.claude/settings*.json` by default, and Continue's `cn` reads the same files. Since 0.11.0 `hook claude-code` refuses an event without the `transcript_path` and `cwd` that Claude Code sends with every event (Devin sends neither, `cn` an empty `transcript_path`), and a call of a tool that only Devin names (`exec`, `read`, `write`, `edit` ...). `doctor` warns when Devin is used and loads agent-sentinel's Claude Code hook; to use Devin there, set `"read_config_from": {"claude": false}` in Devin's `config.json` (`~/.config/devin/config.json`, `%APPDATA%\devin\config.json` on Windows).
+
 ### Limits of the Copilot adapter
 
 - It was written from documentation and has never run against Copilot, in the CLI, in the cloud agent or in VS Code.
