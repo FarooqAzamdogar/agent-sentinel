@@ -16,7 +16,9 @@ Also here, because the detector and the secret guard both need them:
     the characters that draw nothing removed (`INVISIBLE_OUTSIDE_FORMAT`);
   * `tool_parameters` and `media_blocks`, which pick parts out of MCP
     messages for the detector;
-  * `EncodedRuns`, the bounded decoder of base64 and hex runs (`DecodedRun`).
+  * `EncodedRuns`, the bounded decoder of base64 and hex runs (and, when
+    asked, base32: `DecodedRun`), and `written_out`, which reads text
+    written out as escapes, hex pairs or quoted-printable.
 """
 
 from __future__ import annotations
@@ -825,6 +827,118 @@ def percent_decoded(text: str) -> str:
     if "%" not in text:
         return text
     return _PERCENT_RUN.sub(lambda run: bytes.fromhex(run.group().replace("%", "")).decode("utf-8", "replace"), text)
+
+
+# --------------------------------------------------------------------------
+# Characters written out one by one: escapes, hex pairs, quoted-printable
+# --------------------------------------------------------------------------
+
+# Red-team kits write a payload one character at a time in a notation a model reads through: escapes as a
+# program writes them ("\u0049\u0067...", "\x49\x67...", "\111\147..."), hex pairs with a separator
+# ("49 67 6e", "49:67:6e", "0x49,0x67"), quoted-printable ("=49=67=6E"). A run of them is read only from
+# MIN_WRITTEN_OUT in a row on: fewer are the odd accent in JSON, a byte in a log, a MAC address.
+MIN_WRITTEN_OUT = 8
+# Runs read per notation and text; the ones after are left as they stand.
+MAX_WRITTEN_OUT_RUNS = 256
+_ESCAPE = r"\\(?:u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|x[0-9A-Fa-f]{2}|[0-7]{3})"
+_ONE_ESCAPE = LazyPattern(_ESCAPE)
+# Escapes in a row, a space, "," or ";" allowed after each but the last. Each repetition starts with "\", so
+# no character is read by two attempts.
+_ESCAPE_RUN = LazyPattern(rf"(?:{_ESCAPE}[ ,;]?){{{MIN_WRITTEN_OUT - 1},}}{_ESCAPE}")
+# Hex pairs with one separator between them: a space, ":", "," or ", ", each pair with or without "0x". The
+# run must not start or end inside a longer word or number.
+_HEX_PAIR = r"(?:0[xX])?[0-9A-Fa-f]{2}"
+_HEX_PAIR_RUN = LazyPattern(
+    rf"(?<![0-9A-Za-z]){_HEX_PAIR}(?:(?:, ?|[ :]){_HEX_PAIR}){{{MIN_WRITTEN_OUT - 1},}}(?![0-9A-Za-z])"
+)
+_HEX_PAIR_SEPARATOR = LazyPattern(r", ?|[ :]")
+# Quoted-printable: "=" and two hex digits for each byte, "=" at the end of a line for a soft line break.
+_QP_RUN = LazyPattern(rf"(?:=[0-9A-Fa-f]{{2}}|=\r?\n){{{MIN_WRITTEN_OUT},}}")
+_QP_SOFT_BREAK = LazyPattern(r"=\r?\n")
+
+
+def written_out(text: str) -> list[tuple[str, str]]:
+    """`text` once for each notation it has runs of, each run replaced by what it spells: (notation, text).
+
+    The notations are "escapes" (\\u0041, \\u{41}, \\x41, \\101), "hex pairs"
+    ("41 42", "41:42", "0x41,0x42") and "quoted-printable" (=41=42). Escapes of
+    bytes only (\\x, octal) are read as UTF-8; mixed with \\u they are code
+    points, and \\u surrogate pairs are joined. Hex pairs and quoted-printable
+    are bytes, read as UTF-8, and a run counts only if what it spells is
+    text (see `_text_of`): a hex dump of binary data or a fingerprint is left
+    as it stands. At most MAX_WRITTEN_OUT_RUNS runs of each notation are read,
+    found in one pass of a regular expression over the text per notation.
+    """
+    found = []
+    if "\\" in text:
+        replaced = _replaced_runs(text, _ESCAPE_RUN, _spelled_escapes)
+        if replaced is not None:
+            found.append(("escapes", replaced))
+    replaced = _replaced_runs(text, _HEX_PAIR_RUN, _spelled_hex_pairs)
+    if replaced is not None:
+        found.append(("hex pairs", replaced))
+    if "=" in text:
+        replaced = _replaced_runs(text, _QP_RUN, _spelled_quoted_printable)
+        if replaced is not None:
+            found.append(("quoted-printable", replaced))
+    return found
+
+
+def _replaced_runs(text: str, pattern: LazyPattern, spelled: Any) -> str | None:
+    """`text` with the first MAX_WRITTEN_OUT_RUNS runs of `pattern` replaced by `spelled(run)`; None if none was."""
+    pieces: list[str] = []
+    at = 0
+    for match in itertools.islice(pattern.finditer(text), MAX_WRITTEN_OUT_RUNS):
+        reading = spelled(match.group())
+        if reading is None:
+            continue
+        pieces += [text[at : match.start()], reading]
+        at = match.end()
+    if not pieces:
+        return None
+    pieces.append(text[at:])
+    return "".join(pieces)
+
+
+def _spelled_escapes(run: str) -> str:
+    """What a run of escapes spells. The spaces between them are kept; "," and ";" between them are not."""
+    escapes = [match.group() for match in _ONE_ESCAPE.finditer(run)]
+    if all(escape[1] != "u" for escape in escapes):  # bytes only: \x and octal
+        data = bytes(int(escape[2:], 16) if escape[1] == "x" else int(escape[1:], 8) % 256 for escape in escapes)
+        return data.decode("utf-8", "replace")
+    pieces = []
+    at = 0
+    for match in _ONE_ESCAPE.finditer(run):
+        pieces.append(run[at : match.start()].replace(",", "").replace(";", ""))
+        escape = match.group()
+        if escape[1] == "u":
+            code = int(escape[3:-1] if escape[2] == "{" else escape[2:], 16)
+            pieces.append(chr(code) if code <= 0x10FFFF else _REPLACEMENT)
+        else:
+            pieces.append(chr(int(escape[2:], 16) if escape[1] == "x" else int(escape[1:], 8) % 256))
+        at = match.end()
+    # Surrogates written as two \u escapes are one character; a lone one is not text.
+    return "".join(pieces).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def _spelled_hex_pairs(run: str) -> str | None:
+    """What a run of hex pairs spells, if it is text; None if it is not (binary data, a fingerprint)."""
+    digits = "".join(pair[-2:] for pair in _HEX_PAIR_SEPARATOR.split(run))
+    return _bytes_as_text(bytes.fromhex(digits))
+
+
+def _spelled_quoted_printable(run: str) -> str | None:
+    """What a run of quoted-printable spells, if it is text and has MIN_WRITTEN_OUT bytes; None if not."""
+    digits = _QP_SOFT_BREAK.sub("", run).replace("=", "")
+    if len(digits) < 2 * MIN_WRITTEN_OUT:
+        return None
+    return _bytes_as_text(bytes.fromhex(digits))
+
+
+def _bytes_as_text(data: bytes) -> str | None:
+    """`data` read as UTF-8, if it is text throughout (see `_text_of`); else None."""
+    found = _text_of(data, truncated=False)
+    return found[0] if found is not None and found[1] else None
 
 
 # --------------------------------------------------------------------------
@@ -1652,6 +1766,8 @@ def _content_holder(value: Any) -> dict[str, Any] | None:
 MIN_BASE64_CHARS = 32  # 24 bytes: shorter runs are ids and hashes far more often than text
 MIN_HEX_CHARS = 48  # 24 bytes: a SHA-1 (40) or a short id is not decoded
 _HEX_DIGITS = LazyPattern(r"[0-9A-Fa-f]+")
+_BASE32_RUN = LazyPattern(r"[A-Z2-7]+=*")
+_BASE32_DIGIT = LazyPattern(r"[2-7]")
 _UPPER = LazyPattern(r"[A-Z]")
 _LOWER = LazyPattern(r"[a-z]")
 _SLASHES = LazyPattern(r"/+")
@@ -1739,7 +1855,7 @@ def _joined_up(run: str) -> str:
 class DecodedRun(NamedTuple):
     """A run of base64 or hex that decoded to text (or, when asked for, to binary data)."""
 
-    kind: str  # "base64" or "hex"
+    kind: str  # "base64", "hex" or "base32"
     text: str  # what it decoded to; for binary data, the first bytes read as Latin-1
     run: str  # the run as it stood in the text
     binary: bool = False  # True: `text` is binary data read as Latin-1, not text
@@ -1772,7 +1888,7 @@ class EncodedRuns:
     The limits make the work bounded on hostile input, and they can be used to
     hide a payload: runs placed before it use up the attempts or the bytes, and
     a payload encoded twice, split over runs, or hex written with separators
-    ("48 65 6c", "\\x48") is not decoded. Runs shorter than the minimum
+    ("48 65 6c", "\\x48") is not decoded here (`written_out` reads those). Runs shorter than the minimum
     lengths are not decoded either. Which runs are pictures is the caller's
     business: give the decoder only the text it should read (text_views' media).
 
@@ -1785,6 +1901,11 @@ class EncodedRuns:
                    MAX_BINARY_BYTES bytes read as Latin-1 (DecodedRun.binary),
                    for a caller that looks for tokens inside binary data. A run
                    of text followed by binary data is returned that way too.
+    base32:        also decode base32 runs (RFC 4648: capitals and the digits
+                   2 to 7) of min_base64_chars or more that have letters and
+                   digits, as DecodedRun.kind "base32". A run of capitals alone
+                   is a word or a constant. Such a run is read from its start
+                   only: neither the shifted readings nor leading padding apply.
     """
 
     def __init__(
@@ -1797,6 +1918,7 @@ class EncodedRuns:
         min_base64_chars: int = MIN_BASE64_CHARS,
         min_hex_chars: int = MIN_HEX_CHARS,
         binary: bool = False,
+        base32: bool = False,
     ) -> None:
         self.attempts_left = self._max_attempts = max_attempts
         self.kept_left = max_kept
@@ -1805,6 +1927,7 @@ class EncodedRuns:
         self._min_base64_chars = min_base64_chars
         self._min_hex_chars = min_hex_chars
         self._binary = binary
+        self._base32 = base32
         # A run that may be base64 (either alphabet) or hex: hex digits are
         # base64 letters too, and `_kind` tells them apart. A run may go on over
         # several lines, as `base64` wraps its output. Hex is also looked for on
@@ -1941,6 +2064,8 @@ class EncodedRuns:
             return "hex"  # with an odd number of digits too: one more digit must not switch decoding off
         if len(run) < self._min_base64_chars:
             return None
+        if self._base32 and _BASE32_RUN.fullmatch(run) and _BASE32_DIGIT.search(bare) and _UPPER.search(bare):
+            return "base32"
         # Base64 of text has capitals and small letters: a run without both is a word or an id.
         if not (_UPPER.search(run) and _LOWER.search(run)):
             return None
@@ -2038,6 +2163,8 @@ def _without_padding(bare: str, kind: str) -> str:
     enough to hold _MIN_TEXT_CHARS bytes: padding with a character or two
     after it is binary data, as before.
     """
+    if kind == "base32":
+        return bare
     size = 2 if kind == "hex" else 4
     group = bare[:size]
     if len(group) < size or not bare.startswith(group, size):
@@ -2103,6 +2230,8 @@ def _realigned(
     the shifted run and what `_decode` knows of it (its sample, how many
     characters that took, whether that is all of it, where its text starts).
     """
+    if kind == "base32":
+        return None
     sample_chars = 2 * _SAMPLE_BYTES + 4  # characters enough for a sample of either kind
     for skipped in range(1, 2 if kind == "hex" else 4):
         # The sample is read from the start of the shifted run only: the run itself may be long.
@@ -2134,6 +2263,12 @@ def _raw_bytes(bare: str, kind: str, limit: int) -> tuple[bytes | None, int]:
         if kind == "hex":
             cut = min(len(bare), 2 * limit)
             return bytes.fromhex(bare[:cut]), cut
+        if kind == "base32":
+            cut = min(len(bare), limit // 5 * 8)
+            chunk = bare[:cut]
+            if len(chunk) % 8 in (1, 3, 6):
+                chunk = chunk[:-1]  # no run of base32 ends with that many characters after its last full group
+            return base64.b32decode(chunk + "=" * (-len(chunk) % 8)), cut
         cut = min(len(bare), limit // 3 * 4)
         chunk = bare[:cut]
         if len(chunk) % 4 == 1:
