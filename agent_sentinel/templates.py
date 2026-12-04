@@ -1003,10 +1003,13 @@ def _gemini() -> dict[str, Any]:
     # text patterns keep credential files out by text alone.
     tools["read_many_files"] = {"action": "allow", "labels": ["private"],
                                 "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN}]}
+    # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS): a call that names its
+    # file so is held to the same folders, and doctor finds no write of a client's settings these rules allow.
     for name, argument in GEMINI_WRITE_TOOLS.items():
+        arguments = tuple(dict.fromkeys((argument, "path")))
         tools[name] = {"action": "allow", "labels": [],
-                       "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)},
-                                     *write_protection((argument,), "block")]}
+                       "deny_args": [*({"arg": each, "type": "path", "roots": list(SECRET_ROOTS)} for each in arguments),
+                                     *write_protection(arguments, "block")]}
     tools["web_fetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
                           "deny_args": [{"arg": "*", "pattern": LOCAL_URL_IN_TEXT}]}
     # A search query, a resource URI and a server name all leave the machine.
