@@ -472,12 +472,6 @@ def fetch_denies(limits: dict[str, int] | None = None) -> list[dict[str, Any]]:
     ]
 
 
-# Argument provenance (0.10): in a template whose fetch tool takes the address in "url", a fetch of an address
-# (or of a host) that untrusted content named is asked about, which catches a page that tells the agent where
-# to send what it read. The coarse flows stay: this only adds a question (see the README, "Flow rules").
-URL_FROM_UNTRUSTED_FLOW = {"after": ["untrusted"], "then": "sink", "action": "ask", "args_from_marked": ["url"]}
-
-
 def _starter() -> dict[str, Any]:
     policy = _baseline()
     tools = policy["tools"]
@@ -496,8 +490,7 @@ def _starter() -> dict[str, Any]:
     # The "lethal trifecta": once the agent has read both web content (which can
     # carry instructions) and private files, it may no longer use a tool that
     # sends data out.
-    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"},
-                       copy.deepcopy(URL_FROM_UNTRUSTED_FLOW)]
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
     # The proxy reports calls and results that do not match the server's schemas, and schemas that
     # refer outside themselves, without refusing anything for it.
     policy["schema_checks"] = {"arguments": "warn", "results": "warn", "remote_refs": "warn"}
@@ -632,8 +625,7 @@ def _claude_code(strict: bool) -> dict[str, Any]:
         ]
     else:
         policy["secrets"]["in_results"] = "redact"
-        policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"},
-                           copy.deepcopy(URL_FROM_UNTRUSTED_FLOW)]
+        policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
     return policy
 
 
@@ -740,9 +732,8 @@ TEMPLATES: dict[str, Template] = {
         Template(
             "starter",
             "Reads files, git history and web pages (never the local network); asks before writing (refused unless "
-            "the proxy has an approver) and never writes the code agent-sentinel itself runs from; asks before "
-            "fetching an address that web content named; once web content and private files have both been read, "
-            "nothing more may be sent out.",
+            "the proxy has an approver) and never writes the code agent-sentinel itself runs from; once web content "
+            "and private files have both been read, nothing more may be sent out.",
             _starter(),
             (*_NEXT_COMMON, _NEXT_WRAP_AND_ASK),
         ),
@@ -778,8 +769,8 @@ TEMPLATES: dict[str, Template] = {
             "For the Claude Code hooks: Claude Code's own tools, with credential folders kept out of reach, writes "
             "to agent settings and instruction files asked about, writes to the code agent-sentinel itself runs "
             "from refused, Bash and PowerShell commands that reach the network, install packages, write agent "
-            "settings or that code, or hide what they run asked about, a WebFetch of an address that web content "
-            "named asked about, and nothing sent out once web content and private files have both been read.",
+            "settings or that code, or hide what they run asked about, and nothing sent out once web content and "
+            "private files have both been read.",
             _claude_code(strict=False),
             (
                 "Validate it: agent-sentinel validate {policy}",

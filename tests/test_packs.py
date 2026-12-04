@@ -309,7 +309,7 @@ class TheArgumentChecks(unittest.TestCase):
                       "SELECT pg_read_file('/etc/passwd')", "COMMIT", "select * from users")
         for template in pack.templates:
             policy = Policy.from_dict(composed(template, "postgres"))
-            flow = policy.flows[0]  # the coarse flow; starter also asks about a fetch of an address (0.10)
+            (flow,) = policy.flows
             self.assertEqual((flow.then, flow.action), ("sink", "block"))
             self.assertIn("sink", policy.tool_labels("query"))
             for sql in statements:

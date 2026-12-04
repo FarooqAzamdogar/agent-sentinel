@@ -585,14 +585,14 @@ class ArgsFromMarkedInThePolicyFile(unittest.TestCase):
                                      "args_from_marked": [f"a{n}" for n in range(12)]}])
         self.assertIn("'a7' (or 4 more) holds", many.describe_rule("flows[0]"))
 
-    def test_the_templates_that_send_data_hold_such_a_rule_and_load_without_warnings(self):
+    def test_no_template_holds_such_a_rule(self):
+        # Opt-in: a page names its own host, so as a default it would ask about every fetch on the same site.
         from agent_sentinel import templates
 
-        for name in ("starter", "claude-code"):
+        for name in templates.TEMPLATES:
             with self.subTest(template=name):
-                document = templates.template(name)
-                self.assertIn(templates.URL_FROM_UNTRUSTED_FLOW, document["flows"])
-                self.assertEqual(Policy.from_dict(document).warnings(), [])
+                flows = templates.template(name).get("flows", [])
+                self.assertFalse([flow for flow in flows if "args_from_marked" in flow])
 
 
 class ArgsFromMarkedVerdicts(unittest.TestCase):
