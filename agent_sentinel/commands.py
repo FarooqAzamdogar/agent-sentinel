@@ -420,8 +420,27 @@ def _as_cmd_reads(line: str) -> str:
     has it comments or single quotes: "echo a #b & curl x" and
     "echo ' & curl x & echo '" run curl, so a "#" is kept as a character and
     a "'" read as a blank (for /f runs what it puts in quotes: ('curl x')).
+    The two backslashes that begin a path to another machine's share
+    (\\\\host\\share) are kept as two backslashes, escaped for Bash's reader, so
+    that the path stays the share cmd opens and is not read as a Bash "//" path,
+    which names a share only where the program is known to take one (_network).
     """
-    return line.replace("^", "").replace("\\", "/").replace("#", "\\#").replace("'", " ").strip()
+    line = line.replace("^", "")
+    pieces, at = [], 0
+    for found in _CMD_SHARE_START.finditer(line):
+        pieces += [_as_cmd_reads_plain(line[at:found.start()]), "\\\\\\\\"]
+        at = found.end()
+    pieces.append(_as_cmd_reads_plain(line[at:]))
+    return "".join(pieces).strip()
+
+
+# Two backslashes at the start of a word of cmd's text, before a host's name: a path to another machine's share.
+_CMD_SHARE_START = LazyPattern(r'(?<![^\s"=<>(,;&|])\\\\(?=[^\\/\s])')
+
+
+def _as_cmd_reads_plain(text: str) -> str:
+    """A piece of cmd's text that holds no share's start, as Bash's reader reads it (_as_cmd_reads)."""
+    return text.replace("\\", "/").replace("#", "\\#").replace("'", " ")
 
 
 @functools.lru_cache(maxsize=_READINGS_KEPT)
@@ -2008,11 +2027,11 @@ def _fish_call(words: list[str]) -> _ShellCall:
         letter, value = "", None
         if word.startswith("--"):
             name, equals, attached = word[2:].partition("=")
-            matches = [name] if name in _FISH_LONG_OPTIONS else [long for long in _FISH_LONG_OPTIONS
-                                                                  if long.startswith(name)]
-            if len(matches) != 1:
+            # Each of fish's long options is an option of its own, even where two give the same letter.
+            option = _long_option("fish", name, {long: long for long in _FISH_LONG_OPTIONS})
+            if option is None:
                 raise Unreadable("an option given to fish cannot be told apart from another")
-            letter = _FISH_LONG_OPTIONS[matches[0]]
+            letter = _FISH_LONG_OPTIONS[option]
             value = attached if equals else None
         else:
             for at, char in enumerate(word[1:]):
@@ -2079,13 +2098,21 @@ def _encoded_command_option(option: str) -> bool:
 
 
 # git settings whose value is a command git runs (an alias that starts with "!", core.sshCommand ...), or,
-# for an alias without "!", git words ("alias.x=push" makes "git x" a push).
+# for an alias without "!", git words ("alias.x=push" makes "git x" a push). gc.recentObjectsHook and
+# core.alternateRefsCommand are run with the shell, core.gitProxy is "a proxy command to execute", and
+# remote.<name>.uploadpack and .receivepack name the program run for a fetch or a push, which for a
+# repository on this machine runs here (git-config's documentation, read 2026-12-04).
 _GIT_COMMAND_SETTING = LazyPattern(
-    r"alias\..+|core\.(sshcommand|fsmonitor|pager|editor|askpass)|credential\..*helper|diff\.external|"
+    r"alias\..+|core\.(sshcommand|fsmonitor|pager|editor|askpass|alternaterefscommand|gitproxy)|"
+    r"credential\..*helper|diff\.external|"
     r"(diff|merge|filter)\..+\.(command|driver|textconv|clean|smudge|process)|gpg(\..+)?\.program|"
-    r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|(difftool|mergetool|man)\..+\.cmd",
+    r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|(difftool|mergetool|man)\..+\.cmd|"
+    r"gc\.recentobjectshook|remote\..+\.(uploadpack|receivepack)",
     re.IGNORECASE,
 )
+# The settings that make git read another configuration file ("include.path", "includeIf.<condition>.path"):
+# what that file sets, which may be any setting above, is not seen here, so a line that gives one is unreadable.
+_GIT_INCLUDE_SETTING = LazyPattern(r"include\.path|includeif\..+\.path", re.IGNORECASE)
 
 
 # The git setting that names the folder git runs its hooks from: pointed at a folder an agent can write, the
@@ -2104,8 +2131,10 @@ def _git_settings(words: list[str]) -> list[tuple[str, str]]:
             pairs.append((key, value))
         elif option.startswith("--config-env="):
             key = option[13:].partition("=")[0]
-            if _GIT_COMMAND_SETTING.fullmatch(key) or _GIT_HOOKS_SETTING.fullmatch(key):
-                raise Unreadable("git takes a setting that runs a command from an environment variable")
+            if any(pattern.fullmatch(key) for pattern in (_GIT_COMMAND_SETTING, _GIT_HOOKS_SETTING,
+                                                          _GIT_INCLUDE_SETTING)):
+                raise Unreadable("git takes a setting that runs a command (or includes a file) from an environment "
+                                 "variable")
     rest = _positional(words[len(options):], frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment"}))
     if rest[:1] == ["config"]:
         rest = rest[2:] if rest[1:2] == ["set"] else rest[1:]  # git config [set] <key> <value>
@@ -2120,9 +2149,12 @@ def _git_hooks_folder_set(words: list[str]) -> str | None:
 
 
 def _git_command_texts(words: list[str]) -> list[str]:
-    """The command lines in git's settings: git -c alias.x='!curl ...' x, git config alias.x '!curl ...'."""
+    """The command lines in git's settings: git -c alias.x='!curl ...' x, git config alias.x '!curl ...'.
+    Unreadable for a setting that includes another configuration file (_GIT_INCLUDE_SETTING)."""
     texts = []
     for key, value in _git_settings(words):
+        if _GIT_INCLUDE_SETTING.fullmatch(key):
+            raise Unreadable("git is given a configuration file to include, whose settings the reader cannot see")
         if not _GIT_COMMAND_SETTING.fullmatch(key) or not value:
             continue
         if key.lower().startswith("alias.") and not value.startswith("!"):
@@ -2141,13 +2173,48 @@ def _git_command_texts(words: list[str]) -> list[str]:
 # command, and ":!" runs a shell command). Only the ideas are taken: that site shows no licence. Each text
 # is read as a command line (_inner_commands); one the reader cannot place makes the line unreadable.
 _TAR_PROGRAMS = frozenset({"tar", "gtar"})
-# tar's long options whose value is a command, and the one whose value holds one after "exec=". A long
-# option may be given by a start of its name, as getopt allows; any start of four or more letters counts.
-_TAR_COMMAND_OPTIONS = ("use-compress-program", "to-command", "rsh-command")
+# tar's long options whose value is a command (--info-script and --new-volume-script, -F, run theirs at the
+# end of each volume: "run script at end of each tape", tar --help), and the one whose value holds one after
+# "exec=". A long option may be given by a start of its name (_long_option).
+_TAR_COMMAND_OPTIONS = ("use-compress-program", "to-command", "rsh-command", "info-script", "new-volume-script")
 _TAR_CHECKPOINT_ACTION = "checkpoint-action"
+# The short options of tar whose value is a command: -I (--use-compress-program) and -F (--info-script).
+_TAR_COMMAND_LETTERS = "IF"
+# Every long option of GNU tar 1.35 and GNU sed 4.9, as their --help lists them, each with the option it
+# stands for (sed's --quiet and --silent are one option), against which a start of a name is resolved.
+_TAR_LONG_OPTIONS = {name: name for name in (
+    "absolute-names acls add-file after-date anchored append atime-preserve auto-compress backup block-number "
+    "blocking-factor bzip2 catenate check-device check-links checkpoint checkpoint-action clamp-mtime compare "
+    "compress concatenate confirmation create delay-directory-restore delete dereference diff directory exclude "
+    "exclude-backups exclude-caches exclude-caches-all exclude-caches-under exclude-from exclude-ignore "
+    "exclude-ignore-recursive exclude-tag exclude-tag-all exclude-tag-under exclude-vcs exclude-vcs-ignores "
+    "extract file files-from force-local format full-time get group group-map gunzip gzip hard-dereference help "
+    "hole-detection ignore-case ignore-command-error ignore-failed-read ignore-zeros incremental index-file "
+    "info-script interactive keep-directory-symlink keep-newer-files keep-old-files label level list "
+    "listed-incremental lzip lzma lzop mode mtime multi-volume new-volume-script newer newer-mtime no-acls "
+    "no-anchored no-auto-compress no-check-device no-delay-directory-restore no-ignore-case "
+    "no-ignore-command-error no-null no-overwrite-dir no-quote-chars no-recursion no-same-owner "
+    "no-same-permissions no-seek no-selinux no-unquote no-verbatim-files-from no-wildcards "
+    "no-wildcards-match-slash no-xattrs null numeric-owner occurrence old-archive one-file-system one-top-level "
+    "overwrite overwrite-dir owner owner-map pax-option portability posix preserve-order preserve-permissions "
+    "quote-chars quoting-style read-full-records record-size recursion recursive-unlink remove-files restrict "
+    "rmt-command rsh-command same-order same-owner same-permissions seek selinux show-defaults "
+    "show-omitted-dirs show-snapshot-field-ranges show-stored-names show-transformed-names skip-old-files sort "
+    "sparse sparse-version starting-file strip-components suffix tape-length test-label to-command to-stdout "
+    "totals touch transform uncompress ungzip unlink-first unquote update usage use-compress-program utc "
+    "verbatim-files-from verbose verify version volno-file warning wildcards wildcards-match-slash xattrs "
+    "xattrs-exclude xattrs-include xform xz zstd").split()}
+_SED_LONG_OPTIONS = {
+    "quiet": "quiet", "silent": "quiet", "debug": "debug", "expression": "expression", "file": "file",
+    "follow-symlinks": "follow-symlinks", "in-place": "in-place", "binary": "binary", "line-length": "line-length",
+    "posix": "posix", "regexp-extended": "regexp-extended", "separate": "separate", "sandbox": "sandbox",
+    "unbuffered": "unbuffered", "null-data": "null-data", "help": "help", "version": "version",
+}
 _ZIP_COMMAND_OPTIONS = ("-TT", "--unzip-command")  # the second, zip's long form, if it has one, read alike
 _SED_PROGRAMS = frozenset({"sed", "gsed"})
 _VIM_PROGRAMS = frozenset({"vi", "vim", "nvim", "ex", "view", "gvim", "rvim", "vimdiff"})
+# vim's letters that take the rest of their word as their value: -t{tag}, -q{errorfile}, -V{N}{file}.
+_VIM_LETTERS_WITH_ATTACHED_VALUE = "tqV"
 # The Ex commands a -c may give that run nothing whatever their words, with their short forms: write,
 # quit, set an option, edit, substitute (without "\=", which evaluates an expression), sort, delete.
 # Anything else may run a program (":r !x", ":w !x", ":call system()", ":terminal", ":py3", ":exe")
@@ -2194,25 +2261,34 @@ def _option_values(words: list[str], names: tuple[str, ...]) -> list[tuple[str, 
     return found
 
 
-def _tar_long_option(name: str) -> str | None:
-    """The tar option a long option's name (without its dashes) gives, if it is one read here."""
-    for option in (*_TAR_COMMAND_OPTIONS, _TAR_CHECKPOINT_ACTION):
-        if name == option or (len(name) >= 4 and option.startswith(name) and name != "checkpoint"):
-            return option
-    return None
+def _long_option(program: str, name: str, options: dict[str, str]) -> str | None:
+    """The option a long option's name (without its dashes and its "=value") stands for, as GNU getopt_long
+    (and argp, which uses it) reads it: the option of that very name, else the one option the name is the
+    start of ("--e" is sed's --expression, "--use" tar's --use-compress-program); None for a name that starts
+    none. Names that stand for one option count once. A name that starts the names of two options is one the
+    program refuses, and one a version with fewer options may take for either: Unreadable here."""
+    if name in options:
+        return options[name]
+    meant = {option for full, option in options.items() if full.startswith(name)}
+    if len(meant) > 1:
+        raise Unreadable(f"an option given to {program} cannot be told apart from another")
+    return next(iter(meant), None)
 
 
 def _tar_command_texts(words: list[str]) -> list[str]:
-    """tar -I x, --use-compress-program=x, --to-command x, --rsh-command x, --checkpoint-action=exec=x."""
-    if words and not words[0].startswith("-") and "I" in words[0]:
-        raise Unreadable("tar's first word gives -I in the old style, whose value the reader cannot place")
+    """tar -I x, -F x, --use-compress-program=x, --to-command x, --rsh-command x, --info-script x,
+    --checkpoint-action=exec=x, and any start of those long names that begins no other option's."""
+    if words and not words[0].startswith("-") and any(letter in words[0] for letter in _TAR_COMMAND_LETTERS):
+        raise Unreadable("tar's first word gives -I or -F in the old style, whose value the reader cannot place")
     texts: list[str] = []
     for index, word in enumerate(words):
         following = words[index + 1] if index + 1 < len(words) else None
+        if word == "--":
+            break  # the rest are files
         if word.startswith("--"):
             name, equals, value = word[2:].partition("=")
-            option = _tar_long_option(name)
-            if option is None:
+            option = _long_option("tar", name, _TAR_LONG_OPTIONS)
+            if option not in (*_TAR_COMMAND_OPTIONS, _TAR_CHECKPOINT_ACTION):
                 continue
             if not equals:
                 if following is None:
@@ -2223,10 +2299,11 @@ def _tar_command_texts(words: list[str]) -> list[str]:
                     texts.append(value[5:])
             else:
                 texts.append(value)
-        elif word.startswith("-") and "I" in word:
-            # -I is a letter of a group of short options; what follows it in the word, or the next word, is the
-            # command. (Where the I is another letter's value, as in "-fI", this reads one word too many.)
-            value = word[word.index("I") + 1:]
+        elif word.startswith("-") and any(letter in word for letter in _TAR_COMMAND_LETTERS):
+            # -I or -F is a letter of a group of short options; what follows it in the word, or the next word,
+            # is the command. (Where the letter is another letter's value, as in "-fI", this reads one word too
+            # many.)
+            value = word[min(word.index(letter) for letter in _TAR_COMMAND_LETTERS if letter in word) + 1:]
             if value:
                 texts.append(value)
             elif following is not None:
@@ -2249,13 +2326,14 @@ def _sed_scripts(words: list[str]) -> list[str]:
             break
         if word.startswith("--"):
             name, equals, value = word[2:].partition("=")
-            if "expression".startswith(name) and len(name) >= 2 or "file".startswith(name) and len(name) >= 2:
+            option = _long_option("sed", name, _SED_LONG_OPTIONS)
+            if option in ("expression", "file"):
                 given = True
                 if not equals and i < len(words):
                     value, i = words[i], i + 1
-                if name[0] == "e":
+                if option == "expression":
                     scripts.append(value)
-            elif "line-length".startswith(name) and len(name) >= 2 and not equals:
+            elif option == "line-length" and not equals:
                 i += 1
             continue
         if word.startswith("-") and len(word) > 1:
@@ -2399,11 +2477,35 @@ class _SedScript:
 
 def _vim_ex_commands(words: list[str]) -> list[str]:
     """The Ex commands vim is told to run: each -c and --cmd value, and each +{command} word (not +, +num
-    or +/pattern, which place the cursor)."""
+    or +/pattern, which place the cursor), up to a "--", after which every word is a file.
+
+    As vim's own main.c reads its words (command_line_scan, read 2026-12-04): a word that starts with one
+    "-" is a group of letters, read one by one, so -Nc, -esc and ex's -sc are a -c; a -c takes the rest of
+    its word ("-c!curl x") or, when nothing follows it, the next word; -t, -q and -V take the rest of their
+    word as their own value. A long option is matched by its first letters, so any word that starts with
+    "--cmd" is --cmd. Options may follow the files."""
     found: list[str] = []
-    for index, word in enumerate(words):
-        if word in ("-c", "--cmd") and index + 1 < len(words):
-            found.append(words[index + 1])
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        if word.lower().startswith("--cmd"):
+            if index < len(words):
+                found.append(words[index])
+                index += 1
+        elif word.startswith("-") and not word.startswith("--"):
+            for at, letter in enumerate(word[1:], start=2):
+                if letter in _VIM_LETTERS_WITH_ATTACHED_VALUE:
+                    break
+                if letter == "c":
+                    if word[at:]:
+                        found.append(word[at:])
+                    elif index < len(words):
+                        found.append(words[index])
+                        index += 1
+                    break
         elif word.startswith("+") and not re.fullmatch(r"\+[0-9]*", word) and not word.startswith("+/"):
             found.append(word[1:])
     return found
@@ -2482,18 +2584,29 @@ _URL_SENDERS = frozenset({"certreq", "msiexec"})
 # A URL as a word, or as the value after an "=" or a ":" in one (TRANSFORMS=https://..., /i:https://...),
 # that is not a file: URL.
 _GIVEN_URL = LazyPattern(r"(?:^|[=:])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://", re.IGNORECASE)
-# A path to another machine's share: \\host\share (and //host/share, which Windows, and cmd's text as this
-# reader reads it, take for the same). Windows opens it over SMB or WebDAV for any program that is given
-# it, so it is network whatever the program is. The device and long-path forms (\\.\, \\?\) and the names
-# of this machine and of WSL's own file system are not another machine.
-_SHARE_PATH = LazyPattern(r"(?:\\\\|//)([A-Za-z0-9._$@-]+)[\\/][^\\/\s]")
+# A path to another machine's share: \\host\share, and //host/share, which Windows takes for the same.
+# Windows opens it over SMB or WebDAV for any program that is given it, so \\host\share is network
+# whatever the program and the shell are. The device and long-path forms (\\.\, \\?\) and the names of
+# this machine and of WSL's own file system are not another machine.
+_SHARE_PATH = LazyPattern(r"(\\\\|//)([A-Za-z0-9._$@-]+)[\\/][^\\/\s]")
 _THIS_MACHINE = frozenset({".", "localhost", "127.0.0.1", "wsl$", "wsl.localhost"})
+# A Bash word that begins with "//" is a share only where something opens it as a path on Windows: POSIX
+# leaves a leading "//" to the system, Linux reads it as "/", and Git Bash writes a drive as //c/ for a
+# Windows program ("docker run -v //c/Users/me/project:/app"). So in Bash it counts where the shell opens it
+# itself (the program's own word, a redirection) and in the words of a program known to open the paths it
+# is given (_SHARE_TAKERS, below), which Git Bash's runtime and Windows open as the share; in PowerShell it
+# counts in every word.
+# Build tools that read a word starting with "//" as a target of their own and never as a path, in every
+# shell: Bazel (and bazelisk), Buck, Pants and Please ("bazel build //src/main:app").
+_LABEL_PROGRAMS = frozenset({"bazel", "bazelisk", "buck", "buck2", "pants", "plz"})
 
 
-def _on_another_machine(word: str) -> bool:
-    """Whether a word is a path to a share of another machine (_SHARE_PATH)."""
+def _on_another_machine(word: str, slashes: bool = True) -> bool:
+    """Whether a word is a path to a share of another machine (_SHARE_PATH); the //host/share form only
+    when `slashes` is true."""
     found = _SHARE_PATH.match(word)
-    return found is not None and found.group(1).lower() not in _THIS_MACHINE
+    return (found is not None and (slashes or found.group(1) == "\\\\")
+            and found.group(2).lower() not in _THIS_MACHINE)
 
 
 def _opens_url(word: str) -> bool:
@@ -2677,6 +2790,12 @@ _DEV_SOCKET = LazyPattern(r"(?:^|[<>&])/dev/(?:tcp|udp)/([^/\s]*)")
 _ROUNDABOUT_PATH = LazyPattern(ROUNDABOUT_PATH_PATTERN)
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _ENV_LISTERS = frozenset({"get-childitem", "gci", "dir", "ls", "get-item", "gi", "get-content", "gc", "cat", "type"})
+# The programs known to open the paths they are given, for which a Bash word "//host/share" is another
+# machine's share (see _LABEL_PROGRAMS): the writers, the readers, the interpreters and the programs that
+# change folder this reader knows, rsync and scp, git, tar, sed, the editors, the openers, find and net.
+_SHARE_TAKERS = (_PROGRAM_WRITERS | _READ_ONLY_PROGRAMS | _ENV_LISTERS | _INTERPRETERS | _CD_PROGRAMS
+                 | _LOCAL_UNLESS_REMOTE | _TAR_PROGRAMS | _SED_PROGRAMS | _VIM_PROGRAMS | _URL_OPENERS
+                 | frozenset({"git", "find", "net", "zip"}))
 # .NET calls in PowerShell words.
 _DOTNET_NETWORK = LazyPattern(
     r"net\.webclient|httpclient|downloadstring|downloadfile|downloaddata|uploadstring|uploadfile|uploaddata|"
@@ -4271,8 +4390,10 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
             return f"a connection through '{word}'"
     if program in _URL_SENDERS and any(_GIVEN_URL.search(word) for word in words):
         return f"program '{program}' given a URL"
-    for word in (command.written, *words, *command.targets):
-        if _on_another_machine(word):
+    takes_shares = program not in _LABEL_PROGRAMS and (command.shell == "powershell" or program in _SHARE_TAKERS)
+    for word, slashes in ((command.written, True), *((word, takes_shares) for word in words),
+                          *((target, True) for target in command.targets)):
+        if _on_another_machine(word, slashes):
             return f"a path on another machine '{_shortened(word)}'"
     if command.shell == "powershell":
         for word in (program, *words):
