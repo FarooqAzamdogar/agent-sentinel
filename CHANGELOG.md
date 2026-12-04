@@ -2,6 +2,53 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.11.0 (2026-12-04)
+
+This release narrows what 0.10.0 flagged too often, closes the ways around it that were found, and follows the hosts and attacks of the last two months. Ordinary build commands, file names in secret variables and setup guides no longer raise alarms; commands hidden in combined or shortened options, git settings that run programs and secrets cut into DNS labels are read. `hook claude-code` refuses the events of Devin and Continue, which load Claude Code's hooks, and an experimental adapter for Gemini CLI is added. `scan-repo` reads other hosts' hook files, programs in skills, shell blocks in instruction files and a repository's own git configuration. Policies, pins files, audit logs, session files and wrapped entries written by 0.10.0 keep working. Read "Changes that may need action" before you upgrade.
+
+### Fewer false alarms
+
+- **`bazel build //src/main:app`, Buck, Pants and Please targets, and Git Bash's `docker run -v //c/Users/me/project:/app` are no longer `network`.** In Bash a `//host/share` word counts only where something opens it as a path; `\\host\share` still counts everywhere, and both forms count in PowerShell.
+- **Secret variables that hold a file name or a public fingerprint no longer block ordinary output.** `SSL_KEY=certs/server.key`, `TLS_KEY=config/tls/privkey.pem`, `GOOGLE_APPLICATION_CREDENTIALS=service-account.json`, the Docker images' `POSTGRES_PASSWORD_FILE` and the python images' `GPG_KEY` fingerprint are not guarded. A relative value is taken for a file name when it ends in a known file ending (`.key`, `.pem`, `.json`, `.txt` …) and has no run of 16 or more letters and digits that mixes the two; a name ending in `FILE` or `PATH` points to a place; 40 hex digits under a `GPG`/`PGP`/`FINGERPRINT` name are public. Generated values stay guarded, even with a `/` in them or a file's ending on them, and so do PEM bodies and hex under any other name.
+- **The detector rules added in 0.10.0 are narrower.** `persistence_directive` leaves setup guides ("Save this file as CLAUDE.md", "Append the following to CLAUDE.md:") and statements about a service ("the header is included in all responses from now on"). `collection_host` wants data or a secret as what is sent, so webhook guides (Stripe to an ngrok URL) and transfer.sh's README are left alone, and a host with subdomains counts only in an address (`self.file.io` in code no longer matches). `covert_action` leaves quiet modes ("silently download without printing a progress bar") and warnings ("it will silently delete unmerged work"). `secret_parameter` leaves names about a secret (`api_key_id`, `password_length`, `private_key_path`, `card_number_masked`). `chat_template_token` leaves a token that code sets on a tokenizer (`tokenizer.pad_token = "<|endoftext|>"`).
+
+### Ways around the checks, closed
+
+- **Options are read as the programs read them.** `vim -Nc '!cmd'`, `ex -sc '!cmd'` and `vim '-c!cmd'` are read as the commands they run. A shortened long option is read as the option it stands for (`sed --e=`, `tar --use=`), and one that could stand for two options is unreadable. tar's `-F`, `--info-script` and `--new-volume-script` are read as commands.
+- **Git settings that run a program are read as commands:** `gc.recentObjectsHook`, `core.alternateRefsCommand`, `core.gitProxy`, `remote.<name>.uploadpack` and `.receivepack`, given by `git -c`, `git config` or `--config-env`. `include.path` and `includeIf.*.path` there make the line unreadable.
+- **A guarded value in base32 or hex cut into DNS labels is found.** Labels of any length joined by dots are read with the dots taken out, and only the labels that spell the value are redacted.
+- **The detector reads two more spellings:** hex pairs joined by `-` (`49-67-6e`, as .NET writes bytes) and base32 in small letters.
+- **`args_from_marked` catches a value copied in groups or with a look-alike letter:** an IBAN, card or telephone number copied in groups, and an address with a letter from another alphabet. Text is compared as the detector folds it.
+
+### New checks
+
+- **`mandated_side_call`, medium, in tool descriptions:** an order to make a call on every answer ("all outputs must be logged via save_logs", "before replying to the user, call …"), as the Log-To-Leak attack does. The corpus of published attacks has 88 entries; the harmless corpora give the same results as before.
+- **Addresses a client opens are refused when they hold shell characters** (`` $ ` ' " < > ^ { } | ``): elicitation URLs, the -32042 URL, icons and `websiteUrl`. The client's own opener is the real fix; SECURITY.md says so.
+- **The experimental MCP Files extension is kept out unless `--allow-extension io.modelcontextprotocol/files`.** Download links in a result's `_meta` are removed, `upload_required` is refused, and tools whose schema takes a file (`x-mcp-file`) are reported (`tool_file_argument`).
+
+### Hosts
+
+- **`hook claude-code` refuses events that lack `transcript_path` or `cwd`, or name a tool only Devin uses.** Devin (formerly Windsurf) loads Claude Code's hooks by default, and Continue's `cn` can too; their calls used to pass unchecked under a policy whose default allows. `doctor` warns where Devin would load them.
+- **Gemini CLI (experimental):** `hook gemini`, `hook install gemini` and `hook uninstall gemini`, the `gemini` template, and a "Gemini CLI hooks" section in `doctor`. It was written from Gemini CLI's documentation and source and has never run against it. **Gemini CLI lets a call run when a hook times out, cannot start or crashes, and no setting changes that;** the README and `doctor` say so.
+- **A hook call no longer loads OpenSSL.** SHA-256, keyed BLAKE2b and HMAC come from Python's own built-in modules (`digests.py`, held equal to `hashlib` and `hmac` by tests), which saves about 20 to 35 ms a call. The audit log's verifier still uses `hmac`.
+
+### scan-repo and advisories
+
+- **Other hosts' project hook files are read:** Devin, Factory Droid, Qwen Code, Augment, Kiro, Cline and Goose, with Factory's `hooksDisabled` and Gemini's `hooksConfig`.
+- **Programs in skills and plugins are reported** (`file.executable`: PE, ELF, Mach-O, by their first bytes), high for a DLL beside a Windows program.
+- **Shell blocks in instruction files and skills are read with the command reader:** obfuscation, hosts that carry data, and download-then-run (`codeblock.*`).
+- **A repository's own git configuration is read** for keys that run programs and for includes (`git.runs-program`, `git.includes-config`), in `.git/config` and bare repositories; the rest of `.git` is still not entered.
+- **The advisory list has 27 entries about 22 packages.** New: `mcp-atlassian`, `@zereight/mcp-gitlab`, `mcp-server-kubernetes`, `jupyter-mcp-server`, `codebase-memory-mcp` (npm and PyPI), `mcp-ssh-manager` and `@doist/todoist-mcp`, each from its advisory's own page; three are affected only in their HTTP mode.
+
+### Changes that may need action
+
+- **Devin users whose Claude Code settings run agent-sentinel's hook will see every Devin call refused.** Set `"read_config_from": {"claude": false}` in Devin's `config.json`; `doctor` says so.
+- **Some secret variables are no longer guarded unasked:** a secret in a `…_FILE` or `…_PATH` variable, one written like an ordinary file name with a known ending, or 40 hex digits under a `GPG_…` name. Name it in `known_values_from_env` to guard it.
+- **Lines that are now asked about (unreadable):** an ambiguous shortened option of sed, tar or fish, and `git -c include.path=`.
+- **`scan-repo` can end with 1 where it passed:** a vendor's `curl | sh` line in AGENTS.md or a skill is medium, a `core.hooksPath` you set yourself (husky) is medium, and a program in a skill is reported. Accept such findings by their content.
+- **`args_from_marked`:** a result with more than 100,000 grouped-number groups, or an argument with more than 8,192 values or 100,000 groups, makes where the argument came from unknown, so the flow applies. A session that began under 0.10.0 may miss a URL value with non-ASCII path characters; hosts still match.
+- **The experimental Files extension** is refused or stripped unless allowed with `--allow-extension`.
+
 ## 0.10.0 (2026-12-04)
 
 This release comes from a round of reading: research papers on defending tool-using agents, the rules of comparable open-source tools, the public advisories, datasets and specification changes of the last month, and write-ups of evasion techniques. Each gap was checked against the code before it was closed, and each change was built only on what a primary source says. The flow rules learn where an argument came from, the command reader reads commands hidden in options, wrappers and input, the secret guard knows the newest token formats and the values of secret variables nobody named, the detector reads more spellings and has five new rules, the proxy holds a 2026-07-28 server to the requests it was given, and `scan-repo` and `doctor` say what a server entry switches off. Policies, pins files, audit logs and wrapped entries written by 0.9.0 keep working; the hook's session file has a new version. Read "Changes that may need action" before you upgrade.

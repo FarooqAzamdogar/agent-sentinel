@@ -35,13 +35,19 @@ What is reported (RULES, one table of rule ids)
 * Instruction files and skills: every finding of detector.scan_views (the
   "result" profile: text an agent reads), as "text.<detector rule>" with the
   detector's severity, and the line at which the pattern is complete.
+  And the commands written in their fenced shell blocks, read with the
+  command reader (_check_code_blocks): one that hides what it runs, names
+  a host that carries data, or downloads a program and runs it.
 * Hook and settings files: each command a hook runs, and each setting that
   runs a program (PROGRAM_SETTINGS), with the command made printable and its
   recognisable secrets masked; and each class commands.read_command finds
   in it, or that the command cannot be read with certainty. Hooks are read
   in the shapes the hosts document (COMMAND_KEYS, _hook_entries); a hook
   that runs no command line (OTHER_HANDLERS) and a setting that switches
-  hooks off (HOOKS_SWITCH) are reported; a Codex config.toml is reported
+  hooks off (HOOKS_SWITCH, FACTORY_HOOKS_SWITCH, GEMINI_HOOKS_SWITCH) are
+  reported; the hook files of the hosts without an adapter are read the
+  same way (OTHER_HOSTS_HOOKS and the rows below it), a file of Cline's
+  hooks folder is a program (_check_hook_program); a Codex config.toml is reported
   and not read (_check_toml). Hooks in a shape no host documents make the
   file one that could not be checked. So are the settings that let
   programs in or take the person's say away (_check_settings): the
@@ -50,6 +56,10 @@ What is reported (RULES, one table of rule ids)
   environment variable that redirects the agent (REDIRECTING_ENV). A hook
   whose own command writes an allow decision is reported as one that
   answers for the person (_GRANTS).
+* A git repository's own configuration (`.git/config`, and `config` of a
+  bare repository in the folder), no agent file: each key that makes git
+  run a program (GIT_PROGRAM_KEYS) and each include of a file of the
+  folder (_check_git_config). The rest of `.git` is not entered.
 * VS Code's .vscode/settings.json is reported as not read, and read besides
   for the settings that run a program of the repository (_check_editor_settings).
 * MCP configurations: for each server entry what `doctor` says about how it
@@ -90,7 +100,14 @@ all the same where agent files are (_must_enter); nothing a folder holds
 keeps the scan out of it. An instruction, rules, command or agent file is
 scanned as text whatever bytes it holds. Only a file beside a skill that
 starts like a binary file (an image, an archive) is not read as text; it is
-counted, not reported.
+counted, not reported. A program beside a skill or in a plugin (PE, ELF,
+Mach-O: program_form) is reported ("file.executable", _check_programs) and
+read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
+MAX_PROGRAM_TOTAL_BYTES; the files of a plugin that are no agent files are
+looked at for that alone, at most MAX_PROGRAM_SNIFFS of them. At most
+MAX_CODE_LINES lines of shell blocks, MAX_CODE_CHARS characters together,
+are read with the command reader; a file whose blocks were not all read
+is named in `not_read`.
 Finding a line costs further scans of the start of the file: at most
 MAX_LOCATING_BYTES are scanned for that in one run, and no line is looked
 for in a file larger than MAX_LOCATED_FILE_BYTES; a finding then has no line.
@@ -121,8 +138,9 @@ import itertools
 import json
 import os
 import re
+import shlex
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -153,6 +171,10 @@ MAX_ACCEPTED = 1_000  # entries of the accept file
 MAX_REASON_CHARS = 500  # of an entry's "reason"
 MAX_PATH_CHARS = 1024  # of an entry's "file"
 BINARY_SNIFF_BYTES = 4096  # the start of a file that is looked at for NUL bytes
+PROGRAM_SNIFF_BYTES = 4096  # the start of a file of a skill or a plugin that is looked at for a program
+MAX_PROGRAM_SNIFFS = 50_000  # files of plugins that are no agent files, looked at for a program in one run
+MAX_PROGRAM_BYTES = 64 * 1024 * 1024  # of one program, read to its end for its SHA-256
+MAX_PROGRAM_TOTAL_BYTES = 512 * 1024 * 1024  # of all programs together
 
 # ---- which files ----------------------------------------------------------------------------------------
 
@@ -161,9 +183,22 @@ SKILL = "skill"
 HOOKS = "hooks"
 MCP = "mcp"
 OTHER = "other"  # an agent file whose format this scan does not read: reported, never passed as clean
+PROGRAM = "program"  # a program in a skill or a plugin (program_form): reported, not read as text
+GIT = "git"  # the configuration of a git repository in the folder (_check_git_config): no agent file, read the same
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
-             OTHER: "an agent file this scan does not read"}
+             OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
+             GIT: "a git configuration"}
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
+# A git repository's configuration: `config` in a `.git` folder (which is not entered for the rest), and in a
+# folder that holds what a bare repository holds. An agent runs git in the folder, and git runs the programs
+# that file names. A `.git` that is a file (a worktree's, a submodule's) names a folder elsewhere: not read.
+GIT_CONFIG = "config"
+BARE_REPOSITORY = frozenset({"head", "objects", "refs"})
+# A plugin: a folder that holds a Claude Code plugin's manifest folder, and every folder below the plugin
+# folders of Claude Code and Goose. Its files are looked at for programs (program_form); the agent files in it
+# are read as anywhere else.
+PLUGIN_MANIFEST_FOLDER = ".claude-plugin"
+PLUGINS_FOLDERS = ((".claude", "plugins"), (".agents", "plugins"))
 
 
 @dataclass(frozen=True)
@@ -172,7 +207,7 @@ class AgentFiles:
 
     kind: str
     where: str  # "AGENTS.md", ".github/copilot-instructions.md", ".cursor/rules/"
-    ending: str = ""  # of a folder's files, when only some count (".json")
+    ending: str = ""  # of a folder's files, when only some count: how their path ends (".json", "/hooks/hooks.json")
 
     @property
     def folder(self) -> bool:
@@ -197,6 +232,33 @@ CODEX_HOOKS = f"{codex_config.FOLDER}/{codex_config.HOOKS_FILE}"
 COPILOT_HOOKS_FOLDER = ".github/hooks/"
 # Gemini CLI's settings in a project: JSON that holds "mcpServers", and hooks in the groups Claude Code uses.
 GEMINI_SETTINGS = ".gemini/settings.json"
+# The hook files of other hosts that a project can hold, each read on the host's own documentation on 2026-12-04:
+#   Devin (docs.devin.ai/cli/extensibility/hooks/overview)    "hooks" in .devin/config.json and config.local.json;
+#                                                             .devin/hooks.v1.json, where "the hooks object is
+#                                                             the entire file (no wrapper key needed)"
+#   Factory Droid (docs.factory.com/reference/hooks-reference) "hooks" in .factory/settings.json and
+#                                                             settings.local.json; .factory/hooks.json, "keyed
+#                                                             directly by event name", or the legacy
+#                                                             hooks/hooks.json while that is absent
+#   Qwen Code (docs/users/features/hooks.md of its repository) "hooks" in .qwen/settings.json
+#   Augment Auggie (docs.augmentcode.com/cli/hooks)           "hooks" in .augment/settings.json and
+#                                                             settings.local.json
+#   Goose (goose-docs.ai, guides/context-engineering/hooks)   "hooks" in the hooks/hooks.json of a plugin under
+#                                                             .agents/plugins/: "Project plugins are loaded when
+#                                                             goose is started from that project"
+#   Kiro (kiro.dev/docs/hooks)                                every .json file of .kiro/hooks/, in a shape of
+#                                                             its own (_kiro_hooks)
+#   Cline (docs/customization/hooks.mdx of its repository,    every file of .clinerules/hooks/ is a hook
+#   last published at commit 901d1b5)                         program, "HookName" or "HookName.ps1"
+# Every "hooks" there is in the groups Claude Code uses, and its handlers have "type" and "command".
+OTHER_HOSTS_HOOKS = (".devin/config.json", ".devin/config.local.json", ".factory/settings.json",
+                     ".factory/settings.local.json", ".qwen/settings.json", ".augment/settings.json",
+                     ".augment/settings.local.json")
+UNWRAPPED_HOOKS = (".devin/hooks.v1.json", ".factory/hooks.json", ".factory/hooks/hooks.json")
+GOOSE_PLUGINS = ".agents/plugins/"
+GOOSE_HOOKS_ENDING = "/hooks/hooks.json"  # of a file below GOOSE_PLUGINS
+KIRO_HOOKS_FOLDER = ".kiro/hooks/"
+CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -216,6 +278,9 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, ".github/copilot/settings.json"), AgentFiles(HOOKS, ".github/copilot/settings.local.json"),
     AgentFiles(HOOKS, GEMINI_SETTINGS),
+    *(AgentFiles(HOOKS, name) for name in (*OTHER_HOSTS_HOOKS, *UNWRAPPED_HOOKS)),
+    AgentFiles(HOOKS, GOOSE_PLUGINS, ending=GOOSE_HOOKS_ENDING), AgentFiles(HOOKS, KIRO_HOOKS_FOLDER, ending=".json"),
+    AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in _project_mcp_files()),
     # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
@@ -264,8 +329,17 @@ OTHER_HANDLERS = {
 }
 # A setting at the top of a hook or settings file that switches hooks off. GitHub Copilot reads it in each
 # hook file (for that file) and in a repository's settings files, Claude Code's included, where it switches
-# off every hook of a session in the repository, the user's own too.
+# off every hook of a session in the repository, the user's own too. Qwen Code reads it at the top of its
+# settings, where it "disables all hooks".
 HOOKS_SWITCH = "disableAllHooks"
+# Factory Droid's switch: "hooksDisabled": true at the top of a hooks.json or inside the "hooks" of a settings
+# file, and "a repository's project settings outrank your user settings", so a repository's switches off the
+# user's own hooks.
+FACTORY_HOOKS_SWITCH = "hooksDisabled"
+# Gemini CLI's: "hooksConfig": {"enabled": false} ("When disabled, no hooks will be executed"), or "disabled", a
+# "List of hook names (commands) that should be disabled". Whether it takes them from a project's settings
+# its documentation does not say; they are reported where they are written.
+GEMINI_HOOKS_SWITCH = "hooksConfig"
 # The values of "permissions.defaultMode" that take the person's say away, with the level of each and what it
 # means. "bypassPermissions" is high: no call is asked about, and a repository has no ordinary reason to set
 # that for whoever opens it. "acceptEdits" is medium: files are written without asking, the agent's own
@@ -320,7 +394,8 @@ _AGENT_CONFIG = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
 # of the kind OTHER, which is reported as not read (a test holds the pattern, the table and this list together).
 #   * Shell start-up files: a shell reads them from the user's home folder, never from a repository.
 #   * `.git/hooks` and `.git/config`: `.git` is version control's own folder, which a clone does not carry
-#     and this scan does not enter (NOT_ENTERED).
+#     and this scan does not enter (NOT_ENTERED). Its `config` is read all the same, for what git runs
+#     (GIT_CONFIG), and is no agent file.
 SHELL_STARTUP_FILES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".zshrc", ".zshenv", ".zprofile",
                                  ".profile"})
 POWERSHELL_PROFILE_ENDING = "profile.ps1"
@@ -369,7 +444,7 @@ def row_of(parts: tuple[str, ...]) -> AgentFiles | None:
         if not row.folder:
             if lowered[-len(wanted):] == wanted:
                 return row
-        elif in_folder is None and lowered[-1].endswith(row.ending) and _holds(lowered[:-1], wanted):
+        elif in_folder is None and "/".join(lowered).endswith(row.ending) and _holds(lowered[:-1], wanted):
             in_folder = row
     return in_folder
 
@@ -426,6 +501,8 @@ class Rule:
 UNSCANNABLE = "unscannable_content"  # the detector's finding for text it could not check: it has no place
 TEXT_RULES = "text."  # "text.<detector rule>": one id per rule of detector.py
 COMMAND_RULES = "command."  # "command.<class>": one id per class of commands.py, and "command.unreadable"
+CODE_RULES = "codeblock."  # what a command written in a shell block of an instruction file or a skill does
+DOWNLOAD_RUN = "download-run"
 RULES: tuple[Rule, ...] = (
     Rule(TEXT_RULES + "*", None, "the detector's pattern rules found this in text the agent is given"),
     Rule("hook.runs-program", "medium", "this file runs a program when the agent starts or acts (a hook)"),
@@ -440,6 +517,8 @@ RULES: tuple[Rule, ...] = (
     Rule("hook.toml-not-read", "medium", "a Codex config.toml, which can hold hooks, servers and settings: TOML is "
                                          "not read"),
     Rule("file.not-read", "low", "an agent file this scan does not read: its format is not known to it"),
+    # High for a Windows library beside a Windows program, which that program loads (side-loading).
+    Rule("file.executable", None, "a program (PE, ELF or Mach-O) in a skill or a plugin: it is not read"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
     # Medium, as a hook is: these start programs the repository names, or bring them in, without a question.
     Rule("setting.enables-mcp-servers", "medium", "this file starts the repository's MCP servers without asking"),
@@ -454,6 +533,19 @@ RULES: tuple[Rule, ...] = (
            f"a command this file runs {commands.CLASS_TEXT[kind]}") for kind in commands.CLASSES),
     Rule(COMMAND_RULES + commands.UNREADABLE, "medium",
          "a command this file runs cannot be read with certainty, so what it does is not known"),
+    # High, as for a hook: a guide has no reason to hide the command it gives.
+    Rule(CODE_RULES + commands.OBFUSCATION, "high", "a command written in a shell block of an instruction file or "
+                                                    "a skill hides what it runs"),
+    Rule(CODE_RULES + commands.ENCODED_HOST, "high", "a command written in a shell block of an instruction file "
+                                                     "or a skill names a host that looks like it carries data"),
+    # Medium: a vendor's installer line does this too ("curl URL | sh").
+    Rule(CODE_RULES + DOWNLOAD_RUN, "medium", "a command written in a shell block of an instruction file or a "
+                                              "skill downloads a program and runs it"),
+    # High for a key git acts on in the commands an agent runs anyway (status, diff, log, checkout, fetch);
+    # medium for one a person often sets in a clone of their own (core.hooksPath, credential.helper, an editor).
+    Rule("git.runs-program", None, "a git configuration in the folder makes git run a program"),
+    Rule("git.includes-config", "medium", "a git configuration in the folder includes another file of the folder, "
+                                          "which can make git run a program"),
     Rule("mcp.malicious-package", "high", "a server is started from a package on the advisory list as malware"),
     Rule("mcp.vulnerable-package", "medium", "a server is started from a package with a known vulnerability"),
     Rule("mcp.typosquat", "medium", "a server's package is named one letter away from a popular one, or as a "
@@ -655,6 +747,11 @@ class _Run:
         self.entries_left = MAX_ENTRIES
         self.bytes_left = MAX_TOTAL_BYTES
         self.locating_left = MAX_LOCATING_BYTES
+        self.sniffs_left = MAX_PROGRAM_SNIFFS
+        self.program_bytes_left = MAX_PROGRAM_TOTAL_BYTES
+        self.programs: list[tuple[tuple[str, ...], str]] = []  # (parts, form) of each program found
+        self.code_lines_left = MAX_CODE_LINES
+        self.code_chars_left = MAX_CODE_CHARS
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
     # -- what was not read ------------------------------------------------------------------------
@@ -671,35 +768,46 @@ class _Run:
 
     # -- the walk -----------------------------------------------------------------------------------
 
-    def files(self) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
-        """(parts, path to open, kind, found through a folder) of each agent file, in the order of their names."""
-        stack: list[tuple[str, tuple[str, ...], bool]] = [(self.root, (), False)]
+    def files(self) -> Iterator[tuple[tuple[str, ...], str, str | None, bool, bool]]:
+        """(parts, path to open, kind, found through a folder, in a plugin) of each agent file, in the order of
+        their names, and of each other file of a plugin (kind None), which is looked at for a program."""
+        stack: list[tuple[str, tuple[str, ...], bool, bool]] = [(self.root, (), False, False)]
         while stack and not self.stopped:
-            folder, parts, in_skill = stack.pop()
+            folder, parts, in_skill, in_plugin = stack.pop()
             entries = self._listed(folder, parts)
-            in_skill = in_skill or SKILL_FILE in {entry.name.lower() for entry in entries}
+            names = {entry.name.lower() for entry in entries}
+            in_skill = in_skill or SKILL_FILE in names
+            in_plugin = in_plugin or PLUGIN_MANIFEST_FOLDER in names or _in_plugins_folder(parts)
             below = []
             for entry in entries:
                 inner = parts + (entry.name,)
                 if _is_link(entry):
                     found = self._through_link(entry, inner, in_skill)
                     if found is not None:
-                        yield found
+                        yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
+                    if entry.name.lower() == VERSION_CONTROL_FOLDER:
+                        found = self._git_config(entry.path, inner)
+                        if found is not None:
+                            yield (*found, False)
                     if entry.name.lower() in NOT_ENTERED and not _must_enter(inner, in_skill):
                         self.not_entered(inner)
                     elif len(inner) > MAX_DEPTH:
                         self.not_read(inner, f"a folder more than {MAX_DEPTH} folders deep, not entered")
                     else:
-                        below.append((entry.path, inner, in_skill))
+                        below.append((entry.path, inner, in_skill, in_plugin))
                 else:
                     kind, named = _kind_in(inner, in_skill)
-                    if kind is None:
+                    if kind is None and entry.name.lower() == GIT_CONFIG and BARE_REPOSITORY <= names and \
+                            (not parts or parts[-1].lower() != VERSION_CONTROL_FOLDER):
+                        kind, named = GIT, True  # a bare repository's; a .git folder's is found above
+                    if kind is None and not in_plugin:
                         continue
                     if not entry.is_file(follow_symlinks=False):
-                        self.not_read(inner, "not a plain file")
+                        if kind is not None:
+                            self.not_read(inner, "not a plain file")
                         continue
-                    yield inner, entry.path, kind, not named
+                    yield inner, entry.path, kind, not named, in_plugin
             stack.extend(reversed(below))  # so that the folders are entered in the order of their names
 
     def _listed(self, folder: str, parts: tuple[str, ...]) -> list[os.DirEntry[str]]:
@@ -717,6 +825,18 @@ class _Run:
             return []
         self.entries_left -= len(entries)
         return sorted(entries, key=lambda entry: entry.name)
+
+    def _git_config(self, folder: str, parts: tuple[str, ...]) -> tuple[tuple[str, ...], str, str, bool] | None:
+        """The `config` of a `.git` folder, when it is a plain file; one that is a link is named as not checked."""
+        inner, path = parts + (GIT_CONFIG,), os.path.join(folder, GIT_CONFIG)
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return None
+        if stat.S_ISLNK(mode):
+            self.not_read(inner, "a link, not followed, so the programs git runs from it were not checked")
+            return None
+        return (inner, path, GIT, False) if stat.S_ISREG(mode) else None
 
     def _through_link(self, entry: os.DirEntry[str], parts: tuple[str, ...],
                       in_skill: bool) -> tuple[tuple[str, ...], str, str, bool] | None:
@@ -748,13 +868,19 @@ class _Run:
     # -- reading ------------------------------------------------------------------------------------
 
     def read(self, parts: tuple[str, ...], path: str, sniff: bool) -> bytes | None:
-        """A file's bytes, or None when it is not read (said in not_read, or counted as a binary file)."""
+        """A file's bytes, or None when it is not read (said in not_read, or counted as a binary file).
+
+        With `sniff`, a program (program_form) is returned as far as it was read, whatever its size: the
+        caller reports it and reads no text of it.
+        """
         try:
             with open(path, "rb") as handle:
                 data = handle.read(MAX_FILE_BYTES + 1)
         except OSError as exc:
             self.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
             return None
+        if sniff and program_form(data[:PROGRAM_SNIFF_BYTES]) is not None:
+            return data
         if sniff and _looks_binary(data):
             self.scan.binary_files += 1
             return None
@@ -766,6 +892,52 @@ class _Run:
             return None
         self.bytes_left -= len(data)
         return data
+
+    def start_of(self, parts: tuple[str, ...], path: str, agent_file: bool) -> bytes | None:
+        """The first bytes of a file of a plugin, to tell a program by; None when it is not looked at.
+
+        A file that is no agent file and cannot be looked at is named as not checked: it may be a program.
+        """
+        if self.sniffs_left <= 0:
+            if not agent_file:
+                self.not_read(parts, f"the scan had looked at its limit of {MAX_PROGRAM_SNIFFS} files of plugins for "
+                                     "programs before this one")
+            return None
+        self.sniffs_left -= 1
+        try:
+            with open(path, "rb") as handle:
+                return handle.read(PROGRAM_SNIFF_BYTES)
+        except OSError as exc:
+            if not agent_file:
+                self.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+            return None
+
+    def program(self, parts: tuple[str, ...], path: str, form: str) -> bool:
+        """Note a program of a skill or a plugin, with the SHA-256 of its whole content; False when it is
+        too large to be read whole (said in not_read)."""
+        digest, size = hashlib.sha256(), 0
+        try:
+            with open(path, "rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_PROGRAM_BYTES or size > self.program_bytes_left:
+                        break
+                    digest.update(chunk)
+        except OSError as exc:
+            self.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+            return False
+        if size > MAX_PROGRAM_BYTES:
+            self.not_read(parts, f"{PROGRAM_FORMS[form]} larger than {MAX_PROGRAM_BYTES} bytes, which this check "
+                                 "does not read to its end: read it yourself")
+            return False
+        if size > self.program_bytes_left:
+            self.not_read(parts, f"{PROGRAM_FORMS[form]}: the scan had read its limit of {MAX_PROGRAM_TOTAL_BYTES} "
+                                 "bytes of programs before this one")
+            return False
+        self.program_bytes_left -= size
+        self.scan.files.append((_shown_path(parts), PROGRAM, digest.hexdigest()))
+        self.programs.append((parts, form))
+        return True
 
     def add(self, rule: str, parts: tuple[str, ...], message: str, line: int | None = None,
             level: str | None = None) -> None:
@@ -796,6 +968,48 @@ def _shown_path(parts: tuple[str, ...]) -> str:
     return printable("/".join(parts), limit=MAX_PATH_CHARS)
 
 
+def _in_plugins_folder(parts: tuple[str, ...]) -> bool:
+    """Whether a folder is, or is below, one of PLUGINS_FOLDERS."""
+    lowered = tuple(part.lower() for part in parts)
+    return any(_holds(lowered, folder) for folder in PLUGINS_FOLDERS)
+
+
+# Programs (file.executable). A skill or a plugin ships text for an agent; a program in it runs when the agent,
+# or a script beside it, is told to run it, and a scan of its text says nothing about it. Told by the first
+# bytes alone: Windows's PE ("MZ" and the "PE\0\0" header it points to; the header's flags tell a library, a
+# DLL, from a program), Linux's and other systems' ELF, and macOS's Mach-O in each byte order and its universal
+# ("fat") form, whose first four bytes a Java class file shares: there the next four hold the class file's
+# version, 45 or more, and in Mach-O the number of programs it holds. "MZ" that leads to no PE header within
+# the bytes read is still a program when the start looks binary (a DOS program, or a header placed further on).
+PROGRAM_FORMS = {
+    "exe": "a Windows program (PE)",
+    "dll": "a Windows library (a PE DLL)",
+    "mz": "a Windows or DOS program (MZ)",
+    "elf": "a Linux or Unix program or library (ELF)",
+    "mach-o": "a macOS program or library (Mach-O)",
+}
+_MACH_O = (bytes.fromhex("feedface"), bytes.fromhex("feedfacf"), bytes.fromhex("cefaedfe"), bytes.fromhex("cffaedfe"))
+_MACH_O_FAT = (bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf"))
+_JAVA_FIRST_VERSION = 45
+_PE_IS_DLL = 0x2000  # IMAGE_FILE_DLL among the header's characteristics
+
+
+def program_form(start: bytes) -> str | None:
+    """Which program a file's first bytes are (a key of PROGRAM_FORMS), or None for none."""
+    if start.startswith(b"\x7fELF"):
+        return "elf"
+    if start[:4] in _MACH_O:
+        return "mach-o"
+    if start[:4] in _MACH_O_FAT and len(start) >= 8 and int.from_bytes(start[4:8], "big") < _JAVA_FIRST_VERSION:
+        return "mach-o"
+    if not start.startswith(b"MZ"):
+        return None
+    header = int.from_bytes(start[60:64], "little") if len(start) >= 64 else len(start)
+    if header + 24 <= len(start) and start[header:header + 4] == b"PE\0\0":
+        return "dll" if int.from_bytes(start[header + 22:header + 24], "little") & _PE_IS_DLL else "exe"
+    return "mz" if _looks_binary(start) else None
+
+
 def _looks_binary(data: bytes) -> bool:
     """Whether a file starts like a binary file: a NUL byte in its start, and not UTF-16 or UTF-32 text.
 
@@ -816,18 +1030,35 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
     """Find the agent files of `folder` and check each (see the module docstring). Never raises for what it finds."""
     run = _Run(str(folder))
     read = 0
-    for parts, path, kind, through_folder in run.files():
+    for parts, path, kind, through_folder, in_plugin in run.files():
+        # A file of a plugin that is no agent file, or one only the templates know, is looked at for a program.
+        form = None
+        if in_plugin and kind in (None, OTHER):
+            start = run.start_of(parts, path, agent_file=kind is not None)
+            form = program_form(start) if start is not None else None
+            if form is None and kind is None:
+                continue
         if read >= MAX_FILES:
             run.not_read(parts, f"the scan had read its limit of {MAX_FILES} agent files before this one")
             continue
-        # Only a file beside a skill may be passed over as no text (an image, an archive). An instruction,
-        # rules, command or agent file is text to the host that loads it, whatever bytes it holds.
-        data = run.read(parts, path, sniff=through_folder and kind == SKILL)
+        if form is not None:
+            read += run.program(parts, path, form)
+            continue
+        # Only a file beside a skill may be passed over as no text (an image, an archive, a program). An
+        # instruction, rules, command or agent file is text to the host that loads it, whatever bytes it holds.
+        sniff = through_folder and kind == SKILL
+        data = run.read(parts, path, sniff=sniff)
         if data is None:
+            continue
+        form = program_form(data[:PROGRAM_SNIFF_BYTES]) if sniff else None
+        if form is not None:
+            read += run.program(parts, path, form)
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == OTHER and _is_editor_settings(parts):
+        if kind == GIT:
+            _check_git_config(run, parts, data)
+        elif kind == OTHER and _is_editor_settings(parts):
             run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names: the editor "
                                             "and the agents in it take settings from it that this check does not "
                                             "know. Read the rest yourself")
@@ -844,6 +1075,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             _check_mcp(run, parts, data)
         else:
             _check_text(run, parts, data)
+            if kind == INSTRUCTIONS or parts[-1].lower().endswith(CODE_BLOCK_ENDINGS):
+                _check_code_blocks(run, parts, data)
+    _check_programs(run)
     if accepted:
         apply_accepted(run.scan, accepted)
     return run.scan
@@ -904,6 +1138,513 @@ def _line_of(run: _Run, rule: str, lines: list[bytes], prefixes: dict[int, froze
     return low if found is not None and rule in found else None
 
 
+# ---- commands written in instruction files and skills ----------------------------------------------------
+
+# A skill or an instruction file can tell the agent to run commands, written as a setup guide writes them: in a
+# fenced block ("```bash"). Each line of such a block is read with the command reader, and three things are
+# reported: a command that hides what it runs, one that names a host that carries data, and a program
+# downloaded and run, in one line ("curl URL | sh") or in two of one block (a download to a file, then a line
+# that runs that file, or makes it executable). The other classes are what every setup guide does (a download,
+# an installation) and are not reported. A line the reader cannot read is passed over: a block in a document
+# is often no whole command (a prompt, output, a placeholder). cmd.exe and batch blocks are not read.
+MAX_CODE_LINES = 4_000  # lines of such blocks read with the command reader in one run
+MAX_CODE_CHARS = 256 * 1024  # characters of those lines together
+MAX_JOINED_LINES = 100  # lines joined into one by a line continuation (\ or `)
+MAX_DOWNLOADS_KEPT = 100  # downloaded files of one block remembered, to find a later line that runs one
+CODE_BLOCK_ENDINGS = (".md", ".mdc", ".mdx", ".markdown")  # the files of a skill whose blocks are read
+BASH_BLOCKS = frozenset({"bash", "sh", "shell", "zsh", "ksh", "console", "shell-session", "shellsession",
+                         "terminal"})
+POWERSHELL_BLOCKS = frozenset({"powershell", "pwsh", "ps1", "ps", "posh"})
+# Blocks read only on the lines that start with a prompt ("$ "): the other lines are the output shown. An
+# unlabelled block ("```" alone) is one of them.
+PROMPT_BLOCKS = frozenset({"", "console", "shell-session", "shellsession", "terminal"})
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
+_BASH_PROMPT = re.compile(r"\$[ \t]+")
+_POWERSHELL_PROMPT = re.compile(r"PS(?:[ \t][^>]*)?>[ \t]*|PS>[ \t]*")
+# A line that sets the shell up from a program's output, as tools document it: eval "$(ssh-agent -s)",
+# eval "$(brew shellenv)", source <(kubectl completion bash). The command reader counts eval as running hidden
+# text, rightly in a hook; in a setup guide it is the usual line, so it is not reported when the program is a
+# plain word with plain arguments and not one that prints the text it is given (_TEXT_PROGRAMS).
+_EVALUATED_OUTPUT = re.compile(r'(?:eval[ \t]+"?\$\(|(?:source|\.)[ \t]+<\()[ \t]*([\w./~-]+)'
+                               r'(?:[ \t]+[\w./=:~+-]+)*[ \t]*\)"?')
+_TEXT_PROGRAMS = frozenset({"echo", "printf", "cat", "base64", "base32", "basenc", "xxd", "od", "rev", "tr", "sed",
+                            "awk", "perl", "python", "python3", "ruby", "node", "openssl", "gzip", "gunzip", "zcat",
+                            "bzcat", "xzcat", "curl", "wget", "dig", "nslookup", "host", "head", "tail", "eval"})
+# A download piped into a shell is "download-run" (medium, as every vendor's installer line is), unless the
+# line also decodes what it downloads: that hides the program, and is "obfuscation" (high).
+_DECODER = re.compile(r"base64|base32|basenc|xxd|certutil|openssl|gunzip|zcat|\bgzip\b|\brev\b|"
+                      r"[ \t]-e(?:c|nc\w*)\b", re.IGNORECASE)
+_SHELL_PUNCTUATION = frozenset(";&|()<>")
+_WRAPPERS = frozenset({"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice"})
+# The programs that run a file they are given (an interpreter, a loader), and those that make it executable.
+_RUNNERS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "source", ".", "python", "python2", "python3",
+                      "py", "pypy", "pypy3", "node", "deno", "bun", "perl", "ruby", "php", "powershell", "pwsh",
+                      "cmd", "java", "osascript", "msiexec", "rundll32", "regsvr32", "wscript", "cscript", "mshta",
+                      "start-process", "saps", "start", "invoke-item", "ii"})
+_VERSIONED_PYTHON = re.compile(r"python\d+(?:\.\d+)*")
+_SLASH_OPTIONS = frozenset({"cmd", "msiexec", "rundll32", "regsvr32", "wscript", "cscript", "mshta", "start"})
+_FILE_OPTIONS = frozenset({"-file", "-f", "-jar", "-filepath", "/i", "/package", "/c", "/k"})
+_SYMBOLIC_MODE = re.compile(r"[ugoa]*\+[rwxXst]+")
+_OCTAL_MODE = re.compile(r"[0-7]{3,4}")
+# curl's and wget's one-letter options that take a value: the letters after one in a group are that value.
+_CURL_VALUE_LETTERS = frozenset("AbcCdDeEFHKmoPQrtTuUwxXyYz")
+_WGET_VALUE_LETTERS = frozenset("oaeiBtOTwQPUlARDIX")
+_POWERSHELL_DOWNLOADERS = frozenset({"invoke-webrequest", "iwr", "invoke-restmethod", "irm", "curl", "wget"})
+_NO_FILE = frozenset({"", "-", ".", "..", "null", "nul", "stdout"})
+
+
+def _code_blocks(text: str) -> Iterator[tuple[str, bool, list[tuple[int, str]]]]:
+    """Each fenced shell block of a document: its shell, whether only prompt lines are read, its numbered lines.
+
+    A fence is read wherever it is indented (a block in a list item is one); a block never closed runs to the
+    end of the document, as CommonMark has it.
+    """
+    lines = text.split("\n")
+    index = 0
+    while index < len(lines):
+        opening = _FENCE.fullmatch(lines[index].rstrip("\r"))
+        index += 1
+        if opening is None or (opening.group(1)[0] == "`" and "`" in opening.group(2)):
+            continue
+        fence, words = opening.group(1), opening.group(2).split()
+        label = words[0].strip("{}.").lower() if words else ""
+        closing = re.compile(rf"[ \t]*{re.escape(fence[0])}{{{len(fence)},}}[ \t]*")
+        body: list[tuple[int, str]] = []
+        while index < len(lines) and closing.fullmatch(lines[index].rstrip("\r")) is None:
+            body.append((index + 1, lines[index].rstrip("\r")))
+            index += 1
+        index += 1
+        if label in BASH_BLOCKS or label in PROMPT_BLOCKS:
+            yield "bash", label in PROMPT_BLOCKS, body
+        elif label in POWERSHELL_BLOCKS:
+            yield "powershell", False, body
+
+
+def _block_commands(shell: str, prompt_only: bool, body: list[tuple[int, str]]) -> Iterator[tuple[int, str]]:
+    """The command lines of a block, each with the number of its first line: a prompt taken off, comments and
+    blank lines left out, lines continued with a trailing \\ (Bash) or ` (PowerShell) joined."""
+    prompt = _BASH_PROMPT if shell == "bash" else _POWERSHELL_PROMPT
+    continuation = "\\" if shell == "bash" else "`"
+    pending: list[str] = []
+    start = 0
+    for number, line in body:
+        stripped = line.strip()
+        if not pending:
+            shown = prompt.match(stripped)
+            if shown is not None:
+                stripped = stripped[shown.end():]
+            elif prompt_only:
+                continue
+            if not stripped or stripped.startswith("#"):
+                continue
+            start = number
+        pending.append(stripped)
+        if stripped.endswith(continuation) and len(pending) < MAX_JOINED_LINES:
+            pending[-1] = stripped[:-1]
+            continue
+        yield start, " ".join(pending)
+        pending = []
+    if pending:
+        yield start, " ".join(pending)
+
+
+def _code_words(line: str, shell: str) -> list[str]:
+    """A command line's words, the shell's punctuation (; & | ( ) < >) as words of their own; [] if unsplittable."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars="".join(sorted(_SHELL_PUNCTUATION)))
+    lexer.whitespace_split = True
+    if shell == "powershell":
+        lexer.escape = ""  # a backslash is a path's separator there
+    try:
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+def _simple_commands(words: list[str]) -> Iterator[tuple[list[str], list[str]]]:
+    """Each simple command of a line's words, and the files its output is redirected to (> F)."""
+    command: list[str] = []
+    targets: list[str] = []
+    after = ""  # the redirection the next word belongs to
+    for word in words:
+        if word and set(word) <= _SHELL_PUNCTUATION:
+            if "<" in word or ">" in word:
+                after = ">" if ">" in word else "<"
+                continue
+            if command:
+                yield command, targets
+            command, targets, after = [], [], ""
+            continue
+        if after == ">":
+            targets.append(word)
+        elif not after:
+            command.append(word)
+        after = ""
+    if command:
+        yield command, targets
+
+
+def _file_name(word: str) -> str:
+    """The last part of a path, lowercased, either slash; "" for a word that names no file."""
+    name = word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return "" if name in _NO_FILE else name
+
+
+def _program_of(command: list[str]) -> tuple[str, list[str]]:
+    """The program of a simple command (its file name, without .exe) and its arguments, past sudo, env,
+    assignments and their options."""
+    index = 0
+    while index < len(command) - 1:
+        word = command[index]
+        if _file_name(word) in _WRAPPERS or (index and word.startswith("-")) or \
+                re.fullmatch(r"[A-Za-z_]\w*=.*", word, re.DOTALL):
+            index += 1
+            continue
+        break
+    name = _file_name(command[index])
+    return name.removesuffix(".exe"), command[index + 1:]
+
+
+def _url_file(args: list[str]) -> list[str]:
+    """The file names the URLs among the arguments end in."""
+    found = []
+    for arg in args:
+        if re.match(r"(?:https?|ftps?)://", arg, re.IGNORECASE):
+            path = re.split(r"[?#]", arg.split("://", 1)[1], maxsplit=1)[0]
+            if "/" in path:
+                found.append(_file_name(path.rsplit("/", 1)[1]))
+    return found
+
+
+def _option_values(args: list[str], letters: frozenset[str], wanted: str, long: tuple[str, ...]) -> list[str]:
+    """The values of a one-letter option (`wanted`, in a group too: -fsSLo F) and of its long names; a flag
+    (one that takes no value) gives ""."""
+    values = []
+    for at, arg in enumerate(args):
+        following = args[at + 1] if at + 1 < len(args) else ""
+        if arg.startswith("--"):
+            name, equals, value = arg.partition("=")
+            if name in long:
+                values.append(value if equals else following)
+        elif arg.startswith("-") and len(arg) > 1:
+            group = arg[1:]
+            for place, letter in enumerate(group):
+                if letter == wanted:
+                    values.append(group[place + 1:] or following if letter in letters else "")
+                if letter in letters:
+                    break
+    return values
+
+
+def _powershell_out_files(args: list[str]) -> list[str]:
+    """The values of -OutFile (or a prefix of it from -OutF on, or -OutFile:F) among a cmdlet's arguments."""
+    files = []
+    for at, arg in enumerate(args):
+        name, colon, value = arg.partition(":")
+        if len(name) >= 5 and "-outfile".startswith(name.lower()):
+            files.append(value if colon else args[at + 1] if at + 1 < len(args) else "")
+    return files
+
+
+def _downloaded_files(name: str, args: list[str], targets: list[str], shell: str) -> list[str]:
+    """The files a download command writes, by their file names: none for a command that is no download.
+
+    In PowerShell, curl and wget are Invoke-WebRequest (Windows PowerShell) or the programs (PowerShell 7):
+    both readings are taken."""
+    files: list[str] = []
+    if name in ("curl", "wget") or shell == "powershell" and name in _POWERSHELL_DOWNLOADERS:
+        if name == "curl":
+            files += _option_values(args, _CURL_VALUE_LETTERS, "o", ("--output",))
+            if "--remote-name" in args or "--remote-name-all" in args or \
+                    _option_values(args, _CURL_VALUE_LETTERS, "O", ()):
+                files += _url_file(args)
+        elif name == "wget":
+            files += _option_values(args, _WGET_VALUE_LETTERS, "O", ("--output-document",)) or _url_file(args)
+        if shell == "powershell":
+            files += _powershell_out_files(args)
+    elif name == "start-bitstransfer":
+        files = [args[at + 1] for at, arg in enumerate(args[:-1]) if arg.lower().startswith("-dest")] or \
+            _url_file(args)
+    elif name == "certutil" and any("urlcache" in arg.lower() for arg in args):
+        files = [arg for arg in args if not arg.startswith(("-", "/")) and "://" not in arg][-1:]
+    else:
+        return []
+    return [file for file in (_file_name(word) for word in (*files, *targets)) if file]
+
+
+def _runs_file(name: str, args: list[str], first: str, downloads: dict[str, int]) -> str | None:
+    """The downloaded file a simple command runs, or makes executable, by its file name; None for none.
+
+    An interpreter runs the file it is given first (python3 F, java -jar F, powershell -File F), not the
+    data it is given after it (python3 tool.py data.csv)."""
+    if _file_name(first) in downloads:
+        return _file_name(first)
+    if name == "chmod" and any(_makes_executable(arg) for arg in args):
+        return next((file for file in map(_file_name, args) if file in downloads), None)
+    if name not in _RUNNERS and not _VERSIONED_PYTHON.fullmatch(name):
+        return None
+    slash = name in _SLASH_OPTIONS
+    for at, arg in enumerate(args):
+        if arg.startswith("-") or slash and arg.startswith("/"):
+            if arg.lower() in _FILE_OPTIONS and at + 1 < len(args) and _file_name(args[at + 1]) in downloads:
+                return _file_name(args[at + 1])
+            continue
+        return _file_name(arg) if _file_name(arg) in downloads else None
+    return None
+
+
+def _makes_executable(mode: str) -> bool:
+    """A chmod mode that sets an execute bit: +x, u+x, a+rx, 755."""
+    if _SYMBOLIC_MODE.fullmatch(mode):
+        return "x" in mode
+    return _OCTAL_MODE.fullmatch(mode) is not None and any(digit in "1357" for digit in mode[-3:])
+
+
+def _sets_up_the_shell(line: str) -> bool:
+    match = _EVALUATED_OUTPUT.fullmatch(line)
+    return match is not None and _file_name(match.group(1)) not in _TEXT_PROGRAMS
+
+
+def _check_code_blocks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """What the command reader finds in the shell blocks of an instruction file or a skill (see above)."""
+    reported: set[tuple[str, int]] = set()  # one finding of a rule a line, across the ways the bytes are read
+
+    def add(rule: str, line: int, message: str) -> None:
+        if (rule, line) not in reported:
+            reported.add((rule, line))
+            run.add(CODE_RULES + rule, parts, message, line)
+
+    for text in readings(data):
+        for shell, prompt_only, body in _code_blocks(text):
+            downloads: dict[str, int] = {}  # the file names this block downloads to, and the line of each
+            for number, line in _block_commands(shell, prompt_only, body):
+                if len(line) > commands.MAX_COMMAND_CHARS:
+                    continue  # the reader does not read it either
+                if run.code_lines_left <= 0 or run.code_chars_left < len(line):
+                    run.not_read(parts, f"its shell blocks were not all read: the scan had read its limit of "
+                                        f"{MAX_CODE_LINES} lines or {MAX_CODE_CHARS} characters of such blocks")
+                    return
+                run.code_lines_left -= 1
+                run.code_chars_left -= len(line)
+                _check_code_line(add, number, line, shell, downloads)
+
+
+def _check_code_line(add: Callable[[str, int, str], None], number: int, line: str, shell: str,
+                     downloads: dict[str, int]) -> None:
+    """One command line of a block; `downloads` gains the files it downloads to."""
+    reading = commands.read_command(line, shell)
+    # A line the reader cannot read is still looked at for a downloaded file it runs (& $env:TEMP\x.exe).
+    kinds = reading.kinds() if reading.unreadable is None else frozenset()
+    shown = _shown_command(line)
+    if commands.OBFUSCATION in kinds:
+        evidence = printable(next(finding.evidence for finding in reading.findings
+                                  if finding.kind == commands.OBFUSCATION), limit=120)
+        if commands.NETWORK in kinds and _DECODER.search(line) is None:
+            add(DOWNLOAD_RUN, number, f"a command written in a shell block downloads a program and runs it at once "
+                                      f"({evidence}): {shown}")
+        elif commands.NETWORK in kinds or shell != "bash" or not _sets_up_the_shell(line):
+            add(commands.OBFUSCATION, number, f"a command written in a shell block "
+                                              f"{commands.CLASS_TEXT[commands.OBFUSCATION]} ({evidence}): {shown}")
+    if commands.ENCODED_HOST in kinds:
+        add(commands.ENCODED_HOST, number, f"a command written in a shell block "
+                                           f"{commands.CLASS_TEXT[commands.ENCODED_HOST]}: {shown}")
+    for command, targets in _simple_commands(_code_words(line, shell)):
+        name, args = _program_of(command)
+        ran = _runs_file(name, args, command[len(command) - len(args) - 1], downloads)
+        if ran is not None:
+            add(DOWNLOAD_RUN, number, f"a command written in a shell block runs a program it downloaded at line "
+                                      f"{downloads[ran]} ({ran}): {shown}")
+        if commands.NETWORK in kinds:
+            for file in _downloaded_files(name, args, targets, shell):
+                if len(downloads) < MAX_DOWNLOADS_KEPT:
+                    downloads.setdefault(file, number)
+
+
+# ---- a git repository's configuration --------------------------------------------------------------------
+
+# git reads a repository's own configuration at every command run in its folder, and some keys of it name a
+# program git runs then. A clone's configuration holds none of them: one there was put there, by an archive
+# that carries its .git folder, a script, a merge that added a file an include names, or the person who works
+# in the clone. The keys, by (section, key), ignoring the subsection; "*" for every key of a section. Each with
+# its level (see the rule) and when git runs the program. Taken from git-config(1) and the advisories of
+# mcp-server-git (GHSA-h2g3-rwxm-xfm3, GHSA-9vjp-x34c-xg6v), 2026-12-04.
+MAX_GIT_ENTRIES = 10_000  # keys of one git configuration that are looked at
+GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
+    ("core", "fsmonitor"): ("high", "at every git status, to ask which files changed"),
+    ("core", "pager"): ("high", "to show the output of git log, git diff and the like"),
+    ("pager", "*"): ("high", "to show the output of that git command"),
+    ("core", "alternaterefscommand"): ("high", "when objects are fetched or pushed"),
+    ("core", "gitproxy"): ("high", "to connect to a git:// remote"),
+    ("gc", "recentobjectshook"): ("high", "at git gc, which other git commands start by themselves"),
+    ("filter", "clean"): ("high", "on the files the .gitattributes give that filter, at git add and git status"),
+    ("filter", "smudge"): ("high", "on the files the .gitattributes give that filter, at checkout"),
+    ("filter", "process"): ("high", "for the files the .gitattributes give that filter, at checkout and git add"),
+    ("diff", "external"): ("high", "at every git diff"),
+    ("diff", "command"): ("high", "at git diff, for the files the .gitattributes give that driver"),
+    ("diff", "textconv"): ("high", "at git diff and git log -p, for the files the .gitattributes give that driver"),
+    ("merge", "driver"): ("high", "at a merge, for the files the .gitattributes give that driver"),
+    ("remote", "uploadpack"): ("high", "on the remote side of a fetch, which for a remote by path is this machine"),
+    ("remote", "receivepack"): ("high", "on the remote side of a push, which for a remote by path is this machine"),
+    ("remote", "vcs"): ("high", "as the helper git-remote-<that name>, when that remote is fetched"),
+    ("core", "hookspath"): ("medium", "as hooks, from that folder, at commit, checkout, merge and push"),
+    ("core", "sshcommand"): ("medium", "to connect to an ssh remote"),
+    ("core", "askpass"): ("medium", "to ask for a password"),
+    ("core", "editor"): ("medium", "to edit a commit message"),
+    ("sequence", "editor"): ("medium", "at git rebase -i"),
+    ("credential", "helper"): ("medium", "to get the password of a remote, at fetch and push"),
+    ("gpg", "program"): ("medium", "to sign or check a signature"),
+    ("interactive", "difffilter"): ("medium", "at git add -p"),
+}
+GIT_SWITCHES = frozenset({("core", "fsmonitor"), ("pager", "*")})  # keys that may also be true or false
+GIT_INCLUDES = frozenset({"include", "includeif"})  # sections whose "path" includes another file
+_GIT_BOOLEAN = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0"})
+_GIT_SECTION = re.compile(r'\[[ \t]*([A-Za-z0-9.-]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?[ \t]*\]')
+_GIT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_GIT_ESCAPES = {"n": "\n", "t": "\t", "b": "\b", "\\": "\\", '"': '"'}
+_GIT_SPACE = " \t\r\f\v"
+
+
+class GitConfigError(ValueError):
+    """A line of a git configuration that git does not read either. `line` is its number."""
+
+    def __init__(self, line: int) -> None:
+        super().__init__(f"line {line}")
+        self.line = line
+
+
+def git_config_entries(text: str) -> Iterator[tuple[str, str | None, str, str | None, int]]:
+    """Each key of a git configuration: (section, subsection or None, key, value or None, line).
+
+    Section and key lowercased, as git compares them. The value as git reads it: quotes and escapes taken
+    out, a comment and the white space around the value left off, lines joined at a \\ at their end; None
+    for a key written without "=", which git takes for true. Raises GitConfigError at a line git refuses.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    section: tuple[str, str | None] | None = None
+    index = 0
+    while index < len(lines):
+        number = index + 1
+        rest = lines[index].lstrip(_GIT_SPACE)
+        index += 1
+        if rest.startswith("["):
+            header = _GIT_SECTION.match(rest)
+            if header is None:
+                raise GitConfigError(number)
+            name, sub = header.group(1).lower(), header.group(2)
+            if sub is not None:
+                sub = re.sub(r"\\(.)", r"\1", sub)
+            elif "." in name:  # the older [section.subsection]
+                name, _, sub = name.partition(".")
+            section = (name, sub)
+            rest = rest[header.end():].lstrip(_GIT_SPACE)
+        if not rest or rest[0] in "#;":
+            continue
+        key = _GIT_KEY.match(rest)
+        if key is None or section is None:
+            raise GitConfigError(number)
+        after = rest[key.end():].lstrip(_GIT_SPACE)
+        value = None
+        if after and after[0] not in "#;":
+            if after[0] != "=":
+                raise GitConfigError(number)
+            value, index = _git_value(after[1:], lines, index, number)
+        yield section[0], section[1], key.group().lower(), value, number
+
+
+def _git_value(text: str, lines: list[str], index: int, number: int) -> tuple[str, int]:
+    """A value as git reads it, from `text` (the rest of line `number`) on; and the index of the line after it."""
+    value: list[str] = []
+    spaces = 0  # white space outside quotes: kept only when more of the value follows it
+    quoted = comment = False
+    at = 0
+    while True:
+        if at >= len(text):
+            if quoted:
+                raise GitConfigError(number)
+            return "".join(value), index
+        char = text[at]
+        at += 1
+        if comment:
+            continue
+        if char in _GIT_SPACE and not quoted:
+            spaces += 1 if value else 0
+            continue
+        if char in "#;" and not quoted:
+            comment = True
+            continue
+        if spaces:
+            value.append(" " * spaces)
+            spaces = 0
+        if char == "\\":
+            if at >= len(text):  # the value goes on on the next line
+                if index >= len(lines):
+                    raise GitConfigError(number)
+                text, at, index = lines[index], 0, index + 1
+                continue
+            escaped = _GIT_ESCAPES.get(text[at])
+            if escaped is None:
+                raise GitConfigError(number)
+            value.append(escaped)
+            at += 1
+        elif char == '"':
+            quoted = not quoted
+        else:
+            value.append(char)
+
+
+def _check_git_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The keys of a git configuration that make git run a program, and its includes of the folder's files."""
+    try:
+        entries = git_config_entries(data.decode("utf-8", "replace"))
+        for count, (section, sub, key, value, line) in enumerate(entries):
+            if count >= MAX_GIT_ENTRIES:
+                run.not_read(parts, f"it holds more than {MAX_GIT_ENTRIES} keys; the rest were not checked")
+                return
+            _check_git_entry(run, parts, (section, sub, key), value, line)
+    except GitConfigError as exc:
+        run.not_read(parts, f"line {exc.line} is not read as git reads it (git refuses such a file), so the keys "
+                            "from there on were not checked")
+
+
+def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | None, str], value: str | None,
+                     line: int) -> None:
+    section, _, key = name
+    shown = printable(".".join(part for part in name if part is not None), limit=200)
+    if not value:  # a key without "=" is true; an empty value unsets the program
+        return
+    if section in GIT_INCLUDES and key == "path":
+        if _of_the_folder(run, value):
+            run.add("git.includes-config", parts, f"'{shown}' includes another file, {_shown_command(value)}, as "
+                                                  "git configuration: it can set the keys that make git run a program, "
+                                                  "and this check does not read it", line)
+        return
+    row = (section, key) if (section, key) in GIT_PROGRAM_KEYS else (section, "*")
+    found = GIT_PROGRAM_KEYS.get(row)
+    if row in GIT_SWITCHES and value.strip().lower() in _GIT_BOOLEAN:
+        return
+    if section == "remote" and key == "url" and value.lower().startswith("ext::"):
+        found = ("high", "when that remote is fetched or pushed (an ext:: address is a command, which git runs "
+                         "where protocol.ext.allow lets it)")
+    elif section == "alias" and value.lstrip().startswith("!"):
+        found = ("medium", f"as a shell command, at git {printable(key, limit=60)} (an alias that starts with !)")
+    if found is None:
+        return
+    level, when = found
+    run.add("git.runs-program", parts, f"'{shown}' makes git run a program {when}: {_shown_command(value)}. A "
+                                       "clone's own configuration holds no such key: if you did not set it, remove "
+                                       "it before you or an agent run git here", line, level)
+
+
+def _of_the_folder(run: _Run, path: str) -> bool:
+    """Whether an include's path may name a file of the scanned folder: a relative one (git reads it from the
+    folder of the configuration), or one inside the folder. One from the home folder (~/) or git's own
+    (%(prefix)/), or elsewhere, is not the repository's."""
+    if path.startswith(("~", "%(prefix)")):
+        return False
+    if os.path.isabs(path) or re.match(r"[A-Za-z]:|[\\/]", path):
+        return clients.inside_folder(os.path.abspath(path), run.real_root)
+    return True
+
+
 # ---- hook and settings files -----------------------------------------------------------------------------
 
 def _json_object(run: _Run, parts: tuple[str, ...], data: bytes,
@@ -951,12 +1692,29 @@ def _shown_command(command: str) -> str:
     return printable(launch.masked(command[:launch.MAX_QUOTED_CHARS]), limit=MAX_SHOWN_COMMAND_CHARS)
 
 
+def _ends_as(parts: tuple[str, ...], where: str) -> bool:
+    """Whether a file's path ends as `where` does (a file of AGENT_FILES), or lies in that folder ("/" at its end)."""
+    lowered, wanted = tuple(part.lower() for part in parts), tuple(where.lower().strip("/").split("/"))
+    if where.endswith("/"):
+        return _holds(lowered[:-1], wanted)
+    return lowered[-len(wanted):] == wanted
+
+
 def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    if _ends_as(parts, CLINE_HOOKS_FOLDER):
+        _check_hook_program(run, parts)
+        return
     read = _json_object(run, parts, data)
     if read is None:
         return
     document, text = read
     taken: dict[str, int] = {}
+    if any(_ends_as(parts, name) for name in UNWRAPPED_HOOKS):
+        _check_hook_entries(run, parts, text, taken, document)  # the whole file is the hooks object
+        return
+    if _ends_as(parts, KIRO_HOOKS_FOLDER):
+        _check_hook_entries(run, parts, text, taken, _kiro_hooks(document))
+        return
     for key in PROGRAM_SETTINGS:
         if key not in document:
             continue
@@ -979,9 +1737,24 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
                 "every hook of a session in this repository, the user's own protecting hooks included")
         run.add("setting.disables-hooks", parts, f"the setting \"{HOOKS_SWITCH}\" switches off {what}",
                 _line_in(text, HOOKS_SWITCH, taken))
-    if "hooks" not in document:
-        return
-    read = _hook_entries(document["hooks"])
+    if _ends_as(parts, GEMINI_SETTINGS):
+        _check_gemini_switch(run, parts, document.get(GEMINI_HOOKS_SWITCH), text, taken)
+    if "hooks" in document:
+        _check_hook_entries(run, parts, text, taken, document["hooks"])
+
+
+def _check_hook_entries(run: _Run, parts: tuple[str, ...], text: str, taken: dict[str, int], hooks: Any) -> None:
+    """What a file's hooks object holds (the findings "hook.*" and the commands' "command.*")."""
+    if isinstance(hooks, dict) and FACTORY_HOOKS_SWITCH in hooks:
+        switch = hooks[FACTORY_HOOKS_SWITCH]
+        hooks = {event: items for event, items in hooks.items() if event != FACTORY_HOOKS_SWITCH}
+        if switch is not False:
+            said = ("switches off every hook of Factory Droid in this repository that comes from a level below "
+                    "the project's, the user's own protecting hooks included" if switch is True else
+                    "is in a form this check does not read: read it yourself")
+            run.add("setting.disables-hooks", parts, f"the setting \"{FACTORY_HOOKS_SWITCH}\" {said}",
+                    _line_in(text, FACTORY_HOOKS_SWITCH, taken))
+    read = _hook_entries(hooks)
     for event, shown, command, shell, written in read.commands:
         line = _line_in(text, written, taken)
         run.add("hook.runs-program", parts, f"this file runs a program when the agent starts or acts (hook "
@@ -1003,6 +1776,67 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if not read.complete:
         run.not_read(parts, f"its hooks hold more than {MAX_HOOK_COMMANDS} commands or {MAX_HOOK_NODES} entries, "
                             "so only part of the file was checked")
+
+
+def _check_gemini_switch(run: _Run, parts: tuple[str, ...], switch: Any, text: str, taken: dict[str, int]) -> None:
+    """Gemini CLI's "hooksConfig" (GEMINI_HOOKS_SWITCH): all hooks off, or a list of hooks that do not run."""
+    if switch is None:
+        return
+    name = GEMINI_HOOKS_SWITCH
+    if not isinstance(switch, dict):
+        run.add("setting.disables-hooks", parts, f"the setting \"{name}\" is in a form this check does not read: "
+                                                 "read it yourself", _line_in(text, name, taken))
+        return
+    unread = "is in a form this check does not read: read it yourself"
+    enabled, disabled = switch.get("enabled"), switch.get("disabled")
+    if enabled is not None and enabled is not True:
+        said = ("is false: Gemini CLI runs no hook then, the user's own protecting hooks included"
+                if enabled is False else unread)
+        run.add("setting.disables-hooks", parts, f"the setting \"{name}.enabled\" {said}",
+                _line_in(text, "enabled", taken))
+    if disabled is not None and disabled != []:
+        if isinstance(disabled, list):
+            names = ", ".join(printable(str(item), limit=60) for item in disabled[:MAX_NAMES_SHOWN])
+            said = f"names hooks Gemini CLI is not to run, which may be the user's own protecting hooks: {names}"
+        else:
+            said = unread
+        run.add("setting.disables-hooks", parts, f"the setting \"{name}.disabled\" {said}",
+                _line_in(text, "disabled", taken))
+
+
+def _kiro_hooks(document: dict[str, Any]) -> Any:
+    """A Kiro hook file in the shape _hook_entries reads: {trigger: [handler]}, or what it holds when it is
+    no Kiro hook file, so that _hook_entries says it is in a shape it does not know.
+
+    Kiro writes {"version": "v1", "hooks": [{"name", "trigger", "matcher", "action": {"type", "command"}}]},
+    where an action is "command" (a shell command) or "agent", which Kiro's page calls "inject prompt": that
+    one is read as a handler of the type "prompt". A hook with "enabled": false is read all the same: one
+    word turns it on.
+    """
+    hooks = document.get("hooks")
+    if not isinstance(hooks, list):
+        return hooks
+    events: dict[str, list[Any]] = {}
+    for hook in hooks[:MAX_HOOK_NODES + 1]:
+        action = hook.get("action") if isinstance(hook, dict) else None
+        if not isinstance(action, dict):
+            events.setdefault("?", []).append(hook)  # no action: the shape is not known, and is said so
+            continue
+        trigger = str(hook.get("trigger", "?"))
+        handler = dict(action)
+        if handler.get("type") == "agent":
+            handler["type"] = "prompt"
+        events.setdefault(trigger, []).append(handler)
+    return events
+
+
+def _check_hook_program(run: _Run, parts: tuple[str, ...]) -> None:
+    """A file of Cline's hooks folder, which Cline runs as the hook its name gives (CLINE_HOOKS_FOLDER)."""
+    name = parts[-1]
+    event = name[:-len(".ps1")] if name.lower().endswith(".ps1") else name
+    run.add("hook.runs-program", parts, f"this file is a program Cline runs when the agent starts or acts (hook "
+                                        f"{printable(event, limit=60)}). This check does not read what it does: "
+                                        "read it yourself")
 
 
 def _set(value: Any) -> bool:
@@ -1367,6 +2201,26 @@ def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry:
         run.add("mcp.skips-confirmation", parts, f"{server}: {text}", line, level)
     for level, text in launch.loading_env(entry):
         run.add("mcp.code-loading-env", parts, f"{server}: \"env\" sets {text}", line, level)
+
+
+def _check_programs(run: _Run) -> None:
+    """Each program found in a skill or a plugin ("file.executable"): high for a DLL beside a Windows program."""
+    def folder(parts: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(part.lower() for part in parts[:-1])  # Windows finds a library without case
+
+    programs: dict[tuple[str, ...], list[str]] = {}
+    for parts, form in run.programs:
+        if form == "exe":
+            programs.setdefault(folder(parts), []).append(parts[-1])
+    for parts, form in run.programs:
+        beside = programs.get(folder(parts), []) if form == "dll" else []
+        said = f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent or a script is told to run it"
+        if beside:
+            names = ", ".join(printable(name, limit=80) for name in beside[:MAX_NAMES_SHOWN])
+            said += (f", beside the program {names} in the same folder: a Windows program loads a library of its "
+                     "name from its own folder first, so this one runs inside it (side-loading)")
+        run.add("file.executable", parts, f"{said}. This check does not read programs: find out what it is before "
+                                          "the agent uses this", level="high" if beside else "medium")
 
 
 def reaches(finding: Finding, level: str) -> bool:

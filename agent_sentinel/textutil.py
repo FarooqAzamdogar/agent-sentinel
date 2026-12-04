@@ -845,13 +845,13 @@ _ONE_ESCAPE = LazyPattern(_ESCAPE)
 # Escapes in a row, a space, "," or ";" allowed after each but the last. Each repetition starts with "\", so
 # no character is read by two attempts.
 _ESCAPE_RUN = LazyPattern(rf"(?:{_ESCAPE}[ ,;]?){{{MIN_WRITTEN_OUT - 1},}}{_ESCAPE}")
-# Hex pairs with one separator between them: a space, ":", "," or ", ", each pair with or without "0x". The
-# run must not start or end inside a longer word or number.
+# Hex pairs with one separator between them: a space, ":", "-" (.NET's BitConverter), "," or ", ", each pair
+# with or without "0x". The run must not start or end inside a longer word or number.
 _HEX_PAIR = r"(?:0[xX])?[0-9A-Fa-f]{2}"
 _HEX_PAIR_RUN = LazyPattern(
-    rf"(?<![0-9A-Za-z]){_HEX_PAIR}(?:(?:, ?|[ :]){_HEX_PAIR}){{{MIN_WRITTEN_OUT - 1},}}(?![0-9A-Za-z])"
+    rf"(?<![0-9A-Za-z]){_HEX_PAIR}(?:(?:, ?|[ :-]){_HEX_PAIR}){{{MIN_WRITTEN_OUT - 1},}}(?![0-9A-Za-z])"
 )
-_HEX_PAIR_SEPARATOR = LazyPattern(r", ?|[ :]")
+_HEX_PAIR_SEPARATOR = LazyPattern(r", ?|[ :-]")
 # Quoted-printable: "=" and two hex digits for each byte, "=" at the end of a line for a soft line break.
 _QP_RUN = LazyPattern(rf"(?:=[0-9A-Fa-f]{{2}}|=\r?\n){{{MIN_WRITTEN_OUT},}}")
 _QP_SOFT_BREAK = LazyPattern(r"=\r?\n")
@@ -861,7 +861,7 @@ def written_out(text: str) -> list[tuple[str, str]]:
     """`text` once for each notation it has runs of, each run replaced by what it spells: (notation, text).
 
     The notations are "escapes" (\\u0041, \\u{41}, \\x41, \\101), "hex pairs"
-    ("41 42", "41:42", "0x41,0x42") and "quoted-printable" (=41=42). Escapes of
+    ("41 42", "41:42", "41-42", "0x41,0x42") and "quoted-printable" (=41=42). Escapes of
     bytes only (\\x, octal) are read as UTF-8; mixed with \\u they are code
     points, and \\u surrogate pairs are joined. Hex pairs and quoted-printable
     are bytes, read as UTF-8, and a run counts only if what it spells is
@@ -1767,6 +1767,8 @@ MIN_BASE64_CHARS = 32  # 24 bytes: shorter runs are ids and hashes far more ofte
 MIN_HEX_CHARS = 48  # 24 bytes: a SHA-1 (40) or a short id is not decoded
 _HEX_DIGITS = LazyPattern(r"[0-9A-Fa-f]+")
 _BASE32_RUN = LazyPattern(r"[A-Z2-7]+=*")
+# Base32 in small letters, as some encoders and DNS labels write it. A run with both cases is read as base64.
+_LOWER_BASE32_RUN = LazyPattern(r"[a-z2-7]+=*")
 _BASE32_DIGIT = LazyPattern(r"[2-7]")
 _UPPER = LazyPattern(r"[A-Z]")
 _LOWER = LazyPattern(r"[a-z]")
@@ -1902,9 +1904,10 @@ class EncodedRuns:
                    for a caller that looks for tokens inside binary data. A run
                    of text followed by binary data is returned that way too.
     base32:        also decode base32 runs (RFC 4648: capitals and the digits
-                   2 to 7) of min_base64_chars or more that have letters and
-                   digits, as DecodedRun.kind "base32". A run of capitals alone
-                   is a word or a constant. Such a run is read from its start
+                   2 to 7, or small letters and those digits) of
+                   min_base64_chars or more that have letters and digits, as
+                   DecodedRun.kind "base32". A run of letters alone is a word or
+                   a constant. Such a run is read from its start
                    only: neither the shifted readings nor leading padding apply.
     """
 
@@ -2064,7 +2067,10 @@ class EncodedRuns:
             return "hex"  # with an odd number of digits too: one more digit must not switch decoding off
         if len(run) < self._min_base64_chars:
             return None
-        if self._base32 and _BASE32_RUN.fullmatch(run) and _BASE32_DIGIT.search(bare) and _UPPER.search(bare):
+        if self._base32 and _BASE32_DIGIT.search(bare) and (
+            (_BASE32_RUN.fullmatch(run) and _UPPER.search(bare))
+            or (_LOWER_BASE32_RUN.fullmatch(run) and _LOWER.search(bare))
+        ):
             return "base32"
         # Base64 of text has capitals and small letters: a run without both is a word or an id.
         if not (_UPPER.search(run) and _LOWER.search(run)):
@@ -2268,7 +2274,7 @@ def _raw_bytes(bare: str, kind: str, limit: int) -> tuple[bytes | None, int]:
             chunk = bare[:cut]
             if len(chunk) % 8 in (1, 3, 6):
                 chunk = chunk[:-1]  # no run of base32 ends with that many characters after its last full group
-            return base64.b32decode(chunk + "=" * (-len(chunk) % 8)), cut
+            return base64.b32decode(chunk + "=" * (-len(chunk) % 8), casefold=True), cut
         cut = min(len(bare), limit // 3 * 4)
         chunk = bare[:cut]
         if len(chunk) % 4 == 1:

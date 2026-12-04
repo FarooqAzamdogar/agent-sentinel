@@ -9,7 +9,8 @@ what it asks the person to do, so two things are checked here:
   open, for a sign-in or a payment. It must be a plain https address of a
   public web site (mcp_protocol.public_https_problem), at most MAX_URL_CHARS
   long, and, when the operator listed hosts (proxy --elicitation-host), on one
-  of them. The same goes for the addresses in a URLElicitationRequiredError
+  of them; with or without a list, it may hold no character a shell acts on
+  (mcp_protocol.SHELL_ACTIVE_CHARACTERS). The same goes for the addresses in a URLElicitationRequiredError
   (-32042), which a server sends as the error reply to a request.
 * Form mode: the specification says a server MUST NOT ask for passwords or
   other secrets in a form. A field whose name, title or description holds one
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from .matchers import Matcher, build
-from .mcp_protocol import ShapeError, fold_lookalikes, public_https_problem
+from .mcp_protocol import ShapeError, fold_lookalikes, public_https_problem, shell_active_problem
 from .textutil import printable
 
 ELICITATION_CREATE = "elicitation/create"
@@ -166,11 +167,15 @@ def url_refusal(url: str, hosts: Matcher | None) -> str | None:
 
     With a host list, the URL must be https and its host listed (the url
     matcher also refuses user names, local names and private addresses).
-    Without one, it must be a public https address.
+    Without one, it must be a public https address. Either way it may hold
+    no character a shell acts on (mcp_protocol.shell_active_problem).
     """
     shown = printable(url, limit=200)
     if len(url) > MAX_URL_CHARS:
         return f"the elicitation's address is longer than {MAX_URL_CHARS} characters"
+    problem = shell_active_problem(url)
+    if problem is not None:
+        return f"the elicitation's address {problem}: {shown}"
     if hosts is not None:
         if hosts.accepts(url):
             return None

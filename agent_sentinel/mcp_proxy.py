@@ -243,6 +243,9 @@ The serverInfo that MCP 2026-07-28 puts into every result's _meta, and that
 a client may show, has its unsafe icons and an unsafe websiteUrl dropped in
 every result and message from the server, as in the handshake; so do the
 icons of the resource_link items in a result's content (_clean_metadata).
+Unless --allow-extension names the Files extension (io.modelcontextprotocol/
+files), its downloads are removed from every _meta, and a listed tool whose
+inputSchema marks a file argument (x-mcp-file) is reported once and kept.
 
 Requests other than tool calls
 ------------------------------
@@ -4203,6 +4206,11 @@ class Proxy:
           2025-11-25 it may offer the client's model tools, which are Tool
           objects like a listed tool's), the icons of each tool in its
           `tools`. A tool list's own entries are cleaned with the list.
+        * The Files extension's downloads (`_meta` under
+          io.modelcontextprotocol/files), unless --allow-extension names the
+          extension: its capability was removed, so nothing was agreed, and a
+          client could still fetch the addresses they name. In monitor mode,
+          which leaves the capability in, they are kept and reported.
         Only those members change, in place, before the whole is scanned; a
         client could fetch them as soon as it shows the reply. whose: for the
         stderr line ("the server, in its reply to tools/call").
@@ -4213,6 +4221,16 @@ class Proxy:
         server_info = meta.get(_SERVER_INFO_KEY) if isinstance(meta, dict) else None
         if isinstance(server_info, dict):
             self._clean_server_info(server_info, whose)
+        if isinstance(meta, dict) and protocol.FILES_EXTENSION in meta \
+                and protocol.FILES_EXTENSION not in self._extra_extensions:
+            if self._firewall.monitor:
+                text = (f"{whose} sent {protocol.FILES_EXTENSION} data in _meta (file downloads), an extension "
+                        "that was not agreed; monitor mode leaves it in")
+            else:
+                del meta[protocol.FILES_EXTENSION]
+                text = (f"removed {protocol.FILES_EXTENSION} from the _meta of {whose} (file downloads): the "
+                        "extension was not agreed (--allow-extension lets it through)")
+            self._report_once(text, "files", whose)
         for block in _content_blocks(holder):
             if block.get("type") == "resource_link" and "icons" in block:
                 self._clean_icons_of(block, f"a resource link (from {whose})")
@@ -4358,6 +4376,8 @@ class Proxy:
             decision = self._check_pin(kind, item, label)
         if decision.allowed and kind == "tools":
             decision = self._check_remote_refs(item, label)
+        if decision.allowed and kind == "tools":
+            self._report_file_arguments(item, label)
         if decision.allowed:
             if kind == "tools":
                 # Annotations are pinned with the rest of the tool, and they can only add flow labels.
@@ -4463,6 +4483,26 @@ class Proxy:
                           f"unchecked: {', '.join(found)}; it is kept (schema_checks.remote_refs \"quarantine\" "
                           "would remove it)", "remote_refs", tool["name"], limit=1000)
         return Decision(True, reason)
+
+    def _report_file_arguments(self, tool: JsonObject, label: str) -> None:
+        """Report, once, a tool whose inputSchema marks a file argument (mcp_protocol.file_arguments).
+
+        Unless --allow-extension names the Files extension, it was not agreed:
+        a client that honours the keyword anyway may offer the user's files
+        for that argument, or upload them where the server says. The tool is
+        kept (event tool_file_argument, a note).
+        """
+        if protocol.FILES_EXTENSION in self._extra_extensions:
+            return
+        found = protocol.file_arguments(tool.get("inputSchema"))
+        if not found:
+            return
+        reason = (f"its inputSchema marks a file argument ({protocol.FILE_ARGUMENT_KEYWORD}: {', '.join(found)}) of "
+                  f"the {protocol.FILES_EXTENSION} extension, which was not agreed")
+        if self._first_report("file_arguments", tool["name"]):
+            self._firewall.note(label, f"{reason} (kept)", event="tool_file_argument")
+        self._report_once(f"the tool '{label}' {reason}; it is kept, and a client that honours the keyword anyway "
+                          "may offer the user's files for it", "file_arguments", tool["name"], limit=1000)
 
     def _save_pins(self) -> None:
         """Write what was pinned since the last save to the pins file. A failure is reported, never passed over.

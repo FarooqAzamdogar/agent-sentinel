@@ -76,11 +76,11 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from secrets import token_hex
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import session_limits, stderr_lines, tail_scan
 from .audit_chain import CHAIN_FIELDS, append_chained, checked_max_bytes, read_key_file
+from .digests import token_hex
 from .detector import (
     MAX_PARAMETER_NAMES,
     METADATA,

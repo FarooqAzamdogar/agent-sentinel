@@ -219,6 +219,60 @@ VULNERABLE: tuple[Advisory, ...] = (
              "authorization check, and its OAuth client-credentials providers are not bound to the expected "
              "authorization server, so a malicious MCP server can have the client secret sent to one of its choosing",
              "https://github.com/advisories/GHSA-vqqp-x5qm-5qp4", introduced="4.0.0a1"),
+    # Servers with advisories of October and November 2026, read on the advisories' own pages on 2026-12-04, with
+    # the newest release read from the registry. Their repositories hold older advisories too, which the summaries
+    # do not name one by one; none of them counts a version from `fixed` on as far as the pages read show.
+    Advisory(PYPI, "mcp-atlassian", None, "0.24.8", "GHSA-68x4-2r5j-m2jr",
+             "its Confluence comment tools store text as raw storage format, which allows stored cross-site scripting "
+             "and server-side macro injection; 0.24.7 also has GHSA-rw8f-cvm7-4j63 and 0.24.5 to 0.24.7 "
+             "GHSA-v49j-6r3q-mm6w (only with PAC/WPAD proxy support enabled), and the versions before have many "
+             "more, several of them in its HTTP mode only",
+             "https://github.com/sooperset/mcp-atlassian/security/advisories"),
+    Advisory(NPM, "@zereight/mcp-gitlab", None, "3.1.2", "GHSA-3fwh-c74v-78v3",
+             "it forwards the Private-Token and JOB-TOKEN headers to the target of a cross-origin redirect, so the "
+             "GitLab token can reach another host; before 3.0.0 two tools also skip the project allowlist "
+             "(GHSA-m5c2-qwp8-3jwx), and 2.2.5 to 2.3.6 skip it for any API path without a project "
+             "(CVE-2026-137187, GHSA-5xhm-p3jx-2fmc)", "https://github.com/zereight/gitlab-mcp/security/advisories"),
+    # GHSA-8v48-c263-r637 is unreviewed in GitHub's database, with "Unknown" versions: its title says "before
+    # 4.2.0", and release v4.2.0 adds "flag-shaped operand checks in the remaining tools".
+    Advisory(NPM, "mcp-server-kubernetes", None, "4.2.0",
+             "CVE-2026-134817 (GHSA-8v48-c263-r637), CVE-2026-104776 (GHSA-6963-p4fp-2wxw) up to 4.1.0",
+             "in its HTTP mode only (SSE or Streamable HTTP, not stdio): a client can pass kubectl flags such as "
+             "--filename as the values of the tools' arguments, and up to 4.1.0 kubectl_patch reads any file of the "
+             "server through patchFile", "https://github.com/advisories/GHSA-8v48-c263-r637"),
+    Advisory(PYPI, "jupyter-mcp-server", None, "2.1.3",
+             "CVE-2026-137189 (GHSA-f8rf-rcrx-h6r9), CVE-2026-77359 and CVE-2026-77318 up to 1.0.2",
+             "in its HTTP mode only (streamable-http, not stdio): a request with a forged Host header passes its "
+             "check against requests from a browser, and up to 1.0.2 its management routes have neither that "
+             "check (GHSA-9x8x-crjq-g64h) nor the token (GHSA-24pw-rf5p-mgp7)",
+             "https://github.com/advisories/GHSA-f8rf-rcrx-h6r9"),
+    # The same advisories count the npm and the PyPI package, with the same fix, but for GHSA-r2qv-x3rg-p49m.
+    Advisory(NPM, "codebase-memory-mcp", None, "0.10.0",
+             "CVE-2026-114499 (GHSA-cjhf-76h2-4hwg), and before 0.9.0 GHSA-2vj2-hwgx-6f23, GHSA-8xwq-xv2x-853r and "
+             "GHSA-vpgh-g3jg-ggx9",
+             "a repository's .gitignore can stall its indexer; before 0.9.0 a tool argument can inject a git option "
+             "that writes a file outside the project, and an imported artifact or a query can corrupt its memory; "
+             "before 0.9.1-rc.1, on Windows with its optional UI, any process can be ended (GHSA-r2qv-x3rg-p49m)",
+             "https://github.com/DeusData/codebase-memory-mcp/security/advisories"),
+    Advisory(PYPI, "codebase-memory-mcp", None, "0.10.0",
+             "CVE-2026-114499 (GHSA-cjhf-76h2-4hwg), CVE-2026-114497 (GHSA-r2qv-x3rg-p49m), and before 0.9.0 "
+             "GHSA-2vj2-hwgx-6f23, GHSA-8xwq-xv2x-853r and GHSA-vpgh-g3jg-ggx9",
+             "a repository's .gitignore can stall its indexer, and on Windows with its optional UI any process can "
+             "be ended; before 0.9.0 a tool argument can inject a git option that writes a file outside the "
+             "project, and an imported artifact or a query can corrupt its memory",
+             "https://github.com/DeusData/codebase-memory-mcp/security/advisories"),
+    # GHSA-qwwm-vrm9-4mw8 gives "< 3.8.5" as its affected versions and "<= 3.8.0" in its text: the field is kept.
+    Advisory(NPM, "mcp-ssh-manager", None, "3.8.5",
+             "CVE-2026-129995 (GHSA-qwwm-vrm9-4mw8), CVE-2026-77383 (GHSA-4jx9-2fwj-pg4j) up to 3.6.6",
+             "its ssh_backup tools build shell commands from the tools' arguments, so a caller can run commands on "
+             "the server's machine (the advisory's text names versions up to 3.8.0, its affected versions those "
+             "before 3.8.5), and up to 3.6.6 so can its database tools",
+             "https://github.com/advisories/GHSA-qwwm-vrm9-4mw8"),
+    Advisory(NPM, "@doist/todoist-mcp", None, "10.3.3", "CVE-2026-76807 (GHSA-833v-v58w-294h)",
+             "in its HTTP mode only (the optional Streamable HTTP server, not stdio): it accepts requests with a "
+             "Host and Origin a web page chooses, so through DNS rebinding a web page can use its tools; the "
+             "package has since moved to @todoist/mcp",
+             "https://github.com/advisories/GHSA-833v-v58w-294h"),
 )
 
 # Well-known MCP server packages (and the tools people run beside them), by registry.

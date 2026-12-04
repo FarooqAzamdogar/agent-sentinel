@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
-from agent_sentinel import __version__, cli_hook
+from agent_sentinel import __version__, cli_hook, digests
 from agent_sentinel.wrapping import PythonCheck
 
 POLICY = {"default": "block", "tools": {"Read": "allow", "Bash": "ask", "mcp__github__*": "allow"}}
@@ -499,7 +499,8 @@ class WhatInstallSaysAboutClaudeCodesOwnTools(InstallTest):
 class TheCommandClaudeCodeRuns(InstallTest):
     """`hook claude-code` starts anew for every event, so it loads only what answering one needs."""
 
-    EVENT = {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_use_id": "t",
+    EVENT = {"session_id": "s", "transcript_path": "/t.jsonl", "cwd": "/p", "hook_event_name": "PreToolUse",
+             "tool_name": "Read", "tool_use_id": "t",
              "tool_input": {"file_path": "notes.txt"}, "permission_mode": "default"}
 
     def run_event(self, *words, event=None, code=None):
@@ -535,7 +536,7 @@ class TheCommandClaudeCodeRuns(InstallTest):
     # answer to every event needs it, and import it inside the function that needs it otherwise.
     LOADED_FOR_A_PLAIN_CALL = frozenset({
         "__main__", "audit_chain", "auditlog", "claude_hooks", "cli_common", "cli_hook", "commands", "detector",
-        "filelock", "firewall", "home", "hook_state", "jsonutil", "leaks", "matchers", "policy", "policy_errors",
+        "digests", "filelock", "firewall", "home", "hook_state", "jsonutil", "leaks", "matchers", "policy", "policy_errors",
         "server_env", "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates",
         "textutil"})  # server_env: the secret guard reads which variables hold a secret (server_env.secret_values)
     # Standard-library modules that are slow to load and that no plain call needs.
@@ -556,6 +557,8 @@ class TheCommandClaudeCodeRuns(InstallTest):
             self.assertEqual(sorted(ours - self.LOADED_FOR_A_PLAIN_CALL), [], "loaded, and not in the budget")
             self.assertEqual(sorted(self.LOADED_FOR_A_PLAIN_CALL - ours), [], "in the budget, and no longer loaded")
             self.assertEqual(sorted(name for name in self.NEVER_FOR_A_PLAIN_CALL if name in loaded), [])
+            if digests.sha256.__module__ != "_hashlib":  # a Python with the built-in hashes: no OpenSSL either
+                self.assertEqual(sorted({"hashlib", "_hashlib", "hmac", "secrets"} & loaded), [])
 
     def test_it_answers_as_through_the_whole_command_line(self):
         denied = {**self.EVENT, "tool_name": "Write"}

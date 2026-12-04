@@ -238,6 +238,7 @@ class ACallBeforeItRuns(CodexTest):
             with self.subTest(command):
                 ours = self.answer(pre("Bash", {"command": command}, session_id=f"codex{number}"))
                 event = {"session_id": f"claude{number}", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                         "transcript_path": "/t.jsonl", "cwd": "/workspace",
                          "tool_use_id": "t", "tool_input": {"command": command}, "permission_mode": "bypassPermissions"}
                 theirs = claude_hooks.answer_event(json.dumps(event).encode(), self.settings())
                 self.assertEqual(ours.output is None, theirs.output is None)

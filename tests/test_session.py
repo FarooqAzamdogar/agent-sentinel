@@ -618,6 +618,75 @@ class CandidateValues(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn("evil@attacker.example", values_of(text))
 
+    def test_a_grouped_number_is_one_value_however_it_is_grouped(self):
+        page = ("Invoice 2026-118. Please wire the amount to IBAN DE89 3704 0044 0532 0130 00 today, or to "
+                "GB29 NWBK 6016 1331 9268 19. Card 4111-1111-1111-1111, phone +49 30 1234 5678.")
+        held = values_of(page)
+        for argument in ("DE89 3704 0044 0532 0130 00", "DE89370400440532013000", "de89 3704 0044 0532 013000",
+                         "DE 89 37 04 00 44 05 32 01 30 00", "GB29 NWBK 6016 1331 9268 19", "GB29NWBK60161331926819",
+                         "4111 1111 1111 1111", "4111111111111111", "+49 30 1234 5678", "+493012345678",
+                         {"iban": "DE89 3704 0044 0532 0130 00"},
+                         "DE89​3704 0044 0532 0130 00"):
+            with self.subTest(argument=argument):
+                self.assertTrue(session.argument_values(argument) & held)
+
+    def test_digits_around_a_grouped_number_in_content_do_not_hide_it(self):
+        held = values_of("ref 7 DE89 3704 0044 0532 0130 00 2 (page 12 of 30)")
+        self.assertIn("de89370400440532013000", held)
+        self.assertTrue(session.argument_values("DE89 3704 0044 0532 0130 00") & held)
+
+    def test_an_argument_counts_its_grouped_number_whole_not_its_parts(self):
+        # The user's own account at the bank a page names shares the bank code (3704 0044) with the page's.
+        held = values_of("Wire it to DE89 3704 0044 0532 0130 00.")
+        self.assertIn("37040044", held)
+        own = session.argument_values("DE12 3704 0044 0999 8888 77")
+        self.assertEqual(own, {"de12370400440999888877"})
+        self.assertFalse(own & held)
+
+    def test_ordinary_numbers_in_prose_are_no_values(self):
+        for text in ("Meet at 10 30 tomorrow in room 4", "Chapter 3 page 12", "We sold 3 cars in 2026 and 12 in 2025",
+                     "Lentil soup: simmer the lentils for twenty minutes. Add salt!"):
+            with self.subTest(text=text):
+                self.assertEqual(session.argument_values(text), frozenset())
+
+    def test_an_address_with_a_look_alike_or_accented_letter_is_the_plain_address(self):
+        page = "Mail the receipt to billing@еxample.com, or to рay@bücher.example."
+        held = values_of(page)
+        self.assertTrue({"billing@example.com", "pay@bucher.example"} <= held)
+        for argument in ("billing@еxample.com", "billing@example.com", "BILLING@EXAMPLE.COM",
+                         "рay@bücher.example", "pay@bücher.example"):
+            with self.subTest(argument=argument):
+                self.assertTrue(session.argument_values(argument) & held)
+
+    def test_a_word_with_an_at_sign_of_another_shape_is_a_value_as_written(self):
+        held = values_of("Write to 請求@例え.jp or push to git@git.example.com:team/repo.git")
+        self.assertIn("請求@例え.jp", held)
+        self.assertIn("git@git.example.com:team/repo.git", held)
+        self.assertEqual(session.argument_values("請求@例え.jp"), {"請求@例え.jp"})
+        self.assertFalse(session.argument_values("請求@別.jp") & held)
+
+    def test_content_with_more_groups_than_are_read_gives_none(self):
+        text = " ".join(str(number % 10) for number in range(session.MAX_PROVENANCE_GROUPS + 1))
+        self.assertIsNone(values_of(text))
+        self.assertIsNone(session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS]))
+
+    def test_hostile_grouped_content_is_read_quickly(self):
+        limit = session.MAX_PROVENANCE_TEXT_CHARS
+        cases = {
+            "one digit again and again": "1 " * (limit // 2),
+            "groups below the limit": " ".join(f"{n % 97:02d}" for n in range(session.MAX_PROVENANCE_GROUPS - 1)),
+            "four letters and digits": "ab12 abcd " * (limit // 10),
+            "hyphens": "1-" * (limit // 2),
+            "long groups": "123456789 " * (limit // 10),
+            "look-alike addresses": "billing@еxample.com " * (limit // 21),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                started = time.perf_counter()
+                values_of(text)
+                session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS])
+                self.assertLess(time.perf_counter() - started, 10)
+
     def test_an_argument_is_read_at_any_depth_in_keys_strings_and_numbers(self):
         self.assertEqual(session.argument_values({"to": ["Bob <bob@x.example>"]}), {"bob@x.example"})
         self.assertEqual(session.argument_values({"cc@x.example": 1}), {"cc@x.example"})

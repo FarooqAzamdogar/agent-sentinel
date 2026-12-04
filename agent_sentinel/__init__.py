@@ -14,6 +14,7 @@ Module map:
     session_limits.py session limits, approval memory, and what an approval question shows
     tail_scan.py      reads the end of the last delivered result with the start of the next (DET-5)
     filelock.py       operating-system file locks (audit log, session files)
+    digests.py        SHA-256, BLAKE2b, HMAC and random hex for what a hook call loads, without hashlib
     audit_chain.py    the audit log's hash chain: writing, rotation, checking (audit verify)
     firewall.py       combines the three and writes the audit log   (the public core)
     tool_guard.py     guard(): the firewall around a tool function
@@ -48,6 +49,8 @@ Module map:
     copilot_config.py GitHub Copilot's hook files: what `hook install copilot` writes and `doctor` reads
     cursor_hooks.py   Cursor's hook contract (experimental): its events read in, its answers written out
     cursor_config.py  Cursor's hooks files: what `hook install cursor` writes and `doctor` reads
+    gemini_hooks.py   Gemini CLI's hook contract (experimental): its events read in, its answers written out
+    gemini_config.py  Gemini CLI's settings file: what `hook install gemini` writes and `doctor` reads
 
   The command line
     __main__.py       the `agent-sentinel` command line: the parser, then one module per command
@@ -74,7 +77,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that

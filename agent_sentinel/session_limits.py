@@ -60,13 +60,13 @@ asked as before. A new session forgets it.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from .digests import sha256
 from .matchers import PathMatcher, destination, read_email_domain, read_url
 from .policy import (
     ANY_ARG,
@@ -327,7 +327,7 @@ def _with_text_keys(value: Any, depth: int) -> Any:
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+    return sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
 
 
 def _size(args: dict[str, Any]) -> int:
@@ -479,7 +479,7 @@ def approval_digest(tool: str, args: dict[str, Any]) -> str:
     except (TypeError, ValueError, RecursionError):
         raise UnwritableValue("the arguments cannot be written as JSON") from None
     written = f"[{name},{_within_depth(arguments)}]"
-    return hashlib.sha256(written.encode("utf-8", errors="surrogatepass")).hexdigest()[:APPROVAL_DIGEST_CHARS]
+    return sha256(written.encode("utf-8", errors="surrogatepass")).hexdigest()[:APPROVAL_DIGEST_CHARS]
 
 
 def _dumps_strictly(value: Any) -> str:
