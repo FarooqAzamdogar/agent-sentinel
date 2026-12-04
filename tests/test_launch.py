@@ -646,6 +646,22 @@ class Packages(unittest.TestCase):
         self.assertEqual(levels("uvx", "MCP_Server_Git==2025.9.25"), ["warn"])
         self.assertEqual(levels("uvx", "mcp-server-git==2026.11.27"), [])
         self.assertEqual(levels("npx", "mcp-server-git@1.0.0"), [])  # another registry, another package
+        # The servers of the advisories of October and November 2026: the last version each counts, and its fix.
+        for words, fixed in ((("uvx", "mcp-atlassian==0.24.7"), ("uvx", "mcp-atlassian==0.24.8")),
+                             (("npx", "@zereight/mcp-gitlab@3.1.1"), ("npx", "@zereight/mcp-gitlab@3.1.2")),
+                             (("npx", "mcp-server-kubernetes@4.1.9"), ("npx", "mcp-server-kubernetes@4.2.0")),
+                             (("uvx", "jupyter-mcp-server==2.1.2"), ("uvx", "jupyter-mcp-server==2.1.3")),
+                             (("npx", "codebase-memory-mcp@0.9.1-rc.1"), ("npx", "codebase-memory-mcp@0.10.0")),
+                             (("uvx", "codebase-memory-mcp==0.9.9"), ("uvx", "codebase-memory-mcp==0.10.0")),
+                             (("npx", "mcp-ssh-manager@3.8.4"), ("npx", "mcp-ssh-manager@3.8.5")),
+                             (("npx", "@doist/todoist-mcp@10.3.2"), ("npx", "@doist/todoist-mcp@10.3.3"))):
+            with self.subTest(words=words):
+                self.assertEqual(levels(*words), ["warn"])
+                self.assertEqual(levels(*fixed), [])
+        for words in (("npx", "mcp-server-kubernetes@4.1.0"), ("uvx", "jupyter-mcp-server==1.0.2"),
+                      ("npx", "@doist/todoist-mcp@10.3.2")):
+            with self.subTest(words=words):  # the flaw needs the server's HTTP mode, and the warning says so
+                self.assertIn("HTTP mode only", advisory_findings(runner_package(list(words)))[0][1])
         text = advisory_findings(runner_package(["npx", "mcp-remote@0.1.15"]))[0][1]
         self.assertIn("CVE-2025-6514", text)
         self.assertIn("fixed in 0.1.16", text)
