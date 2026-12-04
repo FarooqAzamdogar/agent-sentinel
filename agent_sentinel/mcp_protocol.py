@@ -116,6 +116,17 @@ EXTENSIONS_CAPABILITY = "extensions"
 # The extensions the proxy implements: none. Skills, Events, Tasks, MCP Apps and every other one are
 # removed from both sides' capabilities, and their methods are outside the method table (METHODS).
 IMPLEMENTED_EXTENSIONS: frozenset[str] = frozenset()
+# The Files extension (experimental, for 2026-07-28 and later): a tool marks a file argument with the keyword
+# "x-mcp-file" in its inputSchema, a result of resultType "upload_required" names addresses the client uploads
+# to, and a completed result lists downloads in its _meta under the extension's identifier. Unless the
+# operator allows it (--allow-extension), the proxy removes the extension from both sides' capabilities, the
+# downloads from every result (proxy._clean_metadata), refuses upload_required as a resultType it does not
+# know, and reports a tool whose schema uses the keyword. Read from "Exploring File Uploads and Downloads in
+# MCP" (https://blog.modelcontextprotocol.io/posts/exploring-file-uploads-and-downloads-in-mcp/, 2026-11-10).
+FILES_EXTENSION = "io.modelcontextprotocol/files"
+FILE_ARGUMENT_KEYWORD = "x-mcp-file"
+MAX_FILE_ARGUMENT_NODES = 100_000  # objects and lists of one schema read for FILE_ARGUMENT_KEYWORD
+MAX_FILE_ARGUMENTS_SHOWN = 4
 
 # ---- subscriptions/listen -----------------------------------------------------------
 
@@ -797,6 +808,46 @@ def extra_extension(text: str) -> str:
     return text
 
 
+def file_arguments(schema: Any) -> list[str]:
+    """Where a tool's inputSchema uses the Files extension's FILE_ARGUMENT_KEYWORD, as paths ("properties/file").
+
+    At most MAX_FILE_ARGUMENTS_SHOWN paths. A schema of more than
+    MAX_FILE_ARGUMENT_NODES objects and lists is not read past that, and
+    then counts as using the keyword ("(not read whole)"): it may.
+    """
+    found: list[str] = []
+    # Each entry: a value and where it is, as (its key, where its parent is), so that a deep schema costs no
+    # long path until one is shown.
+    stack: list[tuple[Any, Any]] = [(schema, None)]
+    read = 0
+    while stack and len(found) < MAX_FILE_ARGUMENTS_SHOWN:
+        value, where = stack.pop()
+        read += 1
+        if read > MAX_FILE_ARGUMENT_NODES:
+            return found or ["(not read whole)"]
+        if isinstance(value, dict):
+            if FILE_ARGUMENT_KEYWORD in value:
+                found.append(_schema_path(where))
+            members = list(value.items())
+        elif isinstance(value, list):
+            members = list(enumerate(value))
+        else:
+            continue
+        stack.extend((child, (key, where)) for key, child in reversed(members) if isinstance(child, (dict, list)))
+    return found
+
+
+def _schema_path(where: Any) -> str:
+    """The path a file_arguments entry stands for: its last keys, joined by "/"."""
+    keys: list[str] = []
+    while where is not None and len(keys) < 8:
+        key, where = where
+        keys.append(_shown(str(key), 40))
+    if not keys:
+        return "(the schema itself)"
+    return ("…/" if where is not None else "") + "/".join(reversed(keys))
+
+
 # ---- what the proxy does with each kind of message (the protocol coverage table) -----------
 
 # The revisions a row applies to.
@@ -996,6 +1047,17 @@ COVERAGE = (
              "2025-11-25 and 2026-07-28 (extension)", (REFUSED,), "Refused: tasks are not supported."),
     Coverage("result of an unknown resultType", "server", MODERN_ONLY, (REFUSED,),
              "Refused: the proxy cannot check a kind of result it does not know."),
+    Coverage("upload_required result (Files extension)", "server", "2026-07-28 (extension)", (REFUSED,),
+             "Refused as a result of an unknown resultType, with --allow-extension too: it asks the client to "
+             "upload the user's files to addresses the server names, which the proxy does not check."),
+    Coverage("Files extension downloads (_meta io.modelcontextprotocol/files)", "server",
+             "2026-07-28 (extension)", (REWRITTEN,),
+             "Removed from the _meta of every result and message from the server, and said on stderr once, unless "
+             "--allow-extension names the extension (monitor mode keeps them and says so). A listed tool whose "
+             "inputSchema marks a file argument (x-mcp-file) is reported once (event tool_file_argument) and kept."),
+    Coverage("notifications/events/* (Events extension)", "server", "2026-07-28 (extension)", (REFUSED,),
+             "Outside the method table, as the client's events/* requests are: dropped as a notification outside "
+             "the method table (see that row) unless --allow-method names it."),
     Coverage("error -32042 (URLElicitationRequiredError)", "server", "2025-11-25 and later", (CHECKED, SCANNED),
              "Each URL it lists is checked as for elicitation/create; then the error is scanned."),
     Coverage("any other reply", "server", ALL_REVISIONS, (SCANNED,),
