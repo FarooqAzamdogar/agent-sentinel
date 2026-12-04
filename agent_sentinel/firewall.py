@@ -120,6 +120,7 @@ from .policy import (
     Verdict,
     limit_rule,
 )
+from .server_env import secret_values
 from .session import (
     MAX_SESSION_ID_CHARS,
     SINK,
@@ -926,8 +927,10 @@ class Firewall:
 
         For a caller that starts the tool's server with an environment of its
         own (the proxy with --clean-env or --env-file): the values to guard
-        are the ones the server holds. The mapping is copied now; None goes
-        back to os.environ. Entries that are not text are ignored.
+        are the ones the server holds. The variables whose names say they hold
+        a secret (server_env.secret_values) are taken from `environ` as well as
+        from os.environ. The mapping is copied now; None goes back to
+        os.environ alone. Entries that are not text are ignored.
         """
         if environ is not None and not isinstance(environ, Mapping):
             raise TypeError("environ must be a mapping of variable names to values, or None")
@@ -1361,7 +1364,11 @@ class Firewall:
 
         Building it reads the values of secrets.known_values_from_env, from
         this process's environment (which a server it starts inherits) unless
-        set_secret_environment gave another.
+        set_secret_environment gave another; and the values of the variables
+        whose names say they hold a secret (server_env.secret_values), from
+        this process's environment and the one set_secret_environment gave.
+        Those are guarded with the formats (secrets.in_arguments), under the
+        rule "secrets".
         """
         policy = self.policy
         ignore_case = policy.secrets_known_values_ignore_case
@@ -1371,20 +1378,25 @@ class Firewall:
             return state[1]
         environ = os.environ if self._secret_environment is None else self._secret_environment
         values, warnings = known_values_from_environment(policy.secrets_known_values_from_env, environ)
+        unnamed = secret_values({**os.environ, **(self._secret_environment or {})},
+                                skip=policy.secrets_known_values_from_env)
+        unnamed = {name: value for name, value in unnamed.items() if value not in values.values()}
         custom = [
             CustomFormat(pattern.name, pattern.prefix, SECRET_CHARSETS[pattern.charset], pattern.min_len,
                          pattern.max_len)
             for pattern in policy.secrets_patterns
         ]
-        guard = SecretGuard(custom, values, policy.secrets_canaries, ignore_case=ignore_case)
+        guard = SecretGuard(custom, values, policy.secrets_canaries, ignore_case=ignore_case,
+                            environment_values=unnamed)
         self._guard_state = (settings, guard, warnings)
         return guard
 
     def _secrets_in_call(self, tool: str | None, args: Any) -> list[Found]:
         """The secrets in a call's tool name and arguments (or, with no tool, in any value: find_secrets).
 
-        Formats (built-in and custom) are looked for only when the policy's
-        secrets.in_arguments is "block". Known values and canaries are always
+        Formats (built-in and custom), and the values of the environment's
+        secret variables that no policy named, are looked for only when the
+        policy's secrets.in_arguments is "block". Known values and canaries are always
         looked for: the operator listed them by name, and they never belong in a call.
         Numbers are read too, as JSON writes them (SecretGuard.find_in_numbers):
         a PIN or an account number sent as a number is still the value. Only

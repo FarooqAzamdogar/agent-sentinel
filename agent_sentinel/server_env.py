@@ -21,10 +21,16 @@ Whatever the mode, the proxy warns at startup about the variables the server
 gets whose names look like secrets (looks_secret) and that no --pass-env or
 --env-file named. Names are printed; values never are, not in warnings and
 not in error messages.
+
+The secret guard (leaks.SecretGuard, built by the firewall) guards the values
+of the variables whose names say that they hold a secret and whose values
+look generated (secret_values), in the proxy's environment and the server's,
+and in the hook's.
 """
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from pathlib import Path
@@ -185,6 +191,91 @@ def looks_secret(name: str) -> bool:
     if any(word in upper for word in _SECRET_INSIDE_WORDS):
         return True
     return any(part.upper() in _SECRET_WORDS for part in _NAME_PARTS.findall(name))
+
+
+# The secret guard also guards, with no name in the policy, the values of the variables whose names say
+# that the value is the secret itself (guarded_by_name), when the value looks generated (secret_values).
+# Words that, anywhere in a name, say that the value is meant to be seen: NEXT_PUBLIC_..._KEY,
+# STRIPE_PUBLISHABLE_KEY.
+_PUBLIC_WORDS = frozenset(("PUBLIC", "PUBLISHABLE"))
+MIN_GUARDED_CHARS = 16  # shorter values are guarded only when the policy names them
+MAX_GUARDED_CHARS = 4096
+MAX_GUARDED_VARIABLES = 100  # the first, by name
+MIN_GUARDED_ENTROPY = 3.0  # bits per character: "aaaaaaaaaaaaaaaaaaaa" and "true-true-true-true" are not secrets
+# A value that names a file or folder ("/run/secrets/db", "~/.ssh/id_ed25519", "C:\\keys\\a.pem", "./key.pem")
+# or holds a URL says where a secret is, and is written in harmless commands and documents. It starts like
+# a path, and has a "." or a second separator and no "+" (a key in base64 can start with "/" too).
+_PATH_START = re.compile(r"[/\\~]|\.\.?[/\\]|[A-Za-z]:[/\\]")
+
+
+def guarded_by_name(name: str) -> bool:
+    """Whether a variable's name says that its value is a secret itself, so that the guard guards it unasked.
+
+    Narrower than looks_secret: the name's last word (digits aside) is one of
+    its words (GITHUB_TOKEN, OPENAI_API_KEY, AWS_SECRET_ACCESS_KEY, MYSQL_PWD,
+    apiKey2), or it has PASSWORD, PASSWD or PASSPHRASE in it (PGPASSWORD); and
+    no word of it is PUBLIC or PUBLISHABLE. AWS_ACCESS_KEY_ID, TOKEN_URL,
+    API_KEY_FILE, SSH_AUTH_SOCK and NEXT_PUBLIC_API_KEY are not.
+    """
+    if not looks_secret(name):
+        return False
+    words = [part.upper() for part in _NAME_PARTS.findall(name[:MAX_NAME_CHARS_READ])]
+    if _PUBLIC_WORDS.intersection(words):
+        return False
+    upper = name[:MAX_NAME_CHARS_READ].upper()
+    if any(word in upper for word in _SECRET_INSIDE_WORDS):
+        return True
+    named = [word for word in words if not word.isdigit()]
+    return bool(named) and named[-1] in _SECRET_WORDS
+
+
+def _names_a_place(value: str) -> bool:
+    """Whether a value is a path or holds a URL (see _PATH_START)."""
+    if "://" in value:
+        return True
+    if not _PATH_START.match(value) or "+" in value:
+        return False
+    return "." in value or sum(value.count(separator) for separator in "/\\") >= 2 or value.startswith("~")
+
+
+def _entropy(text: str) -> float:
+    """Shannon entropy of the characters of `text`, in bits per character."""
+    counts: dict[str, int] = {}
+    for character in text:
+        counts[character] = counts.get(character, 0) + 1
+    return -sum(count / len(text) * math.log2(count / len(text)) for count in counts.values())
+
+
+def secret_values(environ: Mapping[str, str], skip: Iterable[str] = (), windows: bool = sys.platform == "win32"
+                  ) -> dict[str, str]:
+    """The variables of `environ` whose values the secret guard guards unasked: name -> value (without
+    surrounding spaces).
+
+    A variable counts when guarded_by_name says so of its name, and its value
+    has MIN_GUARDED_CHARS to MAX_GUARDED_CHARS characters, at least
+    MIN_GUARDED_ENTROPY bits of entropy per character, and does not name a file,
+    a folder or a URL. Names in `skip` (those the policy names already) are
+    left out, and so is a value already taken. At most MAX_GUARDED_VARIABLES
+    variables, the first by name, so that the same environment always gives
+    the same ones.
+    """
+    skipped = {name.upper() if windows else name for name in skip}
+    values: dict[str, str] = {}
+    taken: set[str] = set()
+    for name in sorted(name for name in environ if isinstance(name, str)):
+        if len(values) >= MAX_GUARDED_VARIABLES:
+            break
+        value = environ[name]
+        if (name.upper() if windows else name) in skipped or not isinstance(value, str) or not guarded_by_name(name):
+            continue
+        value = value.strip()
+        if not MIN_GUARDED_CHARS <= len(value) <= MAX_GUARDED_CHARS or value in taken:
+            continue
+        if _names_a_place(value) or _entropy(value) < MIN_GUARDED_ENTROPY:
+            continue
+        values[name] = value
+        taken.add(value)
+    return values
 
 
 # A value of a server entry's "env" or "headers" that is only a reference the client fills in when it starts

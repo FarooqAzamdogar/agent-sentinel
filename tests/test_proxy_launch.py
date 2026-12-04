@@ -264,7 +264,8 @@ class StartingTheProxy(unittest.TestCase):
         names = set(replies[1]["result"]["names"])
         self.assertNotIn("DEMO_SERVICE_TOKEN", names)
         self.assertTrue({"PATH", "HARMLESS_SETTING", "FROM_FILE"} <= {name.upper() for name in names} | names)
-        self.assertEqual(replies[1]["result"]["from_file"], SECRET_VALUE)
+        # The server got the value; the reply loses it, since DEMO_SERVICE_TOKEN, the proxy's own, holds it too.
+        self.assertEqual(replies[1]["result"]["from_file"], "[redacted secret]")
         self.assertIn("--pass-env NOT_SET_HERE: the proxy has no such variable", stderr)
         self.assertIn("--clean-env: the server gets a minimal environment, plus FROM_FILE, HARMLESS_SETTING", stderr)
         self.assertNotIn("look like secrets", stderr)
