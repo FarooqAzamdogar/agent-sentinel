@@ -15,10 +15,15 @@ What counts as a secret:
   * Exact values: the values of named environment variables (policy
     `secrets.known_values_from_env`), and canaries, strings the user planted
     in private files (policy `secrets.canaries`).
+  * The values of the environment variables whose names say they hold a
+    secret, which no policy named (server_env.secret_values): looked for
+    like known values, but only where the formats are, and refused under
+    the formats' rule.
 
 The module-level functions (`find_secrets`, `redact`, `redact_value`) know
-the built-in formats only. A `SecretGuard` knows everything one policy names;
-the firewall builds one.
+the built-in formats only, less a password in a URL (launch.masked, which
+quotes and pins commands, masks that its own way). A `SecretGuard` knows
+everything one policy names; the firewall builds one.
 
 Three uses, with different needs:
 
@@ -45,12 +50,14 @@ textutil.MAX_BINARY_BYTES of it. A known value or canary is also looked for
 in its own base64 and hex spellings, wherever it sits inside a longer
 encoded text (and in blocks of base64 wrapped over lines, joined up), and in
 a folded spelling of each text (NFKC, without format characters: full-width
-letters and zero-width spaces do not hide it).
+letters and zero-width spaces do not hide it). A value of the environment
+(not a canary) is also looked for in base32, and in pieces (PIECE_CHARS).
 Canaries, and known values made only of hex digits and "-" (or named in
 secrets.known_values_ignore_case), are matched with case ignored. Numbers
 are read as JSON writes them, and a known value or canary of digits only is
 found inside one (`find_in_numbers`). A key encoded twice, split up (except
-over up to eight arguments of one call in a row, see the firewall), or
+over up to eight arguments of one call in a row, see the firewall, and a
+value of the environment in pieces of 19 or more characters), or
 placed after enough other encoded runs to use up the limits still passes.
 
 Adding a built-in format: anchor it on a literal prefix and give it explicit
@@ -115,6 +122,37 @@ def _varied_last_part(url: str) -> bool:
     return _varied(url.rpartition("/")[2])
 
 
+def _varied_after(prefix: str) -> Callable[[str], bool]:
+    """`_varied` for what follows a token's prefix (a regular expression), so that a placeholder's
+    capitals ("cfut_XXXX...") do not count together with the prefix's small letters."""
+    def accept(token: str) -> bool:
+        start = re.match(prefix, token)
+        return _varied(token[start.end() if start else 0:])
+    return accept
+
+
+def _varied_password(url: str) -> bool:
+    """For "scheme://user:password@": the password must look generated, not be a placeholder ("password")."""
+    return _varied(url[:-1].partition("://")[2].partition(":")[2])
+
+
+_CLASSIC_GITHUB_BODY = 36  # a classic token: its prefix and at least 36 letters and digits
+
+
+def _github_token(token: str) -> bool:
+    """For a GitHub match: a long App installation token ("ghs_APPID_JWT") must hold a JWT's two dots.
+
+    A classic token followed by "_" and more text, which the long form's
+    pattern also matches, is a token as it is.
+    """
+    if not token.startswith("ghs_"):
+        return True
+    app_id, underscore, rest = token[4:].partition("_")
+    if not underscore or len(app_id) >= _CLASSIC_GITHUB_BODY:
+        return True
+    return rest.count(".") >= 2
+
+
 class _Format(NamedTuple):
     kind: str  # shown in logs, reasons and markers; it never contains the secret
     # Literal text that every match contains. A text without any of it is not
@@ -129,6 +167,8 @@ class _Format(NamedTuple):
         return any(needle in text for needle in self.needles)
 
 
+_URL_PASSWORD = "password in a URL"
+
 # The built-in formats. A prefix that occurs nowhere else ("ghp_", "xoxb-") is
 # matched wherever it stands, even glued to other text. Where the body has a
 # fixed length, a guard after it keeps a longer run of letters from matching.
@@ -141,23 +181,34 @@ _FORMATS: tuple[_Format, ...] = (
         "AWS access key", ("AKIA", "ASIA"),
         LazyPattern(_NOT_AFTER + r"(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}" + _NOT_BEFORE),
     ),
-    # Classic tokens (personal, OAuth, user-to-server, server-to-server, refresh) and fine-grained ones.
+    # Classic tokens (personal, OAuth, user-to-server, server-to-server, refresh) and fine-grained ones,
+    # and the longer App installation tokens rolled out from 2026-04-27 (Actions' GITHUB_TOKEN among
+    # them): "ghs_APPID_JWT", "~520 characters" (GitHub changelog, 2026-04-24). GitHub states no alphabet
+    # for them, so the app id is read as letters and digits and the JWT as base64url with its dots (and
+    # "+", "/", "="), up to four times the stated length; a JWT has two dots (_github_token). Matched
+    # before the classic form, so that the whole token is replaced. The pattern does not ask for the
+    # dots itself: a run without them would then be tried again from every "ghs_" in it.
     _Format(
         "GitHub token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
-        LazyPattern(r"gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255}"),
+        LazyPattern(
+            r"ghs_[A-Za-z0-9]{1,40}_[A-Za-z0-9_.+/=-]{40,2048}"
+            r"|gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255}"
+        ),
+        _github_token,
     ),
-    # Personal, project and group tokens (glpat-), deploy, runner, CI job, trigger, feed, incoming mail,
-    # Kubernetes agent, OAuth application secret, SCIM, feature-flag and workspace tokens, and the old
-    # runner registration token (GR1348941). The newer "routable" tokens end in a dot and a version and
-    # checksum ("glpat-<27 or more>.01xxxxxxx"); that part is matched too, so it is replaced with the rest.
+    # Personal, project and group tokens (glpat-), deploy, runner, job-scoped runner (gljsrt-), CI job,
+    # trigger, feed, incoming mail, Kubernetes agent, OAuth application secret, SCIM, feature-flag and
+    # workspace tokens, and the old runner registration token (GR1348941). The newer "routable" tokens
+    # end in a dot and a version and checksum ("glpat-<27 or more>.01xxxxxxx"); that part is matched too, so it
+    # is replaced with the rest.
     _Format(
         "GitLab token",
         (
             "glpat-", "gldt-", "glrt", "glcbt-", "glptt-", "glft-", "glimt-", "glagent-", "gloas-", "glsoat-",
-            "glffct-", "glwt-", "GR1348941",
+            "glffct-", "glwt-", "gljsrt-", "GR1348941",
         ),
         LazyPattern(
-            _NOT_AFTER + r"(?:gl(?:pat|dt|rtr|rt|cbt|ptt|ft|imt|agent|oas|soat|ffct|wt)-|GR1348941)"
+            _NOT_AFTER + r"(?:gl(?:pat|dt|rtr|rt|jsrt|cbt|ptt|ft|imt|agent|oas|soat|ffct|wt)-|GR1348941)"
             r"[A-Za-z0-9_-]{20,300}(?:\.[0-9a-z]{2,9}){0,2}" + _NOT_BEFORE
         ),
         _varied,
@@ -239,12 +290,128 @@ _FORMATS: tuple[_Format, ...] = (
         "Azure shared access key", ("AccessKey=",),
         LazyPattern(_NOT_AFTER + r"(?:Shared)?AccessKey=[A-Za-z0-9+/]{43}="),
     ),
+    # Added in 0.10.0. Cloudflare's own page ("Token formats", read 2026-12-04) gives the 2026 keys and
+    # tokens as a prefix, "40 characters" and a checksum whose length and characters it does not state;
+    # the rest are the shapes of the gitleaks rules (MIT, config/gitleaks.toml, read 2026-12-04), each
+    # with its rule id. Where gitleaks also asks for a word nearby ("telegram"), the shape has no fixed
+    # start and is only redacted.
+    _Format(
+        "Cloudflare API token", ("cfk_", "cfut_", "cfat_"),
+        LazyPattern(_NOT_AFTER + r"cf(?:k|ut|at)_[A-Za-z0-9]{40}[A-Za-z0-9_-]{0,40}"),
+        _varied_after("cf(?:k|ut|at)_"),
+    ),
+    # aws-amazon-bedrock-api-key-long-lived and -short-lived. The short-lived key's fixed start is the
+    # base64 of "bedrock.amazonaws.com"; gitleaks gives no length for the rest, so it is bounded here.
+    _Format(
+        "AWS Bedrock API key", ("ABSK", "bedrock-api-key-"),
+        LazyPattern(
+            _NOT_AFTER + r"(?:ABSK[A-Za-z0-9+/]{109,269}={0,2}(?![A-Za-z0-9+/=])"
+            r"|bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29t[A-Za-z0-9+/=]{20,4096})"
+        ),
+        _varied_after("ABSK|bedrock-api-key-"),
+    ),
+    _Format(  # gitlab-session-cookie
+        "GitLab session cookie", ("_gitlab_session=",),
+        LazyPattern(r"_gitlab_session=[0-9a-z]{32}" + _NOT_BEFORE), _varied_after("_gitlab_session="),
+    ),
+    _Format(  # sentry-user-token, sentry-org-token (the org token's base64 is JSON, so it starts "eyJpYXQiO")
+        "Sentry token", ("sntryu_", "sntrys_eyJpYXQiO"),
+        LazyPattern(
+            r"sntryu_[a-f0-9]{64}" + _NOT_BEFORE
+            + r"|sntrys_eyJpYXQiO[A-Za-z0-9+/]{20,1000}={0,2}_[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/])"
+        ),
+    ),
+    _Format(  # grafana-cloud-api-token, grafana-service-account-token
+        "Grafana token", ("glc_", "glsa_"),
+        LazyPattern(
+            _NOT_AFTER + r"(?:glc_[A-Za-z0-9+/]{32,400}={0,3}(?![A-Za-z0-9+/=])"
+            r"|glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}" + _NOT_BEFORE + ")"
+        ),
+        _varied_after("gl(?:c|sa)_"),
+    ),
+    _Format(  # atlassian-api-token
+        "Atlassian API token", ("ATATT3",),
+        LazyPattern(_NOT_AFTER + r"ATATT3[A-Za-z0-9_=-]{186}(?![A-Za-z0-9_=-])"),
+    ),
+    _Format(  # 1password-service-account-token (gitleaks sets no upper bound)
+        "1Password service account token", ("ops_eyJ",),
+        LazyPattern(_NOT_AFTER + r"ops_eyJ[A-Za-z0-9+/]{250,8192}={0,3}"),
+    ),
+    _Format(  # new-relic-user-api-key
+        "New Relic API key", ("NRAK-",),
+        LazyPattern(_NOT_AFTER + r"NRAK-[A-Za-z0-9]{27}" + _NOT_BEFORE), _varied_after("NRAK-"),
+    ),
+    _Format(  # doppler-api-token
+        "Doppler token", ("dp.pt.",),
+        LazyPattern(_NOT_AFTER + r"dp\.pt\.[A-Za-z0-9]{43}" + _NOT_BEFORE), _varied_after(r"dp\.pt\."),
+    ),
+    _Format(  # heroku-api-key-v2
+        "Heroku API key", ("HRKU-AA",),
+        LazyPattern(_NOT_AFTER + r"HRKU-AA[A-Za-z0-9_-]{58}" + _NOT_BEFORE_URLSAFE), _varied_after("HRKU-AA"),
+    ),
+    _Format(  # notion-api-token
+        "Notion token", ("ntn_",),
+        LazyPattern(_NOT_AFTER + r"ntn_[0-9]{11}[A-Za-z0-9]{35}" + _NOT_BEFORE), _varied_after("ntn_"),
+    ),
+    _Format(  # planetscale-api-token, planetscale-oauth-token, planetscale-password
+        "PlanetScale token", ("pscale_",),
+        LazyPattern(_NOT_AFTER + r"pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_=.-]{32,64}(?![A-Za-z0-9_=.-])"),
+        _varied_after("pscale_(?:tkn|oauth|pw)_"),
+    ),
+    _Format(  # flyio-access-token (gitleaks sets no upper bound for the macaroons)
+        "Fly.io token", ("fo1_", "fm1a_", "fm1r_", "fm2_"),
+        LazyPattern(
+            _NOT_AFTER + r"(?:fo1_[A-Za-z0-9_-]{43}" + _NOT_BEFORE_URLSAFE
+            + r"|(?:fm1[ar]|fm2)_[A-Za-z0-9+/]{100,8192}={0,3})"
+        ),
+        _varied_after("fo1_|fm1[ar]_|fm2_"),
+    ),
+    _Format(  # hashicorp-tf-api-token
+        "Terraform Cloud token", (".atlasv1.",),
+        LazyPattern(_NOT_AFTER + r"[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,70}(?![A-Za-z0-9_=-])"),
+        _varied_after(r"[A-Za-z0-9]{14}\.atlasv1\."),
+    ),
+    _Format(  # pulumi-api-token
+        "Pulumi token", ("pul-",),
+        LazyPattern(_NOT_AFTER + r"pul-[a-f0-9]{40}" + _NOT_BEFORE), _varied_after("pul-"),
+    ),
+    _Format(  # microsoft-teams-webhook
+        "Microsoft Teams webhook URL", (".webhook.office.com/webhookb2/",),
+        LazyPattern(
+            r"(?:https://)?[A-Za-z0-9-]{1,63}\.webhook\.office\.com/webhookb2/"
+            r"[A-Za-z0-9]{8}-(?:[A-Za-z0-9]{4}-){3}[A-Za-z0-9]{12}@[A-Za-z0-9]{8}-(?:[A-Za-z0-9]{4}-){3}[A-Za-z0-9]{12}"
+            r"/IncomingWebhook/[A-Za-z0-9]{32}/[A-Za-z0-9]{8}-(?:[A-Za-z0-9]{4}-){3}[A-Za-z0-9]{12}"
+        ),
+        _varied_last_part,
+    ),
+    # telegram-bot-api-token, without the word gitleaks asks for nearby: a bot's id, ":" and "A" and 34
+    # more. No fixed start, so it is only redacted.
+    _Format(
+        "Telegram bot token", (":A",),
+        LazyPattern(r"(?<![0-9])[0-9]{5,16}:A[A-Za-z0-9_-]{34}" + _NOT_BEFORE_URLSAFE),
+        _varied_after("[0-9]{5,16}:A"), blocks=False,
+    ),
+    # A password in a URL's user part (RFC 3986: "scheme://user:password@host"). No fixed start, so it
+    # is only redacted, and a placeholder ("password", "${DB_PASSWORD}") is left: the password must mix
+    # two of capitals, small letters and digits, and not start like a template.
+    _Format(
+        _URL_PASSWORD, ("://",),
+        LazyPattern(
+            r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s/?#@:\"'<>\[\]]{0,128}"
+            r":(?![$%{<])[^\s/?#@\"'<>\[\]]{1,256}@"
+        ),
+        _varied_password, blocks=False,
+    ),
     # header.payload.signature, each base64url; header and payload are JSON objects, so they start "eyJ".
-    # Only where a run of base64url characters begins: that keeps a hostile "eyJeyJeyJ..." from being
-    # tried at every third position. Redacted, never a reason to refuse (see the module docstring).
+    # Only where a run of base64url characters begins, or after a "_" ("token_eyJ..."): that keeps a
+    # hostile "eyJeyJeyJ..." from being tried at every third position. The header does not run on
+    # over a "_eyJ", so that a hostile "x_eyJx_eyJ..." is tried only as far as its next start.
+    # Redacted, never a reason to refuse (see the module docstring).
     _Format(
         "JWT", ("eyJ",),
-        LazyPattern(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,2048}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{0,2048}"),
+        LazyPattern(
+            r"(?<![A-Za-z0-9-])eyJ(?:[A-Za-z0-9-]|_(?!eyJ)){5,2048}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{0,2048}"
+        ),
         blocks=False,
     ),
 )
@@ -304,12 +471,30 @@ MAX_VALUE_CHARS = 64 * 1024
 # No secret of any kind is shorter than this, so a shorter text needs no redacting:
 # the shortest are exact values (MIN_VALUE_CHARS); every format is longer.
 _SHORTEST_SECRET = MIN_VALUE_CHARS
+# A known value (named or found in the environment) that is longer than this and made of token
+# characters is also looked for in pieces of this many characters: a key cut into DNS labels, or
+# with dashes put into it, leaves pieces. A text is read for them every _PIECE_STEP characters, so
+# a run of PIECE_CHARS + _PIECE_STEP - 1 characters of the value is found. Each value has at most
+# _MAX_PIECES pieces, evenly spaced: a value longer than _MAX_PIECES + PIECE_CHARS - 1 characters
+# needs a longer run, longer by the space between two pieces.
+PIECE_CHARS = 16
+_PIECE_STEP = 4
+_MAX_PIECES = 256
+# A piece with fewer different characters than this is not looked for: "xxxxxxxxxxxxxxxx" or "0000-0000-0000-0"
+# is in many texts and many values. Of a random key's pieces, few have fewer (one in ten of a hex key's).
+_MIN_PIECE_CHARACTERS = 8
+_TOKEN_VALUE = LazyPattern(r"[A-Za-z0-9+/=_-]+")
+# Where a text is searched for pieces: runs of token characters at least PIECE_CHARS long.
+_PIECE_RUN = LazyPattern(f"[A-Za-z0-9+/=_-]{{{PIECE_CHARS},}}")
 
 # Where a secret came from (Found.source).
 BUILT_IN = "built-in format"
 CUSTOM = "custom format"
 KNOWN_VALUE = "known value"
 CANARY = "canary"
+# The value of a variable whose name says it is a secret (server_env.secret_values), which no policy
+# named: guarded like a built-in format (secrets.in_arguments), under the rule "secrets".
+ENVIRONMENT = "secret environment variable"
 
 
 class CannotRedact(ValueError):
@@ -441,6 +626,10 @@ def known_values_from_environment(
 
 
 _BASE64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_=")
+_BASE32_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz234567=")
+_MAX_BASE32_VALUE = 256
+# The base32 of a value of MIN_VALUE_CHARS bytes has at least 12 characters of its own (_base32_cores).
+_MAY_BE_BASE32 = LazyPattern("[A-Za-z2-7]{12}")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _TO_STANDARD_BASE64 = str.maketrans("-_", "+/")
 
@@ -465,6 +654,34 @@ def _base64_cores(data: bytes) -> list[str]:
     return cores
 
 
+def _base32_cores(data: bytes) -> list[str]:
+    """As _base64_cores, for base32 (5 bytes to 8 characters), in small letters: base32 is read in any case."""
+    cores = []
+    for offset in range(5):
+        encoded = base64.b32encode(bytes(offset) + data).decode("ascii").lower()
+        first = -(-8 * offset // 5)
+        end = 8 * (offset + len(data)) // 5
+        cores.append(encoded[first:end])
+    return cores
+
+
+def _pieces(text: str) -> list[str]:
+    """The pieces of a value it is also looked for in (PIECE_CHARS long, at most _MAX_PIECES, evenly spaced).
+
+    None for a value that is not longer than a piece or is not made of token
+    characters (letters, digits, "+/=_-"): a password with spaces or a URL
+    has words in it that ordinary text holds too. A piece with fewer than
+    _MIN_PIECE_CHARACTERS different characters is left out.
+    """
+    if len(text) <= PIECE_CHARS or not _TOKEN_VALUE.fullmatch(text):
+        return []
+    last = len(text) - PIECE_CHARS
+    count = min(_MAX_PIECES, last + 1)
+    starts = sorted({round(index * last / (count - 1)) for index in range(count)})
+    pieces = (text[start : start + PIECE_CHARS] for start in starts)
+    return [piece for piece in pieces if len(set(piece)) >= _MIN_PIECE_CHARACTERS]
+
+
 def _form_regex(form: str) -> str:
     """A regular expression for one base64 core that reads both alphabets."""
     return "".join("[+-]" if ch == "+" else "[/_]" if ch == "/" else ch for ch in form)
@@ -477,12 +694,20 @@ class _Spelling:
         self.text = text
         self._lower: str | None = None
         self._standard_base64: str | None = None
+        self._base32: bool | None = None
 
     @property
     def lower(self) -> str:
         if self._lower is None:
             self._lower = self.text.lower()
         return self._lower
+
+    @property
+    def may_hold_base32(self) -> bool:
+        """Whether the text has a run of base32 characters as long as the shortest base32 core of a value."""
+        if self._base32 is None:
+            self._base32 = _MAY_BE_BASE32.search(self.text) is not None
+        return self._base32
 
     @property
     def standard_base64(self) -> str:
@@ -506,16 +731,88 @@ class _Value:
         self.plain = text.lower() if ignore_case else text
         self.base64_forms = tuple(dict.fromkeys(core for v in variants for core in _base64_cores(v.encode())))
         self.hex_forms = tuple(dict.fromkeys(v.encode().hex() for v in variants))
-        self.plain_regex = re.compile(re.escape(text), re.IGNORECASE if ignore_case else 0)
-        self.base64_regex = re.compile("|".join(_form_regex(form) for form in self.base64_forms))
-        self.hex_regex = re.compile("|".join(self.hex_forms), re.IGNORECASE)
+        # base32 (as DNS labels carry data) for a value of the environment; a canary is planted in files.
+        # Not for a value longer than _MAX_BASE32_VALUE: the standard library's encoder is slow, and a
+        # hook call builds the guard anew.
+        self.base32_forms = () if source == CANARY or len(text) > _MAX_BASE32_VALUE else tuple(
+            dict.fromkeys(core for v in variants for core in _base32_cores(v.encode()))
+        )
+        self._text = text
+        self._regexes: tuple[re.Pattern[str], ...] | None = None
+        # Pieces, for a value of the environment (named or not); in small letters if case is ignored.
+        self.pieces = () if source == CANARY else tuple(dict.fromkeys(_pieces(self.plain)))
+        # A text shorter than every spelling cannot hold the value whole: most strings of a result are.
+        self.shortest = min(len(form) for form in (self.plain, *self.base64_forms, *self.hex_forms, *self.base32_forms))
+
+    def regexes(self) -> tuple[re.Pattern[str], ...]:
+        """The patterns that replace the value: written out, and in base64, hex and base32.
+
+        Compiled when first needed, for a value that was found: compiling them
+        for a long value takes time, and a hook call builds the guard anew.
+        """
+        if self._regexes is None:
+            self._regexes = (
+                re.compile(re.escape(self._text), re.IGNORECASE if self.ignore_case else 0),
+                re.compile("|".join(_form_regex(form) for form in self.base64_forms)),
+                re.compile("|".join(self.hex_forms), re.IGNORECASE),
+                re.compile("|".join(self.base32_forms) or "(?!)", re.IGNORECASE),
+            )
+        return self._regexes
 
     def found_in(self, spelling: _Spelling) -> bool:
+        """Whether the value is in the text whole: written out, or in base64, hex or base32. Not its pieces."""
+        if len(spelling.text) < self.shortest:
+            return False
         if self.plain in (spelling.lower if self.ignore_case else spelling.text):
             return True
         if any(form in spelling.standard_base64 for form in self.base64_forms):
             return True
-        return any(form in spelling.lower for form in self.hex_forms)
+        if any(form in spelling.lower for form in self.hex_forms):
+            return True
+        return spelling.may_hold_base32 and any(form in spelling.lower for form in self.base32_forms)
+
+
+class _PieceIndex:
+    """The pieces of many values, to find with one pass over a text which values have a piece in it."""
+
+    def __init__(self, values: Iterable[_Value]) -> None:
+        self._exact: dict[str, list[_Value]] = {}
+        self._caseless: dict[str, list[_Value]] = {}
+        for value in values:
+            pieces = self._caseless if value.ignore_case else self._exact
+            for piece in value.pieces:
+                pieces.setdefault(piece, []).append(value)
+
+    def __bool__(self) -> bool:
+        return bool(self._exact or self._caseless)
+
+    def runs_in(self, text: str) -> list[tuple[int, int, list[_Value]]]:
+        """Each run of token characters in `text` that holds a piece of some value: (start, end, the values).
+
+        Only runs of token characters are read, a window of PIECE_CHARS every
+        _PIECE_STEP characters of them: one dictionary lookup per window.
+        """
+        runs: list[tuple[int, int, list[_Value]]] = []
+        if len(text) < PIECE_CHARS:
+            return runs
+        for run in _PIECE_RUN.finditer(text):
+            found: dict[int, _Value] = {}
+            for pieces, caseless in ((self._exact, False), (self._caseless, True)):
+                if not pieces:
+                    continue
+                run_text = run.group().lower() if caseless else run.group()
+                for start in range(0, len(run_text) - PIECE_CHARS + 1, _PIECE_STEP):
+                    for value in pieces.get(run_text[start : start + PIECE_CHARS], ()):
+                        found.setdefault(id(value), value)
+            if found:
+                runs.append((run.start(), run.end(), list(found.values())))
+        return runs
+
+    def values_in(self, text: str) -> list[_Value]:
+        """The values that have a piece in `text`, each once."""
+        found = {id(value): value for _, _, values in self.runs_in(text) for value in values}
+        return list(found.values())
+
 
 
 # --------------------------------------------------------------------------
@@ -532,7 +829,14 @@ class SecretGuard:
     ignore_case:    names of known values that are matched ignoring case as
                     well (secrets.known_values_ignore_case). A value made only
                     of hex digits and "-" always is.
+    environment_values: name -> value of the variables whose names say they
+                    hold a secret, which no policy named (server_env.secret_values).
+                    Looked for like known values, but only where the formats
+                    are (Found.source ENVIRONMENT).
+    url_passwords:  False leaves out the format "password in a URL" (the
+                    module-level functions: see _BUILT_IN_ONLY).
 
+    Known values of either kind are also looked for in pieces (PIECE_CHARS).
     Values shorter than MIN_VALUE_CHARS or longer than MAX_VALUE_CHARS are
     left out. Thread-safe: nothing in it changes after it is built, except a
     cache of folded values that is replaced in one step.
@@ -544,13 +848,17 @@ class SecretGuard:
         known_values: Mapping[str, str] | None = None,
         canaries: Sequence[str] = (),
         ignore_case: Iterable[str] = (),
+        environment_values: Mapping[str, str] | None = None,
+        url_passwords: bool = True,
     ) -> None:
+        self._formats = _FORMATS if url_passwords else tuple(item for item in _FORMATS if item.kind != _URL_PASSWORD)
         self._custom = tuple(custom_formats)
         caseless = frozenset(ignore_case)
         values = [
-            _Value(value, f"value of {name}", KNOWN_VALUE,
+            _Value(value, f"value of {name}", source,
                    ignore_case=name in caseless or _HEX_VALUE.fullmatch(value) is not None)
-            for name, value in (known_values or {}).items()
+            for source, named in ((KNOWN_VALUE, known_values), (ENVIRONMENT, environment_values))
+            for name, value in (named or {}).items()
             if MIN_VALUE_CHARS <= len(value) <= MAX_VALUE_CHARS
         ]
         values += [
@@ -559,6 +867,7 @@ class SecretGuard:
             if MIN_VALUE_CHARS <= len(canary) <= MAX_VALUE_CHARS
         ]
         self._values = tuple(values)
+        self._pieces = _PieceIndex(values)
         # The values a number can carry: those of ASCII digits only (a PIN, an account number).
         self._digit_values = tuple(value for value in values if value.plain.isascii() and value.plain.isdigit())
         # The custom formats a number can carry: those whose prefix could stand in a number's JSON text.
@@ -605,7 +914,8 @@ class SecretGuard:
             spellings += [(block, False) for block in _unwrapped_blocks(text)]
         for spelling, any_kind in spellings:
             for item in self._found_in(
-                spelling, formats=formats and any_kind, canaries=canaries, redaction_only=redaction_only
+                spelling, formats=formats and any_kind, canaries=canaries, redaction_only=redaction_only,
+                environment=formats,
             ):
                 if item not in found:
                     found.append(item)
@@ -634,11 +944,13 @@ class SecretGuard:
         joined = "\n".join(numbers)  # a line break is in no value or format: nothing matches across two numbers
         if not joined:
             return []
-        found = self._found_in(joined, formats=formats, canaries=canaries, redaction_only=False, values=False)
+        found = self._found_in(joined, formats=formats, canaries=canaries, redaction_only=False, values=False,
+                               environment=False)
         found += [
             Found(value.kind, value.source)
             for value in self._digit_values
-            if (canaries or value.source != CANARY) and value.plain in joined
+            if (canaries or value.source != CANARY) and (formats or value.source != ENVIRONMENT)
+            and value.plain in joined
         ]
         return list(dict.fromkeys(found))
 
@@ -685,15 +997,18 @@ class SecretGuard:
         return cached[1]
 
     def _found_in(
-        self, text: str, *, formats: bool, canaries: bool, redaction_only: bool, values: bool = True
+        self, text: str, *, formats: bool, canaries: bool, redaction_only: bool, values: bool = True,
+        environment: bool = True,
     ) -> list[Found]:
+        """What `text` holds of what the guard looks for. values: known values and canaries at all;
+        environment: the values of ENVIRONMENT among them (they go with the formats)."""
         found: list[Found] = []
         if formats:
             if _holds_a_private_key(text):
                 found.append(Found(_PRIVATE_KEY, BUILT_IN))
             found += [
                 Found(item.kind, BUILT_IN, blocks=item.blocks)
-                for item in _formats_that_may_be_in(text)
+                for item in _formats_that_may_be_in(text, self._formats)
                 if (item.blocks or redaction_only) and _format_found(item, text)
             ]
             found += [Found(custom.name, CUSTOM, index) for index, custom in enumerate(self._custom)
@@ -703,11 +1018,14 @@ class SecretGuard:
             folded = folded_text(text)  # full-width letters, zero-width spaces between them
             if folded != text:
                 spellings.append(_Spelling(folded))
-            found += [
-                Found(value.kind, value.source)
-                for value in self._values
-                if (canaries or value.source != CANARY) and any(value.found_in(spelling) for spelling in spellings)
+            wanted = [
+                value for value in self._values
+                if (canaries or value.source != CANARY) and (environment or value.source != ENVIRONMENT)
             ]
+            present = {id(value) for value in wanted if any(value.found_in(spelling) for spelling in spellings)}
+            if self._pieces and len(present) < len(wanted):
+                present.update(id(value) for spelling in spellings for value in self._pieces.values_in(spelling.text))
+            found += [Found(value.kind, value.source) for value in wanted if id(value) in present]
         return found
 
     # ---- redacting ---------------------------------------------------------------
@@ -909,7 +1227,7 @@ class _Redaction:
         if values is None:
             values = [value for value in guard._values if not (for_agent and value.source == CANARY)]
             if within is not None and values:
-                values = _values_present(values, within)
+                values = _values_present(values, within, guard._pieces)
         self._values = values  # the exact values looked for (passed on to probes)
 
     @property
@@ -933,14 +1251,15 @@ class _Redaction:
 
     def _marker(self, kind: str, source: str, encoding: str = "") -> str:
         self._kinds.append(kind)
-        if self.for_agent and source in (CUSTOM, KNOWN_VALUE):
-            kind = "secret"  # the operator's names are not for the agent
+        if self.for_agent and source in (CUSTOM, KNOWN_VALUE, ENVIRONMENT):
+            kind = "secret"  # the operator's names (and the environment's) are not for the agent
         return f"[redacted {kind}{f' ({encoding})' if encoding else ''}]"
 
     def _plain(self, text: str) -> str:
-        """Replace the secrets written out in `text`, and the base64 and hex spellings of exact values."""
+        """Replace the secrets written out in `text`, the base64, hex and base32 spellings of exact values, and
+        each run of token characters that holds a piece of one."""
         text = self._private_keys(text)
-        for item in _formats_that_may_be_in(text):
+        for item in _formats_that_may_be_in(text, self.guard._formats):
             if item.pattern.search(text) is None:
                 continue
             text = item.pattern.sub(
@@ -957,7 +1276,24 @@ class _Redaction:
                 if value.found_in(spelling):
                     text = self._value(value, text)
                     spelling = _Spelling(text)
+            if self.guard._pieces and _PIECE_RUN.search(text):
+                text = self._piece_runs(text)
         return text
+
+    def _piece_runs(self, text: str) -> str:
+        """Replace each run of token characters in `text` that holds a piece of a value looked for, whole."""
+        wanted = {id(value) for value in self._values}
+        pieces: list[str] = []
+        position = 0
+        for start, end, values in self.guard._pieces.runs_in(text):
+            value = next((value for value in values if id(value) in wanted), None)
+            if value is not None:
+                pieces += [text[position:start], self._marker(value.kind, value.source)]
+                position = end
+        if not pieces:
+            return text
+        pieces.append(text[position:])
+        return "".join(pieces)
 
     def _private_keys(self, text: str) -> str:
         if "-----BEGIN" not in text:
@@ -969,11 +1305,13 @@ class _Redaction:
         return text
 
     def _value(self, value: _Value, text: str) -> str:
-        """Replace `value` in `text`: written out, and each base64 or hex run that spells it, whole."""
-        text = value.plain_regex.sub(lambda match: self._marker(value.kind, value.source), text)
+        """Replace `value` in `text`: written out, and each base64, hex or base32 run that spells it, whole."""
+        plain, base64_regex, hex_regex, base32_regex = value.regexes()
+        text = plain.sub(lambda match: self._marker(value.kind, value.source), text)
         for regex, alphabet, encoding in (
-            (value.base64_regex, _BASE64_CHARS, "base64"),
-            (value.hex_regex, _HEX_CHARS, "hex"),
+            (base64_regex, _BASE64_CHARS, "base64"),
+            (hex_regex, _HEX_CHARS, "hex"),
+            (base32_regex, _BASE32_CHARS, "base32"),
         ):
             marker = partial(self._marker, value.kind, value.source, encoding)
             text = _replace_encoded_runs(text, regex, alphabet, marker)
@@ -1074,11 +1412,11 @@ _NEEDLES = sorted({needle for item in _FORMATS for needle in item.needles}, key=
 _ANY_NEEDLE = LazyPattern("|".join(re.escape(needle) for needle in _NEEDLES))
 
 
-def _formats_that_may_be_in(text: str) -> list[_Format]:
-    """The built-in formats whose literal text occurs in `text`: the only ones worth searching for."""
+def _formats_that_may_be_in(text: str, formats: Sequence[_Format] = _FORMATS) -> list[_Format]:
+    """The built-in formats (of `formats`) whose literal text occurs in `text`: the only ones worth searching for."""
     if _ANY_NEEDLE.search(text) is None:
         return []
-    return [item for item in _FORMATS if item.may_be_in(text)]
+    return [item for item in formats if item.may_be_in(text)]
 
 
 def _format_found(item: _Format, text: str) -> bool:
@@ -1087,23 +1425,27 @@ def _format_found(item: _Format, text: str) -> bool:
     return any(item.accept(match.group()) for match in item.pattern.finditer(text))
 
 
-def _values_present(values: Sequence[_Value], texts: Iterable[str]) -> list[_Value]:
+def _values_present(values: Sequence[_Value], texts: Iterable[str], pieces: _PieceIndex | None = None
+                    ) -> list[_Value]:
     """The values that occur somewhere in `texts`, read in every spelling `find` reads.
 
-    A value that a string holds, written out or in base64 or hex, is a piece
-    of all the strings joined; one that is percent-encoded is a piece of the
-    joined text decoded. Blocks of wrapped base64 are also read joined up,
-    and the joined text in its folded spelling.
+    A value that a string holds, written out or in base64, hex or base32, or a
+    piece of it (`pieces`), is in all the strings joined; one that is
+    percent-encoded is in the joined text decoded. Blocks of wrapped base64
+    are also read joined up, and the joined text in its folded spelling.
     """
     joined = "\n".join(texts)
     spellings = _spellings(joined) + _unwrapped_blocks(joined)
     folded = folded_text(joined)
     if folded != joined:
         spellings.append(folded)
+    looked_for = {id(value) for value in values}
     present: set[int] = set()
     for text in spellings:
         spelling = _Spelling(text)
         present.update(id(value) for value in values if id(value) not in present and value.found_in(spelling))
+        if pieces and len(present) < len(values):
+            present.update(id(value) for value in pieces.values_in(text) if id(value) in looked_for)
         if len(present) == len(values):
             break
     return [value for value in values if id(value) in present]
@@ -1197,7 +1539,9 @@ def _redact_private_keys(text: str, needs_material: bool = False) -> str:
 # The built-in formats alone
 # --------------------------------------------------------------------------
 
-_BUILT_IN_ONLY = SecretGuard()
+# Without the password in a URL: launch.masked, which quotes and pins a server's command, masks an address's
+# credential its own way after redact, and a pin written by an earlier release must keep matching.
+_BUILT_IN_ONLY = SecretGuard(url_passwords=False)
 
 
 def find_secrets(text: str) -> list[str]:

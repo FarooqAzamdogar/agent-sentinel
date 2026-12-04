@@ -5375,8 +5375,10 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
     except audit_chain.AuditKeyError as exc:  # its text never holds the key; the path is the operator's own
         _warn(f"cannot use --audit-key-file {args.audit_key_file}: {exc}", limit=1000)
         return 2
-    # secrets.known_values_from_env guards the values the server is given (--clean-env, --pass-env, --env-file).
-    firewall.set_secret_environment(_guarded_values(policy.secrets_known_values_from_env, environment))
+    # secrets.known_values_from_env guards the values the server is given (--clean-env, --pass-env, --env-file);
+    # the variables whose names say they hold a secret are guarded in the server's environment too.
+    guarded = _guarded_values(policy.secrets_known_values_from_env, environment)
+    firewall.set_secret_environment({**environment, **guarded})
 
     approval_timeout = args.approval_timeout or DEFAULT_APPROVAL_TIMEOUT
     contain = _containment_settings(args)

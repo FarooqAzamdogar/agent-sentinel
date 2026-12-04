@@ -34,7 +34,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `tail_scan.py` | Reads the end of the last delivered result together with the start of the next, so that an injection split over two results is seen. | detector, session, textutil |
 | `filelock.py` | Operating-system file locks, replacing a file in one step, and making an owner-only folder. | nothing |
 | `audit_chain.py` | The audit log's hash chain: appending a record, signing it with a key, rotating the log, and checking a log (`audit verify`). | auditlog, filelock, jsonutil, textutil |
-| `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, session, session_limits, stderr_lines, tail_scan, textutil |
+| `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, server_env, session, session_limits, stderr_lines, tail_scan, textutil |
 | `tool_guard.py` | `guard()`: the firewall around a tool function. | firewall |
 | `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable` (and `printable_ends`, which keeps the end of long text in sight), the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
 | `jsonutil.py` | Strict JSON reading (no repeated keys, NaN or Infinity), used by every reader of a file or event. | policy_errors, textutil |
