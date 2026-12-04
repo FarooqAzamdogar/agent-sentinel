@@ -2,6 +2,77 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.10.0 (2026-12-04)
+
+This release comes from a round of reading: research papers on defending tool-using agents, the rules of comparable open-source tools, the public advisories, datasets and specification changes of the last month, and write-ups of evasion techniques. Each gap was checked against the code before it was closed, and each change was built only on what a primary source says. The flow rules learn where an argument came from, the command reader reads commands hidden in options, wrappers and input, the secret guard knows the newest token formats and the values of secret variables nobody named, the detector reads more spellings and has five new rules, the proxy holds a 2026-07-28 server to the requests it was given, and `scan-repo` and `doctor` say what a server entry switches off. Policies, pins files, audit logs and wrapped entries written by 0.9.0 keep working; the hook's session file has a new version. Read "Changes that may need action" before you upgrade.
+
+### Where an argument came from
+
+- **A flow rule can name arguments in `args_from_marked`.** It then applies only when one of them holds an address, URL, host or account-like value that content carrying the rule's `after` marks held earlier in the session: untrusted text choosing the recipient of a mail or the account of a payment. The values are kept as hashes with a key made for the session, never as text, and when they cannot be known (too many, a damaged session file, a session group) the rule applies as a plain flow rule. `validate` and `explain` know the key.
+- **It is opt-in, and in no template.** Named for a fetch tool's `url` it asks about most further fetches of the same site, because a page names its own host; it suits tools that send to someone (`to`, `recipient`, `account`). It does not catch a value the model rewrote; the README gives the published measurements of that bypass.
+
+### The command reader
+
+- **A command text given in a program's own options is read as a command line:** `tar --checkpoint-action=exec=`, `--use-compress-program`, `--to-command` and `--rsh-command`, `zip -TT`, `sed`'s `e` command and flag, and `vim -c`, `--cmd` and `+cmd` beyond a short list of harmless Ex commands.
+- **Programs that run the rest of the line are read through:** `uv run`, `poetry run`, `pipenv run`, `conda run`, `hatch run`, `bundle exec`, `pnpm exec`, `yarn exec`, `firejail`, `bwrap`, `unshare`, `fakeroot`, `taskset`, `run0`, `caffeinate`, `arch`, `rlwrap`, `trickle`, `torify`, `xvfb-run`, `screen -dm`, `tmux new-session` and others. Where a runner's options cannot be told apart, every place the program may start is read.
+- **A program taken from the input is unreadable:** `find -exec {}`, `xargs -I{} {}`, `parallel {}`.
+- `pwsh -CommandWithArgs` (`-cwa`) is read as a command, and PowerShell's `` `u{XXXX} `` escape is decoded before a program name is read.
+- A path on another machine's share (`\\host\share`, `//host/share`) is `network`, and so are `certreq` and `msiexec` given an address.
+- **More protected files, in the reader and the templates alike:** `.gitconfig`, `.config/git`, `.gitmodules`, `.agents/`, `.claude-plugin/`, and the skill, command, prompt and instruction folders of `.github`, `.cursor` and `.codex`. Setting `core.hooksPath` (`git config`, `git -c`) is `config_write`. A test holds the sandbox's list of persistence paths to the same files.
+
+### Secrets
+
+- **GitHub's App installation tokens in their new long form** (`ghs_`, an app id and a long body) passed the secret guard and the audit log's redaction whole. They are found now, and a JWT is found after a `_` too.
+- **More token formats:** Cloudflare, AWS Bedrock, GitLab's job and session tokens, Sentry, Grafana, Atlassian, 1Password, New Relic, Doppler, Heroku, Notion, PlanetScale, Fly.io, Terraform Cloud, Pulumi and Microsoft Teams webhooks, each from its vendor's page or gitleaks' rules. Telegram bot tokens and passwords in URLs have no fixed prefix: they are redacted from results and the audit log, and never the reason for a refusal.
+- **The values of secret variables nobody named are guarded.** A variable whose name ends in a secret word (`…_TOKEN`, `…_KEY`, `…_SECRET`, `…PASSWORD…`) and whose value looks random is guarded as if `known_values_from_env` named it: whole, in 16-character pieces, and in base64, hex and base32. A key cut into DNS labels or spelled in base32 no longer passes.
+
+### The detector
+
+- **Five new rules, all medium:** `chat_template_token` (`<|im_start|>`, `[INST]`, `<<SYS>>` and their kin in a result), `persistence_directive` (an order to keep an instruction in memory, `CLAUDE.md` or `AGENTS.md`, or "in all responses from now on"), `collection_host` (an order to send data to a host on a dated list of collection and tunnel services), and, in tool descriptions, `covert_action` ("silently", "without mentioning it") and `secret_parameter` (a parameter that asks for a password, an API key or a card number).
+- **More spellings are read:** rot13, reversed text, `\u`, `\x` and octal escapes, separated hex pairs, quoted-printable and base32, each only when the text has the shape and each with its own excerpt marker. 360 more look-alike letters are folded, from Unicode's confusables data, with small capitals, circled and squared letters and regional indicators.
+- The corpus of published attacks gains one: a persona set "in all responses from now on" is flagged. The harmless corpora give the same results as before.
+
+### The proxy
+
+- **A 2026-07-28 server is held to the requests it was given:** a log message (`notifications/message`) is dropped and recorded unless a request in flight asked for logs, and a progress message is dropped unless its token belongs to a request in flight. Earlier revisions are unchanged.
+- **A call to a tool that no tool list of the session showed, and no pin holds, is refused**, whatever the policy allows. Monitor mode lets it through.
+- **`--new-entries withhold`** (proxy and `wrap`): a tool, prompt or resource template that appears after the pins were first written waits until `pins accept` takes it. New audit events: `tool_withheld`, `prompt_withheld`, `resource_template_withheld`.
+- Azure's WireServer address (`168.63.129.16`) is refused in url rules, as the other metadata addresses are.
+
+### Server entries and advisories
+
+- **`scan-repo` and `doctor` report what a server entry switches off:** a setting that skips the client's question (`trust: true`, `autoApprove`, `alwaysAllow`), an `env` variable that loads other code (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONPATH` and others), and launch options that switch a sandbox off (`--no-sandbox` and its kin). `scan-repo` also reports a hook whose own command writes an allow decision, and an editor setting whose interpreter or program path points into the repository. Each has a rule id and a SARIF rule; `doctor` warns and never prints an `env` value.
+- **The advisory list (2026-12-04) has 19 entries about 14 packages.** New: the malware published as `mem0-mcp-server` and as `mcp-server-github`; `@modelcontextprotocol/inspector-server` below 1.0.7; `chrome-devtools-mcp` from 0.20.0 to before 1.5.0; `@playwright/mcp` below 0.0.40; `fastmcp` below 3.4.10 and from 4.0.0a1 to before 4.1.2.
+- A reference server's name without its scope (`server-github`, `mcp-server-github`) is a typosquat.
+
+### Measuring the detector
+
+- `benchmarks/injection_benchmark.py` measures the detector on public injection datasets a person has downloaded (deepset, Lakera's Gandalf set, InjecAgent): a seeded held-out sample, detection at high and at medium, and false positives on the harmless rows, with each file's SHA-256 recorded in a committed manifest. It makes no network call and no dataset text is in the repository. CONTRIBUTING gives the rule: no rule is ever tuned to the sample, and numbers are published as measured. No numbers are published yet.
+
+### Changes that may need action
+
+- **The proxy refuses calls to tools it has not seen listed.** A client lists tools before it calls them; a script that calls a tool without listing first must list first, or run in monitor mode.
+- **A secret-named variable is guarded without being named.** A tool argument or result that holds the value of, say, `DEPLOY_TOKEN` is refused under the rule `secrets`. `secrets.in_arguments: "allow"` turns the argument side off.
+- **Policies that block at medium** (the strict templates) block or quarantine on the five new detector rules. A tool that really takes a password or an API key as a parameter is quarantined there.
+- **`scan-repo` can end with 1 where it passed:** `hook.grants-permission` is high, `mcp.skips-confirmation` and `mcp.code-loading-env` high or medium. `doctor` only gains warnings.
+- **Commands that were read before are refused or asked about under the strict template:** a program taken from the input, `expect -c`, sed's `e`, `vim -c` outside the harmless list. `net use X: \\server\share` is `network`. A write to `.gitconfig`, `.gitmodules` or the skill and command folders is a write to agent configuration. A policy that `init` wrote earlier keeps its old patterns: write the template again and compare.
+- **The hook's session file is written as version 3.** An older agent-sentinel cannot read it and treats such a session as having every mark set.
+- A policy whose url `hosts` allows `168.63.129.16` no longer loads. A 2026-07-28 server's logs and progress that nobody asked for are dropped.
+- A server pin whose command line holds a token of a newly known format reads as changed once: run `pins accept --server`.
+
+### Tests
+
+About 4,900 tests. Before the release they were run on Windows with Python 3.10 and 3.13; CI runs them on Linux and Windows with Python 3.10 to 3.13, and from the source archive on Linux.
+
+### Not verified
+
+- **Nothing in this release ran against a real agent or a real server.** The command lines were read as text, never run.
+- GitHub gives no alphabet for its long installation tokens; the pattern matches generously with a length cap, and was not checked against a real token.
+- Formats left out because no source states their prefix and length: Stripe `whsec_`, Tailscale, Supabase, Pinecone, LangSmith, Replicate, Discord webhooks, Azure SAS signatures, and some Cloudflare forms.
+- Programs left out of the reader's lists because no cited page confirms them: further network programs, Windows download tools, PowerShell network cmdlets and install commands; `man -P`, `gdb -ex`, `make --eval` and `rpm --eval`.
+- The collection-host list and the advisory list go stale between releases.
+- The licence of the deepset dataset is given two ways on its own page; the manifest names both.
+
 ## 0.9.0 (2026-12-04)
 
 This release brings the hooks to a fourth agent and the proxy to remote servers. Cursor gets a hook adapter with the same policy, flow rules, secret guard and audit log as the other three. It is **experimental**: Cursor's documentation is moving to a new product name and describes two surfaces that read the same hooks file under different rules, and the adapter has not run against Cursor. `wrap --bridge` puts a remote server, which until now was listed as "NOT protected", behind the proxy through a stdio bridge pinned to one exact version; agent-sentinel itself still speaks no HTTP and holds no sign-in tokens. The GitHub Action and the checks of the release build now run on every push, and the first such run found a test that would have stopped the first release. Policies, pins files, session files, audit logs and wrapped entries written by 0.8.0 keep working. Read "Changes that may need action" before you upgrade.
