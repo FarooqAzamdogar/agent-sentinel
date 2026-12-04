@@ -52,12 +52,16 @@ encoded text (and in blocks of base64 wrapped over lines, joined up), and in
 a folded spelling of each text (NFKC, without format characters: full-width
 letters and zero-width spaces do not hide it). A value of the environment
 (not a canary) is also looked for in base32, and in pieces (PIECE_CHARS).
-Canaries, and known values made only of hex digits and "-" (or named in
+Its hex and base32 spellings (a canary's hex) are also looked for cut into
+DNS labels: in each run of letters and digits with a dot between each two
+(_LABEL_RUN), read with the dots taken out. Canaries, and known values made
+only of hex digits and "-" (or named in
 secrets.known_values_ignore_case), are matched with case ignored. Numbers
 are read as JSON writes them, and a known value or canary of digits only is
 found inside one (`find_in_numbers`). A key encoded twice, split up (except
-over up to eight arguments of one call in a row, see the firewall, and a
-value of the environment in pieces of 19 or more characters), or
+over up to eight arguments of one call in a row, see the firewall, a value
+of the environment in pieces of 19 or more characters, and hex or base32 cut
+at dots), or
 placed after enough other encoded runs to use up the limits still passes.
 
 Adding a built-in format: anchor it on a literal prefix and give it explicit
@@ -74,6 +78,7 @@ hostile-input tests.
 from __future__ import annotations
 
 import base64
+import bisect
 import itertools
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -632,6 +637,11 @@ _MAX_BASE32_VALUE = 256
 _MAY_BE_BASE32 = LazyPattern("[A-Za-z2-7]{12}")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _TO_STANDARD_BASE64 = str.maketrans("-_", "+/")
+# A run of DNS labels: letters and digits with a dot between each two ("mzxw6ytb.oj2gs3th.x.example"). Hex and
+# base32 cut into labels, of any length, are read with the dots taken out (_Spelling.undotted). A run is tried
+# only where a run of letters and digits starts, so that a long one without a dot is read once, not at each
+# of its characters.
+_LABEL_RUN = LazyPattern(r"(?<![A-Za-z0-9])[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)+")
 
 
 def _base64_cores(data: bytes) -> list[str]:
@@ -695,12 +705,22 @@ class _Spelling:
         self._lower: str | None = None
         self._standard_base64: str | None = None
         self._base32: bool | None = None
+        self._undotted: str | None = None
 
     @property
     def lower(self) -> str:
         if self._lower is None:
             self._lower = self.text.lower()
         return self._lower
+
+    @property
+    def undotted(self) -> str:
+        """The text's runs of DNS labels (_LABEL_RUN), in small letters with their dots taken out, one per line."""
+        if self._undotted is None:
+            self._undotted = "" if "." not in self.text else "\n".join(
+                run.group().replace(".", "") for run in _LABEL_RUN.finditer(self.lower)
+            )
+        return self._undotted
 
     @property
     def may_hold_base32(self) -> bool:
@@ -737,6 +757,10 @@ class _Value:
         self.base32_forms = () if source == CANARY or len(text) > _MAX_BASE32_VALUE else tuple(
             dict.fromkeys(core for v in variants for core in _base32_cores(v.encode()))
         )
+        # What is looked for in runs of DNS labels with their dots taken out, and the encoding of each.
+        self.label_forms = (
+            *((form, "hex") for form in self.hex_forms), *((form, "base32") for form in self.base32_forms)
+        )
         self._text = text
         self._regexes: tuple[re.Pattern[str], ...] | None = None
         # Pieces, for a value of the environment (named or not); in small letters if case is ignored.
@@ -760,7 +784,8 @@ class _Value:
         return self._regexes
 
     def found_in(self, spelling: _Spelling) -> bool:
-        """Whether the value is in the text whole: written out, or in base64, hex or base32. Not its pieces."""
+        """Whether the value is in the text whole: written out, or in base64, hex or base32, the last two also
+        cut into DNS labels. Not its pieces."""
         if len(spelling.text) < self.shortest:
             return False
         if self.plain in (spelling.lower if self.ignore_case else spelling.text):
@@ -769,7 +794,10 @@ class _Value:
             return True
         if any(form in spelling.lower for form in self.hex_forms):
             return True
-        return spelling.may_hold_base32 and any(form in spelling.lower for form in self.base32_forms)
+        if spelling.may_hold_base32 and any(form in spelling.lower for form in self.base32_forms):
+            return True
+        undotted = spelling.undotted
+        return bool(undotted) and any(form in undotted for form, _ in self.label_forms)
 
 
 class _PieceIndex:
@@ -1315,6 +1343,8 @@ class _Redaction:
         ):
             marker = partial(self._marker, value.kind, value.source, encoding)
             text = _replace_encoded_runs(text, regex, alphabet, marker)
+        if value.label_forms and "." in text:
+            text = _replace_label_runs(text, value.label_forms, partial(self._marker, value.kind, value.source))
         return text
 
     def _probe(self, text: str) -> tuple[str, str] | None:
@@ -1395,6 +1425,44 @@ def _replace_encoded_runs(
         while end < len(text) and text[end] in alphabet:
             end += 1
         pieces += [text[position:start], marker()]
+        position = end
+    if not pieces:
+        return text
+    pieces.append(text[position:])
+    return "".join(pieces)
+
+
+def _replace_label_runs(text: str, forms: Sequence[tuple[str, str]], marker: Callable[[str], str]) -> str:
+    """Replace the labels of each run of DNS labels in `text` that spell one of `forms` once its dots are taken out.
+
+    forms: (a hex or base32 spelling of a value in small letters, its encoding).
+    The labels from the one where the spelling starts to the one where it
+    ends, and the dots between them, become marker(encoding); the labels
+    around them ("x.example.net") are kept.
+    """
+    shortest = min(len(form) for form, _ in forms)
+    spans: list[tuple[int, int, str]] = []
+    for run in _LABEL_RUN.finditer(text):
+        if run.end() - run.start() < shortest:
+            continue
+        labels = run.group().split(".")
+        ends = list(itertools.accumulate(map(len, labels)))  # where each label ends once the dots are taken out
+        joined = "".join(labels).lower()
+        for form, encoding in forms:
+            at = joined.find(form)
+            while at != -1:
+                first, last = bisect.bisect_right(ends, at), bisect.bisect_left(ends, at + len(form))
+                # Label i starts after the i dots before it.
+                start = run.start() + ends[first] - len(labels[first]) + first
+                spans.append((start, run.start() + ends[last] + last, encoding))
+                at = joined.find(form, at + len(form))
+    pieces: list[str] = []
+    position = 0
+    for start, end, encoding in sorted(spans):
+        if start < position:  # overlaps labels already replaced
+            position = max(position, end)
+            continue
+        pieces += [text[position:start], marker(encoding)]
         position = end
     if not pieces:
         return text
