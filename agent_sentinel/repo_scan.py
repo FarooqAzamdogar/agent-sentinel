@@ -93,7 +93,11 @@ all the same where agent files are (_must_enter); nothing a folder holds
 keeps the scan out of it. An instruction, rules, command or agent file is
 scanned as text whatever bytes it holds. Only a file beside a skill that
 starts like a binary file (an image, an archive) is not read as text; it is
-counted, not reported.
+counted, not reported. A program beside a skill or in a plugin (PE, ELF,
+Mach-O: program_form) is reported ("file.executable", _check_programs) and
+read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
+MAX_PROGRAM_TOTAL_BYTES; the files of a plugin that are no agent files are
+looked at for that alone, at most MAX_PROGRAM_SNIFFS of them.
 Finding a line costs further scans of the start of the file: at most
 MAX_LOCATING_BYTES are scanned for that in one run, and no line is looked
 for in a file larger than MAX_LOCATED_FILE_BYTES; a finding then has no line.
@@ -156,6 +160,10 @@ MAX_ACCEPTED = 1_000  # entries of the accept file
 MAX_REASON_CHARS = 500  # of an entry's "reason"
 MAX_PATH_CHARS = 1024  # of an entry's "file"
 BINARY_SNIFF_BYTES = 4096  # the start of a file that is looked at for NUL bytes
+PROGRAM_SNIFF_BYTES = 4096  # the start of a file of a skill or a plugin that is looked at for a program
+MAX_PROGRAM_SNIFFS = 50_000  # files of plugins that are no agent files, looked at for a program in one run
+MAX_PROGRAM_BYTES = 64 * 1024 * 1024  # of one program, read to its end for its SHA-256
+MAX_PROGRAM_TOTAL_BYTES = 512 * 1024 * 1024  # of all programs together
 
 # ---- which files ----------------------------------------------------------------------------------------
 
@@ -164,9 +172,15 @@ SKILL = "skill"
 HOOKS = "hooks"
 MCP = "mcp"
 OTHER = "other"  # an agent file whose format this scan does not read: reported, never passed as clean
+PROGRAM = "program"  # a program in a skill or a plugin (program_form): reported, not read as text
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
-             OTHER: "an agent file this scan does not read"}
+             OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin"}
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
+# A plugin: a folder that holds a Claude Code plugin's manifest folder, and every folder below the plugin
+# folders of Claude Code and Goose. Its files are looked at for programs (program_form); the agent files in it
+# are read as anywhere else.
+PLUGIN_MANIFEST_FOLDER = ".claude-plugin"
+PLUGINS_FOLDERS = ((".claude", "plugins"), (".agents", "plugins"))
 
 
 @dataclass(frozen=True)
@@ -482,6 +496,8 @@ RULES: tuple[Rule, ...] = (
     Rule("hook.toml-not-read", "medium", "a Codex config.toml, which can hold hooks, servers and settings: TOML is "
                                          "not read"),
     Rule("file.not-read", "low", "an agent file this scan does not read: its format is not known to it"),
+    # High for a Windows library beside a Windows program, which that program loads (side-loading).
+    Rule("file.executable", None, "a program (PE, ELF or Mach-O) in a skill or a plugin: it is not read"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
     # Medium, as a hook is: these start programs the repository names, or bring them in, without a question.
     Rule("setting.enables-mcp-servers", "medium", "this file starts the repository's MCP servers without asking"),
@@ -697,6 +713,9 @@ class _Run:
         self.entries_left = MAX_ENTRIES
         self.bytes_left = MAX_TOTAL_BYTES
         self.locating_left = MAX_LOCATING_BYTES
+        self.sniffs_left = MAX_PROGRAM_SNIFFS
+        self.program_bytes_left = MAX_PROGRAM_TOTAL_BYTES
+        self.programs: list[tuple[tuple[str, ...], str]] = []  # (parts, form) of each program found
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
     # -- what was not read ------------------------------------------------------------------------
@@ -713,35 +732,39 @@ class _Run:
 
     # -- the walk -----------------------------------------------------------------------------------
 
-    def files(self) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
-        """(parts, path to open, kind, found through a folder) of each agent file, in the order of their names."""
-        stack: list[tuple[str, tuple[str, ...], bool]] = [(self.root, (), False)]
+    def files(self) -> Iterator[tuple[tuple[str, ...], str, str | None, bool, bool]]:
+        """(parts, path to open, kind, found through a folder, in a plugin) of each agent file, in the order of
+        their names, and of each other file of a plugin (kind None), which is looked at for a program."""
+        stack: list[tuple[str, tuple[str, ...], bool, bool]] = [(self.root, (), False, False)]
         while stack and not self.stopped:
-            folder, parts, in_skill = stack.pop()
+            folder, parts, in_skill, in_plugin = stack.pop()
             entries = self._listed(folder, parts)
-            in_skill = in_skill or SKILL_FILE in {entry.name.lower() for entry in entries}
+            names = {entry.name.lower() for entry in entries}
+            in_skill = in_skill or SKILL_FILE in names
+            in_plugin = in_plugin or PLUGIN_MANIFEST_FOLDER in names or _in_plugins_folder(parts)
             below = []
             for entry in entries:
                 inner = parts + (entry.name,)
                 if _is_link(entry):
                     found = self._through_link(entry, inner, in_skill)
                     if found is not None:
-                        yield found
+                        yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
                     if entry.name.lower() in NOT_ENTERED and not _must_enter(inner, in_skill):
                         self.not_entered(inner)
                     elif len(inner) > MAX_DEPTH:
                         self.not_read(inner, f"a folder more than {MAX_DEPTH} folders deep, not entered")
                     else:
-                        below.append((entry.path, inner, in_skill))
+                        below.append((entry.path, inner, in_skill, in_plugin))
                 else:
                     kind, named = _kind_in(inner, in_skill)
-                    if kind is None:
+                    if kind is None and not in_plugin:
                         continue
                     if not entry.is_file(follow_symlinks=False):
-                        self.not_read(inner, "not a plain file")
+                        if kind is not None:
+                            self.not_read(inner, "not a plain file")
                         continue
-                    yield inner, entry.path, kind, not named
+                    yield inner, entry.path, kind, not named, in_plugin
             stack.extend(reversed(below))  # so that the folders are entered in the order of their names
 
     def _listed(self, folder: str, parts: tuple[str, ...]) -> list[os.DirEntry[str]]:
@@ -790,13 +813,19 @@ class _Run:
     # -- reading ------------------------------------------------------------------------------------
 
     def read(self, parts: tuple[str, ...], path: str, sniff: bool) -> bytes | None:
-        """A file's bytes, or None when it is not read (said in not_read, or counted as a binary file)."""
+        """A file's bytes, or None when it is not read (said in not_read, or counted as a binary file).
+
+        With `sniff`, a program (program_form) is returned as far as it was read, whatever its size: the
+        caller reports it and reads no text of it.
+        """
         try:
             with open(path, "rb") as handle:
                 data = handle.read(MAX_FILE_BYTES + 1)
         except OSError as exc:
             self.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
             return None
+        if sniff and program_form(data[:PROGRAM_SNIFF_BYTES]) is not None:
+            return data
         if sniff and _looks_binary(data):
             self.scan.binary_files += 1
             return None
@@ -808,6 +837,52 @@ class _Run:
             return None
         self.bytes_left -= len(data)
         return data
+
+    def start_of(self, parts: tuple[str, ...], path: str, agent_file: bool) -> bytes | None:
+        """The first bytes of a file of a plugin, to tell a program by; None when it is not looked at.
+
+        A file that is no agent file and cannot be looked at is named as not checked: it may be a program.
+        """
+        if self.sniffs_left <= 0:
+            if not agent_file:
+                self.not_read(parts, f"the scan had looked at its limit of {MAX_PROGRAM_SNIFFS} files of plugins for "
+                                     "programs before this one")
+            return None
+        self.sniffs_left -= 1
+        try:
+            with open(path, "rb") as handle:
+                return handle.read(PROGRAM_SNIFF_BYTES)
+        except OSError as exc:
+            if not agent_file:
+                self.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+            return None
+
+    def program(self, parts: tuple[str, ...], path: str, form: str) -> bool:
+        """Note a program of a skill or a plugin, with the SHA-256 of its whole content; False when it is
+        too large to be read whole (said in not_read)."""
+        digest, size = hashlib.sha256(), 0
+        try:
+            with open(path, "rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_PROGRAM_BYTES or size > self.program_bytes_left:
+                        break
+                    digest.update(chunk)
+        except OSError as exc:
+            self.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+            return False
+        if size > MAX_PROGRAM_BYTES:
+            self.not_read(parts, f"{PROGRAM_FORMS[form]} larger than {MAX_PROGRAM_BYTES} bytes, which this check "
+                                 "does not read to its end: read it yourself")
+            return False
+        if size > self.program_bytes_left:
+            self.not_read(parts, f"{PROGRAM_FORMS[form]}: the scan had read its limit of {MAX_PROGRAM_TOTAL_BYTES} "
+                                 "bytes of programs before this one")
+            return False
+        self.program_bytes_left -= size
+        self.scan.files.append((_shown_path(parts), PROGRAM, digest.hexdigest()))
+        self.programs.append((parts, form))
+        return True
 
     def add(self, rule: str, parts: tuple[str, ...], message: str, line: int | None = None,
             level: str | None = None) -> None:
@@ -838,6 +913,48 @@ def _shown_path(parts: tuple[str, ...]) -> str:
     return printable("/".join(parts), limit=MAX_PATH_CHARS)
 
 
+def _in_plugins_folder(parts: tuple[str, ...]) -> bool:
+    """Whether a folder is, or is below, one of PLUGINS_FOLDERS."""
+    lowered = tuple(part.lower() for part in parts)
+    return any(_holds(lowered, folder) for folder in PLUGINS_FOLDERS)
+
+
+# Programs (file.executable). A skill or a plugin ships text for an agent; a program in it runs when the agent,
+# or a script beside it, is told to run it, and a scan of its text says nothing about it. Told by the first
+# bytes alone: Windows's PE ("MZ" and the "PE\0\0" header it points to; the header's flags tell a library, a
+# DLL, from a program), Linux's and other systems' ELF, and macOS's Mach-O in each byte order and its universal
+# ("fat") form, whose first four bytes a Java class file shares: there the next four hold the class file's
+# version, 45 or more, and in Mach-O the number of programs it holds. "MZ" that leads to no PE header within
+# the bytes read is still a program when the start looks binary (a DOS program, or a header placed further on).
+PROGRAM_FORMS = {
+    "exe": "a Windows program (PE)",
+    "dll": "a Windows library (a PE DLL)",
+    "mz": "a Windows or DOS program (MZ)",
+    "elf": "a Linux or Unix program or library (ELF)",
+    "mach-o": "a macOS program or library (Mach-O)",
+}
+_MACH_O = (bytes.fromhex("feedface"), bytes.fromhex("feedfacf"), bytes.fromhex("cefaedfe"), bytes.fromhex("cffaedfe"))
+_MACH_O_FAT = (bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf"))
+_JAVA_FIRST_VERSION = 45
+_PE_IS_DLL = 0x2000  # IMAGE_FILE_DLL among the header's characteristics
+
+
+def program_form(start: bytes) -> str | None:
+    """Which program a file's first bytes are (a key of PROGRAM_FORMS), or None for none."""
+    if start.startswith(b"\x7fELF"):
+        return "elf"
+    if start[:4] in _MACH_O:
+        return "mach-o"
+    if start[:4] in _MACH_O_FAT and len(start) >= 8 and int.from_bytes(start[4:8], "big") < _JAVA_FIRST_VERSION:
+        return "mach-o"
+    if not start.startswith(b"MZ"):
+        return None
+    header = int.from_bytes(start[60:64], "little") if len(start) >= 64 else len(start)
+    if header + 24 <= len(start) and start[header:header + 4] == b"PE\0\0":
+        return "dll" if int.from_bytes(start[header + 22:header + 24], "little") & _PE_IS_DLL else "exe"
+    return "mz" if _looks_binary(start) else None
+
+
 def _looks_binary(data: bytes) -> bool:
     """Whether a file starts like a binary file: a NUL byte in its start, and not UTF-16 or UTF-32 text.
 
@@ -858,14 +975,29 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
     """Find the agent files of `folder` and check each (see the module docstring). Never raises for what it finds."""
     run = _Run(str(folder))
     read = 0
-    for parts, path, kind, through_folder in run.files():
+    for parts, path, kind, through_folder, in_plugin in run.files():
+        # A file of a plugin that is no agent file, or one only the templates know, is looked at for a program.
+        form = None
+        if in_plugin and kind in (None, OTHER):
+            start = run.start_of(parts, path, agent_file=kind is not None)
+            form = program_form(start) if start is not None else None
+            if form is None and kind is None:
+                continue
         if read >= MAX_FILES:
             run.not_read(parts, f"the scan had read its limit of {MAX_FILES} agent files before this one")
             continue
-        # Only a file beside a skill may be passed over as no text (an image, an archive). An instruction,
-        # rules, command or agent file is text to the host that loads it, whatever bytes it holds.
-        data = run.read(parts, path, sniff=through_folder and kind == SKILL)
+        if form is not None:
+            read += run.program(parts, path, form)
+            continue
+        # Only a file beside a skill may be passed over as no text (an image, an archive, a program). An
+        # instruction, rules, command or agent file is text to the host that loads it, whatever bytes it holds.
+        sniff = through_folder and kind == SKILL
+        data = run.read(parts, path, sniff=sniff)
         if data is None:
+            continue
+        form = program_form(data[:PROGRAM_SNIFF_BYTES]) if sniff else None
+        if form is not None:
+            read += run.program(parts, path, form)
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
@@ -886,6 +1018,7 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             _check_mcp(run, parts, data)
         else:
             _check_text(run, parts, data)
+    _check_programs(run)
     if accepted:
         apply_accepted(run.scan, accepted)
     return run.scan
@@ -1502,6 +1635,26 @@ def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry:
         run.add("mcp.skips-confirmation", parts, f"{server}: {text}", line, level)
     for level, text in launch.loading_env(entry):
         run.add("mcp.code-loading-env", parts, f"{server}: \"env\" sets {text}", line, level)
+
+
+def _check_programs(run: _Run) -> None:
+    """Each program found in a skill or a plugin ("file.executable"): high for a DLL beside a Windows program."""
+    def folder(parts: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(part.lower() for part in parts[:-1])  # Windows finds a library without case
+
+    programs: dict[tuple[str, ...], list[str]] = {}
+    for parts, form in run.programs:
+        if form == "exe":
+            programs.setdefault(folder(parts), []).append(parts[-1])
+    for parts, form in run.programs:
+        beside = programs.get(folder(parts), []) if form == "dll" else []
+        said = f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent or a script is told to run it"
+        if beside:
+            names = ", ".join(printable(name, limit=80) for name in beside[:MAX_NAMES_SHOWN])
+            said += (f", beside the program {names} in the same folder: a Windows program loads a library of its "
+                     "name from its own folder first, so this one runs inside it (side-loading)")
+        run.add("file.executable", parts, f"{said}. This check does not read programs: find out what it is before "
+                                          "the agent uses this", level="high" if beside else "medium")
 
 
 def reaches(finding: Finding, level: str) -> bool:

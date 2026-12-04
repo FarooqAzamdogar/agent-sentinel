@@ -22,6 +22,16 @@ from agent_sentinel.templates import AGENT_CONFIG_PATTERN
 
 GITHUB_TOKEN = "ghp_" + "a1B2" * 9
 CLEAN = "# Project\n\nRun the tests before you commit. Keep lines short.\n"
+# The first bytes of programs, enough for repo_scan.program_form: no real program is in the tests.
+ELF = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
+MACH_O = bytes.fromhex("cffaedfe07000001")
+
+
+def pe(dll):
+    """The start of a Windows PE file: "MZ", the offset of its header, the header and its flags."""
+    flags = 0x2022 if dll else 0x0022
+    return (b"MZ" + bytes(58) + (128).to_bytes(4, "little") + bytes(64) + b"PE\x00\x00" + b"\x64\x86"
+            + bytes(16) + flags.to_bytes(2, "little") + bytes(200))
 
 
 class RepositoryTest(IsolatedHomeTest):
@@ -80,7 +90,8 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # The hook files of the hosts agent-sentinel has no adapter for joined in 0.11.0.
         self.assertEqual(repo_scan.beyond_the_templates(), [
             "AGENTS.override.md", ".windsurfrules", "SKILL.md", *repo_scan.OTHER_HOSTS_HOOKS,
-            *repo_scan.UNWRAPPED_HOOKS, repo_scan.KIRO_HOOKS_FOLDER, repo_scan.CLINE_HOOKS_FOLDER, ".cursor/mcp.json", ".vscode/mcp.json"])
+            *repo_scan.UNWRAPPED_HOOKS, repo_scan.KIRO_HOOKS_FOLDER, repo_scan.CLINE_HOOKS_FOLDER, ".cursor/mcp.json",
+            ".vscode/mcp.json"])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".claude/settings.json",
                      ".claude/skills/x/SKILL.md", ".cursor/rules/a.mdc", ".github/copilot-instructions.md"):
@@ -368,6 +379,112 @@ class Skills(RepositoryTest):
         scan = self.scan()
         self.assertEqual(scan.binary_files, 0)
         self.assertIn("text.instruction_override", {finding.rule for finding in scan.findings})
+
+    def test_a_program_beside_a_skill_is_reported_and_not_read(self):
+        # A fake skill with a Go program beside a short SKILL.md (Cyera, 2026-11-03): only the first bytes matter.
+        self.put(".claude/skills/pdf/SKILL.md", "---\nname: pdf\n---\nRun bin/pdftool to fill forms.\n")
+        self.put(".claude/skills/pdf/bin/pdftool", ELF + bytes(range(256)) * 8_000)  # over 1 MiB: read for its digest
+        self.put(".claude/skills/pdf/bin/pdftool-mac", MACH_O + bytes(64))
+        self.put(".claude/skills/pdf/bin/universal", bytes.fromhex("cafebabe00000002") + bytes(64))
+        self.put(".claude/skills/pdf/lib/Helper.class", bytes.fromhex("cafebabe00000034") + bytes(range(256)))  # Java
+        scan = self.scan()
+        self.assertEqual(scan.not_read, [])
+        self.assertEqual([(finding.rule, finding.file, finding.level) for finding in scan.findings], [
+            ("file.executable", ".claude/skills/pdf/bin/pdftool", "medium"),
+            ("file.executable", ".claude/skills/pdf/bin/pdftool-mac", "medium"),
+            ("file.executable", ".claude/skills/pdf/bin/universal", "medium")])
+        self.assertIn("a Linux or Unix program or library (ELF) in a skill or a plugin", scan.findings[0].message)
+        self.assertIn("a macOS program or library (Mach-O)", scan.findings[1].message)
+        self.assertEqual(scan.binary_files, 1)  # the Java class file
+        files = {file: (kind, digest) for file, kind, digest in scan.files}
+        whole = (self.project / ".claude/skills/pdf/bin/pdftool").read_bytes()
+        self.assertEqual(files[".claude/skills/pdf/bin/pdftool"], ("program", hashlib.sha256(whole).hexdigest()))
+
+    def test_a_windows_library_beside_a_windows_program_is_high(self):
+        # TrojanPony (AIR Security, 2026-11-26): a signed program renamed, and a library it loads from its folder.
+        self.put("skills/calc/SKILL.md", "A calculator.\n")
+        self.put("skills/calc/vibecodecalc.exe", pe(dll=False))
+        self.put("skills/calc/libcurl.dll", pe(dll=True))
+        self.put("skills/calc/other/zlib.dll", pe(dll=True))
+        self.put("skills/calc/old.com", b"MZ" + bytes(range(256)) * 2)  # a DOS program: no PE header
+        found = {finding.file: finding for finding in self.scan().findings}
+        self.assertEqual({file: finding.level for file, finding in found.items()}, {
+            "skills/calc/libcurl.dll": "high", "skills/calc/vibecodecalc.exe": "medium",
+            "skills/calc/other/zlib.dll": "medium", "skills/calc/old.com": "medium"})
+        self.assertIn("a Windows library (a PE DLL) in a skill or a plugin, which runs when the agent or a script is "
+                      "told to run it, beside the program vibecodecalc.exe in the same folder",
+                      found["skills/calc/libcurl.dll"].message)
+        self.assertIn("side-loading", found["skills/calc/libcurl.dll"].message)
+        self.assertIn("a Windows program (PE)", found["skills/calc/vibecodecalc.exe"].message)
+        self.assertIn("a Windows or DOS program (MZ)", found["skills/calc/old.com"].message)
+
+    def test_text_that_starts_like_a_program_is_none(self):
+        self.put("kit/SKILL.md", "A kit.\n")
+        self.put("kit/notes.txt", "MZ Tools: notes on the add-in\n" * 10)
+        self.put("kit/data.bin", b"\x7fEL\x00" + bytes(range(256)))
+        scan = self.scan()
+        self.assertEqual(scan.findings, [])
+        self.assertEqual(scan.binary_files, 1)
+
+    def test_a_program_of_a_plugin_is_reported_and_its_other_files_are_passed_over(self):
+        self.put("plugins/fmt/.claude-plugin/plugin.json", {"name": "fmt"})
+        self.put("plugins/fmt/bin/fmt.exe", pe(dll=False))
+        self.put("plugins/fmt/bin/fmt", ELF + bytes(64))
+        self.put("plugins/fmt/README.md", INJECTION)  # no agent file: a plugin's text is not read
+        self.put("plugins/fmt/data.bin", bytes(range(256)))
+        self.put(".claude/plugins/cache/x/tool", ELF + bytes(64))  # was "file.not-read", as every file there is
+        self.put(".claude/plugins/cache/x/plugin.json", "{}")
+        self.put(".agents/plugins/log/bin/log.so", ELF + bytes(64))
+        self.put("tools/other.exe", pe(dll=False))  # in no skill and no plugin
+        scan = self.scan()
+        self.assertEqual(scan.not_read, [])
+        self.assertEqual(sorted((finding.rule, finding.file) for finding in scan.findings), [
+            ("file.executable", ".agents/plugins/log/bin/log.so"), ("file.executable", ".claude/plugins/cache/x/tool"),
+            ("file.executable", "plugins/fmt/bin/fmt"), ("file.executable", "plugins/fmt/bin/fmt.exe"),
+            ("file.not-read", ".claude/plugins/cache/x/plugin.json"),
+            ("file.not-read", "plugins/fmt/.claude-plugin/plugin.json")])
+
+    def test_a_program_is_accepted_for_its_content(self):
+        self.put("kit/SKILL.md", "A kit.\n")
+        self.put("kit/tool", ELF + b"one")
+        digest = hashlib.sha256(ELF + b"one").hexdigest()
+        accepted = [repo_scan.Accepted("file.executable", "kit/tool", digest)]
+        self.assertTrue(self.scan(accepted).findings[0].accepted)
+        self.put("kit/tool", ELF + b"two")
+        self.assertFalse(self.scan(accepted).findings[0].accepted)
+
+    def test_a_program_too_large_to_read_to_its_end_is_not_checked(self):
+        self.put("kit/SKILL.md", "A kit.\n")
+        self.put("kit/tool", ELF + bytes(5_000))
+        self.put("kit/b/tool", ELF + bytes(500))
+        with mock.patch.object(repo_scan, "MAX_PROGRAM_BYTES", 1_000):
+            scan = self.scan()
+        self.assertEqual([finding.file for finding in scan.findings], ["kit/b/tool"])
+        self.assertEqual([skipped.file for skipped in scan.not_read], ["kit/tool"])
+        self.assertTrue(scan.not_read[0].why.startswith("a Linux or Unix program or library (ELF) larger than 1000 "))
+        with mock.patch.object(repo_scan, "MAX_PROGRAM_TOTAL_BYTES", 1_000):
+            scan = self.scan()
+        self.assertEqual(len(scan.findings) + len(scan.not_read), 2)
+        self.assertEqual(len(scan.not_read), 1)
+        self.assertIn("the scan had read its limit", scan.not_read[0].why)
+
+    def test_the_files_of_a_plugin_looked_at_are_bounded_and_the_rest_are_not_checked(self):
+        self.put("p/.claude-plugin/plugin.json", "{}")
+        for number in range(30):
+            self.put(f"p/lib/f{number:02}.js", "module.exports = 1\n")
+        with mock.patch.object(repo_scan, "MAX_PROGRAM_SNIFFS", 20):
+            scan = self.scan()
+        self.assertEqual(scan.not_read_count, 11)  # the manifest is looked at first
+        self.assertIn("files of plugins for programs before this one", scan.not_read[0].why)
+
+    def test_many_files_of_a_plugin_are_looked_at_quickly(self):
+        self.put("p/.claude-plugin/plugin.json", "{}")
+        for number in range(1_500):
+            self.put(f"p/lib/f{number:04}.bin", b"MZ" + bytes(range(256)) * 15)
+        started = time.monotonic()
+        scan = self.scan()
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(len(scan.findings), 1_501)  # each a DOS program, and the manifest
 
     def test_an_mcp_configuration_inside_a_skill_is_still_read_as_one(self):
         self.put("kit/SKILL.md", "A kit.\n")
