@@ -70,11 +70,9 @@ anything through that would otherwise be refused. Its version
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -82,6 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from . import jsonutil
+from .digests import sha256, token_hex
 from .filelock import (
     TEMPORARY_NAME_ENDING, NotARegularFile, locked, make_private_folder, read_regular_file, replace_file,
 )
@@ -125,7 +124,7 @@ class FileRateLimiter:
         self.directory = Path(directory)
         self.session_id = session_id
         # Hashed like the session file's name: the id comes from the client and must not shape a path.
-        digest = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+        digest = sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
         self.path = self.directory / f"rate-{digest}.json"
         self._lock_path = self.directory / LOCK_FILE_NAME
         self._clock = clock
@@ -242,7 +241,7 @@ def _bucket_key(name: str) -> str:
     """
     if len(name) <= MAX_BUCKET_NAME_CHARS:
         return name
-    return "sha256:" + hashlib.sha256(name.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return "sha256:" + sha256(name.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def _valid_entries(entries: Any) -> bool:
@@ -372,14 +371,14 @@ class SettingsSnapshot:
             raise ValueError(f"the session id must be text of 1 to {MAX_SESSION_ID_CHARS} characters")
         self.directory = Path(directory)
         self.session_id = session_id
-        digest = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+        digest = sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
         self.path = self.directory / f"settings-{digest}.json"
         self._lock_path = self.directory / LOCK_FILE_NAME
         self._thread_lock = threading.Lock()
 
     def take(self, paths: Iterable[str | Path]) -> None:
         """Note the top-level keys of each file now (at most MAX_SNAPSHOT_FILES), replacing any earlier snapshot."""
-        salt = secrets.token_hex(_SALT_CHARS // 2)
+        salt = token_hex(_SALT_CHARS // 2)
         files: dict[str, dict[str, Any]] = {}
         for path in paths:
             name = settings_path_key(path)
@@ -396,7 +395,7 @@ class SettingsSnapshot:
         with self._thread_lock, locked(self._lock_path):
             salt, files = self._read()
             if salt is None:
-                salt, files = secrets.token_hex(_SALT_CHARS // 2), {}
+                salt, files = token_hex(_SALT_CHARS // 2), {}
             now = read_settings_keys(path, salt)
             before = _keys_of(files.get(name)) if name is not None else None
             if keep and name is not None:
@@ -524,7 +523,7 @@ def _read_regular_file(path: Path, limit: int) -> bytes | None:
 
 def _value_hash(salt: str, value: Any) -> str:
     canonical = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(f"{salt}\0{canonical}".encode("ascii")).hexdigest()[:_HASH_CHARS]
+    return sha256(f"{salt}\0{canonical}".encode("ascii")).hexdigest()[:_HASH_CHARS]
 
 
 def _entry(keys: SettingsKeys) -> dict[str, Any]:
@@ -614,7 +613,7 @@ class PolicyRecord:
             raise ValueError(f"the session id must be text of 1 to {MAX_SESSION_ID_CHARS} characters")
         self.directory = Path(directory)
         self.session_id = session_id
-        digest = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+        digest = sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
         self.path = self.directory / f"policy-{digest}.json"
         self._lock_path = self.directory / LOCK_FILE_NAME
         self._clock = clock

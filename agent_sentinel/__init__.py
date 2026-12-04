@@ -14,6 +14,7 @@ Module map:
     session_limits.py session limits, approval memory, and what an approval question shows
     tail_scan.py      reads the end of the last delivered result with the start of the next (DET-5)
     filelock.py       operating-system file locks (audit log, session files)
+    digests.py        SHA-256, BLAKE2b, HMAC and random hex for what a hook call loads, without hashlib
     audit_chain.py    the audit log's hash chain: writing, rotation, checking (audit verify)
     firewall.py       combines the three and writes the audit log   (the public core)
     tool_guard.py     guard(): the firewall around a tool function

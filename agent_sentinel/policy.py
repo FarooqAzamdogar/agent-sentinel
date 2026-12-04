@@ -57,7 +57,6 @@ Checks that are not written in the policy have the fixed names below (RULE_*).
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import os
 import re
@@ -67,6 +66,7 @@ from typing import Any, Iterable, Sequence, TypeVar
 
 from . import commands, jsonutil, matchers
 from .commands import CommandRule
+from .digests import sha256
 from .detector import SEVERITY_ORDER
 from .matchers import LiteralMatcher, Matcher, PathMatcher, PatternMatcher, decoded_spellings
 from .policy_errors import (
@@ -869,7 +869,7 @@ class Policy:
             policy = cls.from_dict(data)
         except PolicyError as exc:
             raise PolicyError(f"{label}: {exc}") from exc
-        policy.source_sha256 = hashlib.sha256(raw).hexdigest()
+        policy.source_sha256 = sha256(raw).hexdigest()
         return policy
 
     @classmethod

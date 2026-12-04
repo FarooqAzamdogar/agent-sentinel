@@ -129,7 +129,6 @@ and content another proxy delivered sets marks it has no values for.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import os
 import re
@@ -141,12 +140,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from secrets import token_hex
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence, TypeVar
 from urllib.parse import unquote
 
 from . import jsonutil
+from .digests import blake2b, sha256, token_hex
 from .filelock import NotARegularFile, locked, make_private_folder, read_regular_file, replace_file
 from .textutil import LazyPattern, UnscannableError, folded_text, texts_in
 
@@ -655,8 +654,8 @@ def _url_host(authority: str) -> str:
 
 
 def _value_hash(key: bytes, value: str) -> str:
-    return hashlib.blake2b(value.encode("utf-8", errors="surrogatepass"), key=key,
-                           digest_size=PROVENANCE_HASH_CHARS // 2).hexdigest()
+    return blake2b(value.encode("utf-8", errors="surrogatepass"), key=key,
+                   digest_size=PROVENANCE_HASH_CHARS // 2).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -987,7 +986,7 @@ class FileSessionStore(SessionStore):
         self.directory = Path(directory)
         self.session_id = session_id
         # The id comes from the client: hashed, it cannot reach outside the folder or collide with a name.
-        digest = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+        digest = sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
         self.path = self.directory / f"session-{digest}.json"
         self._lock_path = self.directory / LOCK_FILE_NAME
         self._thread_lock = threading.Lock()
