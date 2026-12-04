@@ -284,6 +284,7 @@ class Extras:
     codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
     copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
+    gemini: list[Line] = field(default_factory=list)  # the Gemini CLI hooks (experimental): installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
@@ -380,6 +381,16 @@ def cursor_lines() -> list[Line]:
     return [Line(level, text) for level, text in cursor_config.doctor_lines()]
 
 
+def gemini_lines() -> list[Line]:
+    """What doctor says about the Gemini CLI hooks (experimental); nothing where Gemini CLI has not been used
+    (gemini_config.py). Gemini CLI is never started to ask its version."""
+    from . import gemini_config  # here: only a machine with Gemini CLI needs what reads its files
+
+    if not gemini_config.gemini_present():
+        return []
+    return [Line(level, text) for level, text in gemini_config.doctor_lines()]
+
+
 # Devin Local and Devin CLI (formerly Windsurf): the folder of the user's config.json, and the setting in it that
 # makes them load Claude Code's hooks ("read_config_from": {"claude": ...}, true when not set). From Devin's
 # hooks overview and its read_config_from page, read 2026-12-04.
@@ -454,7 +465,7 @@ def run(args: argparse.Namespace) -> int:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
         extras.claude_code += devin_lines(settings)
-    state =control_plane.claude_state() if saved is not None or args.save_baseline else None
+    state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
                                         "the servers it holds are not compared")
@@ -472,6 +483,8 @@ def run(args: argparse.Namespace) -> int:
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     extras.cursor = cursor_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
+    extras.gemini = gemini_lines()
+    switched_off = switched_off or any(line.level == "fail" for line in extras.gemini)
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
@@ -1774,6 +1787,10 @@ def _print_extras(extras: Extras) -> None:
         print("\nCursor hooks, experimental (installed, failing closed, and what can let a call run unchecked):")
         for line in extras.cursor:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.gemini:
+        print("\nGemini CLI hooks, experimental (installed, switched off, and what lets a call run unchecked):")
+        for line in extras.gemini:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
         if not extras.drift:
@@ -1848,6 +1865,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
         "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
+        "gemini": [{"level": line.level, "text": line.text} for line in extras.gemini],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1889,6 +1907,10 @@ SARIF_RULES = {
     "doctor.copilot-hooks": "An entry of agent-sentinel's Copilot hooks leaves a call unchecked, or cannot be read",
     "doctor.cursor-hooks-off": "Cursor does not run agent-sentinel's hooks on every call, or an entry fails open",
     "doctor.cursor-hooks": "agent-sentinel's Cursor hooks leave something unchecked, or a file cannot be read",
+    "doctor.gemini-hooks-off": "Gemini CLI does not run agent-sentinel's hooks on every call, or a setting switches "
+                               "them off",
+    "doctor.gemini-hooks": "agent-sentinel's Gemini CLI hooks leave something unchecked, fail open, or a file "
+                           "cannot be read",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -1960,6 +1982,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.copilot if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.cursor-hooks-off" if line.level == "fail" else "doctor.cursor-hooks"),
                line.level, line.text, None, None) for line in extras.cursor if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.gemini-hooks-off" if line.level == "fail" else "doctor.gemini-hooks"),
+               line.level, line.text, None, None) for line in extras.gemini if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]

@@ -136,7 +136,7 @@ The Antigravity CLI is not supported yet.
 # The hosts besides Claude Code that `hook NAME`, `hook install NAME` and `hook uninstall NAME` take. Each is a
 # row of hosts.HOSTS with an adapter (a test holds the two together); the names are written here so that
 # answering a Claude Code event does not load that table.
-OTHER_HOSTS = ("codex", "copilot", "cursor")
+OTHER_HOSTS = ("codex", "copilot", "cursor", "gemini")
 # How long Claude Code waits for one hook run, in seconds. A timeout blocks the call ("onFailure": "block").
 HOOK_TIMEOUT_SECONDS = 60
 # What the PostToolUse hooks scan by default: what comes from the web and from MCP servers, MCP resources

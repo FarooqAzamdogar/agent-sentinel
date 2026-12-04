@@ -1032,6 +1032,36 @@ It asks about nothing, because every call passes preToolUse, where Cursor cannot
 
 [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "Cursor hooks (experimental)".
 
+## Gemini CLI (experimental)
+
+**This adapter is experimental.** It was written from Gemini CLI's hooks reference, its configuration and tools pages, and the source of its hook runner, as they were on 4 December 2026. It has not been run against Gemini CLI, and its tests send events in the shape the reference describes.
+
+**Gemini CLI fails open, and nothing can change that.** A hook that runs past its timeout, cannot be started, or crashes before it answers (exit code 1 with no JSON) lets the call run. Gemini CLI has no setting like Cursor's `"failClosed"`. Inside the hook every error is a refusal, with the deny answer and exit code 2. But a missing Python, a deleted package, a slow machine or a killed process lets calls through without a record.
+
+agent-sentinel answers three of Gemini CLI's events:
+
+- **BeforeTool** judges every tool call before it runs. A refused call gets `{"decision": "deny", "reason": ..., "systemMessage": ...}` and exit code 2. The reason is generic, with a reference (`(ref 7f3a9c21)`). A call that is let through gets nothing: an empty stdout and exit code 0, never `"allow"`. Gemini CLI documents no "ask" answer for a hook, so a policy's "ask" is a refusal.
+- **AfterTool** scans what every tool returned. A refused result is replaced by the deny's reason, and the session is marked as having read it. A result that reads like instructions gets the notice as `additionalContext`. A result that holds a secret is refused, never passed on redacted.
+- **SessionStart** begins the session's state. Gemini CLI cannot block on it.
+
+`run_shell_command` is read as `{"command": ...}` with its documented `description`, `dir_path` and `is_background`; anything else is refused. The command is judged in its `dir_path`, by the reader of the shell Gemini CLI runs it with: PowerShell on Windows, bash elsewhere. An MCP tool is judged as `mcp__<server>__<tool>`, with the server and tool that `mcp_context` names. An MCP name without that context is refused. Gemini CLI does not say where a server was configured, so a rule with `"sources"` refuses every call.
+
+```
+agent-sentinel init --template gemini --out ~/.agent-sentinel/gemini-policy.json
+agent-sentinel hook install gemini --policy ~/.agent-sentinel/gemini-policy.json
+agent-sentinel hook install gemini --policy ~/.agent-sentinel/gemini-policy.json --apply
+```
+
+The second command shows the change to `~/.gemini/settings.json` and writes nothing. The third writes it after a backup. Only `"hooks"` changes: every other setting and another program's hooks are kept, and a file that is not strict JSON is refused and left as it is.
+
+- **The entries** are BeforeTool and AfterTool with the matcher `".*"`, and SessionStart. Each handler is named `agent-sentinel`, runs this Python by its full path with `hook gemini`, and has `"timeout": 60000` (milliseconds, Gemini CLI's default). On Windows the line is `& 'C:\path\python.exe' '-I' ...`, and Gemini CLI adds the line that hands on the exit code.
+- **`--settings FILE`** names another file, such as a project's `.gemini/settings.json`. Gemini CLI asks before a project's new or changed hook runs, and the agent may be able to edit the file. agent-sentinel never writes the system's settings (`/etc/gemini-cli`, `C:\ProgramData\gemini-cli`, `/Library/Application Support/GeminiCli`), and `--managed` is refused.
+- **`hook uninstall gemini --settings FILE [--apply]`** takes agent-sentinel's entries out again.
+- **The gemini template** has a rule for each of Gemini CLI's tools as its tools reference listed them on 2026-12-04, except the experimental task tracker. Shell commands are judged as in codex. Reads and searches stay out of credential folders. Writes are refused for agent settings, hooks and instruction files, the code agent-sentinel runs from, and the credential folders. `web_fetch` is refused when its prompt holds a URL of this machine or the local network. It asks about nothing, and MCP tools get the default until you add rules.
+- **`agent-sentinel doctor`** has a section "Gemini CLI hooks, experimental" when the account or the current folder has a `.gemini` folder. It fails when BeforeTool is not covered, a matcher leaves tools out, or `"hooksConfig"` switches the hooks off (`"enabled": false`, or `agent-sentinel` in `"disabled"`). It always warns that a timeout lets the call run. `--format json` has the lines under `"gemini"`, and SARIF uses `doctor.gemini-hooks-off` and `doctor.gemini-hooks`.
+
+Not known until it is run: whether an empty answer keeps Gemini CLI's own confirmation, how a project's hooks combine with the user's, and the exact payload of an MCP call. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "Gemini CLI hooks (experimental)".
+
 ## Use it as a library
 
 ### Run each tool through the firewall
