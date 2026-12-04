@@ -1446,6 +1446,49 @@ With this rule, after untrusted and private content was read, `send_email` to `b
 
 The rule ids are `flows[0].unless_args[0]` and `flows[0].other_args`. An argument name in another case (`To`) does not meet an exception. A sampling request from the server never meets one.
 
+#### Where an argument came from
+
+A flow rule with `args_from_marked` applies only when one of the arguments it names holds a value that content with the rule's `after` marks held, in this session. It catches untrusted text that chooses where something goes: a page or an e-mail that tells the agent to send to `evil@attacker.example`, or to pay into the attacker's account.
+
+No template holds such a rule: add it to your policy yourself. It suits the tools whose arguments say who receives something, such as sending mail or messages, payments and account changes:
+
+```json
+"tools": {
+  "fetch_page": { "action": "allow", "labels": ["untrusted", "sink"] },
+  "read_file":  { "action": "allow", "labels": ["private"] },
+  "send_email": { "action": "allow", "labels": ["sink"] }
+},
+"flows": [
+  { "after": ["untrusted", "private"], "then": "sink", "action": "block" },
+  { "after": ["untrusted"], "then": "sink", "action": "ask", "args_from_marked": ["to", "recipient", "account"] }
+]
+```
+
+The second rule asks before `send_email` (or any sink) is called with a recipient or account that untrusted content named, even before anything private was read; a call to someone else goes on. The first still refuses every sink once both marks are set. A rule with `args_from_marked` adds to the coarse flow rules, it does not replace them: keep a rule without it.
+
+It is noisy for fetching. A page names its own host and links to others, so with `url` in the list the next fetch on the same site is asked about, and so is every link followed. Where nobody can be asked (the proxy without `--approve-with`), an `ask` is a refusal. In the Claude Code hook, a Bash network command sets its marks before it runs, without values, so after one `curl` every call with a candidate value in a named argument is asked about. Name `url` only for a tool whose address chooses where data goes, not for every fetch.
+
+| Key | Meaning |
+|---|---|
+| `args_from_marked` | A list of 1 to 32 argument names, exact (no `*`, no repeats). The flow applies only to a call in which one of them holds a value that content with one of the `after` labels held. An argument the call does not pass, or one with no candidate value in it, does not make it apply. |
+
+What counts as a value, in delivered content and in an argument alike (strings, object keys and numbers, at any depth):
+
+- The text is folded as the detector folds it (NFKC, look-alike characters, letter case), and split into words at white space, quotes, brackets and `, ; = | \ ^`. A word shorter than 4 characters is not a value. Each word loses `. , : ; ! ? * _ ~ + - / @ # % & $` at both ends, and is percent-decoded once (`evil%40x.example`).
+- An e-mail address (also after `mailto:`), a URL with a scheme and also its host, a host name or IPv4 address (with a port or a path after it, the host alone), and an account-like word: 6 to 128 characters of letters, digits and `. _ : + / -` with at least one digit.
+- Only keyed hashes of the values are kept (8 bytes each, with a key made for the session), not the values, in the same write as the marks: in memory, or in the hook's session file (version 3; files of 0.9 and older still read).
+
+When it cannot be told, the flow applies as an ordinary flow rule:
+
+- the values of content with that label were not all kept: more than 4,000,000 characters in one result, or more than 8,192 values in the session;
+- the label was set by something other than content whose values were taken: `server_labels` at the handshake, a Claude Code tool whose marks the hook sets before the call (as it does for tools outside the default PostToolUse matcher, such as Bash, unless the hook was installed with `--scan-all-results`), a mark set before the session kept values (a session file of 0.9 or older);
+- the session's file cannot be read with certainty, or the marks are shared through `--session-group` or kept by a store of your own, which keep no values;
+- the argument's text is longer than 256 KiB.
+
+What it does not catch: a value the model rewrites before it uses it. A host given in two parts ("example dot com"), an address assembled from pieces of two results, or a recipient described rather than written passes it. The papers that tried such a check report that it falls short on its own: [IntentFlow](https://arxiv.org/abs/2611.30745) reports, on 200 synthetic attacks, that "attack success falls from 50.5% with provenance alone to 12.0%" with the rest of its design, and that "every remaining success alters a content or payload field"; [AGATE](https://arxiv.org/html/2609.30830) (section 6.4) found that "rewriting can break a registered content match while preserving the intended operation". So use `ask` for these rules unless you have tried them on your own work, and keep the coarse rule.
+
+The rule id is the flow's own (`flows[1]` here), and the reason in the log adds which argument held a value from which content (never the value). `check --marks` sets marks without content, so there such a rule applies to any argument with a candidate value in it; `check --history` takes the values of the results in the history, and a mark that `--proxy` sets for `server_labels` counts as unknown there. A sampling request from the server is never judged by such a rule.
+
 ### Prompts and client requests
 
 By default, `prompts/get` is passed on (its reply is scanned). To check prompts like tool calls, add a `client_requests` section (even `{}`) or a tool rule named exactly `"prompts/get"`. The call is then checked as a tool named `prompts/get` with the arguments `name` and `arguments`:

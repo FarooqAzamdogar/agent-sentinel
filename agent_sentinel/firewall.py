@@ -126,10 +126,13 @@ from .session import (
     ChannelTail,
     Mark,
     MemorySessionStore,
+    Provenance,
     SessionMarks,
     SessionStateError,
     SessionStore,
     as_session_store,
+    content_values,
+    keeps_provenance,
     labels_from_annotations,
 )
 from .textutil import (
@@ -313,7 +316,8 @@ class Decision:
     (injection.mark_at), and `tail` is the end of its text that the next
     result is read with (in each kind of view, with its secrets replaced;
     None for content refused for a secret); mark_delivered(..., decision=)
-    records both.
+    records both, and `values`, the content's candidate values for the flow
+    rules with args_from_marked.
     """
 
     allowed: bool
@@ -334,6 +338,9 @@ class Decision:
     call_digest: str | None = None  # a call a person is asked about: the digest of the call, to show with the question
     approver: str | None = None  # the answer to such a call: which approver the question went to
     answer_seconds: float | None = None  # the answer to such a call: how long it took, when that is known
+    # Content, when the policy has flows with args_from_marked: its candidate values (session.content_values),
+    # which mark_delivered keeps as keyed hashes. None: not taken. Never written to the audit log.
+    values: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.pending and self.allowed:
@@ -1201,10 +1208,14 @@ class Firewall:
                   Firewall's server (the proxy passes True for everything its
                   server delivers).
 
-        Marks are recorded only when the policy has flow rules. Raises
-        SessionStateError when the marks cannot be recorded (a file store that
-        cannot be written): then the result must be withheld. A tail that
-        cannot be kept is not an error: the next result is read without it.
+        Marks are recorded only when the policy has flow rules. With flows
+        that have args_from_marked, the values of the content (`decision`'s)
+        are recorded with the marks those flows read, in the same step; without
+        a decision, those marks' provenance is unknown from then on (see
+        session.py). Raises SessionStateError when the marks cannot be
+        recorded (a file store that cannot be written): then the result must
+        be withheld. A tail that cannot be kept is not an error: the next
+        result is read without it.
         """
         wanted: list[Mark] = []
         if self.policy.flows:
@@ -1219,7 +1230,12 @@ class Firewall:
                 wanted += [Mark(label, tool, when, server, f"{channel} (server_labels)")
                            for label in sorted(self.policy.server_marks(self.server_name))]
         tail = decision.tail if decision is not None else None
-        if wanted:
+        tracked = self.policy.provenance_labels() if wanted else frozenset()
+        if tracked and keeps_provenance(self.session_store):
+            found = decision.values if decision is not None else None
+            values = {mark.label: found for mark in wanted if mark.label in tracked}
+            self.session_store.add_marks(wanted, tail, values=values)  # type: ignore[call-arg]
+        elif wanted:
             self.session_store.add_marks(wanted, tail)
         elif tail is not None:
             try:
@@ -1402,7 +1418,24 @@ class Firewall:
         reached = labels | self.policy.command_labels(tool, args)
         if not any(flow.then in reached for flow in self.policy.flows):
             return self.policy.evaluate(tool, args, source=source)
-        return self.policy.evaluate(tool, args, marks=self.session_marks(), extra_labels=labels, source=source)
+        marks = self.session_marks()  # first: what provenance is read after it holds at least as much
+        provenance = self._provenance(reached)
+        return self.policy.evaluate(tool, args, marks=marks, extra_labels=labels, source=source,
+                                    provenance=provenance)
+
+    def _provenance(self, reached: frozenset[str]) -> Provenance | None:
+        """Where the values of the session's marked content came from, for a flow with args_from_marked that
+        a call with these labels reaches; None when no such flow does, or when it cannot be known (a store
+        that keeps none, such as a session group's, or whose state cannot be read): such a flow then applies
+        as if every value came from marked content."""
+        if not any(flow.args_from_marked and flow.then in reached for flow in self.policy.flows):
+            return None
+        if not keeps_provenance(self.session_store):
+            return None
+        try:
+            return Provenance.of(self.session_store.read_state())
+        except SessionStateError:
+            return None
 
     def _session_limits(self, tool: str, args: dict[str, Any]) -> list[session_limits.SessionLimit]:
         """The session limits that count this call.
@@ -1571,7 +1604,8 @@ class Firewall:
         labels: the labels the call's command gave it when it was checked (Policy.command_labels).
         """
         if self.policy.flows:
-            flow = self.policy.flow_verdict(tool, self.session_marks(), self.tool_labels(tool) | labels, args=args)
+            marks, reached = self.session_marks(), self.tool_labels(tool) | labels
+            flow = self.policy.flow_verdict(tool, marks, reached, args=args, provenance=self._provenance(reached))
             if flow is not None and flow.action == "block":
                 reason = f"{flow.reason} (approved by {who}, but the session changed while the call waited)"
                 return Decision(
@@ -1643,7 +1677,9 @@ class Firewall:
             )
             findings = merge_findings(findings, joined)
             tail = (channel, kept) if secret_problem is None else None
-        decision = self._result_decision(findings, redacted, secret_problem, call_id, event, tail, notice_ref)
+        # The values a flow with args_from_marked looks for, in what will be passed on (after redaction).
+        values = content_values(views) if self.policy.provenance_labels() else None
+        decision = self._result_decision(findings, redacted, secret_problem, call_id, event, tail, notice_ref, values)
         logged = bool(findings) or bool(redacted) or secret_problem is not None or log_clean
         decision = self._finish(event, tool, decision, log=logged)
         return CheckedResult(decision, content if decision.allowed else None)
@@ -1707,14 +1743,16 @@ class Firewall:
     def _result_decision(
         self, findings: list[Finding], redacted: tuple[str, ...], secret_problem: str | None, call_id: str | None,
         event: str = "result", tail: ChannelTail | None = None, notice_ref: str | None = None,
+        values: frozenset[str] | None = None,
     ) -> Decision:
         """The Decision on a result, from the detector's findings and the secret step.
 
-        Every decision carries the content's marks (injection.mark_at) and its
-        tail, which only matter once it is delivered (also when monitor mode
-        lets through what would be blocked). An allowed result of RESULT_EVENTS
-        at or above injection.warn_severity gets the notice and a ref
-        (`notice_ref`, or a new one).
+        Every decision carries the content's marks (injection.mark_at), its
+        tail and its values (for args_from_marked), which only matter once it
+        is delivered (also when monitor mode lets through what would be
+        blocked). An allowed result of RESULT_EVENTS at or above
+        injection.warn_severity gets the notice and a ref (`notice_ref`, or a
+        new one).
         """
         worst = max_severity(findings)
         threshold = self.policy.block_severity
@@ -1724,13 +1762,13 @@ class Firewall:
             reason = secret_problem + (f"; the detector also found: {rules}" if findings else "")
             return Decision(
                 False, reason, findings, _SECRET_RESULT_REFUSAL, rule=RULE_SECRETS_IN_RESULTS, call_id=call_id,
-                redacted=redacted, marks=marks, tail=tail,
+                redacted=redacted, marks=marks, tail=tail, values=values,
             )
         if worst is not None and threshold is not None and SEVERITY_ORDER[worst] >= SEVERITY_ORDER[threshold]:
             reason = f"possible prompt injection ({rules})"
             return Decision(
                 False, reason, findings, _INJECTION_REFUSAL, rule=RULE_INJECTION, call_id=call_id, redacted=redacted,
-                marks=marks, tail=tail,
+                marks=marks, tail=tail, values=values,
             )
         if worst is None:
             reason = "no injection patterns found"
@@ -1749,7 +1787,7 @@ class Firewall:
             rule = RULE_SECRETS_IN_RESULTS
         return Decision(
             True, reason, findings, rule=rule, ref=ref, call_id=call_id, redacted=redacted, notice=notice, marks=marks,
-            tail=tail,
+            tail=tail, values=values,
         )
 
     def _content_marks(self, worst: str | None) -> frozenset[str]:
@@ -1813,7 +1851,7 @@ class Firewall:
             lifted = Decision(
                 True, WOULD_BLOCK_PREFIX + decision.reason, decision.findings, rule=decision.rule,
                 matched_arg=decision.matched_arg, call_id=decision.call_id, redacted=decision.redacted,
-                would_block=True, marks=decision.marks, tail=decision.tail,
+                would_block=True, marks=decision.marks, tail=decision.tail, values=decision.values,
             )
             return lifted if written else self._unrecorded(event, tool, lifted)
         if log:

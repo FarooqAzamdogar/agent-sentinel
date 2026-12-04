@@ -29,6 +29,7 @@ from agent_sentinel.firewall import NOTICE
 from agent_sentinel.policy import NOT_PERMITTED
 from agent_sentinel.tail_scan import SEAM
 from agent_sentinel.session import (
+    FILE_VERSION,
     MAX_STATE_FILE_BYTES,
     TAIL_CHARS,
     TAIL_TEXTS,
@@ -794,7 +795,7 @@ class SessionFileVersions(unittest.TestCase):
         self.assertEqual(self.store().read_state(), SessionState())
         self.store().add_marks([], ("result", ["the end of a page"]))
         document = json.loads(store.path.read_text(encoding="ascii"))
-        self.assertEqual(document["version"], 2)
+        self.assertEqual(document["version"], FILE_VERSION)  # 3 since 0.10
         self.assertEqual(document["marks"]["private"]["tool"], "read_file")
         self.assertEqual(document["tails"], {"result": ["the end of a page"]})
 
