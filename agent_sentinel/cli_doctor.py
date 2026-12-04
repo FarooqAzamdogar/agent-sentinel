@@ -1154,6 +1154,9 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
                                   "--pins FILE, or with --no-pins"))
     if proxy.values("--on-server-change") and not proxy.has("--pin-server"):
         lines.append(Line("fail", "--on-server-change needs --pin-server, so the proxy will not start"))
+    if "withhold" in proxy.values("--new-entries") and (proxy.value("--pins") is None or proxy.has("--no-pins")):
+        lines.append(Line("fail", "--new-entries withhold keeps new entries in the pins file's pending file, so the "
+                                  "proxy will not start without --pins FILE, or with --no-pins"))
     return asks_through
 
 
@@ -1207,6 +1210,12 @@ def _tool_names(value: str) -> str:
     return value
 
 
+def _new_entries(value: str) -> str:
+    if value not in mcp_proxy.NEW_ENTRIES_MODES:
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(mcp_proxy.NEW_ENTRIES_MODES)}")
+    return value
+
+
 def _server_change(value: str) -> str:
     if value not in mcp_proxy.SERVER_CHANGE_MODES:
         raise argparse.ArgumentTypeError(f"choose from {', '.join(mcp_proxy.SERVER_CHANGE_MODES)}")
@@ -1228,6 +1237,7 @@ _VALUE_CHECKS: dict[str, Callable[[str], Any]] = {
     "--audit-max-bytes": mcp_proxy._audit_max_bytes,
     "--session-group": mcp_proxy._session_group,
     "--on-server-change": _server_change,
+    "--new-entries": _new_entries,
     "--allow-method": mcp_proxy._extra_method,
     "--allow-extension": mcp_proxy._extra_extension,
 }

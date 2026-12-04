@@ -313,7 +313,10 @@ ECHO_SERVER = r'''
 import json, sys
 for line in sys.stdin:
     message = json.loads(line)
-    if "id" in message:
+    if message.get("method") == "tools/list":
+        result = {"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+    elif "id" in message:
         result = {"content": [{"type": "text", "text": "the server got the call"}], "isError": False}
         print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 '''
@@ -331,7 +334,8 @@ class TheRealProxyGuardsTheServersValues(unittest.TestCase):
             audit = folder / "audit.jsonl"
             environment = {key: value for key, value in os.environ.items()
                            if key.upper() not in ("SERVER_TOKEN", "NOWHERE_SECRET_X", "PYTHONPATH")}
-            messages = [call(1, "lookup", {"q": f"x{secret}y"}), call(2, "lookup", {"q": "fine"})]
+            listing = {"jsonrpc": "2.0", "id": 0, "method": "tools/list"}  # a tool no list showed is not called
+            messages = [listing, call(1, "lookup", {"q": f"x{secret}y"}), call(2, "lookup", {"q": "fine"})]
             proc = subprocess.run(
                 [sys.executable, "-m", "agent_sentinel", "proxy", "--policy", str(folder / "policy.json"),
                  "--audit", str(audit), "--clean-env", "--env-file", str(folder / "server.env"), "--",

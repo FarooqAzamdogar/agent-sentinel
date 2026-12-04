@@ -203,6 +203,14 @@ accept`. Then, if the policy says hide_blocked_tools, the tools it blocks
 outright are hidden from the list (never in monitor mode); a call to a
 hidden tool is still checked and refused.
 
+With --new-entries withhold, an entry that first appears once its list's
+pins were written (after the first full listing, or at once when the pins
+file was read with pins) is held back like a changed one: removed, kept
+beside the pins file, and let through only after `pins accept`
+(pins.ToolPins.check_item answers WITHHELD). The proxy command also
+refuses a call to a tool that no tools/list of the session showed and no
+pin holds (_check_listed), whatever the policy allows: nobody reviewed it.
+
 A list that comes in pages (nextCursor) is scanned across the boundary of
 two pages as well (_checked_page_boundary): the end of the page before is
 read with the start of the next, and again with what is left of the next
@@ -387,8 +395,8 @@ from .launch import masked as masked_command_text
 from .leaks import Found
 from .mcp_protocol import ShapeError
 from .pins import (
-    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, ToolPins, definition_of, fingerprint, lock_path, pending_path,
-    server_info_value,
+    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, WITHHELD, ToolPins, definition_of, fingerprint, lock_path,
+    pending_path, server_info_value,
 )
 from .policy import (
     PROMPTS_GET,
@@ -539,6 +547,12 @@ SERVER_CHANGE_REFUSE = "refuse"  # the proxy does not start (a changed launch) o
 SERVER_CHANGE_QUARANTINE = "quarantine"  # it starts, with every tool, prompt and resource template quarantined
 SERVER_CHANGE_MODES = (SERVER_CHANGE_REFUSE, SERVER_CHANGE_QUARANTINE)
 
+# proxy --new-entries, with --pins: what happens to a tool, prompt or template first seen after the pins were
+# written (pins.py, "New entries").
+NEW_ENTRIES_PIN = "pin"  # pinned and let through (trust on first use; the default)
+NEW_ENTRIES_WITHHOLD = "withhold"  # removed, its definition waiting for `pins accept`
+NEW_ENTRIES_MODES = (NEW_ENTRIES_PIN, NEW_ENTRIES_WITHHOLD)
+
 JsonObject = dict[str, Any]
 # What the boundary scan keeps of one entry of a list (_boundary_view): (member path, text) pairs, in the entry's order.
 _KeptEntry = tuple[tuple[str, str], ...]
@@ -567,6 +581,7 @@ _NAMES_NOT_SHOWN = " (names are not shown: they hold what looks like a secret)"
 _TIMEOUT_REFUSAL = "the server did not answer in time, so the request was cancelled"
 _TIMED_OUT_ID_REFUSAL = "the id of this request belongs to a request that timed out; send it with another id"
 _TEMPLATE_REFUSAL = "this resource cannot be read: its template was removed from the template list"
+_UNLISTED_TOOL_REFUSAL = "this tool is not in the tool list; list the tools first"
 # A request to a server quarantined for differing from its pin (quarantine_server). What changed is for the operator.
 _SERVER_QUARANTINE_REFUSAL = "this server is not available"
 # What a refused server is told: nothing about why.
@@ -1369,6 +1384,7 @@ class Proxy:
         on_server_change: str = SERVER_CHANGE_REFUSE,
         extra_methods: Collection[str] = (),
         extra_extensions: Collection[str] = (),
+        refuse_unlisted_calls: bool = False,
     ) -> None:
         """
         pins:              the pins of this server (pins.ToolPins); default: kept in memory only.
@@ -1390,6 +1406,9 @@ class Proxy:
                            cannot be allowed (mcp_protocol.extra_method), or for too many.
         extra_extensions:  extensions left in both sides' capabilities (proxy --allow-extension);
                            ValueError likewise (mcp_protocol.extra_extension).
+        refuse_unlisted_calls: refuse a tools/call to a tool that no tools/list of this session showed
+                           and no pin holds (_check_listed). The proxy command always sets it (main); False only for a
+                           Proxy built in code, which may be given calls without a list.
         """
         if tool_names not in TOOL_NAME_MODES:
             raise ValueError(f"tool_names must be one of {', '.join(TOOL_NAME_MODES)}")
@@ -1407,6 +1426,7 @@ class Proxy:
         self._extra_extensions = frozenset(protocol.extra_extension(name) for name in extra_extensions)
         self._pin_server = pin_server
         self._on_server_change = on_server_change
+        self._refuse_unlisted_calls = refuse_unlisted_calls
         # Why the whole server is quarantined (its pin changed: quarantine_server), or None. Guarded by `_state`.
         self._server_quarantine: str | None = None
         self._firewall = firewall
@@ -1421,7 +1441,8 @@ class Proxy:
         # The names each named list has used, to catch look-alikes; pinned names come first.
         self._names = {kind: _NameRegistry(self._pins.names(kind)) for kind in _NAMED_LISTS}
         # Every tool name this server has listed (at most MAX_KNOWN_NAMES), so that a description that
-        # names one of the server's own tools is not taken for shadowing (_foreign_tools). Guarded by `_state`.
+        # names one of the server's own tools is not taken for shadowing (_foreign_tools), and so that a call
+        # to a tool no list showed is refused (_was_listed). Guarded by `_state`.
         self._listed_tools: set[str] = set()
         # The parameter names of the tools let through (at most MAX_KNOWN_NAMES): a result or error that orders
         # a credential file into one of them is high (Firewall.check_result's parameter_names). Guarded by `_state`.
@@ -2256,11 +2277,32 @@ class Proxy:
             reason = "this tool was removed from the tool list and cannot be called"
             decision = self._refusal(_label(name), reason, RULE_QUARANTINE)
         else:
-            refused = self._check_arguments_schema(message, name, arguments or {})
+            refused = self._check_listed(message, name)
+            if refused is None:
+                refused = self._check_arguments_schema(message, name, arguments or {})
             if refused is not None:
                 return refused
             return self._check_policy(message, name, arguments or {}, label=_label(name))
         return self._forward_or_refuse(message, decision, label=_label(str(name)))
+
+    def _check_listed(self, message: JsonObject, name: str) -> _Outcome | None:
+        """Refuse a call to a tool that nobody reviewed; the refusal, or None to go on.
+
+        With refuse_unlisted_calls (the proxy command), a tool must have been
+        shown by a tools/list of this session (_was_listed) or be held by a
+        pin. Otherwise the server answers for a tool that neither the
+        scanner, the pins nor the person who read the list has seen, and a
+        broad allow rule would let it through. Whatever the policy allows; a
+        block that monitor mode lifts, like a changed tool's.
+        """
+        if not self._refuse_unlisted_calls or self._was_listed(name) or self._pins.holds("tools", name):
+            return None
+        decision = self._firewall.block(_label(name), "no tools/list of this session showed this tool and no pin "
+                                        "holds it, so nobody reviewed it", event="call",
+                                        public_reason=_UNLISTED_TOOL_REFUSAL, rule=RULE_QUARANTINE)
+        if decision.allowed:  # monitor mode
+            return None
+        return self._refused(message, decision)
 
     # ---- client -> server: the tool's schema (the policy's schema_checks) ---------------
 
@@ -3199,6 +3241,18 @@ class Proxy:
             return (self._quarantine_overflowed or self._tools_unverified or self._server_quarantine is not None
                     or tool in self._quarantined["tools"])
 
+    def _was_listed(self, tool: str) -> bool:
+        """Whether a tools/list reply of this session named this tool (its entry was checked: _clean_items).
+
+        A tool that no list showed was reviewed by nobody: not by the
+        scanner, nor the pins, nor the person who looked at the list. A
+        server may still answer for it, a hidden tool that a broad allow
+        rule would let through. Only MAX_KNOWN_NAMES names are remembered;
+        a tool past them counts as not listed.
+        """
+        with self._state:
+            return tool in self._listed_tools
+
     def _was_quarantined(self, kind: str, name: str) -> bool:
         """Whether this entry of a list (tools, prompts, resourceTemplates) was itself quarantined."""
         with self._state:
@@ -3520,6 +3574,8 @@ class Proxy:
                     self._set_tools_unverified(False)
                 # The entries were checked one by one. What is left is scanned as a
                 # whole below, because a phrase can be split over two entries.
+            if result.get("nextCursor") is None and items_key in PINNED_LISTS:
+                self._pins.close_baseline(items_key)  # the list was seen to its end (pins.py, "New entries")
         elif pending.method in (protocol.INITIALIZE, protocol.SERVER_DISCOVER):
             refusal = self._check_handshake_reply(pending, msg_id, result)
             if refusal is not None:
@@ -4375,6 +4431,11 @@ class Proxy:
                 f"{self._how_to_accept(kind, item['name'])}"
             )
             return self._firewall.block(label, reason, event=f"{_ENTRY_NAME[kind]}_changed", rule=RULE_QUARANTINE)
+        if status == WITHHELD:
+            what = _ENTRY_NAME[kind].replace("_", " ")
+            reason = (f"new {what} withheld: it appeared after the pins file was first written (--new-entries "
+                      f"withhold). {self._how_to_accept(kind, item['name'])}")
+            return self._firewall.block(label, reason, event=f"{_ENTRY_NAME[kind]}_withheld", rule=RULE_QUARANTINE)
         if status == FULL:
             # Logged like every other removal, with a ref, so that `explain` and `report` can say why.
             return self._firewall.refuse(label, f"too many {kind} to keep track of",
@@ -5114,6 +5175,10 @@ def _argument_parser() -> argparse.ArgumentParser:
                              "changes later")
     parser.add_argument("--no-pins", action="store_true",
                         help="do not quarantine a tool whose definition changes (for servers that change them often)")
+    parser.add_argument("--new-entries", choices=NEW_ENTRIES_MODES, default=NEW_ENTRIES_PIN,
+                        help="with --pins: a tool, prompt or template that first appears after the pins file was "
+                             "written is pinned and let through (pin, the default), or held back until `pins accept` "
+                             "takes it and the proxy restarts (withhold)")
     parser.add_argument("--monitor", action="store_true",
                         help="log what the policy and the scanner would block, but block nothing (for tuning a policy)")
     parser.add_argument("--max-message-bytes", type=_message_bytes, default=DEFAULT_MAX_MESSAGE_BYTES, metavar="BYTES",
@@ -5425,6 +5490,9 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         parser.error("--audit-key-file, --audit-required and --audit-max-bytes need --audit FILE")
     if args.pin_server and (args.pins is None or args.no_pins):
         parser.error("--pin-server pins the server in the pins file: give --pins FILE, without --no-pins")
+    if args.new_entries == NEW_ENTRIES_WITHHOLD and (args.pins is None or args.no_pins):
+        parser.error("--new-entries withhold keeps a new entry in the pins file's pending file until pins accept "
+                     "takes it: give --pins FILE, without --no-pins")
     if args.on_server_change is not None and not args.pin_server:
         parser.error("--on-server-change says what happens to a server that differs from its pin: it needs "
                      "--pin-server")
@@ -5446,7 +5514,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         _report_policy_error(args.policy, exc)
         return 2
     try:
-        pins = ToolPins(args.pins, enabled=not args.no_pins)
+        pins = ToolPins(args.pins, enabled=not args.no_pins, withhold_new=args.new_entries == NEW_ENTRIES_WITHHOLD)
     except (OSError, ValueError) as exc:  # unreadable, not JSON, or not a pins file
         _warn(f"cannot load the pins file: {exc}", limit=500)
         return 2
@@ -5503,6 +5571,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         containment=containment.describe(contain) if contain.active else "",
         session_group=args.session_group,
         session_file=str(group_store[0].path) if group_store is not None else None,
+        withhold_new_entries=args.new_entries == NEW_ENTRIES_WITHHOLD,
     )
     for line in proxy_report.startup_lines(start):
         say(line, limit=1500)
@@ -5597,6 +5666,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         tool_names=args.tool_names, elicitation_hosts=args.elicitation_host, approvers=args.approve_with,
         approval_timeout=approval_timeout, report=report, pin_server=args.pin_server,
         on_server_change=on_server_change, extra_methods=args.allow_method, extra_extensions=args.allow_extension,
+        refuse_unlisted_calls=True,
     )
     if server_changed is not None:
         _warn("every tool, prompt and resource template of the server is quarantined (--on-server-change quarantine)")

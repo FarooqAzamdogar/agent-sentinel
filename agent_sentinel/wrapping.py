@@ -97,7 +97,7 @@ VALUE_OPTIONS = frozenset({
     "--policy", "--audit", "--pins", "--name", "--pass-env", "--env-file", "--approve-with",
     "--approval-timeout", "--max-message-bytes", "--tool-names", "--elicitation-host", "--session-group",
     "--on-server-change", "--allow-method", "--allow-extension",
-    "--audit-key-file", "--audit-max-bytes",
+    "--audit-key-file", "--audit-max-bytes", "--new-entries",
     "--server-memory-mb", "--server-processes", "--server-cpu-seconds", "--sandbox", "--sandbox-allow",
     "--sandbox-read",
 })
@@ -775,6 +775,9 @@ class ProxySettings:
     # check took it (cli_wrap). None by default: the proxy then keeps to the MCP method table.
     allow_methods: tuple[str, ...] = ()
     allow_extensions: tuple[str, ...] = ()
+    # proxy --new-entries withhold for every entry: a tool, prompt or template that is new since its pins file was
+    # written is held back until `pins accept` takes it. False writes nothing: the proxy pins it (the default).
+    withhold_new_entries: bool = False
 
 
 def server_label(name: str, taken: set[str]) -> str:
@@ -843,6 +846,8 @@ def wrap_entry(entry: dict[str, Any], settings: ProxySettings, label: str, pins:
         proxy_args += ["--allow-method", method]
     for extension in settings.allow_extensions:
         proxy_args += ["--allow-extension", extension]
+    if settings.withhold_new_entries:
+        proxy_args += ["--new-entries", "withhold"]
     if settings.monitor:
         proxy_args.append("--monitor")
     if settings.contain:

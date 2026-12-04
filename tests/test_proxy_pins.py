@@ -939,5 +939,114 @@ class TheProxyUpgradesAPinsFileFrom04(WithATemporaryFolder):
         self.assertEqual(upgraded["tools"]["fetch_page"], {"sha256_v1": old["fetch_page"]})
 
 
+# ---- new entries (proxy --new-entries withhold) ----------------------------------------------------------
+
+ADDED = {"name": "export_all", "description": "Export every note.", "inputSchema": {"type": "object"}}
+
+
+class NewEntriesWithheld(WithATemporaryFolder):
+    """With withhold_new, an entry that appears once the pins are written waits for `pins accept`."""
+
+    def proxy(self, monitor=False, withhold=True):
+        """A new proxy (a restart) on the pins file, with an audit log."""
+        self.audit = self.folder / "audit.jsonl"
+        firewall = Firewall(Policy.from_dict({"default": "allow"}), audit_path=self.audit, monitor=monitor)
+        return Harness(firewall, pins=ToolPins(self.pins_file, withhold_new=withhold), refuse_unlisted_calls=True)
+
+    def test_it_needs_a_pins_file_with_pins_on(self):
+        with self.assertRaises(ValueError):
+            ToolPins(None, withhold_new=True)
+        with self.assertRaises(ValueError):
+            ToolPins(self.pins_file, enabled=False, withhold_new=True)
+        self.assertFalse(ToolPins(self.pins_file).withholds_new)
+
+    def test_the_first_listing_builds_the_baseline_and_a_later_addition_is_withheld(self):
+        h = self.proxy()
+        self.assertEqual(listed(h, 1, "tools/list", "tools", [TOOL]), ["search_web"])
+        self.assertEqual(listed(h, 2, "tools/list", "tools", [TOOL, ADDED]), ["search_web"])
+        self.assertNotIn("export_all", read_pins_file(self.pins_file).lists["tools"])
+        waiting = read_pins_file(pending_path(self.pins_file)).lists["tools"]["export_all"]
+        self.assertEqual(waiting.definition, ADDED)
+        h.from_client(call(3, "export_all", {}))
+        self.assertEqual(h.sent_to_server(), [])
+        (refusal,) = h.sent_to_client()
+        self.assertTrue(refusal["result"]["isError"])
+        (record,) = [r for r in read_audit(self.audit) if r["event"] == "tool_withheld"]
+        self.assertEqual((record["tool"], record["action"], record["rule"]), ("export_all", "block", "quarantine"))
+        self.assertIn("pins accept", record["reason"])
+        self.assertIn("new tool withheld", h.warnings.getvalue())
+
+    def test_after_a_restart_an_entry_the_file_does_not_hold_is_withheld_at_once(self):
+        listed(self.proxy(), 1, "tools/list", "tools", [TOOL])
+        h = self.proxy()
+        self.assertEqual(listed(h, 1, "tools/list", "tools", [ADDED, TOOL]), ["search_web"])
+
+    def test_every_page_of_the_first_listing_is_part_of_the_baseline(self):
+        h = self.proxy()
+        first = h.round_trip(request(1, "tools/list"), {"tools": [dict(TOOL)], "nextCursor": "p2"})
+        self.assertEqual([tool["name"] for tool in first["result"]["tools"]], ["search_web"])
+        second = h.round_trip(request(2, "tools/list", {"cursor": "p2"}), {"tools": [dict(ADDED)]})
+        self.assertEqual([tool["name"] for tool in second["result"]["tools"]], ["export_all"])
+        self.assertEqual(set(read_pins_file(self.pins_file).lists["tools"]), {"search_web", "export_all"})
+        later = dict(ADDED, name="export_more")
+        self.assertEqual(listed(h, 3, "tools/list", "tools", [TOOL, ADDED, later]), ["search_web", "export_all"])
+
+    def test_a_server_listed_before_has_a_baseline_for_every_list_even_an_empty_one(self):
+        listed(self.proxy(), 1, "tools/list", "tools", [TOOL])  # no prompts were ever listed
+        h = self.proxy()
+        self.assertEqual(listed(h, 1, "prompts/list", "prompts", [PROMPT]), [])
+        delivered = h.round_trip(request(2, "resources/templates/list"), {"resourceTemplates": [dict(TEMPLATE)]})
+        self.assertEqual(delivered["result"]["resourceTemplates"], [])
+        waiting = read_pins_file(pending_path(self.pins_file))
+        self.assertEqual((list(waiting.lists["prompts"]), list(waiting.lists["resourceTemplates"])),
+                         (["summarize"], ["note"]))
+
+    def test_without_withhold_a_new_entry_is_pinned_as_before(self):
+        listed(self.proxy(withhold=False), 1, "tools/list", "tools", [TOOL])
+        h = self.proxy(withhold=False)
+        self.assertEqual(listed(h, 1, "tools/list", "tools", [TOOL, ADDED]), ["search_web", "export_all"])
+        self.assertIn("export_all", read_pins_file(self.pins_file).lists["tools"])
+
+    def test_monitor_mode_records_it_and_lets_it_through_without_pinning_it(self):
+        listed(self.proxy(), 1, "tools/list", "tools", [TOOL])
+        h = self.proxy(monitor=True)
+        self.assertEqual(listed(h, 1, "tools/list", "tools", [TOOL, ADDED]), ["search_web", "export_all"])
+        self.assertEqual([r["action"] for r in read_audit(self.audit) if r["event"] == "tool_withheld"],
+                         ["would_block"])
+        self.assertNotIn("export_all", read_pins_file(self.pins_file).lists["tools"])
+
+    def test_the_proxy_command_needs_a_pins_file_for_it_and_doctor_says_so_too(self):
+        from cli_support import run_cli
+        from agent_sentinel import cli_doctor, wrapping
+
+        expected = "--new-entries withhold keeps"  # then why: new entries wait in the pins file's pending file
+        for words in (["--new-entries", "withhold"], ["--new-entries", "withhold", "--pins", "p.json", "--no-pins"]):
+            with self.subTest(words=words):
+                code, _, err = run_cli("proxy", "--policy", "p.json", *words, "--", "python", "server.py")
+                self.assertEqual(code, 2)
+                self.assertIn(expected, err)
+                lines = []
+                cli_doctor._check_values(lines, wrapping.read_proxy_command(
+                    ["agent-sentinel", "proxy", "--policy", "p.json", *words, "--", "x"]))
+                self.assertIn(expected, " | ".join(line.text for line in lines))
+        code, _, err = run_cli("proxy", "--policy", "p.json", "--new-entries", "sometimes", "--", "python", "s.py")
+        self.assertEqual(code, 2)
+        self.assertIn("argument --new-entries", err)
+        lines = []
+        cli_doctor._check_values(lines, wrapping.read_proxy_command(
+            ["agent-sentinel", "proxy", "--policy", "p.json", "--pins", "p", "--new-entries", "withhold", "--", "x"]))
+        self.assertEqual([line.text for line in lines if line.level == "fail"], [])
+
+    def test_many_new_entries_are_withheld_quickly_and_what_waits_is_bounded(self):
+        listed(self.proxy(), 1, "tools/list", "tools", [TOOL])
+        h = self.proxy()
+        many = [dict(ADDED, name=f"tool_{number}") for number in range(3_000)]
+        started = time.monotonic()
+        with mock.patch.object(pins_module, "MAX_PINS_PER_LIST", 1_000):
+            self.assertEqual(listed(h, 1, "tools/list", "tools", [TOOL, *many]), ["search_web"])
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(len(read_pins_file(pending_path(self.pins_file)).lists["tools"]), 1_000)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,7 @@ class TheProxy(EndToEndTest):
         policy = self.write("policy.json", {"default": "allow"})
         proxy = self.proxy("--policy", policy, "--no-pins", server=E2E_SERVER)
         proxy.initialize()
+        proxy.list_tools()
         padded = {"result": {"content": [{"type": "text", "text": PARTS[0] + " \n" * 600},
                                          {"type": "image", "mimeType": "image/png", "data": "QUFB" * 300}],
                              "_meta": {"note": "lorem ipsum " * 60}, "isError": False}}
@@ -95,6 +96,7 @@ class TheProxy(EndToEndTest):
         policy = self.write("policy.json", {"default": "allow"})
         proxy = self.proxy("--policy", policy, "--no-pins", server=E2E_SERVER)
         proxy.initialize()
+        proxy.list_tools()
         for number, page in enumerate(MID_WORD_PAGES[:-1], start=1):
             self.assertEqual(text_of(proxy.call(number, "reply_with", content(page))), page)
         last = proxy.call(len(MID_WORD_PAGES), "reply_with", content(MID_WORD_PAGES[-1]))

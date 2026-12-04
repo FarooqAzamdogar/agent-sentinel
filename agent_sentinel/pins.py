@@ -120,6 +120,23 @@ A running proxy writes the pins file whole when it pins something new. It
 writes the file as it is on disk plus what it pinned since its last write,
 so a pin that `pins accept` or `pins forget` changed meanwhile is not put back.
 
+New entries (proxy --new-entries withhold, opt-in)
+-------------------------------------------------
+By default an entry seen for the first time is pinned and let through (trust
+on first use), at any listing. A server can then add a tool long after the
+user looked at its list (a rug pull by addition). With `withhold_new`, an
+entry seen for the first time once the list's baseline is written is not
+pinned: check_item answers WITHHELD, its definition waits in the pending
+file like a changed one, and the proxy removes it until `pins accept` makes
+it a pin and the proxy restarts. The baseline of a list is written:
+
+* when the pins file read at startup already holds a pin of any list, or of
+  the instructions: the server was listed by an earlier run, so every list
+  of it has its baseline, an empty one included;
+* otherwise, once this run has seen that list to its end (close_baseline:
+  a reply without a nextCursor). Until then its entries are pinned as
+  before, so the first listing, every page of it, builds the baseline.
+
 The server itself (proxy --pin-server, opt-in)
 ----------------------------------------------
 A server's code can change behind tool definitions that stay the same. With
@@ -237,6 +254,7 @@ SAME = "same"
 CHANGED = "changed"
 NEW = "new"  # first seen, and now pinned
 FULL = "full"  # first seen, but too many are pinned to remember another
+WITHHELD = "withheld"  # first seen after the pins were written, and held back (withhold_new; see "New entries")
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PIN_KEYS = ("sha256", "sha256_v1", "first_seen", "definition")
@@ -826,14 +844,23 @@ class ToolPins:
     pins accept`, after which the proxy is restarted.
     """
 
-    def __init__(self, path: str | Path | None = None, enabled: bool = True) -> None:
+    def __init__(self, path: str | Path | None = None, enabled: bool = True, withhold_new: bool = False) -> None:
         """path: the pins file, read now if it exists (PinsFileError if it cannot be used); None to keep pins in memory.
         enabled: False pins nothing: every check answers SAME.
+        withhold_new: an entry first seen once its list's baseline is written is held back, not pinned
+                      (WITHHELD; see "New entries"). ValueError without a pins file, or with pins off: the
+                      operator could not accept the entry, so it could never be let through.
         """
+        if withhold_new and (path is None or not enabled):
+            raise ValueError("withholding new entries needs a pins file, and pins on: they wait there for pins accept")
         self._enabled = enabled
         self._path = Path(path) if path else None
         self._lock = threading.Lock()
         self._pins = _pins_at(self._path) if self._path is not None else PinsFile()
+        self._withhold_new = withhold_new
+        # The lists whose baseline is written (see "New entries"): all of them when the file was read with a pin.
+        listed_before = self._pins.instructions is not None or any(self._pins.lists.values())
+        self._baselines: set[str] = set(PINNED_LISTS) if listed_before else set()
         self._stored_chars = stored_chars(self._pins)
         # What the pins of the lists take in the file as it is written (MAX_PINNED_BYTES bounds it).
         self._pinned_bytes = pinned_bytes(self._pins)
@@ -862,14 +889,26 @@ class ToolPins:
         """check_item for a tool."""
         return self.check_item("tools", name, tool)
 
+    @property
+    def withholds_new(self) -> bool:
+        """Whether an entry first seen after its list's baseline is held back (withhold_new)."""
+        return self._withhold_new
+
+    def close_baseline(self, kind: str) -> None:
+        """Say that this run has seen the list `kind` to its end: from now on, with withhold_new, a new entry waits."""
+        with self._lock:
+            self._baselines.add(kind)
+
     def check_item(self, kind: str, name: str, item: dict[str, Any]) -> str:
-        """Compare an entry of a list (PINNED_LISTS) with its pin: SAME, CHANGED, NEW (now pinned) or FULL.
+        """Compare an entry of a list (PINNED_LISTS) with its pin: SAME, CHANGED, NEW (now pinned), FULL or WITHHELD.
 
         FULL is an entry seen for the first time that cannot be pinned: the
         list holds MAX_PINS_PER_LIST pins already, or the pins file has no
-        room for another (MAX_PINNED_BYTES). An entry pinned by a version 1
-        file is compared over the members that version pinned; if they match,
-        it is pinned anew with every member.
+        room for another (MAX_PINNED_BYTES). WITHHELD is one seen for the
+        first time after its list's baseline was written, with withhold_new:
+        it is not pinned, and its definition waits in the pending file. An
+        entry pinned by a version 1 file is compared over the members that
+        version pinned; if they match, it is pinned anew with every member.
         """
         if not self._enabled:
             return SAME
@@ -878,6 +917,9 @@ class ToolPins:
         with self._lock:
             pins = self._pins.lists[kind]
             pin = pins.get(name)
+            if pin is None and self._withhold_new and kind in self._baselines:
+                self._note_pending(kind, name, definition, sha)
+                return WITHHELD
             if pin is None:
                 if len(pins) >= MAX_PINS_PER_LIST or not self._pin(kind, name, definition):
                     return FULL
@@ -914,6 +956,12 @@ class ToolPins:
         """The pinned names of one list, in the order they were pinned."""
         with self._lock:
             return list(self._pins.lists[kind])
+
+    def holds(self, kind: str, name: str) -> bool:
+        """Whether one list has a pin for this name: pinned on first use, or accepted with `pins accept`.
+        With pins off (enabled=False), none: nothing is compared with them either."""
+        with self._lock:
+            return self._enabled and name in self._pins.lists[kind]
 
     def definitions(self, kind: str) -> dict[str, dict[str, Any]]:
         """The pinned definitions of one list that are kept, by name (a pin too large to keep, or carried
