@@ -41,7 +41,10 @@ What is reported (RULES, one table of rule ids)
   in it, or that the command cannot be read with certainty. Hooks are read
   in the shapes the hosts document (COMMAND_KEYS, _hook_entries); a hook
   that runs no command line (OTHER_HANDLERS) and a setting that switches
-  hooks off (HOOKS_SWITCH) are reported; a Codex config.toml is reported
+  hooks off (HOOKS_SWITCH, FACTORY_HOOKS_SWITCH, GEMINI_HOOKS_SWITCH) are
+  reported; the hook files of the hosts without an adapter are read the
+  same way (OTHER_HOSTS_HOOKS and the rows below it), a file of Cline's
+  hooks folder is a program (_check_hook_program); a Codex config.toml is reported
   and not read (_check_toml). Hooks in a shape no host documents make the
   file one that could not be checked. So are the settings that let
   programs in or take the person's say away (_check_settings): the
@@ -172,7 +175,7 @@ class AgentFiles:
 
     kind: str
     where: str  # "AGENTS.md", ".github/copilot-instructions.md", ".cursor/rules/"
-    ending: str = ""  # of a folder's files, when only some count (".json")
+    ending: str = ""  # of a folder's files, when only some count: how their path ends (".json", "/hooks/hooks.json")
 
     @property
     def folder(self) -> bool:
@@ -197,6 +200,33 @@ CODEX_HOOKS = f"{codex_config.FOLDER}/{codex_config.HOOKS_FILE}"
 COPILOT_HOOKS_FOLDER = ".github/hooks/"
 # Gemini CLI's settings in a project: JSON that holds "mcpServers", and hooks in the groups Claude Code uses.
 GEMINI_SETTINGS = ".gemini/settings.json"
+# The hook files of other hosts that a project can hold, each read on the host's own documentation on 2026-12-04:
+#   Devin (docs.devin.ai/cli/extensibility/hooks/overview)    "hooks" in .devin/config.json and config.local.json;
+#                                                             .devin/hooks.v1.json, where "the hooks object is
+#                                                             the entire file (no wrapper key needed)"
+#   Factory Droid (docs.factory.com/reference/hooks-reference) "hooks" in .factory/settings.json and
+#                                                             settings.local.json; .factory/hooks.json, "keyed
+#                                                             directly by event name", or the legacy
+#                                                             hooks/hooks.json while that is absent
+#   Qwen Code (docs/users/features/hooks.md of its repository) "hooks" in .qwen/settings.json
+#   Augment Auggie (docs.augmentcode.com/cli/hooks)           "hooks" in .augment/settings.json and
+#                                                             settings.local.json
+#   Goose (goose-docs.ai, guides/context-engineering/hooks)   "hooks" in the hooks/hooks.json of a plugin under
+#                                                             .agents/plugins/: "Project plugins are loaded when
+#                                                             goose is started from that project"
+#   Kiro (kiro.dev/docs/hooks)                                every .json file of .kiro/hooks/, in a shape of
+#                                                             its own (_kiro_hooks)
+#   Cline (docs/customization/hooks.mdx of its repository,    every file of .clinerules/hooks/ is a hook
+#   last published at commit 901d1b5)                         program, "HookName" or "HookName.ps1"
+# Every "hooks" there is in the groups Claude Code uses, and its handlers have "type" and "command".
+OTHER_HOSTS_HOOKS = (".devin/config.json", ".devin/config.local.json", ".factory/settings.json",
+                     ".factory/settings.local.json", ".qwen/settings.json", ".augment/settings.json",
+                     ".augment/settings.local.json")
+UNWRAPPED_HOOKS = (".devin/hooks.v1.json", ".factory/hooks.json", ".factory/hooks/hooks.json")
+GOOSE_PLUGINS = ".agents/plugins/"
+GOOSE_HOOKS_ENDING = "/hooks/hooks.json"  # of a file below GOOSE_PLUGINS
+KIRO_HOOKS_FOLDER = ".kiro/hooks/"
+CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -216,6 +246,9 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(HOOKS, COPILOT_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, ".github/copilot/settings.json"), AgentFiles(HOOKS, ".github/copilot/settings.local.json"),
     AgentFiles(HOOKS, GEMINI_SETTINGS),
+    *(AgentFiles(HOOKS, name) for name in (*OTHER_HOSTS_HOOKS, *UNWRAPPED_HOOKS)),
+    AgentFiles(HOOKS, GOOSE_PLUGINS, ending=GOOSE_HOOKS_ENDING), AgentFiles(HOOKS, KIRO_HOOKS_FOLDER, ending=".json"),
+    AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in _project_mcp_files()),
     # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
@@ -264,8 +297,17 @@ OTHER_HANDLERS = {
 }
 # A setting at the top of a hook or settings file that switches hooks off. GitHub Copilot reads it in each
 # hook file (for that file) and in a repository's settings files, Claude Code's included, where it switches
-# off every hook of a session in the repository, the user's own too.
+# off every hook of a session in the repository, the user's own too. Qwen Code reads it at the top of its
+# settings, where it "disables all hooks".
 HOOKS_SWITCH = "disableAllHooks"
+# Factory Droid's switch: "hooksDisabled": true at the top of a hooks.json or inside the "hooks" of a settings
+# file, and "a repository's project settings outrank your user settings", so a repository's switches off the
+# user's own hooks.
+FACTORY_HOOKS_SWITCH = "hooksDisabled"
+# Gemini CLI's: "hooksConfig": {"enabled": false} ("When disabled, no hooks will be executed"), or "disabled", a
+# "List of hook names (commands) that should be disabled". Whether it takes them from a project's settings
+# its documentation does not say; they are reported where they are written.
+GEMINI_HOOKS_SWITCH = "hooksConfig"
 # The values of "permissions.defaultMode" that take the person's say away, with the level of each and what it
 # means. "bypassPermissions" is high: no call is asked about, and a repository has no ordinary reason to set
 # that for whoever opens it. "acceptEdits" is medium: files are written without asking, the agent's own
@@ -369,7 +411,7 @@ def row_of(parts: tuple[str, ...]) -> AgentFiles | None:
         if not row.folder:
             if lowered[-len(wanted):] == wanted:
                 return row
-        elif in_folder is None and lowered[-1].endswith(row.ending) and _holds(lowered[:-1], wanted):
+        elif in_folder is None and "/".join(lowered).endswith(row.ending) and _holds(lowered[:-1], wanted):
             in_folder = row
     return in_folder
 
@@ -951,12 +993,29 @@ def _shown_command(command: str) -> str:
     return printable(launch.masked(command[:launch.MAX_QUOTED_CHARS]), limit=MAX_SHOWN_COMMAND_CHARS)
 
 
+def _ends_as(parts: tuple[str, ...], where: str) -> bool:
+    """Whether a file's path ends as `where` does (a file of AGENT_FILES), or lies in that folder ("/" at its end)."""
+    lowered, wanted = tuple(part.lower() for part in parts), tuple(where.lower().strip("/").split("/"))
+    if where.endswith("/"):
+        return _holds(lowered[:-1], wanted)
+    return lowered[-len(wanted):] == wanted
+
+
 def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    if _ends_as(parts, CLINE_HOOKS_FOLDER):
+        _check_hook_program(run, parts)
+        return
     read = _json_object(run, parts, data)
     if read is None:
         return
     document, text = read
     taken: dict[str, int] = {}
+    if any(_ends_as(parts, name) for name in UNWRAPPED_HOOKS):
+        _check_hook_entries(run, parts, text, taken, document)  # the whole file is the hooks object
+        return
+    if _ends_as(parts, KIRO_HOOKS_FOLDER):
+        _check_hook_entries(run, parts, text, taken, _kiro_hooks(document))
+        return
     for key in PROGRAM_SETTINGS:
         if key not in document:
             continue
@@ -979,9 +1038,24 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
                 "every hook of a session in this repository, the user's own protecting hooks included")
         run.add("setting.disables-hooks", parts, f"the setting \"{HOOKS_SWITCH}\" switches off {what}",
                 _line_in(text, HOOKS_SWITCH, taken))
-    if "hooks" not in document:
-        return
-    read = _hook_entries(document["hooks"])
+    if _ends_as(parts, GEMINI_SETTINGS):
+        _check_gemini_switch(run, parts, document.get(GEMINI_HOOKS_SWITCH), text, taken)
+    if "hooks" in document:
+        _check_hook_entries(run, parts, text, taken, document["hooks"])
+
+
+def _check_hook_entries(run: _Run, parts: tuple[str, ...], text: str, taken: dict[str, int], hooks: Any) -> None:
+    """What a file's hooks object holds (the findings "hook.*" and the commands' "command.*")."""
+    if isinstance(hooks, dict) and FACTORY_HOOKS_SWITCH in hooks:
+        switch = hooks[FACTORY_HOOKS_SWITCH]
+        hooks = {event: items for event, items in hooks.items() if event != FACTORY_HOOKS_SWITCH}
+        if switch is not False:
+            said = ("switches off every hook of Factory Droid in this repository that comes from a level below "
+                    "the project's, the user's own protecting hooks included" if switch is True else
+                    "is in a form this check does not read: read it yourself")
+            run.add("setting.disables-hooks", parts, f"the setting \"{FACTORY_HOOKS_SWITCH}\" {said}",
+                    _line_in(text, FACTORY_HOOKS_SWITCH, taken))
+    read = _hook_entries(hooks)
     for event, shown, command, shell, written in read.commands:
         line = _line_in(text, written, taken)
         run.add("hook.runs-program", parts, f"this file runs a program when the agent starts or acts (hook "
@@ -1003,6 +1077,67 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if not read.complete:
         run.not_read(parts, f"its hooks hold more than {MAX_HOOK_COMMANDS} commands or {MAX_HOOK_NODES} entries, "
                             "so only part of the file was checked")
+
+
+def _check_gemini_switch(run: _Run, parts: tuple[str, ...], switch: Any, text: str, taken: dict[str, int]) -> None:
+    """Gemini CLI's "hooksConfig" (GEMINI_HOOKS_SWITCH): all hooks off, or a list of hooks that do not run."""
+    if switch is None:
+        return
+    name = GEMINI_HOOKS_SWITCH
+    if not isinstance(switch, dict):
+        run.add("setting.disables-hooks", parts, f"the setting \"{name}\" is in a form this check does not read: "
+                                                 "read it yourself", _line_in(text, name, taken))
+        return
+    unread = "is in a form this check does not read: read it yourself"
+    enabled, disabled = switch.get("enabled"), switch.get("disabled")
+    if enabled is not None and enabled is not True:
+        said = ("is false: Gemini CLI runs no hook then, the user's own protecting hooks included"
+                if enabled is False else unread)
+        run.add("setting.disables-hooks", parts, f"the setting \"{name}.enabled\" {said}",
+                _line_in(text, "enabled", taken))
+    if disabled is not None and disabled != []:
+        if isinstance(disabled, list):
+            names = ", ".join(printable(str(item), limit=60) for item in disabled[:MAX_NAMES_SHOWN])
+            said = f"names hooks Gemini CLI is not to run, which may be the user's own protecting hooks: {names}"
+        else:
+            said = unread
+        run.add("setting.disables-hooks", parts, f"the setting \"{name}.disabled\" {said}",
+                _line_in(text, "disabled", taken))
+
+
+def _kiro_hooks(document: dict[str, Any]) -> Any:
+    """A Kiro hook file in the shape _hook_entries reads: {trigger: [handler]}, or what it holds when it is
+    no Kiro hook file, so that _hook_entries says it is in a shape it does not know.
+
+    Kiro writes {"version": "v1", "hooks": [{"name", "trigger", "matcher", "action": {"type", "command"}}]},
+    where an action is "command" (a shell command) or "agent", which Kiro's page calls "inject prompt": that
+    one is read as a handler of the type "prompt". A hook with "enabled": false is read all the same: one
+    word turns it on.
+    """
+    hooks = document.get("hooks")
+    if not isinstance(hooks, list):
+        return hooks
+    events: dict[str, list[Any]] = {}
+    for hook in hooks[:MAX_HOOK_NODES + 1]:
+        action = hook.get("action") if isinstance(hook, dict) else None
+        if not isinstance(action, dict):
+            events.setdefault("?", []).append(hook)  # no action: the shape is not known, and is said so
+            continue
+        trigger = str(hook.get("trigger", "?"))
+        handler = dict(action)
+        if handler.get("type") == "agent":
+            handler["type"] = "prompt"
+        events.setdefault(trigger, []).append(handler)
+    return events
+
+
+def _check_hook_program(run: _Run, parts: tuple[str, ...]) -> None:
+    """A file of Cline's hooks folder, which Cline runs as the hook its name gives (CLINE_HOOKS_FOLDER)."""
+    name = parts[-1]
+    event = name[:-len(".ps1")] if name.lower().endswith(".ps1") else name
+    run.add("hook.runs-program", parts, f"this file is a program Cline runs when the agent starts or acts (hook "
+                                        f"{printable(event, limit=60)}). This check does not read what it does: "
+                                        "read it yourself")
 
 
 def _set(value: Any) -> bool:
