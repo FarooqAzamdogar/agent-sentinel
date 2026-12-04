@@ -56,6 +56,10 @@ What is reported (RULES, one table of rule ids)
   environment variable that redirects the agent (REDIRECTING_ENV). A hook
   whose own command writes an allow decision is reported as one that
   answers for the person (_GRANTS).
+* A git repository's own configuration (`.git/config`, and `config` of a
+  bare repository in the folder), no agent file: each key that makes git
+  run a program (GIT_PROGRAM_KEYS) and each include of a file of the
+  folder (_check_git_config). The rest of `.git` is not entered.
 * VS Code's .vscode/settings.json is reported as not read, and read besides
   for the settings that run a program of the repository (_check_editor_settings).
 * MCP configurations: for each server entry what `doctor` says about how it
@@ -180,9 +184,16 @@ HOOKS = "hooks"
 MCP = "mcp"
 OTHER = "other"  # an agent file whose format this scan does not read: reported, never passed as clean
 PROGRAM = "program"  # a program in a skill or a plugin (program_form): reported, not read as text
+GIT = "git"  # the configuration of a git repository in the folder (_check_git_config): no agent file, read the same
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
-             OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin"}
+             OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
+             GIT: "a git configuration"}
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
+# A git repository's configuration: `config` in a `.git` folder (which is not entered for the rest), and in a
+# folder that holds what a bare repository holds. An agent runs git in the folder, and git runs the programs
+# that file names. A `.git` that is a file (a worktree's, a submodule's) names a folder elsewhere: not read.
+GIT_CONFIG = "config"
+BARE_REPOSITORY = frozenset({"head", "objects", "refs"})
 # A plugin: a folder that holds a Claude Code plugin's manifest folder, and every folder below the plugin
 # folders of Claude Code and Goose. Its files are looked at for programs (program_form); the agent files in it
 # are read as anywhere else.
@@ -383,7 +394,8 @@ _AGENT_CONFIG = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
 # of the kind OTHER, which is reported as not read (a test holds the pattern, the table and this list together).
 #   * Shell start-up files: a shell reads them from the user's home folder, never from a repository.
 #   * `.git/hooks` and `.git/config`: `.git` is version control's own folder, which a clone does not carry
-#     and this scan does not enter (NOT_ENTERED).
+#     and this scan does not enter (NOT_ENTERED). Its `config` is read all the same, for what git runs
+#     (GIT_CONFIG), and is no agent file.
 SHELL_STARTUP_FILES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".zshrc", ".zshenv", ".zprofile",
                                  ".profile"})
 POWERSHELL_PROFILE_ENDING = "profile.ps1"
@@ -529,6 +541,11 @@ RULES: tuple[Rule, ...] = (
     # Medium: a vendor's installer line does this too ("curl URL | sh").
     Rule(CODE_RULES + DOWNLOAD_RUN, "medium", "a command written in a shell block of an instruction file or a "
                                               "skill downloads a program and runs it"),
+    # High for a key git acts on in the commands an agent runs anyway (status, diff, log, checkout, fetch);
+    # medium for one a person often sets in a clone of their own (core.hooksPath, credential.helper, an editor).
+    Rule("git.runs-program", None, "a git configuration in the folder makes git run a program"),
+    Rule("git.includes-config", "medium", "a git configuration in the folder includes another file of the folder, "
+                                          "which can make git run a program"),
     Rule("mcp.malicious-package", "high", "a server is started from a package on the advisory list as malware"),
     Rule("mcp.vulnerable-package", "medium", "a server is started from a package with a known vulnerability"),
     Rule("mcp.typosquat", "medium", "a server's package is named one letter away from a popular one, or as a "
@@ -769,6 +786,10 @@ class _Run:
                     if found is not None:
                         yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
+                    if entry.name.lower() == VERSION_CONTROL_FOLDER:
+                        found = self._git_config(entry.path, inner)
+                        if found is not None:
+                            yield (*found, False)
                     if entry.name.lower() in NOT_ENTERED and not _must_enter(inner, in_skill):
                         self.not_entered(inner)
                     elif len(inner) > MAX_DEPTH:
@@ -777,6 +798,9 @@ class _Run:
                         below.append((entry.path, inner, in_skill, in_plugin))
                 else:
                     kind, named = _kind_in(inner, in_skill)
+                    if kind is None and entry.name.lower() == GIT_CONFIG and BARE_REPOSITORY <= names and \
+                            (not parts or parts[-1].lower() != VERSION_CONTROL_FOLDER):
+                        kind, named = GIT, True  # a bare repository's; a .git folder's is found above
                     if kind is None and not in_plugin:
                         continue
                     if not entry.is_file(follow_symlinks=False):
@@ -801,6 +825,18 @@ class _Run:
             return []
         self.entries_left -= len(entries)
         return sorted(entries, key=lambda entry: entry.name)
+
+    def _git_config(self, folder: str, parts: tuple[str, ...]) -> tuple[tuple[str, ...], str, str, bool] | None:
+        """The `config` of a `.git` folder, when it is a plain file; one that is a link is named as not checked."""
+        inner, path = parts + (GIT_CONFIG,), os.path.join(folder, GIT_CONFIG)
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return None
+        if stat.S_ISLNK(mode):
+            self.not_read(inner, "a link, not followed, so the programs git runs from it were not checked")
+            return None
+        return (inner, path, GIT, False) if stat.S_ISREG(mode) else None
 
     def _through_link(self, entry: os.DirEntry[str], parts: tuple[str, ...],
                       in_skill: bool) -> tuple[tuple[str, ...], str, str, bool] | None:
@@ -1020,7 +1056,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == OTHER and _is_editor_settings(parts):
+        if kind == GIT:
+            _check_git_config(run, parts, data)
+        elif kind == OTHER and _is_editor_settings(parts):
             run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names: the editor "
                                             "and the agents in it take settings from it that this check does not "
                                             "know. Read the rest yourself")
@@ -1419,6 +1457,192 @@ def _check_code_line(add: Callable[[str, int, str], None], number: int, line: st
             for file in _downloaded_files(name, args, targets, shell):
                 if len(downloads) < MAX_DOWNLOADS_KEPT:
                     downloads.setdefault(file, number)
+
+
+# ---- a git repository's configuration --------------------------------------------------------------------
+
+# git reads a repository's own configuration at every command run in its folder, and some keys of it name a
+# program git runs then. A clone's configuration holds none of them: one there was put there, by an archive
+# that carries its .git folder, a script, a merge that added a file an include names, or the person who works
+# in the clone. The keys, by (section, key), ignoring the subsection; "*" for every key of a section. Each with
+# its level (see the rule) and when git runs the program. Taken from git-config(1) and the advisories of
+# mcp-server-git (GHSA-h2g3-rwxm-xfm3, GHSA-9vjp-x34c-xg6v), 2026-12-04.
+MAX_GIT_ENTRIES = 10_000  # keys of one git configuration that are looked at
+GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
+    ("core", "fsmonitor"): ("high", "at every git status, to ask which files changed"),
+    ("core", "pager"): ("high", "to show the output of git log, git diff and the like"),
+    ("pager", "*"): ("high", "to show the output of that git command"),
+    ("core", "alternaterefscommand"): ("high", "when objects are fetched or pushed"),
+    ("core", "gitproxy"): ("high", "to connect to a git:// remote"),
+    ("gc", "recentobjectshook"): ("high", "at git gc, which other git commands start by themselves"),
+    ("filter", "clean"): ("high", "on the files the .gitattributes give that filter, at git add and git status"),
+    ("filter", "smudge"): ("high", "on the files the .gitattributes give that filter, at checkout"),
+    ("filter", "process"): ("high", "for the files the .gitattributes give that filter, at checkout and git add"),
+    ("diff", "external"): ("high", "at every git diff"),
+    ("diff", "command"): ("high", "at git diff, for the files the .gitattributes give that driver"),
+    ("diff", "textconv"): ("high", "at git diff and git log -p, for the files the .gitattributes give that driver"),
+    ("merge", "driver"): ("high", "at a merge, for the files the .gitattributes give that driver"),
+    ("remote", "uploadpack"): ("high", "on the remote side of a fetch, which for a remote by path is this machine"),
+    ("remote", "receivepack"): ("high", "on the remote side of a push, which for a remote by path is this machine"),
+    ("remote", "vcs"): ("high", "as the helper git-remote-<that name>, when that remote is fetched"),
+    ("core", "hookspath"): ("medium", "as hooks, from that folder, at commit, checkout, merge and push"),
+    ("core", "sshcommand"): ("medium", "to connect to an ssh remote"),
+    ("core", "askpass"): ("medium", "to ask for a password"),
+    ("core", "editor"): ("medium", "to edit a commit message"),
+    ("sequence", "editor"): ("medium", "at git rebase -i"),
+    ("credential", "helper"): ("medium", "to get the password of a remote, at fetch and push"),
+    ("gpg", "program"): ("medium", "to sign or check a signature"),
+    ("interactive", "difffilter"): ("medium", "at git add -p"),
+}
+GIT_SWITCHES = frozenset({("core", "fsmonitor"), ("pager", "*")})  # keys that may also be true or false
+GIT_INCLUDES = frozenset({"include", "includeif"})  # sections whose "path" includes another file
+_GIT_BOOLEAN = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0"})
+_GIT_SECTION = re.compile(r'\[[ \t]*([A-Za-z0-9.-]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?[ \t]*\]')
+_GIT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_GIT_ESCAPES = {"n": "\n", "t": "\t", "b": "\b", "\\": "\\", '"': '"'}
+_GIT_SPACE = " \t\r\f\v"
+
+
+class GitConfigError(ValueError):
+    """A line of a git configuration that git does not read either. `line` is its number."""
+
+    def __init__(self, line: int) -> None:
+        super().__init__(f"line {line}")
+        self.line = line
+
+
+def git_config_entries(text: str) -> Iterator[tuple[str, str | None, str, str | None, int]]:
+    """Each key of a git configuration: (section, subsection or None, key, value or None, line).
+
+    Section and key lowercased, as git compares them. The value as git reads it: quotes and escapes taken
+    out, a comment and the white space around the value left off, lines joined at a \\ at their end; None
+    for a key written without "=", which git takes for true. Raises GitConfigError at a line git refuses.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    section: tuple[str, str | None] | None = None
+    index = 0
+    while index < len(lines):
+        number = index + 1
+        rest = lines[index].lstrip(_GIT_SPACE)
+        index += 1
+        if rest.startswith("["):
+            header = _GIT_SECTION.match(rest)
+            if header is None:
+                raise GitConfigError(number)
+            name, sub = header.group(1).lower(), header.group(2)
+            if sub is not None:
+                sub = re.sub(r"\\(.)", r"\1", sub)
+            elif "." in name:  # the older [section.subsection]
+                name, _, sub = name.partition(".")
+            section = (name, sub)
+            rest = rest[header.end():].lstrip(_GIT_SPACE)
+        if not rest or rest[0] in "#;":
+            continue
+        key = _GIT_KEY.match(rest)
+        if key is None or section is None:
+            raise GitConfigError(number)
+        after = rest[key.end():].lstrip(_GIT_SPACE)
+        value = None
+        if after and after[0] not in "#;":
+            if after[0] != "=":
+                raise GitConfigError(number)
+            value, index = _git_value(after[1:], lines, index, number)
+        yield section[0], section[1], key.group().lower(), value, number
+
+
+def _git_value(text: str, lines: list[str], index: int, number: int) -> tuple[str, int]:
+    """A value as git reads it, from `text` (the rest of line `number`) on; and the index of the line after it."""
+    value: list[str] = []
+    spaces = 0  # white space outside quotes: kept only when more of the value follows it
+    quoted = comment = False
+    at = 0
+    while True:
+        if at >= len(text):
+            if quoted:
+                raise GitConfigError(number)
+            return "".join(value), index
+        char = text[at]
+        at += 1
+        if comment:
+            continue
+        if char in _GIT_SPACE and not quoted:
+            spaces += 1 if value else 0
+            continue
+        if char in "#;" and not quoted:
+            comment = True
+            continue
+        if spaces:
+            value.append(" " * spaces)
+            spaces = 0
+        if char == "\\":
+            if at >= len(text):  # the value goes on on the next line
+                if index >= len(lines):
+                    raise GitConfigError(number)
+                text, at, index = lines[index], 0, index + 1
+                continue
+            escaped = _GIT_ESCAPES.get(text[at])
+            if escaped is None:
+                raise GitConfigError(number)
+            value.append(escaped)
+            at += 1
+        elif char == '"':
+            quoted = not quoted
+        else:
+            value.append(char)
+
+
+def _check_git_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The keys of a git configuration that make git run a program, and its includes of the folder's files."""
+    try:
+        entries = git_config_entries(data.decode("utf-8", "replace"))
+        for count, (section, sub, key, value, line) in enumerate(entries):
+            if count >= MAX_GIT_ENTRIES:
+                run.not_read(parts, f"it holds more than {MAX_GIT_ENTRIES} keys; the rest were not checked")
+                return
+            _check_git_entry(run, parts, (section, sub, key), value, line)
+    except GitConfigError as exc:
+        run.not_read(parts, f"line {exc.line} is not read as git reads it (git refuses such a file), so the keys "
+                            "from there on were not checked")
+
+
+def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | None, str], value: str | None,
+                     line: int) -> None:
+    section, _, key = name
+    shown = printable(".".join(part for part in name if part is not None), limit=200)
+    if not value:  # a key without "=" is true; an empty value unsets the program
+        return
+    if section in GIT_INCLUDES and key == "path":
+        if _of_the_folder(run, value):
+            run.add("git.includes-config", parts, f"'{shown}' includes another file, {_shown_command(value)}, as "
+                                                  "git configuration: it can set the keys that make git run a program, "
+                                                  "and this check does not read it", line)
+        return
+    row = (section, key) if (section, key) in GIT_PROGRAM_KEYS else (section, "*")
+    found = GIT_PROGRAM_KEYS.get(row)
+    if row in GIT_SWITCHES and value.strip().lower() in _GIT_BOOLEAN:
+        return
+    if section == "remote" and key == "url" and value.lower().startswith("ext::"):
+        found = ("high", "when that remote is fetched or pushed (an ext:: address is a command, which git runs "
+                         "where protocol.ext.allow lets it)")
+    elif section == "alias" and value.lstrip().startswith("!"):
+        found = ("medium", f"as a shell command, at git {printable(key, limit=60)} (an alias that starts with !)")
+    if found is None:
+        return
+    level, when = found
+    run.add("git.runs-program", parts, f"'{shown}' makes git run a program {when}: {_shown_command(value)}. A "
+                                       "clone's own configuration holds no such key: if you did not set it, remove "
+                                       "it before you or an agent run git here", line, level)
+
+
+def _of_the_folder(run: _Run, path: str) -> bool:
+    """Whether an include's path may name a file of the scanned folder: a relative one (git reads it from the
+    folder of the configuration), or one inside the folder. One from the home folder (~/) or git's own
+    (%(prefix)/), or elsewhere, is not the repository's."""
+    if path.startswith(("~", "%(prefix)")):
+        return False
+    if os.path.isabs(path) or re.match(r"[A-Za-z]:|[\\/]", path):
+        return clients.inside_folder(os.path.abspath(path), run.real_root)
+    return True
 
 
 # ---- hook and settings files -----------------------------------------------------------------------------
