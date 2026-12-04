@@ -536,7 +536,8 @@ class TheCommandClaudeCodeRuns(InstallTest):
     LOADED_FOR_A_PLAIN_CALL = frozenset({
         "__main__", "audit_chain", "auditlog", "claude_hooks", "cli_common", "cli_hook", "commands", "detector",
         "filelock", "firewall", "home", "hook_state", "jsonutil", "leaks", "matchers", "policy", "policy_errors",
-        "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates", "textutil"})
+        "server_env", "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates",
+        "textutil"})  # server_env: the secret guard reads which variables hold a secret (server_env.secret_values)
     # Standard-library modules that are slow to load and that no plain call needs.
     NEVER_FOR_A_PLAIN_CALL = ("asyncio", "concurrent", "difflib", "email", "getpass", "http", "logging",
                               "multiprocessing", "selectors", "socket", "ssl", "subprocess", "unittest")

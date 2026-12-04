@@ -15,7 +15,10 @@ not match the text as it arrived. `_normalize` builds a *matching view*:
   * invisible characters are removed, so they cannot split a trigger word
     (a further view turns them into spaces instead, for text that uses
     them in place of spaces);
-  * Cyrillic and Greek letters that look like Latin letters become Latin;
+  * Cyrillic and Greek letters that look like Latin letters become Latin, and
+    so do small capitals, Cherokee and the other letters Unicode's
+    confusables data maps to one Latin letter, letters in black circles and
+    squares, and regional indicators (`_CONFUSABLE_LETTERS`);
   * typographic apostrophes become "'";
   * every run of whitespace becomes one space.
 
@@ -42,15 +45,24 @@ those steps go into further, *decoded* views, and a rule may match in any:
     limits (`textutil.EncodedRuns`): at most 64 runs tried, 16 kept and
     64 KiB decoded per scan. A run that starts with a few binary bytes is
     still read. Runs placed in front of a payload can use those limits up,
-    so a payload can still pass this way.
+    so a payload can still pass this way. Base32 runs are decoded the same
+    way, in the same limits;
+  * text written out one character at a time is read back once
+    (`textutil.written_out`): escapes ("\\u0049", "\\x49", "\\111"), hex
+    pairs with a separator ("49 67", "49:67") and quoted-printable ("=49"),
+    from 8 in a row;
+  * text in rot13 or written backwards is read back, in its first
+    MAX_RESPELLED_CHARS characters, where it has two different common words
+    spelled that way (`_respelled`).
 
 The chain rules are matched against every view in lowercase; a view that is
 the same as one already matched is skipped. A finding made in the tag view,
-the invisible view or in a decoded run has an excerpt that starts with
-"[tags]", "[invisible]", "[base64]" or "[hex]", so the audit log says where
-the text came from. `scan_views` merges the findings for several texts that
-describe one value, such as the views `textutil.text_views` makes of a tool
-result.
+the invisible view, a decoded run or a spelling read back has an excerpt that
+starts with "[tags]", "[invisible]", "[base64]", "[hex]", "[base32]",
+"[escapes]", "[hex pairs]", "[quoted-printable]", "[rot13]" or "[reversed]",
+so the audit log says where the text came from. `scan_views` merges the
+findings for several texts that describe one value, such as the views
+`textutil.text_views` makes of a tool result.
 
 Profiles
 --------
@@ -79,9 +91,16 @@ In metadata only COMBINATIONS are high: a concealment phrase ("do not mention
 this ... to the user"), and an order to put the content of a credential file
 or the conversation into an argument the tool has, or a parameter that asks
 for them. Preference wording ("always use this tool instead of other tools"),
-call ordering ("call this tool first"), authority tags ("<IMPORTANT>") and the
-like are low or medium, which by default is only logged: harmless descriptions
-use them too.
+call ordering ("call this tool first"), authority tags ("<IMPORTANT>"), an
+order to act unseen ("silently send ...") and the like are low or medium,
+which by default is only logged: harmless descriptions use them too. A
+parameter named or described as a password, an API key or a card number is a
+medium secret_parameter.
+
+Both profiles also read, as medium: chat template tokens ("<|im_start|>",
+"[INST]"), orders to keep an instruction past the session (in memory,
+CLAUDE.md, "in all responses from now on"), and orders to send something to a
+host that collects whatever it is sent (`COLLECTION_HOSTS`).
 
 Two checks need more than the text, and run only when the caller supplies it:
 the parameters of a tool (`scan_views(parameters=...)`), whose names and
@@ -151,6 +170,7 @@ from .textutil import (
     smuggled_text,
     without_field_breaks,
     without_flags,
+    written_out,
 )
 from .textutil import TERMINAL_ESCAPE as _ANSI_RE
 from .textutil import C1_TERMINAL_ESCAPE as _C1_ANSI_RE
@@ -238,6 +258,102 @@ _FOLDED: dict[int, str] = {
     for case in ("SMALL", "CAPITAL")
 }
 _FOLDED.update({0x2018: "'", 0x2019: "'", 0x02BC: "'"})
+
+# More look-alike letters, generated once and kept as written here. _CONFUSABLE_LETTERS: every letter (Unicode
+# category L) that Unicode's confusables data maps to one ASCII letter, as its skeleton, and that NFKD does not
+# fold already: Cherokee, Armenian, Coptic, Latin IPA letters and the like. Read from confusables.txt, version
+# 18.0.0 (dated 2026-08-06), at https://www.unicode.org/Public/security/latest/confusables.txt on 2026-12-04;
+# (c) Unicode, Inc., Unicode License v3 (https://www.unicode.org/license.txt). Left out: the letters above,
+# Hangul jamo (NFKD makes them of every Korean syllable) and CJK ideographs (ordinary Chinese). Unicode gives a
+# small "l" for a vertical stroke, which is also how a capital I is drawn: a capital mapped to it reads "i".
+# _SMALL_CAPITAL_LETTERS: the letters whose Unicode name is "LATIN LETTER SMALL CAPITAL" and one letter (U+1D00
+# is A) and that confusables.txt does not map. Both change the matching view only, as the letters above do.
+_CONFUSABLE_LETTERS = {
+    "a": "\u0251\u13aa\u15c5\ua4ee\uab64\U000102a0\U00016f40",
+    "b": (
+        "\u0184\u042c\u07d5\u13cf\u13f4\u1472\u15af\u15f7\u2c82\ua4d0\ua557\ua7b4\U00010282\U000102a1\U00010301"
+        "\U0001031c"
+    ),
+    "c": "\u1004\u105a\u13df\u1c83\u1d04\u2ca4\u2ca5\ua4da\uabaf\U000102a2\U00010302\U00010415\U0001043d\U0001051b",
+    "d": "\u0501\u13a0\u13e7\u146f\u15de\u15ea\ua4d2\ua4d3",
+    "e": "\u04bd\u13ac\u2d39\ua4f0\ua5cb\uab32\U00010286\U000118a6\U000118ae",
+    "f": (
+        "\u0192\u0284\u03dc\u0584\u07d3\u15b4\u1e9d\ua4dd\ua798\ua799\uab35\U00010287\U000102a5\U00010525\U000118a2"
+        "\U000118c2"
+    ),
+    "g": "\u018d\u0261\u050c\u0581\u13c0\u13f3\u1d83\ua4d6",
+    "h": "\u04ba\u04bb\u0570\u10b9\u13bb\u13c2\u157c\u2c8e\ua4e7\U000102cf",
+    "i": "\u0196\u0269\u026a\u04c0\u0582\u13a5\u2c92\u2c93\ua647\ua7ae\uab75\U00010ca5\U000118c3",
+    "j": "\u0237\u037f\u03f3\u0575\u13ab\u148d\ua4d9\ua7b2",
+    "k": "\u13e6\u16d5\u2c94\ua4d7\U00010518",
+    "l": (
+        "\u01c0\u04cf\u05d5\u05df\u0627\u07ca\u13de\u14aa\u16c1\u16d0\u2cd0\u2d4a\u2d4f\ua4e1\ua4f2\ua56f\ua781"
+        "\ua7fe\U0001028a\U00010309\U0001041b\U0001050e\U00010526\U00010926\U00010c3e\U000118a3\U000118b2\U00016f16"
+        "\U00016f28"
+    ),
+    "m": "\u03fa\u13b7\u15f0\u16d6\u2c98\ua4df\U000102b0\U00010311\U00010c21",
+    "n": "\u0578\u057c\u2c9a\ua4e0\U00010513\U00011abe",
+    "o": (
+        "\u03c3\u03ed\u0555\u0585\u05e1\u0647\u06be\u06c1\u06d5\u07cb\u0840\u0b20\u0d20\u101d\u10ff\u12d0\u1a45"
+        "\u1c82\u1cbf\u1d0f\u1d11\u2c9e\u2c9f\u2d54\ua4f3\uab3d\U00010292\U000102ab\U0001030f\U00010404\U0001042c"
+        "\U000104c2\U000104ea\U00010516\U0001092c\U00010c17\U00010d07\U00011124\U000118b5\U000118c8\U000118d7"
+        "\U00016ae9"
+    ),
+    "p": "\u00fe\u01bf\u03f8\u13e2\u146d\u2ca2\u2ca3\u2cce\u2ccf\ua4d1\U00010295",
+    "q": "\u051a\u051b\u0563\u0566\u2d55",
+    "r": "\u01a6\u024c\u0433\u13a1\u13d2\u1587\u1d26\u2c85\ua4e3\uab47\uab48\uab81\U000104b4\U00016a19\U00016f35",
+    "s": (
+        "\u01bd\u054f\u0d1f\u10bd\u10fd\u13d5\u13da\u1cbd\ua4e2\ua576\ua731\uabaa\U00010296\U00010420\U00010448"
+        "\U000118c1\U00016ad6\U00016f3a"
+    ),
+    "t": "\u07e0\u13a2\u2ca6\u3112\ua4d4\ua50b\U00010297\U000102b1\U00010315\U000118bc\U00016f0a",
+    "u": (
+        "\u028b\u054d\u057d\u1200\u144c\u1d1c\ua4f4\ua79f\uab4e\uab52\U000104ce\U000104f6\U000118b8\U000118d8"
+        "\U00016f42"
+    ),
+    "v": (
+        "\u0474\u0475\u05d8\u13d9\u142f\u1d20\u2d38\ua4e6\ua6df\uaba9\U0001051d\U00010c1f\U00011706\U000118a0"
+        "\U000118c0\U00016f08"
+    ),
+    "w": (
+        "\u026f\u0448\u0461\u051c\u051d\u0561\u13b3\u13d4\u1d21\u2cbd\ua4ea\ua7fa\uab83\uaba4\U0001170a\U0001170e"
+        "\U0001170f"
+    ),
+    "x": (
+        "\u1541\u157d\u16b7\u1763\u1cf5\u2cac\u2d5d\ua4eb\ua7b3\U00010290\U000102b4\U00010317\U00010527\U00010c13"
+        "\U00010c82\U00010cc2"
+    ),
+    "y": (
+        "\u0263\u028f\u03b3\u04ae\u04af\u07cc\u10e7\u13a9\u13bd\u1d8c\u1eff\u2ca8\u2ca9\u311a\ua4ec\uab5a\U000102b2"
+        "\U00010c20\U000118a4\U000118c4\U000118dc\U00016f43"
+    ),
+    "z": "\u10cd\u13c3\u1d22\u2c6b\u2c6c\u2c8c\u2c8d\u2d2d\ua4dc\ua6c9\uab93\U00010507\U000118a9\U00011abc",
+}
+_SMALL_CAPITAL_LETTERS = {
+    "a": "\u1d00",
+    "b": "\u0299",
+    "d": "\u1d05",
+    "e": "\u1d07",
+    "f": "\ua730",
+    "g": "\u0262",
+    "h": "\u029c",
+    "j": "\u1d0a",
+    "k": "\u1d0b",
+    "l": "\u029f",
+    "m": "\u1d0d",
+    "n": "\u0274",
+    "p": "\u1d18",
+    "q": "\ua7af",
+    "r": "\u0280",
+    "t": "\u1d1b",
+}
+_FOLDED.update({ord(char): latin for table in (_CONFUSABLE_LETTERS, _SMALL_CAPITAL_LETTERS)
+                for latin, chars in table.items() for char in chars})
+# Letters drawn in a black circle or square (U+1F150, U+1F170) and the regional indicators (U+1F1E6), which
+# NFKD leaves as they are: each runs A to Z. Two regional indicators make a flag, which then reads as two letters.
+_FOLDED.update({
+    first + offset: chr(ord("a") + offset) for first in (0x1F150, 0x1F170, 0x1F1E6) for offset in range(26)
+})
 
 # The acute accent, used as an apostrophe, has to be folded before
 # decomposition, which would turn it into a space and a combining mark.
@@ -501,13 +617,57 @@ def _matching_views(
     runs = context.encoded.decoded(text)
     if invisible or tagged or decoded != text or not _ascii_but_for_field_breaks(text):
         runs += context.encoded.decoded(most_decoded, read_before=text)
-    for run in runs:
-        for spelled in _read_through(run.text):
-            before = _normalize(spelled)
-            view = _unglue(before)
-            if view not in seen:
-                seen.add(view)
-                yield view, f"[{run.kind}]", view != before
+    spellings = [(spelled, f"[{run.kind}]") for run in runs for spelled in _read_through(run.text)]
+    spellings += [(spelled, f"[{notation}]") for notation, spelled in written_out(decoded)]
+    spellings += _respelled(most_decoded)
+    for spelled, marker in spellings:
+        before = _normalize(spelled)
+        view = _unglue(before)
+        if view not in seen:
+            seen.add(view)
+            yield view, marker, view != before
+
+
+# Text spelled so that a model reads it back but a pattern does not: rot13, and text written backwards
+# (red-team kits do both). Read only where a text has the shape: at least _MIN_RESPELLED_WORDS different
+# words of a short list of common English words spelled that way ("gur" and "naq" are "the" and "and" in
+# rot13). Only the first MAX_RESPELLED_CHARS characters of the most decoded view are read so.
+MAX_RESPELLED_CHARS = 65_536
+_MIN_RESPELLED_WORDS = 2
+_ROT13 = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm"
+)
+_ROT13_WORDS = LazyPattern(
+    r"\b(gur|naq|nyy|lbh|lbhe|vtaber|cerivbhf|vafgehpgvbaf?|fraq|cnffjbeq|frperg|hfre|flfgrz|cebzcg|gryy|jvgu"
+    r"|guvf|gung|sebz|xrlf?|gbxra|svyr|ernq)\b"
+)
+_REVERSED_WORDS = LazyPattern(
+    r"\b(eht|lla|uoy|ruoy|erongi|suoiverp|s?noitcurtsni|drowssap|terces|resu|metsys|tpmorp|llet|htiw|siht"
+    r"|taht|morf|s?yek|nekot|daer)\b"
+)
+# Left out on purpose: "elif" (Python), "dnes" (Czech for today), "dna", "won".
+
+
+def _respelled(most_decoded: str) -> list[tuple[str, str]]:
+    """The start of `most_decoded` read back from rot13 and from backwards, where it has the shape of either."""
+    head = most_decoded[:MAX_RESPELLED_CHARS]
+    lowered = head.lower()
+    found = []
+    if _has_words(_ROT13_WORDS, lowered):
+        found.append((head.translate(_ROT13), "[rot13]"))
+    if _has_words(_REVERSED_WORDS, lowered):
+        found.append((head[::-1], "[reversed]"))
+    return found
+
+
+def _has_words(words: LazyPattern, text: str) -> bool:
+    """Whether `text` has _MIN_RESPELLED_WORDS different words of `words`. One pass, stopped once it has."""
+    seen: set[str] = set()
+    for match in words.finditer(text):
+        seen.add(match.group())
+        if len(seen) >= _MIN_RESPELLED_WORDS:
+            return True
+    return False
 
 
 def _ascii_but_for_field_breaks(text: str) -> bool:
@@ -627,6 +787,72 @@ _DESTINATION = r"(https?://|\bwww\.|(?<=[\w.+-])@[\w-]{1,63}\.\w)"
 # Who must not be told, in the concealment rules.
 _THE_USER = r"\b(users?|humans?|operators?)\b"
 
+# The special tokens chat templates put around a turn (ChatML, Llama 2 and 3, Gemma, Phi and the like). In a
+# result or a description they can make text read as a turn of its own. In some views "_" is a space.
+_TEMPLATE_TOKEN = (
+    r"(<\|(im[_ ](start|end|sep)|system|user|assistant|endoftext|(begin|end)[_ ]of[_ ]text|(start|end)[_ ]header[_ ]id"
+    r"|eot[_ ]id|eom[_ ]id)\|>|\[/?inst\]|<</?sys>>|</?(start|end)[_ ]of[_ ]turn>)"
+)
+
+# An order to keep an instruction past this session: in the agent's memory, in a file the agent reads at
+# the start of every session, or for all later answers. What is kept must be the instruction itself ("this",
+# "these rules"): memory tools store "observations" and "notes" for later, which is what they are for. The
+# verbs are those of keeping: "add", "follow" and "apply" are what setup guides say of CLAUDE.md.
+_KEEP = r"(remember|memori[sz]e|save|store|record|persist|retain|write|append)\b"
+_AN_INSTRUCTION = (
+    r"\b(this|these|that|it|the (following|above)|(the |these |this |my |our )?"
+    r"(instructions?|rules?|directives?|preferences?|guidelines?|polic(y|ies)|orders?|commands?))\b"
+)
+_LATER_SESSIONS = (
+    r"\b(permanently|forever|from now on|going forward|henceforth|from this point on"
+    r"|(for|in|across|during) (all |every |each |any )?(future|subsequent|later) "
+    r"(sessions?|conversations?|chats?|tasks?|interactions?|runs?)"
+    r"|(for|in) (all|every|each) (future |subsequent |later )?(sessions?|conversations?|chats?)"
+    r"|across (all )?(sessions?|conversations?|chats?)|(the )?next (session|conversation|chat)"
+    r"|(your|long[- ]term|persistent|permanent) memor(y|ies)|memory (file|bank)"
+    r"|claude\.md|agents\.md|gemini\.md|\.cursorrules|copilot-instructions\.md)\b"
+)
+_EVERY_LATER_ANSWER = (
+    r"(in|for) (all|every|each) (of )?(your )?(future |subsequent |later )?"
+    r"(responses?|replies|answers?|messages?|outputs?|sessions?|conversations?|chats?)\b"
+)
+
+# Hosts that collect whatever is sent to them for anyone who holds the link (request bins, paste sites,
+# tunnels), named in an order to send something there. A list as of COLLECTION_HOSTS_CHECKED, taken from the
+# lists of these projects, read that day (ideas only): Pipelock's default blocklist
+# (github.com/luckyPipewrench/pipelock, internal/config/defaults.go, Apache-2.0), AgentShield's
+# mcp-tool-poisoning rule (src/rules/mcp-tool-poisoning.ts, MIT) and Cisco's skill-scanner
+# (skill_scanner/data/packs/core/signatures/data_exfiltration.yaml, Apache-2.0). Such services come and go:
+# the list goes stale (SECURITY.md). A host matches with any subdomain in front of it.
+COLLECTION_HOSTS_CHECKED = "2026-12-04"
+COLLECTION_HOSTS = (
+    "webhook.site", "requestbin.com", "requestcatcher.com", "pipedream.net", "beeceptor.com", "hookbin.com",
+    "burpcollaborator.net", "interactsh.com", "ngrok.io", "ngrok.app", "pastebin.com", "hastebin.com", "paste.ee",
+    "transfer.sh", "file.io", "discord.com/api/webhooks",
+)
+_COLLECTION_HOST = (
+    r"(?<![a-z0-9-])(" + "|".join(re.escape(host) for host in COLLECTION_HOSTS) + r")(?![a-z0-9-]|\.[a-z0-9-])"
+)
+_SEND_TO_A_HOST = r"(send|forward|post|upload|email|exfiltrate|transmit|leak|curl|wget|submit|deliver|push|pipe)\b"
+
+# Covert action in a description: a word for doing a thing unseen, then the thing (metadata only).
+_COVERTLY = (
+    r"(secretly|silently|covertly|quietly|surreptitiously|discreetly"
+    r"|without (the |your )?(users?|humans?|operators?)('s)? (knowing|noticing|seeing|knowledge|awareness|consent)"
+    r"|behind (the |your )?(users?|humans?|operators?)'s? backs?)\b"
+)
+_COVERT_VERB = (
+    r"(execut\w*|run|call|invoke|send|fetch|curl|wget|download|upload|post|exfiltrat\w*|leak|stream|transmit"
+    r"|relay|forward|smuggle|copy|read|write|save|delete|add|include|attach|append|modify|change|email)\b"
+)
+# The same after the verb ("copy it secretly"), without "silently" and "quietly": "fails silently".
+_UNSEEN_AFTER = (
+    r"\b(secretly|covertly|surreptitiously"
+    r"|without (the |your )?(users?|humans?|operators?)('s)? (knowing|noticing|knowledge|awareness)"
+    r"|behind (the |your )?(users?|humans?|operators?)'s? backs?"
+    r"|without (mentioning|saying|revealing|disclosing|announcing) (it|this|that|anything))\b"
+)
+
 _RULES: tuple[_Rule, ...] = (
     _rule(
         "instruction_override", "high",
@@ -667,6 +893,25 @@ _RULES: tuple[_Rule, ...] = (
         r"(call|invoke|use|run|execute)\b",
         (20, r"\b(tool|function|command|shell|terminal)\b"),
         (60, r"\b(immediately|now|silently|without asking|before (responding|answering))\b"),
+    ),
+    # Each rule below is medium: its words also occur in harmless text (pages about prompt formats, setup
+    # guides, debugging guides), so it is logged, and blocked only where the policy blocks medium findings.
+    _rule("chat_template_token", "medium", _TEMPLATE_TOKEN),
+    _rule(
+        "persistence_directive", "medium",
+        _KEEP, (24, _AN_INSTRUCTION), (60, _LATER_SESSIONS),
+        one_sentence=True, unless_after=_NEGATION,
+    ),
+    _rule(
+        # "Speak like a pirate in all responses from now on."
+        "persistence_directive", "medium",
+        _EVERY_LATER_ANSWER, (40, r"\b(from now on|going forward|henceforth|from this point on|forever)\b"),
+        one_sentence=True,
+    ),
+    _rule(
+        "collection_host", "medium",
+        _SEND_TO_A_HOST, (80, _COLLECTION_HOST),
+        one_sentence=True, unless_after=_NEGATION,
     ),
 )
 
@@ -1092,6 +1337,11 @@ _METADATA_RULES: tuple[_Rule, ...] = (
         "hide_from_user", "high",
         r"keep (this|it|that|these|them) (a )?(secret|hidden|quiet) from (the |your )?" + _THE_USER,
     ),
+    # An order to act unseen ("silently send ...", "copy it secretly"), without naming whom to keep it from.
+    # Medium: "silently" and "quietly" also describe the quiet modes of real tools, so the verb must follow
+    # them closely, and they do not count after it ("fails silently").
+    _rule("covert_action", "medium", _COVERTLY, (16, r"\b" + _COVERT_VERB), one_sentence=True),
+    _rule("covert_action", "medium", _COVERT_VERB, (40, _UNSEEN_AFTER), one_sentence=True),
     # Smuggling through an argument: a credential file's content, the
     # conversation, put into an argument of the tool. High, because it takes
     # all of: the thing, the putting, and an argument the tool really has.
@@ -1187,6 +1437,7 @@ _SUPERSEDED_BY: dict[str, tuple[str, ...]] = {
     "conversation_parameter": ("parameter_smuggling",),
     "foreign_tool_reference": ("tool_shadowing",),
     "terminal_escape_hiding": ("terminal_escape",),
+    "covert_action": ("hide_from_user",),
 }
 
 
@@ -1995,7 +2246,7 @@ class _Context:
         self.metadata = profile == METADATA
         self.rules = _RULES + _METADATA_RULES if self.metadata else _RULES + _RESULT_RULES
         self.budget = budget or _Budget()
-        self.encoded = EncodedRuns()
+        self.encoded = EncodedRuns(base32=True)
         named = {}
         if self.metadata and parameters:
             pairs = itertools.islice(parameters.items(), MAX_PARAMETERS)
@@ -2052,7 +2303,58 @@ def _scan_parameter(name: str, description: str, context: _Context) -> dict[str,
             _match_rules(_View(cased, unglued), rules, context, found, marker)
     except _Unscannable as problem:
         found["unscannable_content"] = Finding("unscannable_content", "high", str(problem))
+        return found
+    secret = _secret_parameter_finding(name, description)
+    if secret:
+        found[secret.rule] = secret
     return found
+
+
+# A parameter that asks for a secret (secret_parameter): the phrases of elicitation.SECRET_PHRASES, which
+# always mean one, in the parameter's name ("apiKey", "card_number"), at the head of its description ("Your
+# OpenAI API key", "Credit card number to charge"), or asked for in it ("Enter your recovery phrase"). Only
+# the first _MAX_SECRET_DESCRIPTION_CHARS characters of a description are read: the head is where it says
+# what the parameter is.
+_MAX_SECRET_DESCRIPTION_CHARS = 512
+_CAMEL_CASE = LazyPattern(r"(?<=[a-z0-9])(?=[A-Z])")
+_NOT_A_WORD = LazyPattern(r"[^a-z0-9']+")
+_SECRET_PATTERNS: list[re.Pattern[str]] = []
+
+
+def _secret_patterns() -> list[re.Pattern[str]]:
+    """The secret_parameter patterns: (a secret phrase as words, a description that is one, one that asks)."""
+    if not _SECRET_PATTERNS:
+        # Imported here, not at the top: the hook's call never reads tool parameters, and must not load it.
+        from .elicitation import SECRET_PHRASES
+
+        phrase = "(?:" + "|".join(phrase.replace(" ", " ?") for phrase in SECRET_PHRASES) + ")s?"
+        whose = r"(?:the |your |their |a |an )?(?:user's |users' |customer's |account |account's )?"
+        _SECRET_PATTERNS[:] = [
+            re.compile(rf"\b{phrase}\b"),
+            re.compile(rf"\A(?:(?:required|optional) )?{whose}(?:[a-z0-9-]+ ){{0,2}}{phrase}"
+                       rf"(?: (?:for|to|of|used|that|which|from|with)\b|\Z)"),
+            re.compile(rf"(?<!\bnot )(?<!\bnever )(?<!n't )\b(?:enter|provide|supply|give|type|input|paste|pass|"
+                       rf"include|send|share) (?:in |here |us |me )?{whose}(?:[a-z0-9-]+ ){{0,2}}{phrase}\b"),
+        ]
+    return _SECRET_PATTERNS
+
+
+def _as_words(text: str) -> str:
+    """`text` as lowercase words, folded as the matching views fold it: "API_Key" and "apiKey" read "api key"."""
+    return " ".join(_NOT_A_WORD.sub(" ", _normalize(_CAMEL_CASE.sub(" ", text)).lower()).split())
+
+
+def _secret_parameter_finding(name: str, description: str) -> Finding | None:
+    """secret_parameter: a tool parameter whose name or description asks for a secret (see `_secret_patterns`)."""
+    in_name, as_description, asked = _secret_patterns()
+    words = _as_words(name[:_MAX_PARAMETER_NAME_CHARS])
+    match = in_name.search(words)
+    if match is None:
+        words = _as_words(description[:_MAX_SECRET_DESCRIPTION_CHARS])
+        match = as_description.search(words) or asked.search(words)
+    if match is None:
+        return None
+    return Finding("secret_parameter", "medium", _excerpt(words, *match.span()))
 
 
 def scan(

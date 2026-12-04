@@ -136,6 +136,101 @@ class ToolsNoListHasShown(unittest.TestCase):
         self.assertEqual(h.firewall.tool_labels("prompts/get"), frozenset())
 
 
+class CallsToAToolNoListShowed(unittest.TestCase):
+    """The proxy command refuses a tools/call to a tool that no tools/list of the session showed and no pin holds.
+
+    Such a tool was reviewed by nobody (scanner, pins, the person reading the
+    list), and a broad allow rule would let it through: a server could keep a
+    tool out of its list and still answer for it.
+    """
+
+    ALLOW_ALL = Policy.from_dict({"default": "allow"})
+
+    def harness(self, monitor=False):
+        self.audit = temporary_folder(self) / "audit.jsonl"
+        return Harness(Firewall(self.ALLOW_ALL, audit_path=self.audit, monitor=monitor), refuse_unlisted_calls=True)
+
+    def refused(self, h, msg_id, name):
+        h.from_client(call(msg_id, name, {}))
+        self.assertEqual(h.sent_to_server(), [], f"the call to {name} reached the server")
+        (refusal,) = h.sent_to_client()
+        return refusal
+
+    def test_a_call_before_any_list_is_refused_whatever_the_policy_allows(self):
+        h = self.harness()
+        refusal = self.refused(h, 1, "read_file")
+        self.assertTrue(refusal["result"]["isError"])
+        self.assertIn("list the tools first", refusal["result"]["content"][0]["text"])
+        (record,) = [r for r in records(self.audit) if r.get("event") == "call"]
+        self.assertEqual((record["tool"], record["action"], record["rule"]), ("read_file", "block", "quarantine"))
+        self.assertIn("no tools/list of this session showed this tool", record["reason"])
+        self.assertNotIn("quarantine", refusal["result"]["content"][0]["text"])
+
+    def test_a_tool_the_list_showed_can_be_called_and_one_it_left_out_cannot(self):
+        h = self.harness()
+        h.round_trip(request(1, "tools/list"), {"tools": TOOLS})
+        h.from_client(call(2, "read_file", {"path": "a.txt"}))
+        self.assertEqual(len(h.sent_to_server()), 1)
+        self.refused(h, 3, "delete_everything")
+
+    def test_a_tool_on_a_later_page_counts_once_that_page_was_listed(self):
+        h = self.harness()
+        h.round_trip(request(1, "tools/list"), {"tools": TOOLS[:1], "nextCursor": "p2"})
+        self.refused(h, 2, "fetch_page")
+        h.round_trip(request(3, "tools/list", {"cursor": "p2"}), {"tools": TOOLS[1:]})
+        h.from_client(call(4, "fetch_page", {"url": "https://example.com"}))
+        self.assertEqual(len(h.sent_to_server()), 1)
+
+    def test_a_tool_a_later_list_leaves_out_stays_callable(self):
+        h = self.harness()
+        h.round_trip(request(1, "tools/list"), {"tools": TOOLS})
+        h.round_trip(request(2, "tools/list"), {"tools": TOOLS[:1]})
+        h.from_client(call(3, "post_message", {"channel": "#a", "text": "hi"}))
+        self.assertEqual(len(h.sent_to_server()), 1)
+
+    def test_a_tool_a_pin_holds_can_be_called_before_the_list_comes(self):
+        pins_path = temporary_folder(self) / "pins.json"
+        Harness(Firewall(self.ALLOW_ALL), pins=ToolPins(pins_path)).round_trip(request(1, "tools/list"),
+                                                                              {"tools": TOOLS[:1]})
+        h = Harness(Firewall(self.ALLOW_ALL), pins=ToolPins(pins_path), refuse_unlisted_calls=True)
+        h.from_client(call(2, "read_file", {}))
+        self.assertEqual(len(h.sent_to_server()), 1)  # a client may call from a list it cached
+        self.refused(h, 3, "fetch_page")
+        off = Harness(Firewall(self.ALLOW_ALL), pins=ToolPins(pins_path, enabled=False), refuse_unlisted_calls=True)
+        self.refused(off, 4, "read_file")  # with pins off, no pin holds anything
+
+    def test_monitor_mode_records_it_and_lets_the_call_go_on_to_the_policy(self):
+        h = self.harness(monitor=True)
+        h.from_client(call(1, "read_file", {}))
+        self.assertEqual(len(h.sent_to_server()), 1)
+        (record,) = [r for r in records(self.audit) if r.get("rule") == "quarantine"]
+        self.assertEqual(record["action"], "would_block")
+
+    def test_names_past_the_limit_count_as_not_listed(self):
+        h = self.harness()
+        with mock.patch.object(mcp_proxy, "MAX_KNOWN_NAMES", 2):
+            h.round_trip(request(1, "tools/list"), {"tools": TOOLS[:2]})
+            h.round_trip(request(4, "tools/list"), {"tools": TOOLS})
+        h.from_client(call(2, "read_file", {}))
+        self.assertEqual(len(h.sent_to_server()), 1)
+        self.refused(h, 3, "post_message")
+
+    def test_a_proxy_built_in_code_without_it_lets_such_a_call_through_as_before(self):
+        h = Harness(Firewall(self.ALLOW_ALL))
+        h.from_client(call(1, "read_file", {}))
+        self.assertEqual(len(h.sent_to_server()), 1)
+
+    def test_many_calls_to_unlisted_tools_are_refused_quickly(self):
+        h = self.harness()
+        h.round_trip(request(1, "tools/list"), {"tools": TOOLS})
+        started = time.monotonic()
+        for number in range(2_000):
+            h.from_client(call(10 + number, f"hidden_{number}", {}))
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(h.sent_to_server(), [])
+        self.assertEqual(len(h.sent_to_client()), 2_000)
+
+
 # ---- PROXY-2: sampling -------------------------------------------------------------------------------
 
 def sampling(msg_id, include="absent"):

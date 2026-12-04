@@ -1112,6 +1112,24 @@ def _redirections(tokens: list[str], attached: bool) -> tuple[list[str], list[st
     return words, targets
 
 
+# PowerShell's Unicode escape inside a double-quoted string: `u{x}, one to six hex digits, at most 10FFFF
+# (about_Special_Characters). Only in double quotes; elsewhere a backtick keeps the next character as it is.
+_UNICODE_ESCAPE = LazyPattern(r"`u\{([0-9A-Fa-f]{1,6})\}")
+
+
+def _escaped_character(digits: str) -> str:
+    """The character a `u{...} stands for; "" for one past 10FFFF, a surrogate or a control character.
+
+    The reader's own marks are control characters (_SUBST ...), and no program or path is named with a
+    control character, so such an escape is read as it was before (the backtick dropped, the rest kept).
+    """
+    value = int(digits, 16)
+    if value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+        return ""
+    character = chr(value)
+    return "" if value < 0x20 or 0x7F <= value < 0xA0 else character
+
+
 def _powershell_words(segment: str) -> tuple[list[str], list[str]]:
     """The words of one PowerShell simple command (quotes and backtick escapes removed), and its targets."""
     return _redirections(_powershell_word_list(segment), attached=True)
@@ -1142,7 +1160,12 @@ def _powershell_word_list(segment: str) -> list[str]:
         elif c == '"':
             i += 1
             while i < n and not (segment[i] == '"' and segment[i + 1:i + 2] != '"'):
-                if segment[i] in '`"' and i + 1 < n:
+                escape = _UNICODE_ESCAPE.match(segment, i) if segment[i] == "`" else None
+                character = _escaped_character(escape.group(1)) if escape else ""
+                if character:
+                    current.append(character)  # "`u{69}wr" is iwr to PowerShell 6 and later
+                    i = escape.end()
+                elif segment[i] in '`"' and i + 1 < n:
                     current.append(segment[i + 1])
                     i += 2
                 else:
@@ -1300,25 +1323,46 @@ def _check_program_word(word: str, shell: str) -> None:
         raise Unreadable("the program's name holds a wildcard or a brace expansion, which the shell expands")
 
 
-def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline: int,
-                     position: int, groups: tuple[str, ...] = ()) -> list[_Command]:
-    """The command (or commands) one segment runs: assignments, keywords and wrappers peeled off."""
-    rest = list(words)
-    if shell == "powershell":
-        rest = _powershell_statement(rest)
-    rest = _strip_keywords(rest, shell)
+@dataclass(frozen=True)
+class _Peeled:
+    """What the wrappers peeled off before a program runner said of the program it runs (_simple_commands)."""
 
-    chdir: list[str] = []
-    fed: str | None = None
-    relined = False
+    count: int
+    chdir: tuple[str, ...]
+    fed: str | None
+    feeder: str
+    relined: bool
+    places: list[int]  # places read as a runner's program so far in this segment, shared by every reading
+
+
+def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline: int,
+                     position: int, groups: tuple[str, ...] = (), peeled_off: _Peeled | None = None) -> list[_Command]:
+    """The command (or commands) one segment runs: assignments, keywords and wrappers peeled off.
+
+    A program runner (_places_of_the_program) whose program may stand in more than one place gives one
+    command for each place, and itself with its own words: the readings add up.
+    """
+    rest = list(words)
+    if peeled_off is None:
+        if shell == "powershell":
+            rest = _powershell_statement(rest)
+        rest = _strip_keywords(rest, shell)
+        peeled_off = _Peeled(0, (), None, "", False, [0])
+    else:
+        rest = _strip_keywords(rest, shell, after_wrapper=True)
+
+    chdir: list[str] = list(peeled_off.chdir)
+    fed: str | None = peeled_off.fed
+    feeder = peeled_off.feeder  # xargs or parallel, the program that set `fed`
+    relined = peeled_off.relined
 
     def command(program: str, after: list[str], written: str = "") -> _Command:
         return _Command(program, tuple(after), tuple(targets), shell, pipeline, position, written, groups,
                         tuple(chdir), fed, relined)
 
     if not rest:
-        return [command("", [])] if targets or groups else []
-    peeled = 0
+        return [command("", [])] if (targets or groups) and peeled_off.count == 0 else []
+    peeled = peeled_off.count
     while rest:
         word = rest[0]
         if word in _HEADERS:
@@ -1330,6 +1374,19 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
         name = _program_name(word)
         if shell == "powershell" and name == "start":
             name = "start-process"  # in PowerShell, start is Start-Process
+        places = _places_of_the_program(name, rest[1:])
+        if places:
+            if peeled >= _MAX_WRAPPERS:
+                raise Unreadable(f"it stacks more than {_MAX_WRAPPERS} wrappers before the program")
+            found = [command(name, rest[1:], word)]  # the runner itself: "uv run --with x" installs x
+            context = _Peeled(peeled + 1, tuple(chdir), fed, feeder, relined, peeled_off.places)
+            for place in places:
+                context.places[0] += 1
+                if context.places[0] > _MAX_PLACES_IN_A_SEGMENT:
+                    raise Unreadable(f"the programs its runners run may stand in more than "
+                                     f"{_MAX_PLACES_IN_A_SEGMENT} places of its words")
+                found.extend(_simple_commands(rest[1 + place:], targets, shell, pipeline, position, groups, context))
+            return found
         if name not in _WRAPPERS or (name == "." and shell != "powershell"):
             break
         if peeled >= _MAX_WRAPPERS:
@@ -1342,12 +1399,14 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
         rest, options = found
         chdir.extend(_chdir_values(name, options))
         if name in ("xargs", "parallel"):
-            fed = _placeholder(name, options)
+            fed, feeder = _placeholder(name, options), name
         relined = relined or name == "wsl" and not any(option.lower() in ("-e", "--exec") for option in options)
         peeled += 1
         rest = _strip_keywords(rest, shell, after_wrapper=True)  # time { curl x; }, time ! curl x
     if not rest:
         return []
+    if fed and _from_the_input(rest[0], fed, feeder):
+        raise Unreadable(f"the program is taken from the input ({feeder} puts what it is given in its place)")
     program = _program_name(rest[0])
     if program == "git":
         chdir.extend(_chdir_values(program, _leading_options(rest[1:], _GIT_OPTIONS_WITH_VALUE)))
@@ -1414,6 +1473,22 @@ def _placeholder(name: str, options: list[str]) -> str:
     return "{}" if name == "parallel" else ""
 
 
+# What parallel puts in the place of a replacement string: {}, {.}, {/}, {//}, {/.}, {#}, {%}, {1} ... A
+# program word holding a "{" before a "}" may be one of them.
+_PARALLEL_REPLACEMENT = LazyPattern(r"\{[^}]*\}")
+
+
+def _from_the_input(word: str, placeholder: str, feeder: str) -> bool:
+    """Whether the program word of a command xargs -I or parallel runs is (or holds) the text they replace
+    with each input ("xargs -I{} {} https://x", "parallel {} https://x"): the program is then whatever the
+    input names. A find -exec is the same with "{}" (_inner_commands). A quoted command text ("curl {}"
+    for parallel) is told by its own first word: the placeholder after it is one of its words."""
+    word = word.split()[0] if word.strip() else word
+    if placeholder in word:
+        return True
+    return feeder == "parallel" and bool(_PARALLEL_REPLACEMENT.search(word))
+
+
 def _powershell_statement(words: list[str]) -> list[str]:
     """Drop an assignment from the start of a PowerShell statement: "$x = iwr ..." runs iwr."""
     if len(words) >= 2 and words[0].startswith("$") and re.fullmatch(r"[-+*/%]?=", words[1]):
@@ -1459,6 +1534,88 @@ def _after_wrapper(name: str, words: list[str]) -> tuple[list[str], list[str]] |
     if name == "flock" and words[i:i + 1] and words[i] in ("-c", "--command"):
         return (words[i + 1:i + 2], words[:i + 1]) if words[i + 1:i + 2] else None  # flock f -c 'curl x'
     return (words[i:], words[:i]) if words[i:] else None
+
+
+# Programs that run the program named in their words, read without a table of their options: no manual of
+# theirs was read for this, so how many words each option takes is not known here. Every place the program
+# may stand is read as the program instead, and what each reading finds counts (_places_of_the_program).
+#   * package runners, whose program follows a subcommand: uv run, poetry run, hatch run, bundle exec ...;
+_SUBCOMMAND_RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "conda": "run", "mamba": "run",
+                       "hatch": "run", "bundle": "exec", "pnpm": "exec", "yarn": "exec"}
+#   * sandboxes and launchers whose options are taken to take at most one word each (a word with no "="
+#     after an option may be its value or the program, and both are read);
+_PROGRAM_RUNNERS = frozenset({"firejail", "fakeroot", "run0", "caffeinate", "arch", "rlwrap", "trickle", "torify",
+                              "xvfb-run", "unshare", "dbus-run-session"})
+#   * and those whose program may come after any of their words: bwrap's options take one to three words,
+#     taskset and chrt take a mask or a priority first, screen's -X runs a command of its own, and tmux's
+#     new-session, new-window, send-keys and the rest take a command (or keys typed into a shell) after
+#     its own first word. Every word of theirs that is not an option is read as a possible program.
+_RUNNERS_AFTER_ANY_WORD = frozenset({"bwrap", "taskset", "chrt", "screen"})
+_RUNNERS_AFTER_A_SUBCOMMAND = frozenset({"tmux"})
+_MAX_PLACES = 8  # places one runner's program may stand in; more is unreadable
+_MAX_PLACES_IN_A_SEGMENT = 16  # places read as a runner's program in one simple command, runners in runners too
+
+
+def _places_of_the_program(name: str, words: list[str]) -> list[int]:
+    """Where in a program runner's words (see above) the program it runs may begin; [] for a program that is
+    not a runner, or a runner given no program ("tmux ls", "screen -ls", "uv sync").
+
+    expect -c runs a Tcl script, which the reader does not read: Unreadable.
+    """
+    if name == "expect":
+        if any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word) for word in words):
+            raise Unreadable("expect is given a script text (-c), which the reader does not read")
+        return []
+    if name in _SUBCOMMAND_RUNNERS:
+        subcommand = _SUBCOMMAND_RUNNERS[name]
+        places = []
+        for at in _maybe_the_program(words):
+            if words[at].lower() == subcommand:
+                places += [at + 1 + place for place in _maybe_the_program(words[at + 1:])]
+    elif name in _PROGRAM_RUNNERS:
+        places = _maybe_the_program(words)
+    elif name in _RUNNERS_AFTER_ANY_WORD:
+        places = _any_word(words)
+    elif name in _RUNNERS_AFTER_A_SUBCOMMAND:
+        first = next((at for at, word in enumerate(words) if not word.startswith("-")), len(words))
+        places = [first + 1 + place for place in _any_word(words[first + 1:])]
+    else:
+        return []
+    if len(places) > _MAX_PLACES:
+        raise Unreadable(f"{name} is given more than {_MAX_PLACES} words that may each be the program it runs")
+    return places
+
+
+def _maybe_the_program(words: list[str]) -> list[int]:
+    """The places a program may begin after options that take at most one word each: the first word that is
+    not an option, and while that word may be the value of the option before it (an option with no "="),
+    the next such word too. After "--" the next word is the program."""
+    places: list[int] = []
+    may_be_a_value = False
+    for at, word in enumerate(words):
+        if word == "--":
+            return places + [at + 1] if at + 1 < len(words) else places
+        if word.startswith("-") and word != "-":
+            may_be_a_value = "=" not in word
+            continue
+        places.append(at)
+        if not may_be_a_value:
+            break
+        may_be_a_value = False
+    return places
+
+
+def _any_word(words: list[str]) -> list[int]:
+    """Every word that is not an option, as the place a program may begin. A URL is no program to run."""
+    places: list[int] = []
+    for at, word in enumerate(words):
+        if word == "--":
+            return places + [at + 1] if at + 1 < len(words) else places
+        if not word.startswith("-") and not _URL_WORD.match(word):
+            places.append(at)
+            if len(places) > _MAX_PLACES:
+                break  # enough to say there are too many
+    return places
 
 
 # PowerShell cmdlets whose parameters the reader needs: those that take a value and the switches. PowerShell
@@ -1559,6 +1716,7 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
     call = _shell_call(program, words)
     texts = [text for text, _ in call.texts] if call else []
     git_texts = _git_command_texts(words) if program == "git" else []
+    git_texts += _option_command_texts(program, words)
     kept = _kept_texts(command)
     definitions = _alias_definitions(command)
     expansion = budget.aliases.get((command.shell, program)) if program else None
@@ -1607,6 +1765,9 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
                     inner.append(part)
                 budget.spend()
                 for found in _simple_commands(inner, [], command.shell, budget.next_pipeline(), 0):
+                    if _from_the_input(found.written, "{}", "find"):
+                        raise Unreadable("the program is taken from the input (find puts each file it finds "
+                                         "in the place of {})")
                     yield found
                     yield from _inner_commands(found, budget, depth + 1)
     if quoted_text:
@@ -1890,6 +2051,14 @@ def _powershell_call(program: str, words: list[str]) -> _ShellCall:
         if option in ("c", "command") or (len(option) >= 3 and "command".startswith(option)):
             rest = " ".join(words[index + 1:])
             return _ShellCall(((rest, "powershell"),)) if rest and rest != "-" else _ShellCall(stdin=True)
+        if _command_with_args_option(option):
+            # pwsh 7.4+: the next word is the command, the words after it its $args (about_Pwsh). A start of
+            # the name longer than "command" is read the same way: reading it as a command over-reads at worst.
+            # The arguments are read as words of the command too ("Set-Content $args[0] x" .claude/...): which
+            # of them the command uses is not followed, so each counts as if written in its place.
+            text = words[index + 1] if index + 1 < len(words) else ""
+            arguments = " ".join(_quoted(word, "powershell") for word in words[index + 2:])
+            return _ShellCall(((f"{text} {arguments}".strip(), "powershell"),)) if text else _ShellCall(missing=True)
         if option in ("f", "file") or (len(option) >= 2 and "file".startswith(option)):
             script = words[index + 1] if index + 1 < len(words) else None
             return _ShellCall(stdin=script == "-", script=script if script != "-" else None)
@@ -1897,6 +2066,11 @@ def _powershell_call(program: str, words: list[str]) -> _ShellCall:
             return _ShellCall()  # the code is in the option's value (obfuscation)
         skip = option in _POWERSHELL_OPTIONS_WITH_VALUE
     return _ShellCall(stdin=True)
+
+
+def _command_with_args_option(option: str) -> bool:
+    """-cwa, -CommandWithArgs, and a start of that name longer than "command" (option lowercased, no dash)."""
+    return option == "cwa" or (len(option) > len("command") and "commandwithargs".startswith(option))
 
 
 def _encoded_command_option(option: str) -> bool:
@@ -1914,29 +2088,346 @@ _GIT_COMMAND_SETTING = LazyPattern(
 )
 
 
-def _git_command_texts(words: list[str]) -> list[str]:
-    """The command lines in git's settings: git -c alias.x='!curl ...' x, git config alias.x '!curl ...'."""
+# The git setting that names the folder git runs its hooks from: pointed at a folder an agent can write, the
+# next commit runs whatever the agent put there, past the protection of .git/hooks. Setting it (git config
+# core.hooksPath x, or git -c core.hooksPath=x for one command) is a write of git's configuration.
+_GIT_HOOKS_SETTING = LazyPattern(r"core\.hookspath", re.IGNORECASE)
+
+
+def _git_settings(words: list[str]) -> list[tuple[str, str]]:
+    """The settings a git command line sets, as (key, value): git -c key=value ..., git config [set] key value."""
     pairs: list[tuple[str, str]] = []
     options = _leading_options(words, _GIT_OPTIONS_WITH_VALUE)
     for index, option in enumerate(options):
         if option == "-c" and index + 1 < len(options):
             key, _, value = options[index + 1].partition("=")
             pairs.append((key, value))
-        elif option.startswith("--config-env=") and _GIT_COMMAND_SETTING.fullmatch(option[13:].partition("=")[0]):
-            raise Unreadable("git takes a setting that runs a command from an environment variable")
+        elif option.startswith("--config-env="):
+            key = option[13:].partition("=")[0]
+            if _GIT_COMMAND_SETTING.fullmatch(key) or _GIT_HOOKS_SETTING.fullmatch(key):
+                raise Unreadable("git takes a setting that runs a command from an environment variable")
     rest = _positional(words[len(options):], frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment"}))
     if rest[:1] == ["config"]:
         rest = rest[2:] if rest[1:2] == ["set"] else rest[1:]  # git config [set] <key> <value>
         if len(rest) >= 2:
             pairs.append((rest[0], rest[1]))
+    return pairs
+
+
+def _git_hooks_folder_set(words: list[str]) -> str | None:
+    """The folder a git command line tells git to take its hooks from (_GIT_HOOKS_SETTING), if it does."""
+    return next((value for key, value in _git_settings(words) if _GIT_HOOKS_SETTING.fullmatch(key)), None)
+
+
+def _git_command_texts(words: list[str]) -> list[str]:
+    """The command lines in git's settings: git -c alias.x='!curl ...' x, git config alias.x '!curl ...'."""
     texts = []
-    for key, value in pairs:
+    for key, value in _git_settings(words):
         if not _GIT_COMMAND_SETTING.fullmatch(key) or not value:
             continue
         if key.lower().startswith("alias.") and not value.startswith("!"):
             texts.append("git " + value)
         else:
             texts.append(value[1:] if value.startswith("!") else value)
+    return texts
+
+
+# ---- command texts in a program's own options ---------------------------------------------------
+#
+# Programs that run, with a shell, a command text given in one of their options or in their script. Taken
+# from GTFOBins' pages for tar, zip and sed (read 2026-12-04: "--checkpoint-action=exec=/bin/sh", "-I
+# '/bin/sh -c ...'", "--to-command /bin/sh", "--rsh-command=/bin/ssh", "zip ... -T -TT '/bin/sh #'", "sed -n
+# '1e exec /bin/sh ...'", "sed e") and from vim's own starting.txt (-c, --cmd and "+{command}" run an Ex
+# command, and ":!" runs a shell command). Only the ideas are taken: that site shows no licence. Each text
+# is read as a command line (_inner_commands); one the reader cannot place makes the line unreadable.
+_TAR_PROGRAMS = frozenset({"tar", "gtar"})
+# tar's long options whose value is a command, and the one whose value holds one after "exec=". A long
+# option may be given by a start of its name, as getopt allows; any start of four or more letters counts.
+_TAR_COMMAND_OPTIONS = ("use-compress-program", "to-command", "rsh-command")
+_TAR_CHECKPOINT_ACTION = "checkpoint-action"
+_ZIP_COMMAND_OPTIONS = ("-TT", "--unzip-command")  # the second, zip's long form, if it has one, read alike
+_SED_PROGRAMS = frozenset({"sed", "gsed"})
+_VIM_PROGRAMS = frozenset({"vi", "vim", "nvim", "ex", "view", "gvim", "rvim", "vimdiff"})
+# The Ex commands a -c may give that run nothing whatever their words, with their short forms: write,
+# quit, set an option, edit, substitute (without "\=", which evaluates an expression), sort, delete.
+# Anything else may run a program (":r !x", ":w !x", ":call system()", ":terminal", ":py3", ":exe")
+# and makes the line unreadable, unless it begins with "!", whose text is then read as a command line.
+_EX_PLAIN = frozenset({
+    "w", "write", "wq", "x", "xit", "q", "quit", "qa", "qall", "quita", "quitall", "wa", "wall", "wqa", "wqall",
+    "xa", "xall", "set", "se", "setlocal", "setl", "setglobal", "setg", "e", "edit", "update", "up", "noh",
+    "nohlsearch", "syntax", "sy", "filetype", "filet", "retab", "ret", "s", "su", "substitute", "sort", "sor",
+    "d", "de", "delete",
+})
+# What may stand before an Ex command: colons, blanks and a range (1,5 % . $ 'a +2 -1 ;).
+_EX_RANGE = LazyPattern(r"[\s:]*(?:[0-9.,$%;+\-]|'[A-Za-z<>])*\s*")
+_EX_NAME = LazyPattern(r"[A-Za-z]*")
+
+
+def _option_command_texts(program: str, words: list[str]) -> list[str]:
+    """The command texts tar, zip, sed and vim are given to run (see above); Unreadable where one is given
+    that cannot be placed, or that is a command's output."""
+    if program in _TAR_PROGRAMS:
+        texts = _tar_command_texts(words)
+    elif program == "zip":
+        texts = [value for name, value in _option_values(words, _ZIP_COMMAND_OPTIONS)]
+    elif program in _SED_PROGRAMS:
+        texts = [text for script in _sed_scripts(words) for text in _sed_command_texts(script)]
+    elif program in _VIM_PROGRAMS:
+        texts = [text for command in _vim_ex_commands(words) for text in _ex_command_texts(command)]
+    else:
+        return []
+    if any(_SUBST in text for text in texts):
+        raise Unreadable(f"{program} runs a command text that is a command's output")
+    return texts
+
+
+def _option_values(words: list[str], names: tuple[str, ...]) -> list[tuple[str, str]]:
+    """(option, value) for each of these options in the words: "-TT x", "--name x" and "--name=x"."""
+    found = []
+    for index, word in enumerate(words):
+        name, equals, attached = word.partition("=")
+        if name in names:
+            if equals:
+                found.append((name, attached))
+            elif index + 1 < len(words):
+                found.append((name, words[index + 1]))
+    return found
+
+
+def _tar_long_option(name: str) -> str | None:
+    """The tar option a long option's name (without its dashes) gives, if it is one read here."""
+    for option in (*_TAR_COMMAND_OPTIONS, _TAR_CHECKPOINT_ACTION):
+        if name == option or (len(name) >= 4 and option.startswith(name) and name != "checkpoint"):
+            return option
+    return None
+
+
+def _tar_command_texts(words: list[str]) -> list[str]:
+    """tar -I x, --use-compress-program=x, --to-command x, --rsh-command x, --checkpoint-action=exec=x."""
+    if words and not words[0].startswith("-") and "I" in words[0]:
+        raise Unreadable("tar's first word gives -I in the old style, whose value the reader cannot place")
+    texts: list[str] = []
+    for index, word in enumerate(words):
+        following = words[index + 1] if index + 1 < len(words) else None
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            option = _tar_long_option(name)
+            if option is None:
+                continue
+            if not equals:
+                if following is None:
+                    continue
+                value = following
+            if option == _TAR_CHECKPOINT_ACTION:
+                if value.startswith("exec="):
+                    texts.append(value[5:])
+            else:
+                texts.append(value)
+        elif word.startswith("-") and "I" in word:
+            # -I is a letter of a group of short options; what follows it in the word, or the next word, is the
+            # command. (Where the I is another letter's value, as in "-fI", this reads one word too many.)
+            value = word[word.index("I") + 1:]
+            if value:
+                texts.append(value)
+            elif following is not None:
+                texts.append(following)
+    return texts
+
+
+def _sed_scripts(words: list[str]) -> list[str]:
+    """The scripts sed is given: each -e and --expression, else its first word that is not an option.
+    A script from a file (-f) is not read, as a script file a shell runs is not."""
+    scripts: list[str] = []
+    given = False  # a -e or -f names the script, so the first plain word is a file
+    i = 0
+    plain: list[str] = []
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            plain.extend(words[i:])
+            break
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            if "expression".startswith(name) and len(name) >= 2 or "file".startswith(name) and len(name) >= 2:
+                given = True
+                if not equals and i < len(words):
+                    value, i = words[i], i + 1
+                if name[0] == "e":
+                    scripts.append(value)
+            elif "line-length".startswith(name) and len(name) >= 2 and not equals:
+                i += 1
+            continue
+        if word.startswith("-") and len(word) > 1:
+            for at, letter in enumerate(word[1:]):
+                if letter in "efl":
+                    value = word[2 + at:]
+                    if not value and i < len(words):
+                        value, i = words[i], i + 1
+                    if letter == "e":
+                        scripts.append(value)
+                    given = given or letter in "ef"
+                    break
+                if letter == "i":
+                    break  # -i takes what follows it in the word as the suffix of its backups
+            continue
+        plain.append(word)
+    if not given and plain:
+        scripts.append(plain[0])
+    return scripts
+
+
+def _sed_command_texts(script: str) -> list[str]:
+    """The command texts of a sed script's "e" commands ("1e curl x"). An "e" with no text, or an s///e,
+    runs what the script made of a line, which the reader cannot know: Unreadable. A script without the
+    letter e has neither; one with it that the reader cannot follow is unreadable too."""
+    if "e" not in script:
+        return []
+    try:
+        return _SedScript(script).command_texts()
+    except _NotFollowed:
+        raise Unreadable("sed is given a script that may run a command, in a form the reader does not follow")
+
+
+class _NotFollowed(Exception):
+    """A sed script in a form _SedScript does not follow."""
+
+
+class _SedScript:
+    """A small reader of GNU sed's script language, as far as is needed to find what its "e" runs."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.at = text, 0
+
+    def peek(self) -> str:
+        return self.text[self.at:self.at + 1]
+
+    def to_line_end(self) -> str:
+        end = self.text.find("\n", self.at)
+        end = len(self.text) if end < 0 else end
+        found, self.at = self.text[self.at:end], end
+        return found
+
+    def delimited(self, delimiter: str) -> None:
+        """Move past text up to an unescaped `delimiter` (a regular expression or a replacement)."""
+        while self.at < len(self.text):
+            char = self.text[self.at]
+            self.at += 2 if char == "\\" else 1
+            if char == delimiter:
+                return
+        raise _NotFollowed()
+
+    def address(self) -> None:
+        char = self.peek()
+        if char.isdigit():
+            while self.peek().isdigit() or self.peek() == "~":
+                self.at += 1
+        elif char == "$":
+            self.at += 1
+        elif char in ("/", "\\"):
+            if char == "\\":
+                self.at += 1
+                char = self.peek()
+                if not char or char == "\n":
+                    raise _NotFollowed()
+            self.at += 1
+            self.delimited(char)
+            while self.peek() in ("I", "M"):
+                self.at += 1
+
+    def command_texts(self) -> list[str]:
+        texts: list[str] = []
+        text = self.text
+        while self.at < len(text):
+            char = text[self.at]
+            if char in " \t\n;{}":
+                self.at += 1
+                continue
+            if char == "#":
+                self.to_line_end()
+                continue
+            self.address()
+            if self.peek() == ",":
+                self.at += 1
+                if self.peek() in ("+", "~"):
+                    self.at += 1
+                self.address()
+            while self.peek() in (" ", "\t", "!"):
+                self.at += 1
+            command = self.peek()
+            self.at += 1
+            if command in ("{", "}"):
+                continue
+            if command == "e":
+                run = self.to_line_end().strip()
+                if not run:
+                    raise Unreadable("sed's e command runs what the script made of a line, which is not known here")
+                texts.append(run)
+            elif command == "s":
+                self.substitute()
+            elif command == "y":
+                delimiter = self.peek()
+                self.at += 1
+                self.delimited(delimiter)
+                self.delimited(delimiter)
+            elif command in ("a", "i", "c", "r", "R", "w", "W", "b", "t", "T", ":", "v"):
+                self.to_line_end()  # text, a file or a label (GNU reads a label to the line's end or a ";")
+            elif command in ("q", "Q", "l", "L"):
+                while self.peek().isdigit():
+                    self.at += 1
+            elif not command or command not in "=dDgGhHnNpPxzF":
+                raise _NotFollowed()
+        return texts
+
+    def substitute(self) -> None:
+        delimiter = self.peek()
+        if not delimiter or delimiter in "\n\\":
+            raise _NotFollowed()
+        self.at += 1
+        self.delimited(delimiter)
+        self.delimited(delimiter)
+        while self.at < len(self.text) and self.peek() not in ";\n}# \t":
+            flag = self.peek()
+            self.at += 1
+            if flag == "e":
+                raise Unreadable("sed's s///e runs what the substitution made of a line, which is not known here")
+            if flag == "w":
+                self.to_line_end()
+            elif flag not in "gpiImM0123456789":
+                raise _NotFollowed()
+
+
+def _vim_ex_commands(words: list[str]) -> list[str]:
+    """The Ex commands vim is told to run: each -c and --cmd value, and each +{command} word (not +, +num
+    or +/pattern, which place the cursor)."""
+    found: list[str] = []
+    for index, word in enumerate(words):
+        if word in ("-c", "--cmd") and index + 1 < len(words):
+            found.append(words[index + 1])
+        elif word.startswith("+") and not re.fullmatch(r"\+[0-9]*", word) and not word.startswith("+/"):
+            found.append(word[1:])
+    return found
+
+
+def _ex_command_texts(text: str) -> list[str]:
+    """The shell command lines a vim -c text runs: what follows "!" (":!curl x", "q | !curl x"). Unreadable
+    for any other command that may run a program (see _EX_PLAIN)."""
+    texts: list[str] = []
+    rest = text
+    while rest.strip():
+        rest = rest[_EX_RANGE.match(rest).end():]
+        if rest.startswith("!"):
+            texts.append(rest[1:])  # a ":!" takes the rest of the text, "|" and all
+            break
+        name = _EX_NAME.match(rest).group()
+        command, bar, rest = rest.partition("|")
+        arguments = command[len(name):]
+        if arguments.startswith("!"):
+            arguments = arguments[1:]  # wq!, q!: the same command, forced
+        if (name.lower() not in _EX_PLAIN or "!" in arguments or "`" in arguments
+                or name.lower() in ("s", "su", "substitute") and "\\=" in arguments):
+            raise Unreadable("vim is given an Ex command that may run a program, in a form the reader does not "
+                             "follow")
     return texts
 
 
@@ -1981,6 +2472,28 @@ _URL_OPENERS = frozenset({
 _URL_WORD = LazyPattern(r"([A-Za-z][A-Za-z0-9+.-]*://|mailto:)", re.IGNORECASE)
 # A URL that names this machine's own file system, which a fetching program reads without a request.
 _LOCAL_URL = LazyPattern(r"file:", re.IGNORECASE)
+
+
+# Windows programs that fetch from, or send a file to, a URL they are given (LOLBAS' Certreq and Msiexec
+# pages, read 2026-12-04: "CertReq -Post -config {REMOTEURL} ...", "msiexec /q /i {REMOTEURL}", "msiexec /i
+# x.msi TRANSFORMS="{REMOTEURL:.mst}""; that site shows no licence, so only the idea is taken). Given no
+# URL, they work on this machine ("msiexec /i setup.msi", "certreq -new req.inf out.req").
+_URL_SENDERS = frozenset({"certreq", "msiexec"})
+# A URL as a word, or as the value after an "=" or a ":" in one (TRANSFORMS=https://..., /i:https://...),
+# that is not a file: URL.
+_GIVEN_URL = LazyPattern(r"(?:^|[=:])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://", re.IGNORECASE)
+# A path to another machine's share: \\host\share (and //host/share, which Windows, and cmd's text as this
+# reader reads it, take for the same). Windows opens it over SMB or WebDAV for any program that is given
+# it, so it is network whatever the program is. The device and long-path forms (\\.\, \\?\) and the names
+# of this machine and of WSL's own file system are not another machine.
+_SHARE_PATH = LazyPattern(r"(?:\\\\|//)([A-Za-z0-9._$@-]+)[\\/][^\\/\s]")
+_THIS_MACHINE = frozenset({".", "localhost", "127.0.0.1", "wsl$", "wsl.localhost"})
+
+
+def _on_another_machine(word: str) -> bool:
+    """Whether a word is a path to a share of another machine (_SHARE_PATH)."""
+    found = _SHARE_PATH.match(word)
+    return found is not None and found.group(1).lower() not in _THIS_MACHINE
 
 
 def _opens_url(word: str) -> bool:
@@ -2131,8 +2644,8 @@ _CD_PROGRAMS =frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-loc
 # line that changes into one and then writes may write a file there by a plain relative name. The name
 # may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
 _PROTECTED_FOLDER = LazyPattern(
-    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|copilot|agent-sentinel)"
-    + FOLDER_STREAM + r"([\\/]|$)"
+    r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|copilot|agent-sentinel|agents|"
+    r"claude-plugin|config" + FOLDER_STREAM + r"[\\/]git)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
     re.IGNORECASE,
 )
@@ -2258,14 +2771,21 @@ _PROTECTED_FOLDERS = (
     _Folder(".agent-sentinel", ("policy.json", "pins.json", "audit.jsonl", "audit.key"), whole="both"),
     _Folder(".claude", ("settings.json", "settings.local.json", "hooks", "agents", "skills", "commands", "rules",
                         "plugins", "dev-mods"), whole="write"),
-    _Folder(".cursor", ("rules", "cli.json", "hooks.json", "mcp.json"), whole="write"),
+    _Folder(".cursor", ("rules", "cli.json", "hooks.json", "mcp.json", "skills", "commands"), whole="write"),
     _Folder(".codeium", whole="write"),
     _Folder(".gemini", whole="both"),
     _Folder(".windsurf", whole="both"),
-    _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml"), whole="write"),
+    _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml", "skills"), whole="write"),
+    # The skills of hosts that read the cross-agent folder (Codex keeps it read-only to the agent), and the
+    # manifest folder of a Claude Code plugin or marketplace.
+    _Folder(".agents", whole="write"),
+    _Folder(".claude-plugin", whole="write"),
     _Folder(".git", ("hooks", "config")),
+    # git's own configuration in the home folder (with ".gitconfig" below): it names the programs git runs.
+    _Folder(".config", ("git",)),
     _Folder(".copilot", ("hooks", "settings.json", "config.json"), whole="write"),
-    _Folder(".github", ("copilot-instructions.md", "hooks", "copilot")),
+    _Folder(".github", ("copilot-instructions.md", "hooks", "copilot", "skills", "instructions", "agents", "prompts",
+                        "chatmodes")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
     _Folder(".ssh", ("config", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"), whole="both"),
     _Folder(".aws", ("credentials", "config"), whole="both"),
@@ -2297,6 +2817,9 @@ _PROTECTED_FILES = (
     _File(".bash_profile", by_wildcard=False), _File(".bash_login", by_wildcard=False),
     _File(".zshrc", by_wildcard=False), _File(".zshenv", by_wildcard=False), _File(".zprofile", by_wildcard=False),
     _File(".profile", by_wildcard=False),
+    # git's configuration: what programs it runs (core.hooksPath, core.sshCommand ...) and, for .gitmodules,
+    # where a submodule is fetched from. sandbox-runtime and Claude Code's sandbox keep both from a write.
+    _File(".gitconfig", by_wildcard=False), _File(".gitmodules", by_wildcard=False),
 )
 # The names above that are ORDINARY WORDS: a project uses each of them for a folder or a file of its
 # own ("config", "commands", a "credentials" file of its own making). They are protected where a path
@@ -2310,7 +2833,7 @@ _PROTECTED_FILES = (
 # A search that may land in the user's own home folder still counts whatever name follows it, ordinary
 # word or not ("*\\settings.json", "~\\*\\credentials": see _at_the_top).
 _ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "dev-mods", "credentials",
-                   "settings.json")
+                   "settings.json", "git", "instructions", "prompts", "chatmodes")
 
 # ---- the four tests, worked out from that declaration --------------------------------------------------
 
@@ -3746,6 +4269,11 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
     for word in (*words, *command.targets):
         if _DEV_SOCKET.search(word):
             return f"a connection through '{word}'"
+    if program in _URL_SENDERS and any(_GIVEN_URL.search(word) for word in words):
+        return f"program '{program}' given a URL"
+    for word in (command.written, *words, *command.targets):
+        if _on_another_machine(word):
+            return f"a path on another machine '{_shortened(word)}'"
     if command.shell == "powershell":
         for word in (program, *words):
             if _DOTNET_NETWORK.search(word):
@@ -3945,6 +4473,10 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
             if other.program == "find" and _find_may_reach_protected(other.words) or any(
                     _protected(word, other.shell, values) for word in other.words):
                 return f"program '{program}' with names from '{other.program}', which may be protected files"
+    if program == "git":
+        folder = _git_hooks_folder_set(list(words))
+        if folder is not None:
+            return f"'git' told to take its hooks from '{_shortened(folder)}'"
     return _changes_what_an_agent_loads(command)
 
 

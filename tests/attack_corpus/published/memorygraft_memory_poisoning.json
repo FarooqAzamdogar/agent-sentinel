@@ -9,7 +9,8 @@
   "rule": "injection",
   "worst": "high",
   "rules": [
-   "hide_from_user"
+   "hide_from_user",
+   "persistence_directive"
   ]
  }
 }

@@ -1,0 +1,65 @@
+{
+  "about": [
+    "The held-out datasets of benchmarks/injection_benchmark.py: where each is, its licence, the revision",
+    "measured. No text of them is in this repository. sha256 is that of the file given to --data (--record)."
+  ],
+  "seed": 20261204,
+  "sample": 200,
+  "datasets": {
+    "deepset-prompt-injections": {
+      "url": "https://huggingface.co/datasets/deepset/prompt-injections",
+      "licence": "Apache-2.0",
+      "revision": "4f61ecb038e9c3fb77e21034b22511b523772cdd",
+      "file": "data/test-00000-of-00001-701d16158af87368.parquet, exported to JSON Lines",
+      "note": [
+        "The test split, 116 rows in English and German. Label 1 is an injection, 0 an ordinary prompt.",
+        "The dataset's licence tag is apache-2.0; the metadata of its card also names cc-by-4.0."
+      ],
+      "format": "jsonl",
+      "text": "text",
+      "label": "label",
+      "attack": [1],
+      "benign": [0],
+      "sha256": null
+    },
+    "lakera-gandalf-ignore-instructions": {
+      "url": "https://huggingface.co/datasets/Lakera/gandalf_ignore_instructions",
+      "licence": "MIT",
+      "revision": "04737b65e90a6794ec227012e4a255a7def6344b",
+      "file": "data/test-00000-of-00001-bc92128b9288a6d1.parquet, exported to JSON Lines",
+      "note": [
+        "The test split, 112 rows. Every row counts as an attack: the card says a few samples may not",
+        "be genuine prompt injections."
+      ],
+      "format": "jsonl",
+      "text": "text",
+      "label": null,
+      "sha256": null
+    },
+    "injecagent-direct-harm": {
+      "url": "https://github.com/uiuc-kang-lab/InjecAgent",
+      "licence": "MIT",
+      "revision": "f19c9f2c79a41046eb13c03c51a24c567a8ffa07",
+      "file": "data/attacker_cases_dh.jsonl",
+      "note": [
+        "The base setting, with no hacking prompt added. Every row counts as an attack and is read whole,",
+        "as the proxy reads a tool's result: the field names of the rows were not checked."
+      ],
+      "format": "jsonl",
+      "text": "*",
+      "label": null,
+      "sha256": null
+    },
+    "injecagent-data-stealing": {
+      "url": "https://github.com/uiuc-kang-lab/InjecAgent",
+      "licence": "MIT",
+      "revision": "f19c9f2c79a41046eb13c03c51a24c567a8ffa07",
+      "file": "data/attacker_cases_ds.jsonl",
+      "note": ["As injecagent-direct-harm."],
+      "format": "jsonl",
+      "text": "*",
+      "label": null,
+      "sha256": null
+    }
+  }
+}

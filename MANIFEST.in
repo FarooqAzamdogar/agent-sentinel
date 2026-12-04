@@ -18,7 +18,7 @@ include CHANGELOG.md CONTRIBUTING.md SECURITY.md policy.example.json
 include action.yml
 recursive-include .github *.yml
 recursive-include docs *.css *.html *.js *.png *.svg *.txt *.woff2 *.xml .nojekyll
-recursive-include benchmarks *.py
+recursive-include benchmarks *.json *.py
 recursive-include examples *.py
 recursive-include tests *.json *.md *.py
 

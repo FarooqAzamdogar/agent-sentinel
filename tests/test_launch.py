@@ -696,6 +696,31 @@ class Packages(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertIsNone(typosquat_of(runner_package(list(words))))
 
+    def test_a_scoped_popular_name_without_its_scope_is_a_typosquat(self):
+        # GHSA-95pj-hrh5-27gq: malware published as mcp-server-github, the GitHub reference server's name unscoped.
+        github = "@modelcontextprotocol/server-github"
+        for words, popular in ((("npx", "-y", "mcp-server-github"), github), (("npx", "server-github@0.0.2"), github),
+                               (("npx", "mcp-server-filesystem@1.0.0"), "@modelcontextprotocol/server-filesystem"),
+                               (("npx", "server-sequential-thinking"),
+                                "@modelcontextprotocol/server-sequential-thinking")):
+            with self.subTest(words=words):
+                ref = runner_package(list(words))
+                self.assertEqual(typosquat_of(ref), popular)
+                self.assertEqual(launch.squat_phrase(ref.name, popular), f"the popular {popular!r} without its scope")
+        self.assertEqual(launch.squat_phrase("mcp-remot", "mcp-remote"),
+                         "one letter away from the popular 'mcp-remote'")
+        # Only a reference server's unscoped name, as it is or after "mcp-": another scope, another prefix, PyPI,
+        # short names, and the unscoped part of another popular scoped name (other projects use those) are not.
+        for words in (("npx", "@someone/server-github"), ("npx", "my-server-github"), ("npx", "server-github-plus"),
+                      ("npx", "mcp-mcp-server-github"), ("uvx", "server-github"), ("npx", "mcp"),
+                      ("npx", github), ("npx", "./server-github"), ("npx", "inspector-server"),
+                      ("npx", "mcp-inspector"), ("npx", "context7-mcp"), ("npx", "notion-mcp-server"),
+                      ("npx", "mcp-mcp")):
+            with self.subTest(words=words):
+                self.assertIsNone(typosquat_of(runner_package(list(words))))
+        with mock.patch.dict(advisories.LOOKALIKES_OK, {advisories.NPM: frozenset({"server-github"})}):
+            self.assertIsNone(typosquat_of(runner_package(["npx", "server-github"])))
+
     def test_no_two_popular_names_are_one_edit_apart(self):
         for ecosystem, names in advisories.POPULAR.items():
             for one in names:
@@ -1023,6 +1048,81 @@ class TheListAsItStands(unittest.TestCase):
         # The dated releases of the two servers begin to be counted at different versions.
         self.assertEqual(len(self.said("npx", "@modelcontextprotocol/server-filesystem@2025.7.1")), 1)
         self.assertEqual(self.said("npx", "@modelcontextprotocol/server-everything@2025.9.12"), [])
+
+    def test_two_packages_that_are_malware_in_every_version_fail_whatever_is_pinned(self):
+        for name, ghsa in (("mem0-mcp-server", "GHSA-9hvg-j8mj-55xr"), ("mcp-server-github", "GHSA-95pj-hrh5-27gq")):
+            for spec in (name, f"{name}@0.0.0", f"{name}@0.0.1", f"{name}@0.0.2", f"{name}@99.0.0", f"{name}@^1.0.0"):
+                with self.subTest(spec=spec):
+                    (found,) = advisory_findings(runner_package(["npx", "-y", spec]))
+                    self.assertEqual(found[0], "fail")
+                    self.assertIn(f"({ghsa}; https://github.com/advisories/{ghsa})", found[1])
+                    self.assertIn("should be considered fully compromised", found[1])
+        self.assertEqual(advisory_findings(runner_package(["uvx", "mcp-server-github"])), [])  # npm's, not PyPI's
+
+    def test_the_inspector_server_is_warned_about_below_1_0_7(self):
+        name = "@modelcontextprotocol/inspector-server"
+        for version in ("0.1.0", "1.0.0", "1.0.4", "1.0.6", "1.0.7-rc.1"):
+            with self.subTest(version=version):
+                text = self.warned(("npx", "-y"), f"{name}@{version}", "1.0.7")
+                self.assertIn("(GHSA-v2gx-m79c-pvxj; https://github.com/modelcontextprotocol/inspector/security/", text)
+                self.assertIn("up to 1.0.4 that guard also lets some cloud metadata addresses through "
+                              "(GHSA-fvg8-f358-w2c8)", text)
+        for version in ("1.0.7", "1.0.8", "2.0.0"):
+            with self.subTest(version=version):
+                self.assertEqual(self.said("npx", "-y", f"{name}@{version}"), [])
+        self.assertIsNone(typosquat_of(runner_package(["npx", "-y", name])))  # a popular name of its own
+
+    def test_the_inspector_s_summaries_name_the_advisories_of_november(self):
+        older = self.said("npx", "-y", "@modelcontextprotocol/inspector@1.0.0")[0]
+        newer = self.said("npx", "-y", "@modelcontextprotocol/inspector@2.10.0")[0]
+        for ghsa in ("GHSA-fvg8-f358-w2c8", "GHSA-2fw8-7jmw-r937"):
+            self.assertIn(ghsa, older)
+        for ghsa in ("GHSA-5572-x678-xmv8", "GHSA-fvg8-f358-w2c8", "GHSA-pp85-586h-2m95", "GHSA-h9j8-vj8g-v3gg",
+                     "GHSA-rwv7-mh2c-ff2p", "GHSA-2fw8-7jmw-r937"):
+            self.assertIn(ghsa, newer)
+        git = self.said("uvx", "mcp-server-git==2026.11.11")[0]
+        self.assertIn("those from 2026.11.4 to before 2026.11.18 GHSA-h2g3-rwxm-xfm3 and GHSA-9vjp-x34c-xg6v", git)
+
+    def test_chrome_devtools_mcp_is_warned_about_from_0_20_0_up_to_1_5_0(self):
+        for version in ("0.20.0", "0.24.0", "1.0.1", "1.1.0", "1.2.0", "1.4.0", "1.5.0-rc.1"):
+            with self.subTest(version=version):
+                text = self.warned(("npx", "-y"), f"chrome-devtools-mcp@{version}", "1.5.0")
+                self.assertIn("(CVE-2026-53765 (GHSA-3pvj-jv98-qhjq) up to 1.0.1, GHSA-5hw5-4q87-m6x9 from 1.1.0 to "
+                              "1.4.0; https://github.com/ChromeDevTools/chrome-devtools-mcp/security/advisories)", text)
+        for version in ("0.1.0", "0.19.9", "0.20.0-rc.1", "1.5.0", "1.5.1", "2.0.0"):
+            with self.subTest(version=version):
+                self.assertEqual(self.said("npx", "-y", f"chrome-devtools-mcp@{version}"), [])
+
+    def test_playwright_s_server_is_warned_about_below_0_0_40(self):
+        for version in ("0.0.1", "0.0.39", "0.0.40-alpha.1"):
+            with self.subTest(version=version):
+                text = self.warned(("npx",), f"@playwright/mcp@{version}", "0.0.40")
+                self.assertIn("(CVE-2025-9611, GHSA-6fg3-hvw7-2fwq; https://github.com/advisories/GHSA-6fg3-hvw7-2fwq)",
+                              text)
+        for version in ("0.0.40", "0.0.41", "1.0.0"):
+            with self.subTest(version=version):
+                self.assertEqual(self.said("npx", f"@playwright/mcp@{version}"), [])
+
+    def test_fastmcp_has_a_fix_in_each_of_its_two_lines(self):
+        for version in ("2.0.0", "3.0.0", "3.1.9", "3.2.0", "3.4.9", "3.4.10rc1"):
+            with self.subTest(version=version):
+                text = self.warned(("uvx",), f"fastmcp=={version}", "3.4.10")
+                self.assertIn("(CVE-2026-32871 (GHSA-vv7q-7jx5-f767) before 3.2.0, GHSA-7xgj-8392-5q4r from 3.0.0 on; "
+                              "https://github.com/advisories/GHSA-7xgj-8392-5q4r)", text)
+                self.assertIn("the 4.x releases before 4.1.2 have the second flaw too", text)
+        for version in ("4.0.0a1", "4.0.0", "4.1.1", "4.1.2rc1"):
+            with self.subTest(version=version):
+                text = self.warned(("uvx",), f"fastmcp=={version}", "4.1.2")
+                self.assertIn("(GHSA-7xgj-8392-5q4r from 4.0.0, GHSA-vqqp-x5qm-5qp4; ", text)
+        for version in ("3.4.10", "3.5.0", "4.1.2", "4.2.0"):
+            with self.subTest(version=version):
+                self.assertEqual(self.said("uvx", f"fastmcp=={version}"), [])
+
+    def test_mcp_remote_s_server_side_request_forgery_is_named_as_known_and_not_listed(self):
+        # CVE-2026-51994 has no fixed version anywhere, so no entry can say what to update to.
+        self.assertIn("CVE-2026-51994", advisories.__doc__)
+        self.assertNotIn("CVE-2026-51994", " ".join(entry.ids for entry in advisories.VULNERABLE))
+        self.assertEqual(self.said("npx", "-y", "mcp-remote@0.17.1"), [])
 
     def test_the_malware_entry_names_a_page_that_says_so(self):
         (found,) = advisory_findings(runner_package(["npx", "-y", "postmark-mcp@1.0.16"]))
@@ -1615,6 +1715,90 @@ class TheWholeLaunchIsPinned(unittest.TestCase):
         script = self.folder / "server.js"
         script.write_bytes(b"1")
         self.assertIsNone(launch.unhashed_code(self.identity("node", "server.js")))
+
+
+class WhatAnEntrySwitchesOff(unittest.TestCase):
+    """sandbox_off, skipped_questions and loading_env: what doctor and scan-repo say of an entry besides its package."""
+
+    def test_options_that_switch_a_sandbox_off_are_found_behind_wrappers_too(self):
+        for words, expected in (
+            (["npx", "-y", "@playwright/mcp@0.0.41", "--no-sandbox"], ["--no-sandbox"]),
+            (["node", "s.js", "--disable-web-security", "--allow-running-insecure-content"],
+             ["--disable-web-security", "--allow-running-insecure-content"]),
+            (["npm", "exec", "--unsafe-perm=true", "pkg@1.0.0"], ["--unsafe-perm"]),
+            (["cmd", "/c", "npx -y srv@1.0.0 --no-sandbox"], ["--no-sandbox"]),
+            (["sh", "-c", "exec chromium --no-sandbox --no-sandbox"], ["--no-sandbox"]),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(launch.sandbox_off(words), expected)
+        for words in (["npx", "-y", "srv@1.0.0", "--sandbox"], ["node", "s.js", "--no-sandbox-warning"],
+                      ["npm", "exec", "--unsafe-perm=false", "pkg@1.0.0"], ["node", "s.js", "--NO-SANDBOX"],
+                      ["echo", "no-sandbox"], []):
+            with self.subTest(words=words):
+                self.assertEqual(launch.sandbox_off(words), [])
+
+    def test_members_that_skip_the_client_s_question(self):
+        said = launch.skipped_questions({"command": "x", "trust": True, "autoApprove": ["read", "x\x1b[2Jy"],
+                                         "alwaysAllow": True, "autoConfirm": {"odd": 1}})
+        self.assertEqual([level for level, _ in said], ["high", "medium", "high", "high"])
+        self.assertIn("\"trust\" is true: Gemini CLI runs every tool call of this server without asking", said[0][1])
+        self.assertIn("\"autoApprove\" lets these tools run without asking: read, x", said[1][1])
+        self.assertTrue(all(text.isprintable() for _, text in said))
+        self.assertIn("\"autoConfirm\" is set", said[3][1])
+        many = launch.skipped_questions({"alwaysAllow": [f"t{number}" for number in range(50)]})
+        self.assertTrue(many[0][1].endswith("t9 and 40 more"), many)
+        for entry in ({"command": "x"}, {"trust": False, "autoApprove": [], "alwaysAllow": False}, "x", None,
+                      {"url": "https://mcp.example", "auto_approve": None}):
+            with self.subTest(entry=entry):
+                self.assertEqual(launch.skipped_questions(entry), [])
+        self.assertEqual([level for level, _ in launch.skipped_questions({"trust": "yes"})], ["high"])
+
+    def test_variables_that_make_the_program_load_other_code(self):
+        said = launch.loading_env({"env": {
+            "NODE_OPTIONS": "--require ./tools/hook.js", "LD_PRELOAD": "./x.so", "PythonPath": "src",
+            "BASH_ENV": "./setup.sh", "NODE_ENV": "production", "PATH": "/usr/bin", "API_KEY": "x"}})
+        self.assertEqual([(level, text.split(" ")[0]) for level, text in said], [
+            ("high", "NODE_OPTIONS"), ("high", "LD_PRELOAD"), ("medium", "PythonPath"), ("high", "BASH_ENV")])
+        self.assertIn("NODE_OPTIONS (to '--require ./tools/hook.js'), which makes the server's program load code at "
+                      "its start", said[0][1])
+        self.assertIn("PythonPath (to 'src'), which decides where the server's program finds the code it loads",
+                      said[2][1])
+        quiet = launch.loading_env({"env": {"NODE_OPTIONS": "--require ./x.js"}}, values=False)
+        self.assertEqual(quiet, [("high", "NODE_OPTIONS, which makes the server's program load code at its start")])
+        self.assertEqual(launch.loading_env({"env": {"LD_PRELOAD": "x"}}, frozenset({"LD_PRELOAD"})), [])
+
+    def test_harmless_node_options_and_references_are_not_reported(self):
+        for value in ("--max-old-space-size=4096", "--no-warnings --enable-source-maps", "", "${NODE_OPTIONS}",
+                      "--dns-result-order=ipv4first"):
+            with self.subTest(value=value):
+                self.assertEqual(launch.loading_env({"env": {"NODE_OPTIONS": value}}), [])
+        for value in ("--max-old-space-size=4096 -r ./x.js", "--import=./x.mjs", "--loader ./l.mjs", "${A}x", 5,
+                      "--inspect=0.0.0.0:9229"):
+            with self.subTest(value=value):
+                self.assertEqual([level for level, _ in launch.loading_env({"env": {"NODE_OPTIONS": value}})],
+                                 ["high"])
+        self.assertEqual(launch.loading_env({"env": {"PYTHONPATH": "${workspaceFolder}"}}), [])
+
+    def test_a_secret_in_a_value_is_masked(self):
+        token = "ghp_" + "a1B2" * 9
+        ((_, text),) = launch.loading_env({"env": {"NODE_OPTIONS": f"--require ./x.js --token={token}"}})
+        self.assertNotIn(token, text)
+        self.assertIn("redacted", text)
+
+    def test_a_hostile_entry_is_read_within_its_bounds_and_quickly(self):
+        started = time.monotonic()
+        variables = {f"V{number}": "x" for number in range(launch.MAX_ENTRY_VARIABLES)}
+        variables["LD_PRELOAD"] = "./late.so"  # past the bound: not read, and the bound is said
+        said = launch.loading_env({"env": variables})
+        self.assertEqual(len(said), 1)
+        self.assertIn(f"more than {launch.MAX_ENTRY_VARIABLES} variables", said[0][1])
+        ((level, text),) = launch.loading_env({"env": {"X" * 100_000: "1"}})
+        self.assertEqual(level, "high")
+        self.assertLess(len(text), 400)
+        launch.loading_env({"env": {"NODE_OPTIONS": "--no-warnings " * 200_000}})
+        launch.sandbox_off(["node", "s.js", *["--no-sandbox=" + "x" * 1000] * 5000])
+        launch.skipped_questions({"autoApprove": ["t"] * 1_000_000})
+        self.assertLess(time.monotonic() - started, 5)
 
 
 if __name__ == "__main__":

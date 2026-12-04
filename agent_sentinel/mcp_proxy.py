@@ -117,6 +117,11 @@ What the 2026-07-28 revision adds is checked like its older equivalent:
   initialize reply;
 * once the client has shown that it speaks 2026-07-28, a request from the
   server is refused: on stdio a modern server must not send requests;
+* in such a session a log message (notifications/message) is dropped unless
+  a request still waiting for its reply asked for logs
+  (io.modelcontextprotocol/logLevel in its _meta), and a progress
+  notification unless its token is that of a request still waiting
+  (_unasked_notification): the revision makes both request-scoped;
 * a result the proxy builds itself for a 2026-07-28 request says
   "resultType": "complete";
 * tasks are not supported: the tasks capability and extension are removed
@@ -197,6 +202,14 @@ definition is kept beside it for `agent-sentinel pins diff` and `pins
 accept`. Then, if the policy says hide_blocked_tools, the tools it blocks
 outright are hidden from the list (never in monitor mode); a call to a
 hidden tool is still checked and refused.
+
+With --new-entries withhold, an entry that first appears once its list's
+pins were written (after the first full listing, or at once when the pins
+file was read with pins) is held back like a changed one: removed, kept
+beside the pins file, and let through only after `pins accept`
+(pins.ToolPins.check_item answers WITHHELD). The proxy command also
+refuses a call to a tool that no tools/list of the session showed and no
+pin holds (_check_listed), whatever the policy allows: nobody reviewed it.
 
 A list that comes in pages (nextCursor) is scanned across the boundary of
 two pages as well (_checked_page_boundary): the end of the page before is
@@ -382,8 +395,8 @@ from .launch import masked as masked_command_text
 from .leaks import Found
 from .mcp_protocol import ShapeError
 from .pins import (
-    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, ToolPins, definition_of, fingerprint, lock_path, pending_path,
-    server_info_value,
+    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, WITHHELD, ToolPins, definition_of, fingerprint, lock_path,
+    pending_path, server_info_value,
 )
 from .policy import (
     PROMPTS_GET,
@@ -423,6 +436,9 @@ SHUTDOWN_GRACE_SECONDS = 1.5
 DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_MAX_MESSAGE_BYTES = 1024 * 1024 * 1024  # the most --max-message-bytes may be: 1 GiB
 MAX_PENDING_REQUESTS = 10_000  # client requests waiting for a reply
+# The requests remembered by progress token, and those that asked for log messages (Proxy._progress_tokens,
+# Proxy._log_requests): past this many entries, those of requests answered meanwhile are let go.
+MAX_SCOPE_INDEX = 2 * MAX_PENDING_REQUESTS
 MAX_SERVER_REQUESTS = 1_000  # server requests waiting for the client's reply
 MAX_QUARANTINED = 10_000  # tools, prompts and resource templates together
 MAX_KNOWN_NAMES = 10_000  # names of one kind remembered to catch look-alikes
@@ -531,6 +547,12 @@ SERVER_CHANGE_REFUSE = "refuse"  # the proxy does not start (a changed launch) o
 SERVER_CHANGE_QUARANTINE = "quarantine"  # it starts, with every tool, prompt and resource template quarantined
 SERVER_CHANGE_MODES = (SERVER_CHANGE_REFUSE, SERVER_CHANGE_QUARANTINE)
 
+# proxy --new-entries, with --pins: what happens to a tool, prompt or template first seen after the pins were
+# written (pins.py, "New entries").
+NEW_ENTRIES_PIN = "pin"  # pinned and let through (trust on first use; the default)
+NEW_ENTRIES_WITHHOLD = "withhold"  # removed, its definition waiting for `pins accept`
+NEW_ENTRIES_MODES = (NEW_ENTRIES_PIN, NEW_ENTRIES_WITHHOLD)
+
 JsonObject = dict[str, Any]
 # What the boundary scan keeps of one entry of a list (_boundary_view): (member path, text) pairs, in the entry's order.
 _KeptEntry = tuple[tuple[str, str], ...]
@@ -559,6 +581,7 @@ _NAMES_NOT_SHOWN = " (names are not shown: they hold what looks like a secret)"
 _TIMEOUT_REFUSAL = "the server did not answer in time, so the request was cancelled"
 _TIMED_OUT_ID_REFUSAL = "the id of this request belongs to a request that timed out; send it with another id"
 _TEMPLATE_REFUSAL = "this resource cannot be read: its template was removed from the template list"
+_UNLISTED_TOOL_REFUSAL = "this tool is not in the tool list; list the tools first"
 # A request to a server quarantined for differing from its pin (quarantine_server). What changed is for the operator.
 _SERVER_QUARANTINE_REFUSAL = "this server is not available"
 # What a refused server is told: nothing about why.
@@ -593,6 +616,10 @@ class _PendingRequest:
     # server has not answered it. Once that happened, `timed_out` is set and the server's reply is dropped.
     deadline: float | None = None
     timed_out: bool = False
+    # What the server may send while the request waits (mcp_protocol.request_scope): progress under this
+    # token's key, and log messages, if its _meta asked for them. Read in a 2026-07-28 session (_unasked_by).
+    progress_token: tuple[str, str | int] | None = None
+    wants_logs: bool = False
 
 
 @dataclass(frozen=True)
@@ -1357,6 +1384,7 @@ class Proxy:
         on_server_change: str = SERVER_CHANGE_REFUSE,
         extra_methods: Collection[str] = (),
         extra_extensions: Collection[str] = (),
+        refuse_unlisted_calls: bool = False,
     ) -> None:
         """
         pins:              the pins of this server (pins.ToolPins); default: kept in memory only.
@@ -1378,6 +1406,9 @@ class Proxy:
                            cannot be allowed (mcp_protocol.extra_method), or for too many.
         extra_extensions:  extensions left in both sides' capabilities (proxy --allow-extension);
                            ValueError likewise (mcp_protocol.extra_extension).
+        refuse_unlisted_calls: refuse a tools/call to a tool that no tools/list of this session showed
+                           and no pin holds (_check_listed). The proxy command always sets it (main); False only for a
+                           Proxy built in code, which may be given calls without a list.
         """
         if tool_names not in TOOL_NAME_MODES:
             raise ValueError(f"tool_names must be one of {', '.join(TOOL_NAME_MODES)}")
@@ -1395,6 +1426,7 @@ class Proxy:
         self._extra_extensions = frozenset(protocol.extra_extension(name) for name in extra_extensions)
         self._pin_server = pin_server
         self._on_server_change = on_server_change
+        self._refuse_unlisted_calls = refuse_unlisted_calls
         # Why the whole server is quarantined (its pin changed: quarantine_server), or None. Guarded by `_state`.
         self._server_quarantine: str | None = None
         self._firewall = firewall
@@ -1409,7 +1441,8 @@ class Proxy:
         # The names each named list has used, to catch look-alikes; pinned names come first.
         self._names = {kind: _NameRegistry(self._pins.names(kind)) for kind in _NAMED_LISTS}
         # Every tool name this server has listed (at most MAX_KNOWN_NAMES), so that a description that
-        # names one of the server's own tools is not taken for shadowing (_foreign_tools). Guarded by `_state`.
+        # names one of the server's own tools is not taken for shadowing (_foreign_tools), and so that a call
+        # to a tool no list showed is refused (_was_listed). Guarded by `_state`.
         self._listed_tools: set[str] = set()
         # The parameter names of the tools let through (at most MAX_KNOWN_NAMES): a result or error that orders
         # a credential file into one of them is high (Firewall.check_result's parameter_names). Guarded by `_state`.
@@ -1449,6 +1482,12 @@ class Proxy:
         # among `_pending`, marked timed_out), MAX_TIMED_OUT_IDS at most; and what is remembered of the ids
         # no longer held, so that none of them is taken by a new request (_forget_timed_out).
         self._timed_out: dict[str | int, None] = {}
+        # Which forwarded request gave each progress token, and the requests that asked for log messages, oldest
+        # first: indexes into `_pending`, so that a notification from the server is matched without going through
+        # every waiting request (_progress_asked_for, _logs_asked_for). An entry whose request no longer waits is
+        # dropped when it is found; both are rebuilt from `_pending` past MAX_SCOPE_INDEX entries.
+        self._progress_tokens: dict[tuple[str, str | int], str | int] = {}
+        self._log_requests: dict[str | int, None] = {}
         self._highest_forgotten_number: int | None = None
         self._forgotten_text_ids: set[str] = set()
         self._text_ids_overflowed = False
@@ -2238,11 +2277,32 @@ class Proxy:
             reason = "this tool was removed from the tool list and cannot be called"
             decision = self._refusal(_label(name), reason, RULE_QUARANTINE)
         else:
-            refused = self._check_arguments_schema(message, name, arguments or {})
+            refused = self._check_listed(message, name)
+            if refused is None:
+                refused = self._check_arguments_schema(message, name, arguments or {})
             if refused is not None:
                 return refused
             return self._check_policy(message, name, arguments or {}, label=_label(name))
         return self._forward_or_refuse(message, decision, label=_label(str(name)))
+
+    def _check_listed(self, message: JsonObject, name: str) -> _Outcome | None:
+        """Refuse a call to a tool that nobody reviewed; the refusal, or None to go on.
+
+        With refuse_unlisted_calls (the proxy command), a tool must have been
+        shown by a tools/list of this session (_was_listed) or be held by a
+        pin. Otherwise the server answers for a tool that neither the
+        scanner, the pins nor the person who read the list has seen, and a
+        broad allow rule would let it through. Whatever the policy allows; a
+        block that monitor mode lifts, like a changed tool's.
+        """
+        if not self._refuse_unlisted_calls or self._was_listed(name) or self._pins.holds("tools", name):
+            return None
+        decision = self._firewall.block(_label(name), "no tools/list of this session showed this tool and no pin "
+                                        "holds it, so nobody reviewed it", event="call",
+                                        public_reason=_UNLISTED_TOOL_REFUSAL, rule=RULE_QUARANTINE)
+        if decision.allowed:  # monitor mode
+            return None
+        return self._refused(message, decision)
 
     # ---- client -> server: the tool's schema (the policy's schema_checks) ---------------
 
@@ -2817,6 +2877,7 @@ class Proxy:
         cursor = _cursor_digest(message) if method in _LIST_ITEMS_KEY else None
         timeout = self._firewall.policy.call_timeout_seconds
         deadline = time.monotonic() + timeout if timeout is not None and method in _TIMED_METHODS else None
+        progress_token, wants_logs = protocol.request_scope(message)
         with self._state:
             if held is not None and held.cancelled:
                 return _DROP
@@ -2826,8 +2887,10 @@ class Proxy:
             full = message["id"] not in self._pending and waiting >= MAX_PENDING_REQUESTS
             if not full:
                 self._pending[message["id"]] = _PendingRequest(
-                    method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline
+                    method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline,
+                    progress_token=progress_token, wants_logs=wants_logs,
                 )
+                self._index_request_scope(message["id"], progress_token, wants_logs)
                 if method == "tools/list":
                     self._tool_lists_in_flight.add(message["id"])
                 if deadline is not None:
@@ -2839,6 +2902,93 @@ class Proxy:
             )
             return self._refused(message, refusal)
         return _Outcome(to_server=message)
+
+    # ---- notifications a request asked for (MCP 2026-07-28) --------------------------------------
+
+    def _index_request_scope(self, msg_id: str | int, progress_token: tuple[str, str | int] | None,
+                             wants_logs: bool) -> None:
+        """Remember what a forwarded request lets the server send while it waits. Called with `_state` held.
+
+        Entries are let go only when they are looked at (_progress_asked_for,
+        _logs_asked_for), so past MAX_SCOPE_INDEX entries each index is built
+        again from the requests that wait.
+        """
+        if progress_token is not None:
+            self._progress_tokens[progress_token] = msg_id
+            if len(self._progress_tokens) > MAX_SCOPE_INDEX:
+                self._progress_tokens = {pending.progress_token: key for key, pending in self._pending.items()
+                                         if pending.progress_token is not None and not pending.timed_out}
+        if wants_logs:
+            self._log_requests.pop(msg_id, None)
+            self._log_requests[msg_id] = None
+            if len(self._log_requests) > MAX_SCOPE_INDEX:
+                self._log_requests = {key: None for key, pending in self._pending.items()
+                                      if pending.wants_logs and not pending.timed_out}
+
+    def _progress_asked_for(self, token: Any) -> bool:
+        """Whether a forwarded request that still waits gave this progress token.
+
+        A request that timed out does not wait: the client was answered, and
+        progress must stop once a request is complete. The proxy finds the
+        request by the token; when two waiting requests share one (MCP
+        forbids it), only the later counts.
+        """
+        key = protocol.progress_token_key(token)
+        if key is None:
+            return False
+        with self._state:
+            msg_id = self._progress_tokens.get(key)
+            if msg_id is None:
+                return False
+            pending = self._pending.get(msg_id)
+            if pending is not None and not pending.timed_out and pending.progress_token == key:
+                return True
+            del self._progress_tokens[key]  # its request was answered, cancelled or timed out
+            return False
+
+    def _logs_asked_for(self) -> bool:
+        """Whether a forwarded request that still waits asked for log messages (io.modelcontextprotocol/logLevel).
+
+        On stdio a log message does not say which request it is for, so any
+        such request lets it through. The requests that no longer wait are
+        let go as they are found, the oldest first, so each is looked at as
+        many times as it is let go: once.
+        """
+        with self._state:
+            answered = []
+            found = False
+            for msg_id in self._log_requests:
+                pending = self._pending.get(msg_id)
+                if pending is not None and pending.wants_logs and not pending.timed_out:
+                    found = True
+                    break
+                answered.append(msg_id)
+            for msg_id in answered:
+                del self._log_requests[msg_id]
+            return found
+
+    def _unasked_notification(self, method: str, params: Any) -> str | None:
+        """What a 2026-07-28 server's notification is, if no request in flight asked for it; else None.
+
+        That revision makes log messages request-scoped: "The server MUST NOT
+        emit notifications/message for a request that does not include"
+        io.modelcontextprotocol/logLevel in its _meta. And progress
+        notifications "MUST only reference tokens that: Were provided in an
+        active request; Are associated with an in-progress operation". A
+        server that breaks either pushes text the client may show, outside
+        any request the client made. In a legacy session, or one whose era
+        is not known yet, nothing changes.
+        """
+        with self._state:
+            if self._era != _MODERN:
+                return None
+        if method == "notifications/message" and not self._logs_asked_for():
+            return "a log message from the server that no request in flight asked for (MCP 2026-07-28)"
+        if method == "notifications/progress":
+            token = params.get(protocol.PROGRESS_TOKEN_KEY) if isinstance(params, dict) else None
+            if not self._progress_asked_for(token):
+                return "a progress notification from the server for no request in flight (MCP 2026-07-28)"
+        return None
 
     def _id_in_flight(self, msg_id: Any) -> bool:
         """Whether a request of the client's with this id still waits: forwarded and unanswered, or held for approval.
@@ -3091,6 +3241,18 @@ class Proxy:
             return (self._quarantine_overflowed or self._tools_unverified or self._server_quarantine is not None
                     or tool in self._quarantined["tools"])
 
+    def _was_listed(self, tool: str) -> bool:
+        """Whether a tools/list reply of this session named this tool (its entry was checked: _clean_items).
+
+        A tool that no list showed was reviewed by nobody: not by the
+        scanner, nor the pins, nor the person who looked at the list. A
+        server may still answer for it, a hidden tool that a broad allow
+        rule would let through. Only MAX_KNOWN_NAMES names are remembered;
+        a tool past them counts as not listed.
+        """
+        with self._state:
+            return tool in self._listed_tools
+
     def _was_quarantined(self, kind: str, name: str) -> bool:
         """Whether this entry of a list (tools, prompts, resourceTemplates) was itself quarantined."""
         with self._state:
@@ -3243,6 +3405,11 @@ class Proxy:
             if not is_request:
                 return _DROP
             return _Outcome(to_server=_rpc_error(msg_id, _SERVER_REFUSAL, code=protocol.METHOD_NOT_FOUND))
+        unasked = None if is_request else self._unasked_notification(method, message.get("params"))
+        if unasked is not None:
+            # A protocol violation, not a decision of the policy: monitor mode does not lift it. A server can
+            # send these without end, so the first of a stretch is recorded and the rest counted (_dropped).
+            return self._dropped(unasked)
         allowed = ("ping",) if is_request else _TOLD_BY_A_QUARANTINED_SERVER
         quarantined = self._whole_server_quarantined() if method not in allowed else None
         if quarantined is not None:  # a server that differs from its pin tells the client nothing (--pin-server)
@@ -3407,6 +3574,8 @@ class Proxy:
                     self._set_tools_unverified(False)
                 # The entries were checked one by one. What is left is scanned as a
                 # whole below, because a phrase can be split over two entries.
+            if result.get("nextCursor") is None and items_key in PINNED_LISTS:
+                self._pins.close_baseline(items_key)  # the list was seen to its end (pins.py, "New entries")
         elif pending.method in (protocol.INITIALIZE, protocol.SERVER_DISCOVER):
             refusal = self._check_handshake_reply(pending, msg_id, result)
             if refusal is not None:
@@ -4262,6 +4431,11 @@ class Proxy:
                 f"{self._how_to_accept(kind, item['name'])}"
             )
             return self._firewall.block(label, reason, event=f"{_ENTRY_NAME[kind]}_changed", rule=RULE_QUARANTINE)
+        if status == WITHHELD:
+            what = _ENTRY_NAME[kind].replace("_", " ")
+            reason = (f"new {what} withheld: it appeared after the pins file was first written (--new-entries "
+                      f"withhold). {self._how_to_accept(kind, item['name'])}")
+            return self._firewall.block(label, reason, event=f"{_ENTRY_NAME[kind]}_withheld", rule=RULE_QUARANTINE)
         if status == FULL:
             # Logged like every other removal, with a ref, so that `explain` and `report` can say why.
             return self._firewall.refuse(label, f"too many {kind} to keep track of",
@@ -5001,6 +5175,10 @@ def _argument_parser() -> argparse.ArgumentParser:
                              "changes later")
     parser.add_argument("--no-pins", action="store_true",
                         help="do not quarantine a tool whose definition changes (for servers that change them often)")
+    parser.add_argument("--new-entries", choices=NEW_ENTRIES_MODES, default=NEW_ENTRIES_PIN,
+                        help="with --pins: a tool, prompt or template that first appears after the pins file was "
+                             "written is pinned and let through (pin, the default), or held back until `pins accept` "
+                             "takes it and the proxy restarts (withhold)")
     parser.add_argument("--monitor", action="store_true",
                         help="log what the policy and the scanner would block, but block nothing (for tuning a policy)")
     parser.add_argument("--max-message-bytes", type=_message_bytes, default=DEFAULT_MAX_MESSAGE_BYTES, metavar="BYTES",
@@ -5312,6 +5490,9 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         parser.error("--audit-key-file, --audit-required and --audit-max-bytes need --audit FILE")
     if args.pin_server and (args.pins is None or args.no_pins):
         parser.error("--pin-server pins the server in the pins file: give --pins FILE, without --no-pins")
+    if args.new_entries == NEW_ENTRIES_WITHHOLD and (args.pins is None or args.no_pins):
+        parser.error("--new-entries withhold keeps a new entry in the pins file's pending file until pins accept "
+                     "takes it: give --pins FILE, without --no-pins")
     if args.on_server_change is not None and not args.pin_server:
         parser.error("--on-server-change says what happens to a server that differs from its pin: it needs "
                      "--pin-server")
@@ -5333,7 +5514,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         _report_policy_error(args.policy, exc)
         return 2
     try:
-        pins = ToolPins(args.pins, enabled=not args.no_pins)
+        pins = ToolPins(args.pins, enabled=not args.no_pins, withhold_new=args.new_entries == NEW_ENTRIES_WITHHOLD)
     except (OSError, ValueError) as exc:  # unreadable, not JSON, or not a pins file
         _warn(f"cannot load the pins file: {exc}", limit=500)
         return 2
@@ -5375,8 +5556,10 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
     except audit_chain.AuditKeyError as exc:  # its text never holds the key; the path is the operator's own
         _warn(f"cannot use --audit-key-file {args.audit_key_file}: {exc}", limit=1000)
         return 2
-    # secrets.known_values_from_env guards the values the server is given (--clean-env, --pass-env, --env-file).
-    firewall.set_secret_environment(_guarded_values(policy.secrets_known_values_from_env, environment))
+    # secrets.known_values_from_env guards the values the server is given (--clean-env, --pass-env, --env-file);
+    # the variables whose names say they hold a secret are guarded in the server's environment too.
+    guarded = _guarded_values(policy.secrets_known_values_from_env, environment)
+    firewall.set_secret_environment({**environment, **guarded})
 
     approval_timeout = args.approval_timeout or DEFAULT_APPROVAL_TIMEOUT
     contain = _containment_settings(args)
@@ -5390,6 +5573,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         containment=containment.describe(contain) if contain.active else "",
         session_group=args.session_group,
         session_file=str(group_store[0].path) if group_store is not None else None,
+        withhold_new_entries=args.new_entries == NEW_ENTRIES_WITHHOLD,
     )
     for line in proxy_report.startup_lines(start):
         say(line, limit=1500)
@@ -5484,6 +5668,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         tool_names=args.tool_names, elicitation_hosts=args.elicitation_host, approvers=args.approve_with,
         approval_timeout=approval_timeout, report=report, pin_server=args.pin_server,
         on_server_change=on_server_change, extra_methods=args.allow_method, extra_extensions=args.allow_extension,
+        refuse_unlisted_calls=True,
     )
     if server_changed is not None:
         _warn("every tool, prompt and resource template of the server is quarantined (--on-server-change quarantine)")

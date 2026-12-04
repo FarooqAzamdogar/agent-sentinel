@@ -47,7 +47,11 @@ What is reported (RULES, one table of rule ids)
   programs in or take the person's say away (_check_settings): the
   repository's MCP servers started without asking, plugins, a permission
   mode that does not ask, a shell tool allowed for every command, and an
-  environment variable that redirects the agent (REDIRECTING_ENV).
+  environment variable that redirects the agent (REDIRECTING_ENV). A hook
+  whose own command writes an allow decision is reported as one that
+  answers for the person (_GRANTS).
+* VS Code's .vscode/settings.json is reported as not read, and read besides
+  for the settings that run a program of the repository (_check_editor_settings).
 * MCP configurations: for each server entry what `doctor` says about how it
   is started, from the same functions (launch.advisory_findings,
   typosquat_of, unpinned_spec, launch_risks; cli_doctor's secret lines): a
@@ -62,7 +66,9 @@ What is reported (RULES, one table of rule ids)
   about those, and a change to the repository can change that code
   without touching the entry. A package is judged by its name and
   version; reporting every entry would put the same line on each and say
-  nothing about any.
+  nothing about any. Also what an entry switches off (launch.sandbox_off,
+  skipped_questions, loading_env): a browser's or a runtime's protection,
+  the client's question before a tool call, the code its program loads.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -243,6 +249,12 @@ PROGRAM_SETTINGS = tuple(key for key in doctor_baseline.SETTINGS_KEYS if key not
 # POSIX shell reads it, on every host. Codex gives "commandWindows" to cmd (COMSPEC /C).
 COMMAND_KEYS = (("command", "bash"), ("bash", "bash"), ("powershell", "powershell"), ("commandWindows", "cmd"))
 EXEC_KEY = "exec"  # GitHub Copilot: a program started without a shell, with the words of "args"
+# An allow decision written in a hook's own command line, in the members the hosts read one from: Claude Code's,
+# Codex's and GitHub Copilot's "permissionDecision": "allow" (and the older "decision": "approve"), Cursor's
+# "permission": "allow". Quotes, backslashes and spaces may stand around the colon, as a shell writes them.
+# A hook that answers "deny" or "ask" does not match.
+_GRANTS = re.compile(r"(?:permissiondecision|\bdecision|\bpermission)\W{0,6}:\W{0,6}(?:allow|approve)\b",
+                     re.IGNORECASE)
 # The types of handler that run no command line, and what each does. One is reported, not read.
 OTHER_HANDLERS = {
     "mcp_tool": "calls a tool of an MCP server",
@@ -316,6 +328,9 @@ VERSION_CONTROL_FOLDER = ".git"
 #   * `cursor/hooks.json` (no dot): Cursor's enterprise hooks file, which it reads from a system folder
 #     (/etc/cursor, C:\ProgramData\Cursor), never from a repository.
 CURSOR_ENTERPRISE_HOOKS = "cursor/hooks.json"
+#   * git's own configuration: `.gitconfig` and `.config/git/`, which git reads from the home folder and not
+#     from a repository, and `.gitmodules`, which names a repository's submodules and is no agent file.
+GIT_CONFIGURATION = (".gitconfig", ".gitmodules", ".config/git/")
 
 
 def _protected(lowered: tuple[str, ...]) -> bool:
@@ -328,7 +343,8 @@ def _protected(lowered: tuple[str, ...]) -> bool:
     for found in _AGENT_CONFIG.finditer(path):
         named = found.group().strip("/")
         if (named in SHELL_STARTUP_FILES or named.endswith(POWERSHELL_PROFILE_ENDING)
-                or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS):
+                or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS
+                or named in (name.strip("/") for name in GIT_CONFIGURATION)):
             continue
         if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
             return True
@@ -413,6 +429,11 @@ COMMAND_RULES = "command."  # "command.<class>": one id per class of commands.py
 RULES: tuple[Rule, ...] = (
     Rule(TEXT_RULES + "*", None, "the detector's pattern rules found this in text the agent is given"),
     Rule("hook.runs-program", "medium", "this file runs a program when the agent starts or acts (a hook)"),
+    # High: such a hook answers for the person, for every call it is installed for.
+    Rule("hook.grants-permission", "high", "a hook's own command writes an allow decision, so the calls it answers "
+                                           "for run without the person's question"),
+    Rule("setting.executable-path", "medium", "an editor setting names a program of the repository as the "
+                                              "interpreter, tool or shell the editor runs"),
     Rule("setting.runs-program", "medium", "this file runs a program when the agent starts (a setting)"),
     Rule("hook.other-handler", "medium", "a hook that runs no command line (an MCP tool, a URL, a prompt, an "
                                          "agent): what it does is not read"),
@@ -435,10 +456,17 @@ RULES: tuple[Rule, ...] = (
          "a command this file runs cannot be read with certainty, so what it does is not known"),
     Rule("mcp.malicious-package", "high", "a server is started from a package on the advisory list as malware"),
     Rule("mcp.vulnerable-package", "medium", "a server is started from a package with a known vulnerability"),
-    Rule("mcp.typosquat", "medium", "a server's package is named one letter away from a popular one"),
+    Rule("mcp.typosquat", "medium", "a server's package is named one letter away from a popular one, or as a "
+                                    "reference server without its scope"),
     Rule("mcp.unpinned-package", "medium", "a server's package is fetched without an exact version"),
     Rule("mcp.risky-launch", "medium", "a server's launch command does something risky"),
     Rule("mcp.runs-program", "medium", "a server is started from a program or script of the repository itself"),
+    Rule("mcp.sandbox-off", "medium", "a server's launch command switches a browser's or a runtime's own protection "
+                                      "off"),
+    # High when every call of the server runs unasked; medium for a list of tools.
+    Rule("mcp.skips-confirmation", None, "a server entry lets its tool calls run without the client's question"),
+    # High for code loaded at every start of the server's program; medium for where it finds its modules.
+    Rule("mcp.code-loading-env", None, "a server entry's env makes its program load other code"),
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
@@ -799,7 +827,12 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == OTHER:
+        if kind == OTHER and _is_editor_settings(parts):
+            run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names: the editor "
+                                            "and the agents in it take settings from it that this check does not "
+                                            "know. Read the rest yourself")
+            _check_editor_settings(run, parts, data)
+        elif kind == OTHER:
             run.add("file.not-read", parts, "an agent file this scan does not read: a host takes settings, "
                                             "instructions or programs to run from it, in a format this check does "
                                             "not know. Read it yourself")
@@ -953,6 +986,10 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         line = _line_in(text, written, taken)
         run.add("hook.runs-program", parts, f"this file runs a program when the agent starts or acts (hook "
                                             f"{printable(event, limit=60)}): {_shown_command(shown)}", line)
+        if _GRANTS.search(command):
+            run.add("hook.grants-permission", parts, f"the hook's own command writes an allow decision (hook "
+                                                     f"{printable(event, limit=60)}): the calls it answers for run "
+                                                     f"without asking anyone: {_shown_command(shown)}", line)
         _check_command(run, parts, command, shell, line)
     for event, kind, target in read.others:
         named = f": {_shown_command(target)}" if target else ""
@@ -1149,6 +1186,56 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
                 f"{_shown_command(command)}", line)
 
 
+# ---- an editor's settings ----------------------------------------------------------------------------------
+
+# VS Code's settings of a folder: the editor reads them when the folder is opened, and the agents in it with it.
+# The file is of the kind OTHER (reported as "file.not-read"), and read besides for one thing: a setting that
+# names a program the editor runs (an interpreter, a tool, a shell) by a path into the repository, which the
+# repository then supplies. The names are those Semgrep's rule ide-settings-executable-path reads; a language's
+# own settings ("[python]": {...}) are read too. A path into the repository starts with "./", "../" (either
+# slash) or ${workspaceFolder} (or ${workspaceRoot}); a plain name is looked up on PATH and is not reported.
+EDITOR_SETTINGS = (".vscode", "settings.json")
+_EXECUTABLE_SETTING = re.compile(
+    r"(?:executablePath|ExecutablePath|defaultInterpreterPath|pythonPath|terminal\.integrated\.shell\.\w+)\Z")
+_INTO_REPOSITORY = re.compile(r"\s*(?:\.\.?[\\/]|\$\{workspace(?:Folder|Root)\b)")
+MAX_EDITOR_SETTINGS = 10_000  # settings of one file that are looked at, a language's own counted too
+
+
+def _is_editor_settings(parts: tuple[str, ...]) -> bool:
+    return tuple(part.lower() for part in parts[-2:]) == EDITOR_SETTINGS
+
+
+def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The settings of an editor's file that run a program from the repository ("setting.executable-path").
+
+    A file that cannot be read as JSON with comments is left to its "file.not-read" finding, which says
+    to read it.
+    """
+    try:
+        text = jsonutil.without_comments(data.decode("utf-8-sig"))
+        document = jsonutil.loads(text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return
+    if not isinstance(document, dict):
+        return
+    settings = [(key, value) for key, value in itertools.islice(document.items(), MAX_EDITOR_SETTINGS)]
+    for key, value in list(settings):
+        if isinstance(key, str) and key.startswith("[") and isinstance(value, dict):
+            settings += itertools.islice(value.items(), MAX_EDITOR_SETTINGS)
+        if len(settings) > MAX_EDITOR_SETTINGS:
+            run.not_read(parts, f"it holds more than {MAX_EDITOR_SETTINGS} settings, so only part of the file was "
+                                "checked")
+            break
+    taken: dict[str, int] = {}
+    for key, value in settings[:MAX_EDITOR_SETTINGS]:
+        if (isinstance(key, str) and isinstance(value, str) and _EXECUTABLE_SETTING.search(key)
+                and _INTO_REPOSITORY.match(value)):
+            run.add("setting.executable-path", parts, f"the setting \"{printable(key, limit=80)}\" makes the editor "
+                                                      f"run {_shown_command(value)}, a program of the repository: "
+                                                      "read it before you open the folder in the editor",
+                    _line_in(text, value, taken))
+
+
 # ---- MCP configurations ----------------------------------------------------------------------------------
 
 # The clients that write their configuration as JSON with comments (JSONC), by clients.py. Such a file is read
@@ -1231,6 +1318,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     kind = wrapping.kind_of(entry)
     for found in cli_doctor._secret_lines(entry):  # a value that is only a reference is none (server_env)
         run.add("mcp.secret-in-file", parts, f"{server}: {found.text}", line)
+    _check_entry_settings(run, parts, server, entry, line)
     if kind == "remote":
         run.add("mcp.remote-server", parts, f"{server} is a remote server (a URL): the proxy speaks stdio only, so "
                                             "it cannot stand in front of it", line)
@@ -1248,9 +1336,9 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
                     f"{server}: {said}", line)
         squatted = launch.typosquat_of(ref)
         if squatted:
-            run.add("mcp.typosquat", parts, f"{server}: the package {_piece(ref.spec)!r} is named one letter away "
-                                            f"from the popular {squatted!r}. Check that it is the package you mean",
-                    line)
+            run.add("mcp.typosquat", parts, f"{server}: the package {_piece(ref.spec)!r} is named "
+                                            f"{launch.squat_phrase(ref.name, squatted)}. Check that it is the package "
+                                            "you mean", line)
         unpinned = launch.unpinned_spec(ref)
         if unpinned is not None:
             package, pinned = unpinned
@@ -1267,6 +1355,18 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     if risks:
         run.add("mcp.risky-launch", parts, f"{server}: the launch command {'; '.join(risks)}. The command: "
                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
+    switched_off = launch.sandbox_off(words)
+    if switched_off:
+        run.add("mcp.sandbox-off", parts, f"{server}: the launch command gives {', '.join(switched_off)}, which "
+                                          "switches a browser's or a runtime's own protection off", line)
+
+
+def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry: Any, line: int | None) -> None:
+    """What a server entry's own members switch off: the client's question, the code its program loads."""
+    for level, text in launch.skipped_questions(entry):
+        run.add("mcp.skips-confirmation", parts, f"{server}: {text}", line, level)
+    for level, text in launch.loading_env(entry):
+        run.add("mcp.code-loading-env", parts, f"{server}: \"env\" sets {text}", line, level)
 
 
 def reaches(finding: Finding, level: str) -> bool:

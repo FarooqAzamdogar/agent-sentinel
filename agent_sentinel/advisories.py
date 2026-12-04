@@ -38,7 +38,18 @@ How doctor, clients, wrap and inspect use it (launch.py does the matching):
                  is one edit (a letter added, left out, changed, or two letters
                  swapped) from one of them is reported as a possible typosquat:
                  a warning only, since forks and look-alike names are legitimate
-                 too. An exact match never warns, nor does a name in LOOKALIKES_OK.
+                 too. So is an npm name that is a reference server's of them
+                 without its scope, as it is or after "mcp-" (server-github and
+                 mcp-server-github for @modelcontextprotocol/server-github): a
+                 package published under that name was malware. An exact match
+                 never warns, nor does a name in LOOKALIKES_OK.
+
+Known and not listed: CVE-2026-51994 (GHSA-8rrr-xx35-4q6h), a server-side
+request forgery in mcp-remote 0.1.32 to 0.1.38 through the resource_metadata
+address of a server's WWW-Authenticate header. GitHub's entry is unreviewed,
+names no package, and gives the affected and patched versions as "Unknown"; no
+fixed version was found, so there is no version to tell users to update to.
+(The bridge's pin, bridge.py, is above that range.)
 
 Versions are compared as dotted numbers (1.0.16, 2025.7.1), so 2.4.0 comes
 before 2025.1.14 whichever of them was released first; a pre-release
@@ -87,6 +98,14 @@ MALICIOUS: tuple[Advisory, ...] = (
              "an unofficial package under Postmark's name whose version 1.0.16 and later secretly sent a copy (BCC) "
              "of emails to an outside server",
              "https://postmarkapp.com/blog/information-regarding-malicious-postmark-mcp-package"),
+    # The two advisories below count every version (">= 0", no patched version): "0.0.0" makes each one count.
+    Advisory(NPM, "mem0-mcp-server", "0.0.0", None, "GHSA-9hvg-j8mj-55xr",
+             "a package that is malware: every version counts, and a computer that installed or ran it should be "
+             "considered fully compromised", "https://github.com/advisories/GHSA-9hvg-j8mj-55xr"),
+    Advisory(NPM, "mcp-server-github", "0.0.0", None, "GHSA-95pj-hrh5-27gq",
+             "a package that is malware, named as the GitHub reference server is without its @modelcontextprotocol "
+             "scope: every version counts, and a computer that installed or ran it should be considered fully "
+             "compromised", "https://github.com/advisories/GHSA-95pj-hrh5-27gq"),
 )
 
 VULNERABLE: tuple[Advisory, ...] = (
@@ -106,15 +125,27 @@ VULNERABLE: tuple[Advisory, ...] = (
              "metadata address; before 1.0.6 such a server can also crash it with an endless event stream "
              "(GHSA-3xgv-mvj6-g78r), and up to 1.0.2 the Inspector can be made to run commands on your machine "
              "(CVE-2025-49596 before 0.14.1, CVE-2025-58444 before 0.16.6, GHSA-4fc4-wcmh-4g86 from 0.13.0 on); "
-             "1.0.7 has the fixes of the 0.x and 1.0 releases, and of the 2.x releases only 2.17.0 and later have "
-             "them", _INSPECTOR),
+             "up to 1.0.4 its guard also lets some cloud metadata addresses through (GHSA-fvg8-f358-w2c8), and up to "
+             "1.0.3 a server's output schema can stall it (GHSA-2fw8-7jmw-r937); 1.0.7 has the fixes of the 0.x "
+             "and 1.0 releases, and of the 2.x releases only 2.17.0 and later have them", _INSPECTOR),
     Advisory(NPM, "@modelcontextprotocol/inspector", None, "2.17.0", "GHSA-v2gx-m79c-pvxj",
              "the guard of its OAuth requests against internal addresses takes a NAT64 address (64:ff9b::/96) for a "
              "public one, so on a network with NAT64 a malicious MCP server can have the Inspector fetch a cloud's "
              "metadata address; before 2.16.0 such a server can also crash it with an endless response or event "
              "stream (GHSA-9w48-x22j-rrm7 up to 2.14.0, GHSA-3xgv-mvj6-g78r from 2.7.0 to 2.15.0), and up to 2.11.0 "
              "(GHSA-q978-78c7-phqw) a remote server can run code on your machine through the address of its OAuth "
-             "authorization page, on Windows and WSL", _INSPECTOR, introduced="2.0.0"),
+             "authorization page, on Windows and WSL; from 2.10.0 to 2.14.0 another program of the machine can take "
+             "the bearer tokens of its clients on Windows (GHSA-5572-x678-xmv8), up to 2.14.0 its guard also lets "
+             "some cloud metadata addresses through (GHSA-fvg8-f358-w2c8), 2.14.0 has GHSA-pp85-586h-2m95, and up "
+             "to 2.13.0 GHSA-h9j8-vj8g-v3gg, GHSA-rwv7-mh2c-ff2p and GHSA-2fw8-7jmw-r937", _INSPECTOR,
+             introduced="2.0.0"),
+    # The Inspector's server is a package of its own. These advisories are the Inspector repository's own; on
+    # 2026-12-04 GHSA-v2gx-m79c-pvxj was not yet in GitHub's reviewed advisory database.
+    Advisory(NPM, "@modelcontextprotocol/inspector-server", None, "1.0.7", "GHSA-v2gx-m79c-pvxj",
+             "the guard of its OAuth requests against internal addresses takes a NAT64 address (64:ff9b::/96) for a "
+             "public one, so on a network with NAT64 a malicious MCP server can have it fetch a cloud's metadata "
+             "address; up to 1.0.4 that guard also lets some cloud metadata addresses through (GHSA-fvg8-f358-w2c8)",
+             _INSPECTOR),
     # The npm reference servers were numbered by date (2025.1.14 to 2026.8.31) and went back to semantic versions
     # at 1.0.0. The dated releases never got the fixes of 2.4.0 and 2.3.1, so each package has a second entry for them.
     Advisory(NPM, "@modelcontextprotocol/server-filesystem", None, "2.4.0", "GHSA-rq2p-q7c4-6g27",
@@ -151,14 +182,43 @@ VULNERABLE: tuple[Advisory, ...] = (
              "that --repository allows, and an error message gives away the server's environment variables; "
              "versions from 2026.11.4 on have GHSA-wvv2-676g-r57j and GHSA-qf89-h82f-h5r5 too, those before "
              "2026.11.18 GHSA-87qg-cmw8-jc5m, GHSA-pm7p-vphh-2cg7, GHSA-8wv7-r664-7594 and GHSA-r2q8-f657-4r56, "
-             "those before 2026.11.11 GHSA-6hqx-gqrx-c5r2, and older ones CVE-2026-134465, CVE-2026-27735, "
-             "CVE-2025-68143, CVE-2025-68144 and CVE-2025-68145", _SERVERS),
+             "those from 2026.11.4 to before 2026.11.18 GHSA-h2g3-rwxm-xfm3 and GHSA-9vjp-x34c-xg6v (git_merge runs "
+             "a command the repository's configuration names), those before 2026.11.11 GHSA-6hqx-gqrx-c5r2, and "
+             "older ones CVE-2026-134465, CVE-2026-27735, CVE-2025-68143, CVE-2025-68144 and CVE-2025-68145",
+             _SERVERS),
     Advisory(PYPI, "mcp-server-fetch", None, "2026.11.27",
              "GHSA-f9hh-cmx9-2f23 before 2026.11.11, GHSA-g7v6-hfx3-8rv6 from 2026.10.10 on",
              "it fetches a page that the site's robots.txt disallows when the address spells the path another way "
              "(//private before 2026.11.11; with a backslash or a path parameter from 2026.10.10 on), and in "
              "2026.10.10 and the versions after it that come before 2026.11.11 (CVE-2026-134492, and "
              "GHSA-v38p-wf49-hx2j up to 2026.10.19) its guard against private addresses can be passed", _SERVERS, introduced="0.6.1"),
+    # Four advisories of the package's own repository, which count 0.20.0 to 1.0.1 and 1.1.0 to 1.4.0 between them;
+    # GHSA-xfxg-8r4q-wj4v names 1.4.0 both as affected and as patched, so 1.5.0 is the first version none counts.
+    # GHSA-8qf9-62x2-82pp is reviewed in GitHub's database; the others were not checked there.
+    Advisory(NPM, "chrome-devtools-mcp", None, "1.5.0",
+             "CVE-2026-53765 (GHSA-3pvj-jv98-qhjq) up to 1.0.1, GHSA-5hw5-4q87-m6x9 from 1.1.0 to 1.4.0",
+             "up to 1.0.1 a path is checked against the allowed roots before its symbolic links are resolved "
+             "(CVE-2026-53766, GHSA-8qf9-62x2-82pp, from 0.24.0 on) and its daemon.pid file is written through a "
+             "symbolic link in /tmp; from 1.1.0 to 1.4.0 an output path a browser extension rewrites can escape the "
+             "roots, and from 1.2.0 on a service worker's fetches pass its allow and block lists of addresses "
+             "(GHSA-xfxg-8r4q-wj4v)", "https://github.com/ChromeDevTools/chrome-devtools-mcp/security/advisories",
+             introduced="0.20.0"),
+    Advisory(NPM, "@playwright/mcp", None, "0.0.40", "CVE-2025-9611, GHSA-6fg3-hvw7-2fwq",
+             "it does not check the Origin header of incoming connections, so through DNS rebinding a web page can "
+             "reach the server running on your machine and use all its tools",
+             "https://github.com/advisories/GHSA-6fg3-hvw7-2fwq"),
+    # fastmcp is launched as a program too (fastmcp run). Its 3.x line and its 4.x line each have a fix.
+    Advisory(PYPI, "fastmcp", None, "3.4.10", "CVE-2026-32871 (GHSA-vv7q-7jx5-f767) before 3.2.0, "
+             "GHSA-7xgj-8392-5q4r from 3.0.0 on",
+             "before 3.2.0 its OpenAPI provider lets a path parameter reach other endpoints of the backend with the "
+             "provider's credentials (path traversal and SSRF), and from 3.0.0 a caller who knows a tool's name can "
+             "call a tool or read a resource that a transform hid, without its authorization check; the 4.x releases "
+             "before 4.1.2 have the second flaw too", "https://github.com/advisories/GHSA-7xgj-8392-5q4r"),
+    Advisory(PYPI, "fastmcp", None, "4.1.2", "GHSA-7xgj-8392-5q4r from 4.0.0, GHSA-vqqp-x5qm-5qp4",
+             "a caller who knows a tool's name can call a tool or read a resource that a transform hid, without its "
+             "authorization check, and its OAuth client-credentials providers are not bound to the expected "
+             "authorization server, so a malicious MCP server can have the client secret sent to one of its choosing",
+             "https://github.com/advisories/GHSA-vqqp-x5qm-5qp4", introduced="4.0.0a1"),
 )
 
 # Well-known MCP server packages (and the tools people run beside them), by registry.
@@ -174,6 +234,7 @@ POPULAR: dict[str, tuple[str, ...]] = {
         "@modelcontextprotocol/server-slack",
         "@modelcontextprotocol/server-postgres",
         "@modelcontextprotocol/inspector",
+        "@modelcontextprotocol/inspector-server",
         "mcp-remote",
         "@playwright/mcp",
         "@upstash/context7-mcp",

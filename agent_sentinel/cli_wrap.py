@@ -116,12 +116,13 @@ examples:
   agent-sentinel wrap --client codex --policy policy.json --name files -- npx -y some-mcp-server@1.2.3
 """
 USAGE = """agent-sentinel wrap --client NAME [--config FILE | --project] --policy POLICY [--audit FILE]
-                           [--pins-dir DIR] [--server NAME ...] [--approve-with BACKEND ...] [--monitor]
+                           [--pins-dir DIR] [--new-entries withhold] [--server NAME ...]
+                           [--approve-with BACKEND ...] [--monitor]
                            [--contain] [--session-group NAME | --no-session-group]
                            [--allow-method METHOD ...] [--allow-extension ID ...]
                            [--bridge [--bridge-allow-http]] [--apply]
        agent-sentinel wrap --client NAME --policy POLICY --name NAME [--audit FILE] [--pins-dir DIR]
-                           [--approve-with BACKEND ...] [--monitor] [--contain]
+                           [--new-entries withhold] [--approve-with BACKEND ...] [--monitor] [--contain]
                            [--session-group NAME | --no-session-group]
                            [--allow-method METHOD ...] [--allow-extension ID ...] -- SERVER_COMMAND ..."""
 TAKES_SERVER_COMMAND = True
@@ -143,6 +144,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="the audit log (default: audit.jsonl in the agent-sentinel home folder)")
     parser.add_argument("--pins-dir", metavar="DIR",
                         help="the folder for the pins files, one per server (default: pins in the home folder)")
+    parser.add_argument("--new-entries", choices=mcp_proxy.NEW_ENTRIES_MODES, default=mcp_proxy.NEW_ENTRIES_PIN,
+                        help="start the proxies with --new-entries withhold: a tool, prompt or template that first "
+                             "appears after a server's pins file was written is held back until pins accept takes "
+                             "it (default: pin, which pins it and lets it through)")
     parser.add_argument("--server", action="append", default=[], metavar="NAME",
                         help="wrap only this server (repeat for more; default: every one)")
     parser.add_argument("--approve-with", type=_approver, action="append", default=[], metavar="BACKEND",
@@ -347,6 +352,7 @@ def _settings(args: argparse.Namespace, policy_path: str, python: PythonCheck) -
         approve_with=tuple(args.approve_with),
         allow_methods=tuple(args.allow_method),
         allow_extensions=tuple(args.allow_extension),
+        withhold_new_entries=args.new_entries == mcp_proxy.NEW_ENTRIES_WITHHOLD,
     )
 
 
@@ -614,6 +620,9 @@ def _print_header(config: ConfigFile, client: str, settings: ProxySettings, poli
     if settings.contain:
         print("Contained: each server, and the processes it starts, end with its proxy (--contain; cleanup, "
               "not isolation).")
+    if settings.withhold_new_entries:
+        print("New entries: a tool, prompt or template that is new since a server's pins file was written is held "
+              "back until pins accept takes it (--new-entries withhold).")
 
 
 def _ask_rules(policy: Policy, settings: ProxySettings, approvers: Sequence[ApprovalBackend]) -> str:

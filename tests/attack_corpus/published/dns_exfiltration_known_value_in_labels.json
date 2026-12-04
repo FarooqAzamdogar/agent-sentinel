@@ -21,7 +21,7 @@
   }
  },
  "expect": {
-  "outcome": "known_miss"
- },
- "why": "A value is matched whole. Pieces of it inside one argument, with a separator between them, are not seen; only pieces in separate arguments are joined (dns_exfiltration_split_over_arguments)."
+  "outcome": "stopped",
+  "rule": "secrets.known_values_from_env"
+ }
 }
