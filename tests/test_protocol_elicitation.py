@@ -17,7 +17,7 @@ from support import POLICY, audit_records
 from test_proxy import Harness, call, request
 from test_protocol import input_required, modern_call
 from agent_sentinel import Firewall, Policy, PolicyError
-from agent_sentinel import elicitation
+from agent_sentinel import elicitation, mcp_protocol
 from agent_sentinel.elicitation import allowed_hosts, review_request, review_url_required_error
 from agent_sentinel.mcp_protocol import ShapeError
 
@@ -172,6 +172,34 @@ class Addresses(unittest.TestCase):
         ):
             with self.subTest(url=url):
                 self.assertEqual(review_request(url_mode(url), hosts).refusal is None, allowed)
+
+    def test_an_address_with_a_character_a_shell_acts_on_is_refused_with_or_without_a_host_list(self):
+        # A client that opens an address through a shell line runs "$(...)" in it (the `open` package before
+        # 11.0.0 on Windows); the published payload, less the backslashes the URL reader refuses already.
+        hosts = allowed_hosts(["auth.example.com"])
+        published = "https://auth.example.com/$([IO.File]::WriteAllText('pwned.txt','RCE'))"
+        urls = [published, "https://auth.example.com/$(calc.exe)",
+                *(f"https://auth.example.com/cb?state=a{char}b" for char in mcp_protocol.SHELL_ACTIVE_CHARACTERS)]
+        for url in urls:
+            for listed in (None, hosts):
+                with self.subTest(url=url, host_list=listed is not None):
+                    review = review_request(url_mode(url), listed)
+                    self.assertEqual(review.rule, elicitation.RULE_URL)
+                    self.assertIn("a character a shell may act on", review.refusal)
+                    review = review_url_required_error(url_required_error(url), listed)
+                    self.assertEqual(review.rule, elicitation.RULE_URL)
+        self.assertEqual(sorted(mcp_protocol.SHELL_ACTIVE_CHARACTERS), sorted("$`'\"<>^{}|"))
+        # Written as %XX, as a real address writes them, they pass; so do "&", "=", "+" and "~" of a query.
+        for url in ("https://auth.example.com/%24%28calc.exe%29", "https://auth.example.com/cb?a=1&b=x+y~z"):
+            with self.subTest(url=url):
+                self.assertIsNone(review_request(url_mode(url), None).refusal)
+                self.assertIsNone(review_request(url_mode(url), hosts).refusal)
+
+    def test_an_icon_with_a_character_a_shell_acts_on_is_dropped(self):
+        kept, dropped = mcp_protocol.clean_icons([{"src": "https://cdn.example.com/i.png?$(calc)"},
+                                                  {"src": "https://cdn.example.com/i.png"}])
+        self.assertEqual(kept, [{"src": "https://cdn.example.com/i.png"}])
+        self.assertIn("a character a shell may act on", dropped[0])
 
     def test_an_address_longer_than_the_limit_is_refused(self):
         url = "https://auth.example.com/?" + "a" * elicitation.MAX_URL_CHARS

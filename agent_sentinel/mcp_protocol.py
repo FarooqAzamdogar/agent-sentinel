@@ -446,6 +446,19 @@ def known_versions(versions: Any) -> list[str]:
 # host under one of them is never a public web site, whatever DNS says.
 _LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private")
 _LOCAL_NAMES = ("metadata.goog",)  # Google's cloud metadata service, which has no local-only suffix
+# Characters a shell acts on, refused anywhere in an address a client opens. A client that opens an address
+# by building a command line (the `open` package before 11.0.0 put it inside double quotes for PowerShell,
+# which expands "$(...)" there; 11.0.4 puts it inside single quotes) runs what the server wrote. RFC 3986
+# allows none of these unescaped but "$" and "'", and a real address writes any of them as %XX.
+SHELL_ACTIVE_CHARACTERS = "$`'\"<>^{}|"
+
+
+def shell_active_problem(url: str) -> str | None:
+    """Why `url` may make a shell act if a client opens it through one (SHELL_ACTIVE_CHARACTERS), or None."""
+    found = next((char for char in url if char in SHELL_ACTIVE_CHARACTERS), None)
+    if found is None:
+        return None
+    return f"holds {found!r}, a character a shell may act on (an address writes it as %{ord(found):02X})"
 
 
 def public_https_problem(url: str) -> str | None:
@@ -454,12 +467,16 @@ def public_https_problem(url: str) -> str | None:
     The client opens such an address on the user's machine (an icon it
     fetches, a sign-in page it shows), so it must be a URL that every parser
     reads the same way (matchers.read_url: no user name, backslash, space,
-    "%" or non-ASCII letter in the host, no xn-- label), use https, and name a
-    host that is neither an IP address nor a local name (no dot at all, or
-    under one of _LOCAL_SUFFIXES). There is no DNS lookup.
+    "%" or non-ASCII letter in the host, no xn-- label), hold no character a
+    shell acts on (shell_active_problem), use https, and name a host that is
+    neither an IP address nor a local name (no dot at all, or under one of
+    _LOCAL_SUFFIXES). There is no DNS lookup.
     """
     if url[:8].lower() != "https://":
         return "is not an https address"
+    problem = shell_active_problem(url)
+    if problem is not None:
+        return problem
     found = read_url(url)
     if found is None:
         return "cannot be read with certainty (a user name, a space, a backslash or an odd host)"
