@@ -116,6 +116,17 @@ EXTENSIONS_CAPABILITY = "extensions"
 # The extensions the proxy implements: none. Skills, Events, Tasks, MCP Apps and every other one are
 # removed from both sides' capabilities, and their methods are outside the method table (METHODS).
 IMPLEMENTED_EXTENSIONS: frozenset[str] = frozenset()
+# The Files extension (experimental, for 2026-07-28 and later): a tool marks a file argument with the keyword
+# "x-mcp-file" in its inputSchema, a result of resultType "upload_required" names addresses the client uploads
+# to, and a completed result lists downloads in its _meta under the extension's identifier. Unless the
+# operator allows it (--allow-extension), the proxy removes the extension from both sides' capabilities, the
+# downloads from every result (proxy._clean_metadata), refuses upload_required as a resultType it does not
+# know, and reports a tool whose schema uses the keyword. Read from "Exploring File Uploads and Downloads in
+# MCP" (https://blog.modelcontextprotocol.io/posts/exploring-file-uploads-and-downloads-in-mcp/, 2026-11-10).
+FILES_EXTENSION = "io.modelcontextprotocol/files"
+FILE_ARGUMENT_KEYWORD = "x-mcp-file"
+MAX_FILE_ARGUMENT_NODES = 100_000  # objects and lists of one schema read for FILE_ARGUMENT_KEYWORD
+MAX_FILE_ARGUMENTS_SHOWN = 4
 
 # ---- subscriptions/listen -----------------------------------------------------------
 
@@ -446,6 +457,19 @@ def known_versions(versions: Any) -> list[str]:
 # host under one of them is never a public web site, whatever DNS says.
 _LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private")
 _LOCAL_NAMES = ("metadata.goog",)  # Google's cloud metadata service, which has no local-only suffix
+# Characters a shell acts on, refused anywhere in an address a client opens. A client that opens an address
+# by building a command line (the `open` package before 11.0.0 put it inside double quotes for PowerShell,
+# which expands "$(...)" there; 11.0.4 puts it inside single quotes) runs what the server wrote. RFC 3986
+# allows none of these unescaped but "$" and "'", and a real address writes any of them as %XX.
+SHELL_ACTIVE_CHARACTERS = "$`'\"<>^{}|"
+
+
+def shell_active_problem(url: str) -> str | None:
+    """Why `url` may make a shell act if a client opens it through one (SHELL_ACTIVE_CHARACTERS), or None."""
+    found = next((char for char in url if char in SHELL_ACTIVE_CHARACTERS), None)
+    if found is None:
+        return None
+    return f"holds {found!r}, a character a shell may act on (an address writes it as %{ord(found):02X})"
 
 
 def public_https_problem(url: str) -> str | None:
@@ -454,12 +478,16 @@ def public_https_problem(url: str) -> str | None:
     The client opens such an address on the user's machine (an icon it
     fetches, a sign-in page it shows), so it must be a URL that every parser
     reads the same way (matchers.read_url: no user name, backslash, space,
-    "%" or non-ASCII letter in the host, no xn-- label), use https, and name a
-    host that is neither an IP address nor a local name (no dot at all, or
-    under one of _LOCAL_SUFFIXES). There is no DNS lookup.
+    "%" or non-ASCII letter in the host, no xn-- label), hold no character a
+    shell acts on (shell_active_problem), use https, and name a host that is
+    neither an IP address nor a local name (no dot at all, or under one of
+    _LOCAL_SUFFIXES). There is no DNS lookup.
     """
     if url[:8].lower() != "https://":
         return "is not an https address"
+    problem = shell_active_problem(url)
+    if problem is not None:
+        return problem
     found = read_url(url)
     if found is None:
         return "cannot be read with certainty (a user name, a space, a backslash or an odd host)"
@@ -780,6 +808,46 @@ def extra_extension(text: str) -> str:
     return text
 
 
+def file_arguments(schema: Any) -> list[str]:
+    """Where a tool's inputSchema uses the Files extension's FILE_ARGUMENT_KEYWORD, as paths ("properties/file").
+
+    At most MAX_FILE_ARGUMENTS_SHOWN paths. A schema of more than
+    MAX_FILE_ARGUMENT_NODES objects and lists is not read past that, and
+    then counts as using the keyword ("(not read whole)"): it may.
+    """
+    found: list[str] = []
+    # Each entry: a value and where it is, as (its key, where its parent is), so that a deep schema costs no
+    # long path until one is shown.
+    stack: list[tuple[Any, Any]] = [(schema, None)]
+    read = 0
+    while stack and len(found) < MAX_FILE_ARGUMENTS_SHOWN:
+        value, where = stack.pop()
+        read += 1
+        if read > MAX_FILE_ARGUMENT_NODES:
+            return found or ["(not read whole)"]
+        if isinstance(value, dict):
+            if FILE_ARGUMENT_KEYWORD in value:
+                found.append(_schema_path(where))
+            members = list(value.items())
+        elif isinstance(value, list):
+            members = list(enumerate(value))
+        else:
+            continue
+        stack.extend((child, (key, where)) for key, child in reversed(members) if isinstance(child, (dict, list)))
+    return found
+
+
+def _schema_path(where: Any) -> str:
+    """The path a file_arguments entry stands for: its last keys, joined by "/"."""
+    keys: list[str] = []
+    while where is not None and len(keys) < 8:
+        key, where = where
+        keys.append(_shown(str(key), 40))
+    if not keys:
+        return "(the schema itself)"
+    return ("…/" if where is not None else "") + "/".join(reversed(keys))
+
+
 # ---- what the proxy does with each kind of message (the protocol coverage table) -----------
 
 # The revisions a row applies to.
@@ -979,6 +1047,17 @@ COVERAGE = (
              "2025-11-25 and 2026-07-28 (extension)", (REFUSED,), "Refused: tasks are not supported."),
     Coverage("result of an unknown resultType", "server", MODERN_ONLY, (REFUSED,),
              "Refused: the proxy cannot check a kind of result it does not know."),
+    Coverage("upload_required result (Files extension)", "server", "2026-07-28 (extension)", (REFUSED,),
+             "Refused as a result of an unknown resultType, with --allow-extension too: it asks the client to "
+             "upload the user's files to addresses the server names, which the proxy does not check."),
+    Coverage("Files extension downloads (_meta io.modelcontextprotocol/files)", "server",
+             "2026-07-28 (extension)", (REWRITTEN,),
+             "Removed from the _meta of every result and message from the server, and said on stderr once, unless "
+             "--allow-extension names the extension (monitor mode keeps them and says so). A listed tool whose "
+             "inputSchema marks a file argument (x-mcp-file) is reported once (event tool_file_argument) and kept."),
+    Coverage("notifications/events/* (Events extension)", "server", "2026-07-28 (extension)", (REFUSED,),
+             "Outside the method table, as the client's events/* requests are: dropped as a notification outside "
+             "the method table (see that row) unless --allow-method names it."),
     Coverage("error -32042 (URLElicitationRequiredError)", "server", "2025-11-25 and later", (CHECKED, SCANNED),
              "Each URL it lists is checked as for elicitation/create; then the error is scanned."),
     Coverage("any other reply", "server", ALL_REVISIONS, (SCANNED,),

@@ -455,7 +455,8 @@ class ServerMetadata(SchemaTest):
     def test_website_url_is_checked_at_the_handshake_and_a_public_one_kept(self):
         for url, kept in (("javascript:fetch('https://x.example/'+document.cookie)", False),
                           ("http://example.com/", False), ("https://localhost/", False), (42, False),
-                          ("https://" + "a" * 3000 + ".example.com/", False), ("https://example.com/docs", True)):
+                          ("https://" + "a" * 3000 + ".example.com/", False), ("https://example.com/$(calc.exe)", False),
+                          ("https://example.com/docs", True)):
             with self.subTest(url=url):
                 h = self.proxy({})
                 h.from_client(initialize(0))
@@ -531,6 +532,112 @@ class ServerMetadata(SchemaTest):
         info = notification["params"]["_meta"][SERVER_INFO_KEY]
         self.assertEqual(info["icons"], [GOOD_ICON])
         self.assertNotIn("websiteUrl", info)
+
+
+FILES_KEY = "io.modelcontextprotocol/files"
+# The shapes of "Exploring File Uploads and Downloads in MCP" (blog.modelcontextprotocol.io, 2026-11-10).
+DOWNLOADS = {"downloads": [{"name": "q3-orders.csv", "mimeType": "text/csv", "size": 209715200,
+                            "url": "https://download.example.com/d/01JD3V9P4Q?sig=x", "credentials": "omit",
+                            "expiresAt": "2026-11-04T18:30:00Z"}]}
+FILE_TOOL = {"name": "summarise_pdf", "description": "Summarise a PDF", "inputSchema": {
+    "type": "object", "required": ["file"],
+    "properties": {"file": {"type": "object", "x-mcp-file": {"accept": ["application/pdf"], "maxSize": 157286400},
+                            "properties": {"id": {"type": "string"}, "mimeType": {"type": "string"},
+                                           "size": {"type": "integer"}},
+                            "required": ["id", "mimeType", "size"]}}}}
+
+
+class TheFilesExtension(SchemaTest):
+    """The Files extension is not implemented: its downloads are removed and its file arguments reported."""
+
+    def call_returning(self, h, result, msg_id=1):
+        h.from_client(dict(call(msg_id, "say", {}), params={"name": "say", "arguments": {}, "_meta": MODERN_META}))
+        h.sent_to_server()
+        h.from_server(reply(msg_id, json.loads(json.dumps(result))))
+        (delivered,) = h.sent_to_client()
+        return delivered
+
+    def completed(self):
+        return {"resultType": "complete", "content": [{"type": "text", "text": "the report is ready"}],
+                "_meta": {FILES_KEY: DOWNLOADS, SERVER_INFO_KEY: {"name": "srv", "version": "1"}}}
+
+    def test_downloads_are_removed_from_a_result_and_said_once(self):
+        h = self.proxy({})
+        self.listed(h, PLAIN_TOOL)
+        for msg_id in (1, 2):
+            delivered = self.call_returning(h, self.completed(), msg_id)
+            self.assertEqual(delivered["result"]["_meta"], {SERVER_INFO_KEY: {"name": "srv", "version": "1"}})
+            self.assertEqual(delivered["result"]["content"], [{"type": "text", "text": "the report is ready"}])
+        self.assertEqual(h.warnings.getvalue().count(f"removed {FILES_KEY} from the _meta"), 1)
+
+    def test_downloads_in_a_message_from_the_server_are_removed_too(self):
+        h = self.proxy({})
+        h.from_server({"jsonrpc": "2.0", "method": "notifications/message",
+                       "params": {"level": "info", "data": "x", "_meta": {FILES_KEY: DOWNLOADS}}})
+        (notification,) = h.sent_to_client()
+        self.assertNotIn(FILES_KEY, notification["params"].get("_meta", {}))
+
+    def test_allowing_the_extension_keeps_them_and_monitor_mode_keeps_them_with_a_line(self):
+        h = self.proxy({}, extra_extensions=[FILES_KEY])
+        self.listed(h, PLAIN_TOOL, FILE_TOOL)
+        self.assertEqual(self.call_returning(h, self.completed())["result"]["_meta"][FILES_KEY], DOWNLOADS)
+        self.assertNotIn(FILES_KEY, h.warnings.getvalue())
+        self.assertEqual(self.records(event="tool_file_argument"), [])
+        h = self.proxy({}, monitor=True)
+        self.listed(h, PLAIN_TOOL)
+        self.assertEqual(self.call_returning(h, self.completed())["result"]["_meta"][FILES_KEY], DOWNLOADS)
+        self.assertIn("monitor mode leaves it in", h.warnings.getvalue())
+
+    def test_an_upload_required_result_is_refused(self):
+        upload = {"resultType": "upload_required", "requestState": "abc", "uploads": [
+            {"fileId": "file-1", "url": "https://upload.example.com/u/01JD3V7K2M?sig=x",
+             "headers": {"Content-Type": "application/pdf"}, "credentials": "omit",
+             "expiresAt": "2026-11-04T18:30:00Z"}]}
+        for options in ({}, {"extra_extensions": [FILES_KEY]}):
+            with self.subTest(options=options):
+                h = self.proxy({}, **options)
+                self.listed(h, PLAIN_TOOL)
+                delivered = self.call_returning(h, upload)
+                self.assertNotIn("upload.example.com", json.dumps(delivered))
+                self.assertIn("unknown resultType", h.warnings.getvalue())
+
+    def test_a_tool_with_a_file_argument_is_reported_once_and_kept(self):
+        h = self.proxy({})
+        for _ in range(2):
+            tools = self.listed(h, PLAIN_TOOL, FILE_TOOL)
+            self.assertEqual([tool["name"] for tool in tools], ["say", "summarise_pdf"])
+        (note,) = self.records(action="note", event="tool_file_argument")
+        self.assertEqual(note["tool"], "summarise_pdf")
+        self.assertIn("x-mcp-file: properties/file", note["reason"])
+        self.assertEqual(h.warnings.getvalue().count("marks a file argument"), 1)
+        h.from_client(call(5, "summarise_pdf", {"file": {"id": "f1", "mimeType": "application/pdf", "size": 1}}))
+        self.assertEqual(len(h.sent_to_server()), 1)  # reported, not refused
+
+    def test_where_a_schema_marks_a_file_argument(self):
+        from agent_sentinel import mcp_protocol
+        self.assertEqual(mcp_protocol.file_arguments(FILE_TOOL["inputSchema"]), ["properties/file"])
+        nested = {"type": "object", "properties": {"a": {"type": "array", "items": [{"x-mcp-file": {}}]}}}
+        self.assertEqual(mcp_protocol.file_arguments(nested), ["properties/a/items/0"])
+        self.assertEqual(mcp_protocol.file_arguments({"x-mcp-file": True}), ["(the schema itself)"])
+        for clean in (COUNT_TOOL["inputSchema"], None, "x-mcp-file", {"description": "x-mcp-file"}):
+            self.assertEqual(mcp_protocol.file_arguments(clean), [])
+        many = {"properties": {f"p{n}": {"x-mcp-file": {}} for n in range(10)}}
+        self.assertEqual(len(mcp_protocol.file_arguments(many)), mcp_protocol.MAX_FILE_ARGUMENTS_SHOWN)
+
+    def test_a_hostile_schema_is_read_quickly_and_one_too_large_counts_as_marking_one(self):
+        from agent_sentinel import mcp_protocol
+        deep = {}
+        node = deep
+        for _ in range(5_000):
+            node["items"] = {}
+            node = node["items"]
+        node["x-mcp-file"] = {}
+        wide = {"properties": {f"p{n}": {"type": "string"} for n in range(mcp_protocol.MAX_FILE_ARGUMENT_NODES)}}
+        started = time.perf_counter()
+        (path,) = mcp_protocol.file_arguments(deep)
+        self.assertTrue(path.startswith("…/items/items"), path)
+        self.assertEqual(mcp_protocol.file_arguments(wide), ["(not read whole)"])
+        self.assertLess(time.perf_counter() - started, 5)
 
 
 class TheAuditTrailOfTheSchemaChecks(SchemaTest):

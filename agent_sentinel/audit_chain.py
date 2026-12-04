@@ -52,8 +52,6 @@ for the session records (session_start, protocol, session_end) are at the end.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import re
@@ -66,6 +64,7 @@ from typing import Any, BinaryIO, Callable, Sequence
 
 from .auditlog import CHAIN_START, PROTOCOL, SESSION_END, SESSION_START, parse_record  # noqa: F401
 from .auditlog import file_head, iter_whole_file, read_again_if_changed
+from .digests import hmac_sha256, sha256
 from .filelock import lock_file, unlock_file
 from .jsonutil import loads as strict_json
 from .textutil import printable
@@ -165,7 +164,7 @@ def read_key_file(path: str | Path) -> bytes:
 
 def key_id(key: bytes) -> str:
     """A short name for a key, written into chain_start records: it tells the keys apart and reveals nothing of one."""
-    return hmac.new(key, _KEY_ID_LABEL, hashlib.sha256).hexdigest()[:16]
+    return hmac_sha256(key, _KEY_ID_LABEL)[:16]
 
 
 def parse_max_bytes(text: str) -> int:
@@ -271,10 +270,10 @@ def chained_line(line: str, seq: int, prev: str, key: bytes | None) -> tuple[byt
     if not line.endswith("}"):
         raise ValueError("an audit record must be a JSON object")
     body = (line[:-1] + f', "seq": {seq}, "prev": "{prev}"}}').encode("utf-8", errors="backslashreplace")
-    digest = hashlib.sha256(body).hexdigest()
+    digest = sha256(body).hexdigest()
     trailer = f', "hash": "{digest}"'
     if key is not None:
-        trailer += f', "mac": "{hmac.new(key, body, hashlib.sha256).hexdigest()}"'
+        trailer += f', "mac": "{hmac_sha256(key, body)}"'
     return body[:-1] + trailer.encode("ascii") + b"}\n", digest
 
 
@@ -727,6 +726,11 @@ class ChainChecker:
         return record
 
     def _check_hash_and_mac(self, trailer: Trailer, record: dict[str, Any]) -> None:
+        # Imported here, not with the module: a hook call writes records and never checks them, and hashlib
+        # costs it a load of OpenSSL (digests.py). The check uses the standard library's own HMAC.
+        import hashlib
+        import hmac
+
         if not hmac.compare_digest(hashlib.sha256(trailer.body).hexdigest(), trailer.digest):
             self._problem("it was changed after it was written (its hash does not match its content)")
         if trailer.mac is not None:
@@ -910,7 +914,7 @@ def file_sha256(path: str | Path | None) -> str | None:
         return None
     try:
         with open(path, "rb") as handle:
-            digest = hashlib.sha256()
+            digest = sha256()
             left = MAX_HASHED_FILE_BYTES + 1
             while left > 0:
                 chunk = handle.read(min(COPY_CHUNK_BYTES, left))
@@ -928,7 +932,7 @@ def argv_sha256(argv: Sequence[str], redact: Callable[[str], str]) -> str:
     be used to guess one of those. A short secret it does not recognise (--pin=1234) stays in what is hashed,
     and can be found by hashing every candidate."""
     masked = [redact(word) for word in argv]
-    return hashlib.sha256(json.dumps(masked, ensure_ascii=False).encode("utf-8", "backslashreplace")).hexdigest()
+    return sha256(json.dumps(masked, ensure_ascii=False).encode("utf-8", "backslashreplace")).hexdigest()
 
 
 def os_user() -> str | None:
