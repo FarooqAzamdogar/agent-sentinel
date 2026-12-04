@@ -11,7 +11,7 @@ An open-source security guard for AI agents and MCP servers: a firewall for tool
 It is pure Python (3.10 or newer) with no dependencies. You can use it in three ways:
 
 - as a **proxy** in front of any MCP server that uses stdio (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf and others),
-- as **hooks inside Claude Code**, so it also checks Claude Code's own tools (Read, Bash, WebFetch ...), and inside Codex CLI, GitHub Copilot and Cursor (experimental),
+- as **hooks inside Claude Code**, so it also checks Claude Code's own tools (Read, Bash, WebFetch ...), and inside Codex CLI, GitHub Copilot, and experimentally Cursor and Gemini CLI,
 - as a **library** inside your own agent.
 
 Website: https://farooqazamdogar.github.io/agent-sentinel/
@@ -31,6 +31,7 @@ Not to be confused with "AgentSentinel", a research system from a 2025 paper tha
 - [Codex CLI](#codex-cli)
 - [GitHub Copilot](#github-copilot)
 - [Cursor (experimental)](#cursor-experimental)
+- [Gemini CLI (experimental)](#gemini-cli-experimental)
 - [Use it as a library](#use-it-as-a-library)
 - [Write a policy](#write-a-policy) and the [policy reference](#policy-reference)
 - [Commands](#commands)
@@ -703,7 +704,7 @@ Good to know:
 - `hook install` warns when the policy would let the agent write the settings file it is changing, or when the audit key file is inside the project. It also says what happens if the policy file changes during a session.
 - Each session's flow marks, rate-limit counts, session limits, settings snapshot and the hash of the policy it began with are kept in `hook-state/` in the home folder (`--state-dir` to change it). Since 0.6 it also holds the last 512 characters of the last tool output, with the secrets the guard knows replaced, so that an injection split over two outputs is seen. The folder is made owner-only, and files of sessions not used for 30 days are removed. Keep it out of the agent's reach.
 - Every hook run is a new Python process, so each tool call takes a little longer (about 0.1 to 0.3 seconds).
-- Of the other hosts, Codex CLI, GitHub Copilot and, experimentally, Cursor have hooks here (see [Codex CLI](#codex-cli), [GitHub Copilot](#github-copilot) and [Cursor](#cursor-experimental)). Hooks for the Antigravity CLI are not built yet.
+- Of the other hosts, Codex CLI, GitHub Copilot and, experimentally, Cursor and Gemini CLI have hooks here (see [Codex CLI](#codex-cli), [GitHub Copilot](#github-copilot), [Cursor](#cursor-experimental) and [Gemini CLI](#gemini-cli-experimental)). Hooks for the Antigravity CLI are not built yet.
 
 ### A managed install
 
