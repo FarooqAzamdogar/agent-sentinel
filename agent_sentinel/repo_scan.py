@@ -328,6 +328,9 @@ VERSION_CONTROL_FOLDER = ".git"
 #   * `cursor/hooks.json` (no dot): Cursor's enterprise hooks file, which it reads from a system folder
 #     (/etc/cursor, C:\ProgramData\Cursor), never from a repository.
 CURSOR_ENTERPRISE_HOOKS = "cursor/hooks.json"
+#   * git's own configuration: `.gitconfig` and `.config/git/`, which git reads from the home folder and not
+#     from a repository, and `.gitmodules`, which names a repository's submodules and is no agent file.
+GIT_CONFIGURATION = (".gitconfig", ".gitmodules", ".config/git/")
 
 
 def _protected(lowered: tuple[str, ...]) -> bool:
@@ -340,7 +343,8 @@ def _protected(lowered: tuple[str, ...]) -> bool:
     for found in _AGENT_CONFIG.finditer(path):
         named = found.group().strip("/")
         if (named in SHELL_STARTUP_FILES or named.endswith(POWERSHELL_PROFILE_ENDING)
-                or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS):
+                or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS
+                or named in (name.strip("/") for name in GIT_CONFIGURATION)):
             continue
         if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
             return True

@@ -75,10 +75,10 @@ class TheTableOfAgentFiles(unittest.TestCase):
     def test_the_rows_the_templates_do_not_protect_are_the_ones_listed_here(self):
         # The table takes its names from what the templates protect from being written, and adds these.
         # A name added to the table belongs in this list or in templates.AGENT_CONFIG_PATTERN.
+        # The skill, command, prompt and instruction folders joined the pattern in 0.10.0; the two MCP files
+        # are in the credential pattern, which refuses reading them as well.
         self.assertEqual(repo_scan.beyond_the_templates(), [
-            "AGENTS.override.md", ".windsurfrules", ".github/instructions/", ".github/agents/", ".github/prompts/",
-            ".github/chatmodes/", ".cursor/commands/", "SKILL.md", ".agents/skills/", ".codex/skills/",
-            ".cursor/skills/", ".github/skills/", ".cursor/mcp.json", ".vscode/mcp.json", ".claude-plugin/"])
+            "AGENTS.override.md", ".windsurfrules", "SKILL.md", ".cursor/mcp.json", ".vscode/mcp.json"])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".claude/settings.json",
                      ".claude/skills/x/SKILL.md", ".cursor/rules/a.mdc", ".github/copilot-instructions.md"):
@@ -146,11 +146,11 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # No agent files of a repository, each for the reason repo_scan gives beside SHELL_STARTUP_FILES.
         self.assertEqual(sorted(name for name, kind in kinds.items() if kind is None), sorted(
             [".git/hooks", ".git/config", "profile.ps1", repo_scan.CURSOR_ENTERPRISE_HOOKS,
-             *repo_scan.SHELL_STARTUP_FILES]))
+             *repo_scan.SHELL_STARTUP_FILES, *repo_scan.GIT_CONFIGURATION]))
         # Agent files the scan reports as not read ("file.not-read"): their format is not known to it.
         self.assertEqual(sorted(name for name, kind in kinds.items() if kind == repo_scan.OTHER), [
-            ".claude/dev-mods", ".claude/hooks", ".claude/plugins", ".codex/requirements.toml",
-            ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
+            ".agents/", ".claude-plugin/", ".claude/dev-mods", ".claude/hooks", ".claude/plugins",
+            ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json"])
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):

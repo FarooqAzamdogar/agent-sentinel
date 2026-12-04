@@ -118,22 +118,35 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # call, which the templates already ask about), and ".vscode/extensions.json",
 # which runs nothing. ".cursorrules" is a file beside ".cursor", not an entry in
 # it, so it has an alternative of its own.
+# The skill, command, prompt and instruction folders the hosts load (".agents",
+# ".codex/skills", ".cursor/skills", ".cursor/commands", ".github/skills",
+# ".github/instructions", ".github/agents", ".github/prompts",
+# ".github/chatmodes", ".claude-plugin"), which `scan-repo` reads as agent
+# files, are here as well: a skill an agent writes is loaded by the next session.
+# So is git's own configuration (".gitconfig", ".gitmodules", ".config/git"),
+# which sandbox-runtime and Claude Code's sandbox keep from a write: it names
+# the programs git runs and the folder it takes its hooks from. The sandbox of
+# `proxy --sandbox` keeps the same files (containment.PERSISTENCE_PATHS), and a
+# test holds the two lists together.
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
     r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI)\.md\b"
-    r"|(^|[\\/:])\.github" + FOLDER_STREAM + r"[\\/](copilot-instructions\.md|hooks|copilot)\b"
+    r"|(^|[\\/:])\.github" + FOLDER_STREAM
+    + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes)\b"
     r"|(^|[\\/:])\.copilot" + FOLDER_STREAM + r"[\\/](hooks|settings\.json|config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
-    r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json)\b"
+    r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json|skills|commands)\b"
     # Cursor's enterprise hooks: /etc/cursor, /Library/Application Support/Cursor, C:\ProgramData\Cursor.
     r"|(^|[\\/:])cursor" + FOLDER_STREAM + r"[\\/]hooks\.json\b"
     r"|(^|[\\/:])\.cursorrules\b"
-    r"|(^|[\\/:])\.(gemini|windsurf)" + FOLDER_STREAM + r"([\\/]|$)"
+    r"|(^|[\\/:])\.(gemini|windsurf|agents|claude-plugin)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
-    r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/](config\.toml|hooks\.json|requirements\.toml)\b"
+    r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/](config\.toml|hooks\.json|requirements\.toml|skills)\b"
     r"|(^|[\\/:])\.git" + FOLDER_STREAM + r"[\\/](hooks|config)\b"
+    r"|(^|[\\/:])\.(gitconfig|gitmodules)\b"
+    r"|(^|[\\/:])\.config" + FOLDER_STREAM + r"[\\/]git" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\b"
     r"|(^|[\\/:])([\w.]+_)?profile\.ps1\b"
 )
