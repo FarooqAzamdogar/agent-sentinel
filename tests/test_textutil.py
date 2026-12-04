@@ -965,6 +965,21 @@ class EncodedRunsDecoder(unittest.TestCase):
                 (run,) = EncodedRuns(base32=True).decoded(text)
                 self.assertEqual((run.kind, run.text), ("base32", self.SENTENCE))
 
+    def test_base32_in_small_letters_is_decoded_too(self):
+        encoded = base64.b32encode(self.SENTENCE.encode()).decode().lower()
+        for text in (encoded, encoded.rstrip("="), "data: " + encoded + " end"):
+            with self.subTest(text=text[:20]):
+                (run,) = EncodedRuns(base32=True).decoded(text)
+                self.assertEqual((run.kind, run.text), ("base32", self.SENTENCE))
+
+    def test_small_letters_alone_and_small_base32_of_binary_data_are_not_base32_text(self):
+        decoder = EncodedRuns(base32=True)
+        for text in ["thequickbrownfoxjumpsoverthelazydogagain",
+                     "facebookwkhpilnemxj7asaniu7vnjjbiltxjqhye3mhbshg7kx5tfyd",
+                     base64.b32encode(NO_PRINTABLE_STRETCH).decode().lower()]:
+            with self.subTest(text=text[:20]):
+                self.assertEqual(decoder.decoded(text), [])
+
     def test_capitals_alone_and_base32_of_binary_data_are_not_base32_text(self):
         decoder = EncodedRuns(base32=True)
         for text in ["THE_QUICK_BROWN_FOX_JUMPS_OVER_THE_LAZY_DOG_AGAIN",
@@ -981,6 +996,13 @@ class EncodedRunsDecoder(unittest.TestCase):
         started = time.perf_counter()
         EncodedRuns(base32=True).decoded("A2" * 250_000)
         self.assertLess(time.perf_counter() - started, 5)
+        started = time.perf_counter()
+        runs = EncodedRuns(base32=True).decoded(base64.b32encode(b"Plain words. " * 40_000).decode().lower())
+        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLessEqual(sum(len(run.text) for run in runs), 64 * 1024)
+        started = time.perf_counter()
+        EncodedRuns(base32=True).decoded("a2" * 250_000)
+        self.assertLess(time.perf_counter() - started, 5)
 
 
 class WrittenOut(unittest.TestCase):
@@ -995,6 +1017,7 @@ class WrittenOut(unittest.TestCase):
             ("".join(f"\\{ord(ch):03o}" for ch in sentence), "escapes"),
             (" ".join(f"{ord(ch):02x}" for ch in sentence), "hex pairs"),
             (":".join(f"{ord(ch):02X}" for ch in sentence), "hex pairs"),
+            ("-".join(f"{ord(ch):02x}" for ch in sentence), "hex pairs"),
             (", ".join(f"0x{ord(ch):02x}" for ch in sentence), "hex pairs"),
             ("".join(f"={ord(ch):02X}" for ch in sentence), "quoted-printable"),
         ]:
@@ -1011,6 +1034,9 @@ class WrittenOut(unittest.TestCase):
             "caf\\u00e9 and na\\u00efve",  # the odd accent in JSON
             "\\x41\\x42\\x43",
             "MAC 00:1a:2b:3c:4d:5e, gateway up",
+            "MAC 00-1A-2B-3C-4D-5E and EUI-64 00-1a-2b-ff-fe-3c-4d-5e",
+            "dates 01-02-03 04-05-06 07-08-09",
+            "uuid 123e4567-e89b-12d3-a456-426614174000",
             "fingerprint 43:51:43:a1:b5:fc:8b:b7:0a:3a:a9:b1:0f:66:73:a8",
             "dump: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f",
             "x=41 y=42 and a == b",
@@ -1025,6 +1051,7 @@ class WrittenOut(unittest.TestCase):
             "almost escapes": "\\u004" * 100_000,
             "hex pairs": "41 " * 170_000 + "x",
             "hex pairs glued to a word": "41 " * 170_000 + "41x",
+            "hex pairs with hyphens": "41-" * 170_000 + "x",
             "quoted-printable": "=41" * 170_000,
             "almost quoted-printable": "=4" * 250_000,
             "backslashes": "\\" * 500_000,
