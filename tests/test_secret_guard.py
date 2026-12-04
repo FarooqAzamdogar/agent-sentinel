@@ -238,7 +238,7 @@ class TheValuesOfSecretVariablesNobodyNamed(unittest.TestCase):
             "GOOGLE_APPLICATION_CREDENTIALS": "service-account.json",
             "POSTGRES_PASSWORD_FILE": "secrets/postgres_password.txt",
             "GPG_KEY": FINGERPRINT,  # the python images: the release manager's public key, by fingerprint
-            "KUBE_TOKEN": "var/run/secrets/kubernetes.io/serviceaccount/token",
+            "SIGNING_KEY": "keys/release-2026/signing_key.asc",
             "DB_PASSWORD_FILE": "Secrets\\Db-Password",
             "SSL_KEY_PATH": "Keys/Deploy-Key-Production",
         }
@@ -264,7 +264,12 @@ class TheValuesOfSecretVariablesNobodyNamed(unittest.TestCase):
             "GPG_KEY": SECRET_KEY,  # not a fingerprint
             "GPG_PASSPHRASE": FINGERPRINT,  # a passphrase, whatever it looks like
             "SIGNING_KEY": FINGERPRINT[::-1],  # hex, but no GPG key's name
-            "POSTGRES_PASSWORD": f"{SECRET_KEY[3:]}/abc",  # a separator, but neither a file name nor small letters
+            "POSTGRES_PASSWORD": f"{SECRET_KEY[3:]}/abc",  # a separator, but no file name
+            # Small letters and digits with a "/" in them: generated, not a path.
+            "API_KEY": "sk/abc123def456ghi789jkl012mno345",
+            "AUTH_TOKEN": "abc123def456/ghi789jkl012mno345pq",
+            "DEPLOY_KEY": "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6.json",  # a file's ending after a generated stem
+            "CI_TOKEN": "keys/q8rv2mzx0lbn4tcw7ykpe1sh.pem",
         }
         values = server_env.secret_values(environment, windows=False)
         self.assertEqual(set(values), set(environment))

@@ -213,11 +213,15 @@ MIN_GUARDED_ENTROPY = 3.0  # bits per character: "aaaaaaaaaaaaaaaaaaaa" and "tru
 # or holds a URL says where a secret is, and is written in harmless commands and documents. It starts like
 # a path, and has a "." or a second separator and no "+" (a key in base64 can start with "/" too).
 _PATH_START = re.compile(r"[/\\~]|\.\.?[/\\]|[A-Za-z]:[/\\]")
-# A relative path or a file name ("certs/server.key", "service-account.json", "secrets/db_password") is a
-# place too: parts of letters, digits and "._-" between separators, the last a file name with one of these
-# endings, or every letter small. A generated key in base64 has "/" in it, but no "." and both cases.
+# A relative path or a file name ("certs/server.key", "service-account.json") is a place too: parts of
+# letters, digits and "._-" between separators, the last a file name with one of these endings, and nothing
+# before the ending that looks generated (_GENERATED_RUN). A generated key can have "/" in it (base64, or a
+# prefix and "/"), and someone can give one a file's ending; neither is taken for a place.
 _PATH_PART = re.compile(r"[A-Za-z0-9_.-]+")
 _PATH_SEPARATOR = re.compile(r"[/\\]")
+# A run of letters and digits this long that mixes the two looks generated ("a1b2c3d4e5f6g7h8"); words,
+# dates and version numbers in file names do not.
+_GENERATED_RUN = re.compile(r"[A-Za-z0-9]{16,}")
 _FILE_EXTENSIONS = frozenset((
     "key", "pem", "crt", "cer", "der", "csr", "p8", "p12", "pfx", "jks", "keystore", "pub", "ppk", "gpg", "asc",
     "pgp", "kdbx", "json", "txt", "env", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "properties", "enc",
@@ -249,7 +253,12 @@ def guarded_by_name(name: str) -> bool:
 
 
 def _names_a_place(value: str) -> bool:
-    """Whether a value is a path or a file name, or holds a URL (see _PATH_START and _PATH_PART)."""
+    """Whether a value is a path or a file name, or holds a URL (see _PATH_START and _PATH_PART).
+
+    A value that starts like a path needs a "." or a second separator and no
+    "+"; a relative one must be a file name with a known ending and hold no
+    run of letters and digits that looks generated.
+    """
     if "://" in value:
         return True
     if _PATH_START.match(value) and "+" not in value:
@@ -258,9 +267,14 @@ def _names_a_place(value: str) -> bool:
     if not all(_PATH_PART.fullmatch(part) for part in parts):
         return False
     name, dot, extension = parts[-1].rpartition(".")
-    if name and dot and extension.lower() in _FILE_EXTENSIONS:
-        return True
-    return len(parts) >= 2 and value == value.lower()
+    if not (name and dot and extension.lower() in _FILE_EXTENSIONS):
+        return False
+    return not any(_mixes_letters_and_digits(run.group()) for run in _GENERATED_RUN.finditer(value))
+
+
+def _mixes_letters_and_digits(text: str) -> bool:
+    """Whether `text` has both letters and digits in it, as a generated token has."""
+    return any(character.isdigit() for character in text) and any(character.isalpha() for character in text)
 
 
 def _a_public_fingerprint(name: str, value: str) -> bool:
