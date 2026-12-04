@@ -111,11 +111,17 @@ arguments of a call holds a value that appeared in content which set one of
 the rule's marks (see policy.py). For that, a store that keeps provenance
 (`keeps_provenance`: the memory and the file store) keeps, for each such
 label, keyed hashes of the candidate values of every content delivered with
-it (`content_values`), never the text: e-mail addresses, URLs and their
-hosts, host names, and account-like words (6 to 128 letters, digits and
-"._:+/-" with a digit among them). Words are cut at white space, quotes,
-brackets and ",;=|\\^", their ends stripped of punctuation, and compared
-folded (NFKC, case-folded, percent-decoded once). The key is random, made by
+it (`content_values`), never the text: e-mail addresses and other words
+with an "@", URLs and their hosts, host names, account-like words (6 to 128
+letters, digits and "._:+/-" with a digit among them), and grouped values
+(an IBAN, a card or telephone number written in groups: their groups
+joined, when at least half of it is digits; in content every stretch of up
+to MAX_GROUPS_IN_A_VALUE groups, in an argument the whole). Words are cut
+at white space, quotes, brackets and ",;=|\\^", their ends stripped of
+punctuation, and compared folded as the detector folds text
+(detector.view_of "plain": compatibility forms, accents, look-alike
+letters), case-folded and percent-decoded once; an argument is read again
+with its white space removed, for a number of mostly digits. The key is random, made by
 the session, and kept in its state. The hashes of a label are recorded in
 the same step as its mark, so a mark that was set without them (by content
 whose values were not taken, an older file, a store of another kind) leaves
@@ -147,7 +153,7 @@ from urllib.parse import unquote
 from . import jsonutil
 from .digests import blake2b, sha256, token_hex
 from .filelock import NotARegularFile, locked, make_private_folder, read_regular_file, replace_file
-from .textutil import LazyPattern, UnscannableError, folded_text, texts_in
+from .textutil import LazyPattern, UnscannableError, texts_in
 
 UNTRUSTED = "untrusted"
 PRIVATE = "private"
@@ -195,6 +201,13 @@ PROVENANCE_KEY_CHARS = 32  # the session's random key, in hex
 MAX_PROVENANCE_TEXT_CHARS = 4_000_000
 MAX_PROVENANCE_ARGUMENT_CHARS = 256 * 1024
 MAX_WORD_CHARS = 2_048  # a longer run of word characters is read as words of this length
+# Grouped values (0.11): an IBAN, a card or a telephone number written in groups of letters and digits. A
+# group has 1 to MAX_GROUP_CHARS of them; a value joins 2 to MAX_GROUPS_IN_A_VALUE groups (an IBAN, at most 34
+# characters, has 9 groups of 4). One content or argument with more than MAX_PROVENANCE_GROUPS groups in such
+# runs (counted once for each different run) has its values not all taken, as one with too many values.
+MAX_GROUP_CHARS = 8
+MAX_GROUPS_IN_A_VALUE = 9
+MAX_PROVENANCE_GROUPS = 100_000
 
 FILE_FORMAT = "agent-sentinel-session"
 FILE_VERSION = 3
@@ -579,49 +592,154 @@ _EMAIL = LazyPattern(r"[a-z0-9!#$%&*+/?^_{}~.-]{1,64}@(?:[a-z0-9-]{1,63}\.)+[a-z
 _HOST = LazyPattern(r"((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|[0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]{1,5})?(?:[/?#].*)?",
                     re.DOTALL)
 _ACCOUNT = LazyPattern(r"(?=[^0-9]{0,127}[0-9])[a-z0-9][a-z0-9._:+/-]{5,127}")
+_MIN_ACCOUNT_CHARS = 6  # as _ACCOUNT says; a joined value is at most MAX_GROUPS_IN_A_VALUE * MAX_GROUP_CHARS long
+# A run of groups (MAX_GROUP_CHARS letters and digits each) separated by one space or "-", whose first group
+# holds a digit: "de89 3704 0044 0532 0130 00", "4111-1111-1111-1111", "49 30 1234 5678".
+_GROUP_RUN = LazyPattern(
+    r"(?<![a-z0-9])(?=[a-z]{0,%d}[0-9])[a-z0-9]{1,%d}(?:[ -][a-z0-9]{1,%d}(?![a-z0-9]))+"
+    % (MAX_GROUP_CHARS - 1, MAX_GROUP_CHARS, MAX_GROUP_CHARS)
+)
+_GROUP_SEPARATOR = LazyPattern(r"[ -]")
 
 
 def content_values(texts: Iterable[str]) -> frozenset[str] | None:
-    """The candidate values in delivered content: in each of `texts` (its text views), the e-mail addresses,
-    URLs and their hosts, host names and account-like words ("Where values came from"), folded.
+    """The candidate values in delivered content: in each of `texts` (its text views), the e-mail addresses
+    and other words with an "@", URLs and their hosts, host names, account-like words and grouped values
+    ("Where values came from"), folded.
 
     None when they cannot all be taken: the texts hold more than
-    MAX_PROVENANCE_TEXT_CHARS characters together, or more than
-    MAX_PROVENANCE_VALUES values. The provenance of the content's labels is
-    then unknown.
+    MAX_PROVENANCE_TEXT_CHARS characters together, more than
+    MAX_PROVENANCE_VALUES values, or more than MAX_PROVENANCE_GROUPS groups.
+    The provenance of the content's labels is then unknown.
     """
     return _values(texts, MAX_PROVENANCE_TEXT_CHARS)
 
 
 def argument_values(value: Any) -> frozenset[str] | None:
     """The candidate values in one argument of a call, as content_values finds them in content: in its
-    strings, keys and numbers, at any depth. None when its text is longer than MAX_PROVENANCE_ARGUMENT_CHARS
-    (it then counts as holding a value from marked content)."""
+    strings, keys and numbers, at any depth; and the account-like words of mostly digits that each makes with
+    its white space removed, so that "DE89370400440532013000" and "DE 89 37 04 ..." are one value however
+    either was grouped.
+    None when its text is longer than MAX_PROVENANCE_ARGUMENT_CHARS, or holds more values or groups than
+    content may (it then counts as holding a value from marked content)."""
     try:
         texts = texts_in(value, scalars=True)
     except UnscannableError:  # more parts than can be walked
         return None
-    return _values(texts, MAX_PROVENANCE_ARGUMENT_CHARS)
+    return _values(texts, MAX_PROVENANCE_ARGUMENT_CHARS, in_argument=True)
 
 
-def _values(texts: Iterable[str], most_characters: int) -> frozenset[str] | None:
+def _values(texts: Iterable[str], most_characters: int, in_argument: bool = False) -> frozenset[str] | None:
+    """The values of content_values, or with `in_argument` of argument_values: each text also without its
+    spaces, and of a run of groups only its whole stretches (_add_grouped_values)."""
     found: set[str] = set()
     read = 0
     for text in texts:
         read += len(text)
         if read > most_characters:
             return None
-        # One look at each word, however often it appears: a hostile text repeats one.
-        for word in set(_WORD.findall(folded_text(text).casefold())):
-            if not _CANDIDATE_CHARACTERS.isdisjoint(word):
-                _add_word_values(word, found)
-                if len(found) > MAX_PROVENANCE_VALUES:
-                    return None
+        view = _comparison_view(text)
+        if not _add_text_values(view, found, every_stretch=not in_argument):
+            return None
+        if in_argument and " " in view:
+            # A number the agent grouped its own way ("DE 89 37 04 ..."): an account-like word of mostly digits.
+            for word in set(_WORD.findall(view.replace(" ", ""))):
+                word = word.strip(_WORD_EDGES)
+                if _ACCOUNT.fullmatch(word) and _mostly_digits(word):
+                    found.add(word)
+            if len(found) > MAX_PROVENANCE_VALUES:
+                return None
     return frozenset(found)
 
 
+def _mostly_digits(value: str) -> bool:
+    """Whether at least half the characters of `value` are digits, as in a number or an IBAN and not in prose."""
+    return 2 * sum(char.isdigit() for char in value) >= len(value)
+
+
+def _comparison_view(text: str) -> str:
+    """`text` as values are compared: the detector's plain matching view (compatibility forms and accents
+    folded, invisible characters removed, look-alike letters of other alphabets made Latin, every run of
+    white space one space), in lower case."""
+    # Imported here: the detector is loaded only by what compares values, which always has it loaded already.
+    from .detector import view_of
+
+    return view_of("plain", text).casefold()
+
+
+def _add_text_values(view: str, found: set[str], every_stretch: bool) -> bool:
+    """Add the candidate values of one comparison view to `found` (every_stretch: see _add_grouped_values).
+    False when they cannot all be taken: more than MAX_PROVENANCE_VALUES values in `found`, or more than
+    MAX_PROVENANCE_GROUPS groups in the view."""
+    # One look at each word and each run, however often it appears: a hostile text repeats one.
+    for word in set(_WORD.findall(view)):
+        if not _CANDIDATE_CHARACTERS.isdisjoint(word):
+            _add_word_values(word, found)
+            if len(found) > MAX_PROVENANCE_VALUES:
+                return False
+    groups_read = 0
+    for run in set(_GROUP_RUN.findall(view)):
+        groups_read += run.count(" ") + run.count("-") + 1
+        if groups_read > MAX_PROVENANCE_GROUPS:
+            return False
+        _add_grouped_values(_GROUP_SEPARATOR.split(run), found, every_stretch)
+        if len(found) > MAX_PROVENANCE_VALUES:
+            return False
+    return True
+
+
+def _add_grouped_values(groups: list[str], found: set[str], every_stretch: bool) -> None:
+    """Add the values a run of groups holds, joined, when they are account-like and mostly digits.
+
+    A value is a stretch of the run that begins and ends with a group
+    holding a digit. A group of four letters may sit inside one (an IBAN's
+    bank code: "gb29 nwbk 6016 ..."); any other group without a digit ends
+    it (_value_stretches). In content (every_stretch), each such stretch of
+    2 to MAX_GROUPS_IN_A_VALUE groups is a value, because the text around a
+    value may be digits too ("ref 7 de89 3704 ..."). In an argument, only
+    each whole stretch is (or, past MAX_GROUPS_IN_A_VALUE groups, each part
+    of it that long): two account numbers of one bank share a stretch (its
+    code), and the user's own must not count as the one a page named.
+    """
+    # A joined value is letters and digits only, so it is account-like when it is long enough (_ACCOUNT).
+    for stretch in _value_stretches(groups):
+        digits = [sum(char.isdigit() for char in group) for group in stretch]
+        if every_stretch:
+            for start, first in enumerate(stretch):
+                if not digits[start]:
+                    continue
+                joined, held = first, digits[start]
+                for end in range(start + 1, min(len(stretch), start + MAX_GROUPS_IN_A_VALUE)):
+                    joined += stretch[end]
+                    held += digits[end]
+                    if digits[end] and len(joined) >= _MIN_ACCOUNT_CHARS and 2 * held >= len(joined):
+                        found.add(joined)
+            continue
+        size = min(len(stretch), MAX_GROUPS_IN_A_VALUE)
+        for start in range(len(stretch) - size + 1):
+            joined = "".join(stretch[start : start + size])
+            if len(joined) >= _MIN_ACCOUNT_CHARS and 2 * sum(digits[start : start + size]) >= len(joined):
+                found.add(joined)
+
+
+def _value_stretches(groups: list[str]) -> Iterator[list[str]]:
+    """The parts of a run of groups that may hold a value: split at each group of letters that is not four
+    long, without the groups of letters at their two ends, of two groups or more."""
+    stretch: list[str] = []
+    for group in [*groups, ""]:  # "" ends the last stretch
+        if group and (not group.isalpha() or len(group) == 4):
+            stretch.append(group)
+            continue
+        while stretch and stretch[-1].isalpha():
+            stretch.pop()
+        first = next((index for index, kept in enumerate(stretch) if not kept.isalpha()), len(stretch))
+        if len(stretch) - first >= 2:
+            yield stretch[first:]
+        stretch = []
+
+
 def _add_word_values(word: str, found: set[str]) -> None:
-    """Add the candidate values of one word of folded text to `found`."""
+    """Add the candidate values of one word of a comparison view to `found`."""
     word = word.strip(_WORD_EDGES)
     if "%" in word:
         word = unquote(word).strip(_WORD_EDGES)  # once: "evil%40x.example" is "evil@x.example"
@@ -635,9 +753,10 @@ def _add_word_values(word: str, found: set[str]) -> None:
             found.add(host)
         return
     if "@" in word:
-        address = word.rpartition(":")[2]  # "mailto:a@b.example", "to:a@b.example"
-        if _EMAIL.fullmatch(address):
-            found.add(address)
+        # "mailto:a@b.example", "to:a@b.example". An address of another shape (a host in a script that has no
+        # Latin look-alike, "git@host:path") is a value as it is written.
+        address = word.rpartition(":")[2]
+        found.add(address if "@" in address else word)
         return
     host = _HOST.fullmatch(word)
     if host is not None:

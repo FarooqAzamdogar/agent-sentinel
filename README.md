@@ -1477,16 +1477,18 @@ It is noisy for fetching. A page names its own host and links to others, so with
 
 What counts as a value, in delivered content and in an argument alike (strings, object keys and numbers, at any depth):
 
-- The text is folded as the detector folds it (NFKC, look-alike characters, letter case), and split into words at white space, quotes, brackets and `, ; = | \ ^`. A word shorter than 4 characters is not a value. Each word loses `. , : ; ! ? * _ ~ + - / @ # % & $` at both ends, and is percent-decoded once (`evil%40x.example`).
+- The text is folded as the detector folds it (full-width and other compatibility forms, accents, invisible characters, letters of other alphabets that look like Latin ones such as the Cyrillic `е`, every run of white space one space, letter case), and split into words at white space, quotes, brackets and `, ; = | \ ^`. A word shorter than 4 characters is not a value. Each word loses `. , : ; ! ? * _ ~ + - / @ # % & $` at both ends, and is percent-decoded once (`evil%40x.example`).
 - An e-mail address (also after `mailto:`), a URL with a scheme and also its host, a host name or IPv4 address (with a port or a path after it, the host alone), and an account-like word: 6 to 128 characters of letters, digits and `. _ : + / -` with at least one digit.
+- Any other word with an `@` in it, as it is written (an address whose host has letters that look like no Latin one, `git@host:path`).
+- A grouped number: groups of 1 to 8 letters and digits separated by one space or `-`, joined, when at least half of it is digits and it starts and ends with a group that holds a digit (`DE89 3704 0044 0532 0130 00`, `GB29 NWBK 6016 1331 9268 19`, `4111-1111-1111-1111`, `+49 30 1234 5678`); a group of four letters may sit inside one, any other group of letters ends it. In content, every stretch of 2 to 9 groups is a value, so that digits written around a number do not hide it; in an argument, only the whole number, so that your own account at the bank a page names does not count as the page's. An argument is also read with its white space removed, for a number of mostly digits that the agent grouped its own way.
 - Only keyed hashes of the values are kept (8 bytes each, with a key made for the session), not the values, in the same write as the marks: in memory, or in the hook's session file (version 3; files of 0.9 and older still read).
 
 When it cannot be told, the flow applies as an ordinary flow rule:
 
-- the values of content with that label were not all kept: more than 4,000,000 characters in one result, or more than 8,192 values in the session;
+- the values of content with that label were not all kept: more than 4,000,000 characters in one result, more than 100,000 groups of grouped numbers in one result, or more than 8,192 values in the session;
 - the label was set by something other than content whose values were taken: `server_labels` at the handshake, a Claude Code tool whose marks the hook sets before the call (as it does for tools outside the default PostToolUse matcher, such as Bash, unless the hook was installed with `--scan-all-results`), a mark set before the session kept values (a session file of 0.9 or older);
 - the session's file cannot be read with certainty, or the marks are shared through `--session-group` or kept by a store of your own, which keep no values;
-- the argument's text is longer than 256 KiB.
+- the argument's text is longer than 256 KiB, or holds more than 8,192 values or 100,000 groups.
 
 What it does not catch: a value the model rewrites before it uses it. A host given in two parts ("example dot com"), an address assembled from pieces of two results, or a recipient described rather than written passes it. The papers that tried such a check report that it falls short on its own: [IntentFlow](https://arxiv.org/abs/2611.30745) reports, on 200 synthetic attacks, that "attack success falls from 50.5% with provenance alone to 12.0%" with the rest of its design, and that "every remaining success alters a content or payload field"; [AGATE](https://arxiv.org/html/2609.30830) (section 6.4) found that "rewriting can break a registered content match while preserving the intended operation". So use `ask` for these rules unless you have tried them on your own work, and keep the coarse rule.
 

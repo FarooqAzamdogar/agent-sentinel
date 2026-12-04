@@ -1555,8 +1555,9 @@ def _value_from_marked(
     known of where values came from (`provenance` None), when a mark's
     provenance is unknown, and for an argument too long to read, any value
     of an argument counts as from such content. A value none of whose words
-    has the shape of an address, URL, host or account-like word never does
-    (session.argument_values). Argument names are matched exactly.
+    has the shape of an address (or holds an "@"), URL, host, account-like
+    word or grouped number never does (session.argument_values). Argument
+    names are matched exactly.
     """
     if marks.everything:
         return ""  # the reason already says that the session state cannot be trusted
