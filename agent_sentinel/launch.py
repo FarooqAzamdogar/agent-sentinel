@@ -64,7 +64,7 @@ import shlex
 import string
 from dataclasses import dataclass, replace
 
-from . import advisories, home
+from . import advisories, commands, home
 from .advisories import NPM, PYPI
 from .leaks import redact
 from .templates import CREDENTIAL_PATTERN
@@ -1422,6 +1422,7 @@ def launch_risks(words: list[str], user_home: str | None = None) -> list[str]:
         if _piped_download(" ".join(read)):
             risks.append("downloads something and runs it (a download piped to a shell or interpreter)")
         risks += _package_from_git(commands)
+        risks += _header_command(commands)
         for command in (words, *commands):
             risks += _container_risks(command, user_home)
         risks += _sensitive_arguments(read[1:], user_home)
@@ -1782,6 +1783,45 @@ def _piped_download(text: str) -> bool:
         if _DOWNLOADER.search(left) and _RUNNER_AT_START.match(right):
             return True
     return bool((_EVALUATOR.search(text) and _DOWNLOADER.search(text)) or _SUBSHELL_DOWNLOAD.search(text))
+
+
+# mcp-remote 0.18.0 (2026-12-07, its pull request 412) runs the program given by --header-command at its start
+# ("A failure here stops the start") and again whenever the server answers 401, and sends what it prints as
+# headers. Whether it gives the value to a shell its page does not say: it is read as a POSIX shell line.
+BRIDGE_PACKAGE = "mcp-remote"
+HEADER_COMMAND_OPTION = "--header-command"
+MAX_HEADER_COMMANDS = 2  # values of the option read in one command: mcp-remote takes one, the last
+
+
+def _header_command(found: list[list[str]]) -> list[str]:
+    """mcp-remote told to run a program for its headers (--header-command): the program, and what the
+    command reader finds in it; at most MAX_HEADER_COMMANDS of them in one command."""
+    risks = []
+    for command in found:
+        if program_name(command[0]) != BRIDGE_PACKAGE and \
+                not any(ref.ecosystem == NPM and ref.name == BRIDGE_PACKAGE for ref in _direct_packages(command)):
+            continue
+        read = 0
+        for index, word in enumerate(command[1:MAX_WORDS_LINTED], 1):
+            if word == HEADER_COMMAND_OPTION and index + 1 < len(command):
+                value = command[index + 1]
+            elif word.startswith(HEADER_COMMAND_OPTION + "="):
+                value = word.split("=", 1)[1]
+            else:
+                continue
+            if read >= MAX_HEADER_COMMANDS:
+                _cut_short()
+                break
+            risk = (f"has mcp-remote run a program at its start and again at every 401 reply of the server, and send "
+                    f"what it prints as headers ({HEADER_COMMAND_OPTION} {_quoted(value, 120)})")
+            read += 1
+            reading = commands.read_command(value, "bash")
+            if reading.unreadable is not None:
+                risk += f"; that command cannot be read with certainty ({printable(reading.unreadable, limit=120)})"
+            for kind in dict.fromkeys(finding.kind for finding in reading.findings):
+                risk += f"; that command {commands.CLASS_TEXT[kind]}"
+            risks.append(risk)
+    return risks
 
 
 def _package_from_git(commands: list[list[str]]) -> list[str]:
