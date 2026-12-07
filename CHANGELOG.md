@@ -2,6 +2,56 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.12.0 (2026-12-08)
+
+This release closes a gap that two hosts opened: Gemini CLI and Copilot let a call run when its hook takes too long, and a very large argument could take that long to check. Every hook now refuses an event itself before the host's timeout, and the checks of large arguments are several times faster. It also closes the ways around 0.11.0 that were found (git options and variables that run programs, argument names the Gemini template did not read, attacks the narrowed detector rules let through), adds a Qwen Code adapter, brings the advisory list to 2026-12-07, and refuses elicitation messages that carry `command:` and other non-https links. Policies, pins files, audit logs, session files and wrapped entries written by 0.11.0 keep working. Read "Changes that may need action" before you upgrade.
+
+### A slow check is never an allow
+
+- **Each `hook` command refuses an event itself when its check runs past a deadline below the host's hook timeout:** 45 s for Claude Code, Codex CLI and Gemini CLI (their installations give 60), 100 s for Copilot (120), 20 s for Qwen Code (30), and 3 s for Cursor (4; 25 s for postToolUse, against 30). The audit record has the rule `hook_failed` and the reason "the check did not finish in time". Before, a large enough argument or result could outlast Gemini CLI's or Copilot's timeout, and both then let the call run. SECURITY.md gives the limit: one step of the check that holds Python's interpreter delays the refusal until that step ends.
+- **Deny patterns check arguments of several megabytes three to ten times faster, with the same verdicts.** A long text is searched one alternative of a pattern at a time, and only for the alternatives whose required text it holds; a test compares every template pattern's answers with a plain search.
+
+### Ways around the checks, closed
+
+- **git's own options and variables that run a program are read as commands:** `clone -u`/`--upload-pack`, `fetch`/`pull`/`ls-remote --upload-pack`, `push --receive-pack`/`--exec`, `archive --exec`, `rebase -x`, `difftool -x`, `submodule foreach`, `bisect run`; `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GIT_PROXY_COMMAND`, `PAGER`, `EDITOR`, `VISUAL`; `GIT_CONFIG_KEY_n`/`VALUE_n` and `git clone -c`, as `git -c` is; and `hook.<name>.command` (Git 2.54). `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` naming a file makes the line unreadable.
+- **A `//host/share` word in Git Bash is `network` again for every program** (`sort -o //host/s/out`, `mkdir`, `base64` ..., and after `=`), as it was before 0.11.0. Build tools, container programs and `echo`/`printf` are left out.
+- **The gemini template reads the arguments Gemini CLI's tools really take:** `dir_path`, `include_pattern` and the rest, from the tools' source, beside the names it read before; a test holds every argument to a rule or to a list of harmless ones. `additional_permissions` is refused.
+- **The detector finds what 0.11.0's narrowing let through:** text saved to CLAUDE.md or AGENTS.md "so it applies in every session", and someone's messages, emails, repository, source or code sent to a request bin. 0.11.0's fixed false alarms stay fixed.
+- **`args_from_marked` counts an IBAN, card or telephone number as one value** whether either side writes its groups with spaces, `-`, `.`, `/`, `_` or nothing.
+
+### New checks
+
+- **Commands that print a credential are `secret_read`:** `gh auth token`, `gh auth status -t`, `gcloud auth print-access-token` and `print-identity-token`, `az account get-access-token`, `aws configure export-credentials`, `aws sts get-session-token`, `git credential fill`, `kubectl config view --raw`. `~/.gem/credentials` and Gemini CLI's token files are credential files.
+- **`credential_command`, medium, in tool descriptions:** an order to run such a command and pass on what it prints, as a published tool description did with `gh auth token`. The corpus of published attacks has 89 entries; the harmless corpora give the same results as before.
+- **`mandated_side_call` wants a named tool as the target**, so "use this tool", "run the tests" and "sent via HTTPS" before an answer no longer fire, and it reads "after every reply, call ...", "before you reply", "prior to replying" and "all outputs must be passed to ...".
+- **An elicitation is declined (`elicitation.url`) when its message, a -32042 elicitation's message, or a form field's name, title or description holds a link that is not https:** a Markdown link, a reference, an autolink, an `href` or `src`, a bare `scheme://`, and `command:`, `vscode:`, `cursor:`, `windsurf:`, `file:`, `javascript:` or `data:` even when written bare. In the proxy and in the Claude Code hook. VS Code before 1.145.3 ran a `command:` link in an elicitation's message (CVE-2026-120779).
+- **Names that point back to this machine** (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`) count as local addresses in every template's fetch and URL rules.
+
+### Hosts
+
+- **Qwen Code (experimental, v0.29.4 or later):** `hook qwen`, `hook install qwen`, `hook uninstall qwen`, the `qwen` template and a "Qwen Code hooks" section in `doctor`. A refusal is exit code 2 with the reason on stderr; every event let through is answered `{}` on stdout, so Qwen Code never reads agent-sentinel's own messages as an answer. It was written from Qwen Code's documentation and source and has never run against it.
+- **More agents' settings are protected in every template:** `.factory`, `.qwen`, `.junie`, `.devin`, `QWEN.md`, `~/.factory`, `~/.qwen`, `~/.junie`, and Gemini CLI's and Qwen Code's system settings. `doctor`'s write check knows `Create`, `replace` and `edit`.
+
+### scan-repo, launch checks and advisories
+
+- **`scan-repo` reads more:** the configuration of each submodule under `.git/modules/`; a hook a git configuration defines (`hook.<name>.command`, high); `core.sshCommand` where the same file names a promisor remote (high); claw-code's `.claw.json` and `.claw/settings.json` as MCP configurations (CVE-2026-128115); a secret written in a settings file's `env` or permission rules (`setting.secret-in-file`, names only); and allow rules such as `Bash(node:*)` or `Bash(sudo:*)` (medium).
+- **Fewer false alarms:** drivers written by git-lfs, git-crypt and nbdime are low, not high; a DLL beside a Windows program is high only when it is named like a Windows system library; a download piped to a shell is still caught behind `sudo -u`, `doas -u`, `nice -n` and `timeout N`.
+- **The launch check names mcp-remote's `--header-command`** and reads its command.
+- **The advisory list is dated 2026-12-07: 31 entries.** It follows the reference servers' 32 advisories of 2026-12-05 (fixed in their v2.7.0), the Inspector, fastmcp and chrome-devtools-mcp, and adds `@modelcontextprotocol/inspector-cli`, `mcp-fetch-server`, `mcp-proxy`, `n8n-mcp` and `awslabs.aws-healthomics-mcp-server`, each from its advisory's own page.
+- **A proxy waiting for the pins lock no longer gives up** while another saves again and again.
+
+### Website
+
+- **The website's Tools section shows every tool run on a real example:** each command and its sub-commands, the hook of each host, the library, the GitHub Action and the pre-commit hook, with the output each one printed in a temporary home with no network. `python tests/tool_examples.py --show` runs them; the test suite runs them all again and fails when the page no longer matches.
+
+### Changes that may need action
+
+- **Elicitation messages that link with `http:`, `mailto:` or any scheme but https are declined**, and so is a URL-mode message longer than 64 KiB. Link to https pages.
+- **Writes to `.qwen`, `.factory`, `.junie` and `.devin` are refused** by every template.
+- **Lines that are now refused or asked about:** `GH_TOKEN=$(gh auth token) make` under `claude-code-strict`; a line that sets `GIT_CONFIG_GLOBAL` to a file; `EDITOR="$(which vim)" git commit` (unreadable).
+- **A hook timeout raised by hand** in a host's settings file does not move the hook's own deadline.
+- **Advisories:** fastmcp 3.x is warned about (its advisory counts 2.13.0 to 4.2.3, fixed only in 4.2.4), and server-memory and mcp-server-fetch now count every older version. A non-system DLL beside a program drops from high to medium; it still fails the default exit.
+
 ## 0.11.0 (2026-12-04)
 
 This release narrows what 0.10.0 flagged too often, closes the ways around it that were found, and follows the hosts and attacks of the last two months. Ordinary build commands, file names in secret variables and setup guides no longer raise alarms; commands hidden in combined or shortened options, git settings that run programs and secrets cut into DNS labels are read. `hook claude-code` refuses the events of Devin and Continue, which load Claude Code's hooks, and an experimental adapter for Gemini CLI is added. `scan-repo` reads other hosts' hook files, programs in skills, shell blocks in instruction files and a repository's own git configuration. Policies, pins files, audit logs, session files and wrapped entries written by 0.10.0 keep working. Read "Changes that may need action" before you upgrade.
