@@ -146,6 +146,8 @@ GROUPS = (
     ("ci", "In CI and before a commit", "What the GitHub Action and the pre-commit hook run, run here on the same "
      "repository. Neither GitHub nor pre-commit itself took part."),
 )
+# The short name of each group, on the page's filter buttons.
+GROUP_CHIPS = {"commands": "Commands", "hooks": "Hooks", "library": "Library", "ci": "CI"}
 
 
 # ---- the lab: a temporary home, and the ways a tool is run in it ---------------------------------------------
@@ -1052,11 +1054,16 @@ def _escaped(text: str) -> str:
     return html.escape(text, quote=True)
 
 
+def _icon(name: str, size: int, more: str = "") -> str:
+    """One drawing of the page's sprite, hidden from screen readers: the words beside it say what it shows."""
+    return (f'<svg class="icon{more}" aria-hidden="true" focusable="false" width="{size}" height="{size}">'
+            f'<use href="#{name}"/></svg>')
+
+
 def _status(result: str, exit_code: int) -> str:
     icon = "i-check" if RESULT_COLORS[result] == "ok" else ("i-user" if RESULT_COLORS[result] == "ask" else "i-x")
-    return (f'<span class="status status--{RESULT_COLORS[result]}"><svg class="icon" aria-hidden="true" '
-            f'focusable="false" width="14" height="14"><use href="#{icon}"/></svg>{_escaped(result)}</span>'
-            f'<span class="tool__exit">exit code {exit_code}</span>')
+    return (f'<span class="tool__result"><span class="status status--{RESULT_COLORS[result]}">{_icon(icon, 14)}'
+            f'{_escaped(result)}</span><span class="tool__exit">exit code {exit_code}</span></span>')
 
 
 def _screen(label: str, lines: list[str], kind: str) -> list[str]:
@@ -1072,32 +1079,64 @@ def _command_lines(example: Example, command: str) -> list[str]:
     return command.splitlines() if example.command_label == WORKFLOW_STEP else ["$ " + command]
 
 
-def _card(result: Outcome) -> list[str]:
+def card_ids(examples: list[Example]) -> list[str]:
+    """The id of each example's card, which links on the page name: "tool-" and the tool's name in plain
+    letters, with a number after it when the tool has more than one example ("tool-audit-verify-2")."""
+    names = ["tool-" + re.sub(r"[^a-z0-9]+", "-", example.tool.lower()).strip("-") for example in examples]
+    return [name if names[:at].count(name) == 0 else f"{name}-{names[:at].count(name) + 1}"
+            for at, name in enumerate(names)]
+
+
+def _card(result: Outcome, card_id: str) -> list[str]:
+    """One tool: its name, what it does, what the example gave and the command; the rest opens on request."""
     example = result.example
     head = [f'<h4 class="tool__name"><code>{_escaped(example.tool)}</code></h4>',
             _status(example.result, example.exit_code)]
     if example.experimental:
         head.append('<span class="tool__flag">experimental</span>')
-    out = ['<li class="card tool">', '<div class="tool__head">', *head, "</div>",
+    out = [f'<li class="tool" id="{card_id}">', '<div class="tool__head">', *head, "</div>",
            f'<p class="tool__does">{_escaped(example.does)}</p>',
-           f'<p class="tool__case"><span class="tool__label">Example</span> {_escaped(example.case)}</p>',
-           *_screen(example.command_label, _command_lines(example, result.command), "cmd")]
+           *_screen(example.command_label, _command_lines(example, result.command), "cmd"),
+           '<details class="tool__more">',
+           '<summary><span class="tool__show">Show the real output</span><span class="tool__hide">Hide the '
+           f'output</span>{_icon("i-chevron", 16, " more__icon")}</summary>',
+           '<div class="tool__body">',
+           f'<p class="tool__case"><span class="tool__label">The example</span> {_escaped(example.case)}</p>']
     if result.shown_input:
-        out += ['<details class="tool__more">',
-                f'<summary>Input: <code>{_escaped(example.shown_input[0])}</code></summary>',
-                *_screen(example.shown_input[0], result.shown_input, "in"), "</details>"]
-    out += ['<details class="tool__more" open>', "<summary>Output</summary>",
-            *_screen("Output, trimmed" if result.trimmed else "Output", result.shown_output or ["(nothing)"], "out"),
-            "</details>"]
+        out += _screen("Input: " + example.shown_input[0], result.shown_input, "in")
+    out += _screen("Output, trimmed" if result.trimmed else "Output", result.shown_output or ["(nothing)"], "out")
     if example.note:
         out.append(f'<p class="tool__note">{_escaped(example.note)}</p>')
-    out.append("</li>")
+    out += ["</div>", "</details>", "</li>"]
     return out
+
+
+def _controls(outcomes: list[Outcome]) -> list[str]:
+    """The filter: one button per group and a search box. They work only with the page's script, and the
+    stylesheet shows them only then; without it every card is listed."""
+    chips = [("all", "All", len(outcomes))]
+    chips += [(key, GROUP_CHIPS[key], sum(1 for result in outcomes if result.example.group == key))
+              for key, _, _ in GROUPS]
+    lines = ['<div class="tools__controls" data-tools-controls>',
+             '<div class="tools__chips" role="group" aria-label="Show one kind of tool">']
+    for key, name, count in chips:
+        pressed = "true" if key == "all" else "false"
+        lines.append(f'<button type="button" class="chip-btn" data-tools-group="{key}" aria-pressed="{pressed}">'
+                     f'{_escaped(name)} <span class="chip-btn__n">{count}</span></button>')
+    lines += ["</div>",
+              f'<label class="tools__find">{_icon("i-scan", 18)}<span class="visually-hidden">Find a tool</span>'
+              '<input type="search" data-tools-find placeholder="Find a tool" autocomplete="off" '
+              'spellcheck="false"></label>',
+              '<p class="tools__count" role="status" aria-live="polite" data-tools-count></p>', "</div>",
+              '<p class="tools__none" data-tools-none hidden>No tool matches that. <button type="button" '
+              'class="link-btn" data-tools-reset>Show every tool</button></p>']
+    return lines
 
 
 def render_section(outcomes: list[Outcome], platform: str = sys.platform) -> str:
     """What docs/index.html holds between BEGIN_MARK and END_MARK, written from the runs."""
     tools = sorted({result.example.tool for result in outcomes})
+    ids = dict(zip(map(id, outcomes), card_ids([result.example for result in outcomes])))
     lines = [f'<p class="tools__summary" data-recorded-on="{_escaped(platform)}">{len(outcomes)} examples of '
              f"{len(tools)} tools, each run for real by <code>tests/tool_examples.py</code> on "
              f"{_escaped(PLATFORMS.get(platform, platform))}, in a temporary folder with its own home folder and no "
@@ -1107,13 +1146,15 @@ def render_section(outcomes: list[Outcome], platform: str = sys.platform) -> str
              '<p class="tools__summary">In the outputs, the temporary folder is written <code>&lt;tmp&gt;</code>, '
              "the Python that ran them <code>python</code>, and refs, times, hashes, random ids and the version are "
              "masked. Each output is cut to the lines that matter, by a rule of its example; nothing else is "
-             "changed.</p>"]
+             "changed.</p>",
+             *_controls(outcomes)]
     for key, title, about in GROUPS:
         members = [result for result in outcomes if result.example.group == key]
-        lines += [f'<div class="tools__group" id="tools-{key}">', f'<h3 class="tools__title">{_escaped(title)}</h3>',
+        lines += [f'<div class="tools__group" id="tools-{key}" data-tools-section="{key}">',
+                  f'<h3 class="tools__title">{_escaped(title)}</h3>',
                   f'<p class="tools__about">{_escaped(about)}</p>', '<ul class="tools__list" role="list">']
         for result in members:
-            lines += _card(result)
+            lines += _card(result, ids[id(result)])
         lines += ["</ul>", "</div>"]
     return "\n".join(lines) + "\n"
 

@@ -5,7 +5,9 @@ of every host, the library, the GitHub Action and the pre-commit hook) in a temp
 home folder, and writes the website's #tools section from what the runs printed. Here every example is run
 again: each must give its result, every tool must have one, and the page must hold what the runs print now.
 The outputs name paths and permissions as the machine that recorded them does, so the page is compared in
-full only on the platform it was recorded on (its data-recorded-on); everywhere, each tool must be on it.
+full only on the platform it was recorded on (its data-recorded-on); everywhere, each tool must be on it,
+with its command in sight and its output one click away, and the page's filter may hide none of them
+until the page's script runs.
 """
 
 import argparse
@@ -151,14 +153,72 @@ class EveryExampleGivesItsResult(unittest.TestCase):
                          "--write-site")
 
     def test_every_tool_and_its_result_is_on_the_page(self):
-        cards = self.section.split('<li class="card tool">')[1:]
+        cards = re.split(r'<li class="tool" id="([^"]+)">', self.section)[1:]
+        ids, cards = cards[0::2], cards[1::2]
         self.assertEqual(len(cards), len(EXAMPLES))
+        self.assertEqual(ids, tool_examples.card_ids(list(EXAMPLES)))
         for example, card in zip(EXAMPLES, cards):
             with self.subTest(tool=example.tool):
                 self.assertIn(f"<code>{html.escape(example.tool)}</code>", card)
                 self.assertIn(f"{html.escape(example.result)}</span>", card)
                 self.assertIn(f"exit code {example.exit_code}</span>", card)
                 self.assertEqual("experimental</span>" in card, example.experimental)
+                self.assertIn(f'<p class="tool__does">{html.escape(example.does)}</p>', card)
+                # The command is in sight; the case, the input and the real output open on request.
+                shown, opened, hidden = card.partition('<details class="tool__more">')
+                self.assertTrue(opened, "the card has no closed <details> for its output")
+                self.assertEqual(shown.count('<div class="code tool__cmd">'), 1)
+                self.assertIn("<summary>", hidden)
+                self.assertIn("Show the real output</span>", hidden)
+                self.assertIn(html.escape(example.case), hidden)
+                self.assertEqual(hidden.count('<div class="code tool__out">'), 1)
+                self.assertEqual(hidden.count('<div class="code tool__in">'), 1 if example.shown_input else 0)
+                if example.note:
+                    self.assertIn(html.escape(example.note), hidden)
+
+    def test_every_card_has_an_id_of_its_own_that_no_other_part_of_the_page_uses(self):
+        ids = tool_examples.card_ids(list(EXAMPLES))
+        self.assertEqual(len(set(ids)), len(ids))
+        for card_id in ids:
+            with self.subTest(card=card_id):
+                self.assertRegex(card_id, r"^tool-[a-z0-9]+(-[a-z0-9]+)*$")
+                self.assertEqual(self.page.count(f'id="{card_id}"'), 1)
+        # A link elsewhere on the page that names a card names one that is there.
+        named = set(re.findall(r'href="#(tool-[^"]+)"', self.page))
+        self.assertLessEqual(named, set(ids))
+
+    def test_the_filter_hides_no_tool_until_the_script_runs(self):
+        # Every card is in the page as written, none of them hidden, and each output is a closed <details>,
+        # which opens without a script. The buttons and the search box are shown only once the script runs.
+        self.assertEqual(re.findall(r"<(?:li|div|ul|details|h3|h4)\b[^>]*\shidden\b[^>]*>", self.section), [])
+        self.assertNotIn("<details open", self.section)
+        self.assertNotIn(" open>", self.section)
+        self.assertEqual(self.section.count('<details class="tool__more">'), len(EXAMPLES))
+        self.assertEqual(re.findall(r"<[a-z0-9]+\b[^>]*\shidden\b[^>]*>", self.section),
+                         ['<p class="tools__none" data-tools-none hidden>'])
+        styles = (tool_examples.SITE.parent / "styles.css").read_text(encoding="utf-8")
+        self.assertRegex(styles, r"html:not\(\.js\)\s+\.tools__controls\s*\{\s*display:\s*none;\s*\}")
+        hiding = re.findall(r"([^{}]*)\{[^{}]*(?:display:\s*none|visibility:\s*hidden)[^{}]*\}", styles)
+        self.assertEqual([selector.strip() for selector in hiding
+                          if re.search(r"\.(?:tool|tools__group|tools__list)(?![\w-])", selector)], [])
+
+    def test_the_filter_has_a_button_for_every_group_that_counts_its_tools(self):
+        chips = re.findall(r'<button type="button" class="chip-btn" data-tools-group="([^"]+)" '
+                           r'aria-pressed="(true|false)">([^<]+) <span class="chip-btn__n">(\d+)</span></button>',
+                           self.section)
+        groups = [key for key, _, _ in tool_examples.GROUPS]
+        self.assertEqual([key for key, _, _, _ in chips], ["all", *groups])
+        self.assertEqual([pressed for _, pressed, _, _ in chips], ["true"] + ["false"] * len(groups))
+        counts = {key: int(count) for key, _, _, count in chips}
+        self.assertEqual(counts["all"], len(EXAMPLES))
+        for key in groups:
+            with self.subTest(group=key):
+                self.assertEqual(counts[key], sum(1 for example in EXAMPLES if example.group == key))
+                self.assertEqual(self.section.count(f'id="tools-{key}" data-tools-section="{key}"'), 1)
+        self.assertEqual(self.section.count('<input type="search" data-tools-find placeholder="Find a tool"'), 1)
+        self.assertIn('<span class="visually-hidden">Find a tool</span>', self.section)
+        self.assertIn('role="status" aria-live="polite" data-tools-count>', self.section)
+        self.assertIn('<button type="button" class="link-btn" data-tools-reset>', self.section)
 
     def test_the_section_is_on_the_page_and_in_its_navigation(self):
         self.assertIn('<section class="section" id="tools"', self.page)
