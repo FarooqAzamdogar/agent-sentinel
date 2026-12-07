@@ -17,7 +17,9 @@ says which of these classes the command line falls into:
                   add, pip install, uv pip install, npx, uvx, pipx run, deno run <url>, a
                   download piped to a shell, iex
     secret_read   names a credential file or an agent's configuration (cat .env, cat
-                  ~/.aws/credentials), or prints the environment (env, printenv, set, Get-ChildItem env:)
+                  ~/.aws/credentials), prints the environment (env, printenv, set, Get-ChildItem env:),
+                  or prints a credential (gh auth token, gcloud auth print-access-token, git
+                  credential fill ...: _CREDENTIAL_PRINTERS)
     config_write  writes to such a file: a redirect (>, >> or <>), tee, cp, mv, Set-Content,
                   Out-File, [IO.File]::WriteAllText ... with an agent's configuration, a
                   credential file or the PowerShell profile ($PROFILE) as a target; or
@@ -521,6 +523,8 @@ def _read(text: str, shell: str, budget: _Budget, depth: int) -> list[_Command]:
             for command in _simple_commands(words, targets, shell, number, position, _group_words(groups)):
                 commands.append(command)
                 commands.extend(_inner_commands(command, budget, depth))
+            for value in _git_variable_texts(words, shell):
+                commands.extend(_read(value, "bash", budget, depth + 1))
     return commands
 
 
@@ -2101,13 +2105,15 @@ def _encoded_command_option(option: str) -> bool:
 # for an alias without "!", git words ("alias.x=push" makes "git x" a push). gc.recentObjectsHook and
 # core.alternateRefsCommand are run with the shell, core.gitProxy is "a proxy command to execute", and
 # remote.<name>.uploadpack and .receivepack name the program run for a fetch or a push, which for a
-# repository on this machine runs here (git-config's documentation, read 2026-12-04).
+# repository on this machine runs here (git-config's documentation, read 2026-12-04). hook.<name>.command
+# is a hook defined in the configuration (Git 2.54 and later), "an executable path or a shell oneliner" that
+# git runs at the event hook.<name>.event names (git-hook's documentation, read 2026-12-07).
 _GIT_COMMAND_SETTING = LazyPattern(
     r"alias\..+|core\.(sshcommand|fsmonitor|pager|editor|askpass|alternaterefscommand|gitproxy)|"
     r"credential\..*helper|diff\.external|"
     r"(diff|merge|filter)\..+\.(command|driver|textconv|clean|smudge|process)|gpg(\..+)?\.program|"
     r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|(difftool|mergetool|man)\..+\.cmd|"
-    r"gc\.recentobjectshook|remote\..+\.(uploadpack|receivepack)",
+    r"gc\.recentobjectshook|remote\..+\.(uploadpack|receivepack)|hook\..+\.command",
     re.IGNORECASE,
 )
 # The settings that make git read another configuration file ("include.path", "includeIf.<condition>.path"):
@@ -2140,6 +2146,12 @@ def _git_settings(words: list[str]) -> list[tuple[str, str]]:
         rest = rest[2:] if rest[1:2] == ["set"] else rest[1:]  # git config [set] <key> <value>
         if len(rest) >= 2:
             pairs.append((rest[0], rest[1]))
+    following = words[len(options):]
+    if [word.lower() for word in following[:1]] == ["clone"]:
+        # git clone -c key=value (--config): set in the new repository before anything is checked out.
+        for setting in _git_option_values(following[1:], _GIT_CLONE_CONFIG):
+            key, _, value = setting.partition("=")
+            pairs.append((key, value))
     return pairs
 
 
@@ -2153,14 +2165,177 @@ def _git_command_texts(words: list[str]) -> list[str]:
     Unreadable for a setting that includes another configuration file (_GIT_INCLUDE_SETTING)."""
     texts = []
     for key, value in _git_settings(words):
-        if _GIT_INCLUDE_SETTING.fullmatch(key):
-            raise Unreadable("git is given a configuration file to include, whose settings the reader cannot see")
-        if not _GIT_COMMAND_SETTING.fullmatch(key) or not value:
-            continue
-        if key.lower().startswith("alias.") and not value.startswith("!"):
-            texts.append("git " + value)
-        else:
-            texts.append(value[1:] if value.startswith("!") else value)
+        texts.extend(_git_setting_texts(key, value))
+    return texts + _git_option_command_texts(words)
+
+
+def _git_setting_texts(key: str, value: str) -> list[str]:
+    """The command line one git setting gives git to run, if it gives one (_git_command_texts)."""
+    if _GIT_INCLUDE_SETTING.fullmatch(key):
+        raise Unreadable("git is given a configuration file to include, whose settings the reader cannot see")
+    if not _GIT_COMMAND_SETTING.fullmatch(key) or not value:
+        return []
+    if key.lower().startswith("alias.") and not value.startswith("!"):
+        return ["git " + value]
+    return [value[1:] if value.startswith("!") else value]
+
+
+@dataclass(frozen=True)
+class _GitOptions:
+    """The options of one git subcommand whose value is a program it runs: their long names, which git takes
+    by any start of the name (a start that two options share is one git refuses), and the short letter of
+    one, with the short letters that take a value of their own, which end a group of letters."""
+
+    names: tuple[str, ...]
+    letter: str = ""
+    with_value: str = ""
+    attached_only: str = ""  # letters whose value, if any, is the rest of their word (rebase -S<keyid>)
+
+
+# git subcommands given a program to run in an option, from each one's page on git-scm.com (read 2026-12-07):
+# clone -u/--upload-pack, fetch, pull and ls-remote --upload-pack ("the command run on the other end", which
+# for a repository on this machine is run here, by the shell), push --receive-pack and --exec, archive --exec,
+# fetch-pack --upload-pack/--exec and send-pack --receive-pack/--exec ("Same as"), rebase -x/--exec ("one or
+# more shell commands"), difftool -x/--extcmd ("runs <command> $LOCAL $REMOTE"). Each network subcommand is
+# held to --exec too: git takes it as a hidden name for the same option in some of them, and a git that
+# does not know it refuses the line, so reading its value as a command costs nothing.
+_GIT_COMMAND_OPTIONS = {
+    "clone": _GitOptions(("upload-pack", "exec"), "u", "objc"),
+    "fetch": _GitOptions(("upload-pack", "exec")),
+    "pull": _GitOptions(("upload-pack", "exec")),
+    "ls-remote": _GitOptions(("upload-pack", "exec")),
+    "push": _GitOptions(("receive-pack", "exec")),
+    "archive": _GitOptions(("exec",)),
+    "fetch-pack": _GitOptions(("upload-pack", "exec")),
+    "send-pack": _GitOptions(("receive-pack", "exec")),
+    "rebase": _GitOptions(("exec",), "x", "sXC", "S"),
+    "difftool": _GitOptions(("extcmd",), "x", "t"),
+}
+# git clone's -c/--config, whose value is a setting (_git_settings).
+_GIT_CLONE_CONFIG = _GitOptions(("config",), "c", "obuj")
+
+
+def _git_option_values(words: list[str], options: _GitOptions) -> list[str]:
+    """The values these options are given in a git subcommand's words: --name=x, --name x, a start of the
+    name, -Lx, -L x, and the letter at the end of a group of letters (-qL x)."""
+    values: list[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        following = words[i + 1] if i + 1 < len(words) else None
+        i += 1
+        if word in ("--", "--end-of-options"):
+            break  # the rest are not options
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            if name and any(full.startswith(name) for full in options.names):
+                if not equals:
+                    if following is None:
+                        continue
+                    value, i = following, i + 1
+                values.append(value)
+        elif word.startswith("-") and len(word) > 1 and options.letter:
+            for at, letter in enumerate(word[1:], start=2):
+                if letter in options.attached_only:
+                    break
+                if letter == options.letter or letter in options.with_value:
+                    value = word[at:]
+                    if not value and following is not None:
+                        value, i = following, i + 1
+                    if letter == options.letter and value:
+                        values.append(value)
+                    break
+    return values
+
+
+def _git_option_command_texts(words: list[str]) -> list[str]:
+    """The command lines a git subcommand is given to run in its own words (_GIT_COMMAND_OPTIONS), and those
+    of git submodule foreach <command> ("Evaluate an arbitrary shell command in each checked out submodule")
+    and git bisect run <cmd> [<arg>...] (git-submodule's and git-bisect's pages, read 2026-12-07)."""
+    following = words[len(_leading_options(words, _GIT_OPTIONS_WITH_VALUE)):]
+    if not following:
+        return []
+    subcommand, rest = following[0].lower(), following[1:]
+    if subcommand in _GIT_COMMAND_OPTIONS:
+        return _git_option_values(rest, _GIT_COMMAND_OPTIONS[subcommand])
+    if subcommand not in ("submodule", "bisect"):
+        return []
+    action = "foreach" if subcommand == "submodule" else "run"
+    rest = rest[next((i for i, word in enumerate(rest) if not word.startswith("-")), len(rest)):]
+    if rest[:1] != [action]:
+        return []
+    rest = rest[next((i for i, word in enumerate(rest[1:], 1) if not word.startswith("-")), len(rest)):]
+    if not rest:
+        return []
+    # One word of foreach is a shell command line; more words, and bisect run's, are a program and its words.
+    if subcommand == "submodule" and len(rest) == 1:
+        return rest
+    return [" ".join(_quoted(word, "bash") for word in rest)]
+
+
+# Environment variables whose value is a program git runs (git's page, read 2026-12-07): GIT_PAGER (which
+# overrides PAGER), GIT_EDITOR (which overrides EDITOR and VISUAL), GIT_SEQUENCE_EDITOR, GIT_SSH and
+# GIT_SSH_COMMAND ("interpreted by the shell"), GIT_ASKPASS, GIT_EXTERNAL_DIFF, and GIT_PROXY_COMMAND, which
+# overrides core.gitProxy (git-config's page). The plain PAGER, EDITOR and VISUAL count too: git runs them
+# when its own are not set. Windows does not mind the case of a variable's name, so neither does this.
+_GIT_PROGRAM_VARIABLES = frozenset({
+    "git_pager", "git_editor", "git_sequence_editor", "git_ssh", "git_ssh_command", "git_askpass",
+    "git_external_diff", "git_proxy_command", "pager", "editor", "visual",
+})
+# GIT_CONFIG_COUNT with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> add settings as git -c does (git-config's
+# page, read 2026-12-07); GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM name the files git takes its global and
+# system settings from, which the reader cannot see into, as it cannot see into an included file.
+_GIT_CONFIG_PAIR = LazyPattern(r"git_config_(key|value)_(\d{1,9})", re.IGNORECASE)
+_GIT_CONFIG_FILE_VARIABLES = frozenset({"git_config_global", "git_config_system"})
+_NO_FILE = frozenset({"", "/dev/null", "nul"})  # a configuration file that holds nothing
+
+
+def _git_variable_texts(words: list[str], shell: str) -> list[str]:
+    """The command lines a simple command's words give git to run through the environment: GIT_PAGER='curl
+    ...' git log, export GIT_SSH_COMMAND=..., env GIT_EDITOR=... git commit, $env:GIT_PAGER = '...', and a
+    GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair read as the setting it adds. A variable counts wherever the
+    line sets it, whether or not git runs in the same line: what a variable holds may outlast the line.
+    Unreadable for a configuration file the reader cannot see, and for a pair whose other half it cannot."""
+    words = _past_keywords(words, shell)
+    if shell == "powershell":
+        assigned = _powershell_assignment(words)
+    else:
+        assigned = []
+        # An assignment sets a variable at the start and after the programs that set one (export GIT_PAGER=x,
+        # env GIT_PAGER=x git log, sudo GIT_EDITOR=x git commit); elsewhere "EDITOR=x" is a word (git commit
+        # -m EDITOR=x).
+        setting = True
+        for word in words:
+            if _ASSIGNMENT.match(word):
+                if setting:
+                    assigned.append((word.partition("=")[0].rstrip("+").partition("[")[0], word.partition("=")[2]))
+            elif not word.startswith("-"):
+                setting = _program_name(word) in _VARIABLE_SETTERS
+    texts: list[str] = []
+    keys: dict[str, str] = {}
+    values: dict[str, str] = {}
+    for name, value in assigned:
+        lowered = name.lower()
+        pair = _GIT_CONFIG_PAIR.fullmatch(lowered)
+        if lowered in _GIT_PROGRAM_VARIABLES and value:
+            texts.append(value)
+        elif lowered in _GIT_CONFIG_FILE_VARIABLES and value.lower() not in _NO_FILE:
+            raise Unreadable("git is given a configuration file, whose settings the reader cannot see")
+        elif pair is not None:
+            (keys if pair.group(1) == "key" else values)[pair.group(2)] = value
+    for number, key in keys.items():
+        if number in values:
+            texts.extend(_git_setting_texts(key, values[number]))
+        elif any(pattern.fullmatch(key) for pattern in (_GIT_COMMAND_SETTING, _GIT_HOOKS_SETTING,
+                                                          _GIT_INCLUDE_SETTING)):
+            raise Unreadable("git takes a setting that runs a command from an environment variable the line "
+                             "does not set")
+    for number, value in values.items():
+        key = keys.get(number)
+        if key is not None and _GIT_HOOKS_SETTING.fullmatch(key):
+            raise Unreadable("git takes the folder of its hooks from an environment variable")
+        if key is None and value:
+            texts.append(value)  # its key was set before this line: read the value as the command it may be
     return texts
 
 
@@ -2590,15 +2765,20 @@ _GIVEN_URL = LazyPattern(r"(?:^|[=:])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://", re.IG
 # this machine and of WSL's own file system are not another machine.
 _SHARE_PATH = LazyPattern(r"(\\\\|//)([A-Za-z0-9._$@-]+)[\\/][^\\/\s]")
 _THIS_MACHINE = frozenset({".", "localhost", "127.0.0.1", "wsl$", "wsl.localhost"})
-# A Bash word that begins with "//" is a share only where something opens it as a path on Windows: POSIX
-# leaves a leading "//" to the system, Linux reads it as "/", and Git Bash writes a drive as //c/ for a
-# Windows program ("docker run -v //c/Users/me/project:/app"). So in Bash it counts where the shell opens it
-# itself (the program's own word, a redirection) and in the words of a program known to open the paths it
-# is given (_SHARE_TAKERS, below), which Git Bash's runtime and Windows open as the share; in PowerShell it
-# counts in every word.
+# A Bash word that begins with "//" is a share wherever Git Bash's own programs are given it: their runtime
+# opens //host/share over SMB as Windows does (sort -o //host/s/out, mkdir //host/s/x), and a program the
+# reader does not know may be one of them. It counts in the words of every program but these, and in every
+# word of every program in PowerShell. (POSIX leaves a leading "//" to the system, and Linux reads it as "/".)
 # Build tools that read a word starting with "//" as a target of their own and never as a path, in every
 # shell: Bazel (and bazelisk), Buck, Pants and Please ("bazel build //src/main:app").
 _LABEL_PROGRAMS = frozenset({"bazel", "bazelisk", "buck", "buck2", "pants", "plz"})
+# Programs that hand the paths they are given to a Linux system of their own (a container, the machine that
+# runs it, a pod), which Git Bash users write with "//" to keep Git Bash from turning them into Windows
+# paths: "docker run -v //c/Users/me/project:/app", "-v //var/run/docker.sock:...", "docker exec c //bin/sh".
+# Only the "//" form is left to them; \\host\share counts everywhere.
+_CONTAINER_PROGRAMS = frozenset({"docker", "docker-compose", "podman", "nerdctl", "kubectl"})
+# Programs that only print their words: "echo //cdn.example/lib.js" opens nothing.
+_PRINTERS = frozenset({"echo", "printf"})
 
 
 def _on_another_machine(word: str, slashes: bool = True) -> bool:
@@ -2790,12 +2970,6 @@ _DEV_SOCKET = LazyPattern(r"(?:^|[<>&])/dev/(?:tcp|udp)/([^/\s]*)")
 _ROUNDABOUT_PATH = LazyPattern(ROUNDABOUT_PATH_PATTERN)
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _ENV_LISTERS = frozenset({"get-childitem", "gci", "dir", "ls", "get-item", "gi", "get-content", "gc", "cat", "type"})
-# The programs known to open the paths they are given, for which a Bash word "//host/share" is another
-# machine's share (see _LABEL_PROGRAMS): the writers, the readers, the interpreters and the programs that
-# change folder this reader knows, rsync and scp, git, tar, sed, the editors, the openers, find and net.
-_SHARE_TAKERS = (_PROGRAM_WRITERS | _READ_ONLY_PROGRAMS | _ENV_LISTERS | _INTERPRETERS | _CD_PROGRAMS
-                 | _LOCAL_UNLESS_REMOTE | _TAR_PROGRAMS | _SED_PROGRAMS | _VIM_PROGRAMS | _URL_OPENERS
-                 | frozenset({"git", "find", "net", "zip"}))
 # .NET calls in PowerShell words.
 _DOTNET_NETWORK = LazyPattern(
     r"net\.webclient|httpclient|downloadstring|downloadfile|downloaddata|uploadstring|uploadfile|uploaddata|"
@@ -3556,6 +3730,8 @@ _MAX_BRACE_ALTERNATIVES = 16  # of one brace list, put in one at a time (_brace_
 _MAX_BRACE_READINGS = 64  # readings of one word the brace lists in it add
 # Programs that set a variable for the rest of the line: Bash's export and the like, cmd's set.
 _VALUE_SETTERS = frozenset({"export", "declare", "typeset", "local", "readonly", "set", "setenv", "env"})
+# Those, and sudo, which sets the variables written after it for the program it runs (_git_variable_texts).
+_VARIABLE_SETTERS = _VALUE_SETTERS | {"sudo"}
 _VARIABLE_NAME = LazyPattern(r"[A-Za-z_]\w*")
 _POWERSHELL_VARIABLE = LazyPattern(r"\$\{?(?:env:)?([A-Za-z_][\w:.]*)\}?", re.IGNORECASE)
 # The words a shell may write before an assignment, which hide it from a reader that only looks at the
@@ -4390,10 +4566,12 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
             return f"a connection through '{word}'"
     if program in _URL_SENDERS and any(_GIVEN_URL.search(word) for word in words):
         return f"program '{program}' given a URL"
-    takes_shares = program not in _LABEL_PROGRAMS and (command.shell == "powershell" or program in _SHARE_TAKERS)
+    takes_shares = program not in _LABEL_PROGRAMS and (
+        command.shell == "powershell" or program not in _CONTAINER_PROGRAMS | _PRINTERS)
     for word, slashes in ((command.written, True), *((word, takes_shares) for word in words),
                           *((target, True) for target in command.targets)):
-        if _on_another_machine(word, slashes):
+        # The value after a word's "=" too: dd if=//host/s/x, sort --output=//host/s/out.
+        if _on_another_machine(word, slashes) or "=" in word and _on_another_machine(word.partition("=")[2], slashes):
             return f"a path on another machine '{_shortened(word)}'"
     if command.shell == "powershell":
         for word in (program, *words):
@@ -4474,6 +4652,47 @@ def _named_files(command: _Command) -> Iterator[str]:
         yield from _spellings(word)
 
 
+# Commands that print a credential, each with the words that make it one, as its vendor's own page says
+# (read 2026-12-07): gh auth token ("outputs the authentication token") and gh auth status -t/--show-token
+# ("Display the auth token"); gcloud auth print-access-token, print-identity-token and application-default
+# print-access-token ("print an access token"); az account get-access-token ("Get a token for utilities to
+# access Azure"); aws configure export-credentials ("display the credentials") and aws sts get-session-token
+# (an access key ID, a secret access key and a session token); git credential fill (the username and password
+# "are then printed to stdout"); kubectl config view --raw ("Display raw byte data and sensitive data").
+# The words are the command's words that are not options, next to one another, wherever they stand among
+# the options; an option named after them must be there too.
+_CREDENTIAL_PRINTERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("gh", ("auth", "token"), ()),
+    ("gh", ("auth", "status"), ("-t", "--show-token")),
+    ("gcloud", ("auth", "print-access-token"), ()),
+    ("gcloud", ("auth", "print-identity-token"), ()),
+    ("gcloud", ("auth", "application-default", "print-access-token"), ()),
+    ("az", ("account", "get-access-token"), ()),
+    ("aws", ("configure", "export-credentials"), ()),
+    ("aws", ("sts", "get-session-token"), ()),
+    ("git", ("credential", "fill"), ()),
+    ("kubectl", ("config", "view"), ("--raw",)),
+)
+_CREDENTIAL_PRINTER_PROGRAMS = frozenset(name for name, _, _ in _CREDENTIAL_PRINTERS)
+
+
+def _prints_a_credential(program: str, words: tuple[str, ...]) -> str | None:
+    """The command of _CREDENTIAL_PRINTERS a command is, if it is one: "gh auth token", "aws --profile p sts
+    get-session-token", "kubectl config view --raw=true", "gh auth status -at" (a group of short options)."""
+    if program not in _CREDENTIAL_PRINTER_PROGRAMS:
+        return None
+    plain = [word.lower() for word in words if not word.startswith("-")]
+    options = {word.lower().partition("=")[0] for word in words if word.startswith("--")}
+    options.update("-" + letter for word in words if word[:1] == "-" and word[1:2] != "-" for letter in word[1:])
+    for name, subcommand, needed in _CREDENTIAL_PRINTERS:
+        if program != name or needed and not options & set(needed):
+            continue
+        length = len(subcommand)
+        if any(tuple(plain[at:at + length]) == subcommand for at in range(len(plain) - length + 1)):
+            return " ".join((name, *subcommand, *needed[:1]))
+    return None
+
+
 def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     program, words = command.program, command.words
     for word in _named_files(command):
@@ -4499,6 +4718,9 @@ def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, l
         return f"program '{program}' listing variables"
     if program in _ENV_LISTERS and any(word.lower().startswith("env:") for word in words):
         return f"program '{program}' with env:"
+    printer = _prints_a_credential(program, words)
+    if printer is not None:
+        return f"'{printer}', which prints a credential"
     if command.shell == "powershell" and any(_DOTNET_ENVIRONMENT.search(word) for word in (program, *words)):
         return "[Environment]::GetEnvironmentVariables"
     return None

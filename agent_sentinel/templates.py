@@ -77,6 +77,8 @@ CREDENTIAL_PATTERN = (
     + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"(\.config|config~[0-9]+)" + FOLDER_STREAM + r"[\\/](gh|gcloud|github-copilot)\b"
     + _EXAMPLE_FILE
+    # RubyGems' API key: "The push command will use ~/.gem/credentials" (guides.rubygems.org, read 2026-12-07).
+    + r"|" + _NAME_START + r"(\.gem|gem~[0-9]+)" + FOLDER_STREAM + r"[\\/]credentials\b" + _EXAMPLE_FILE
     + r"|(^|[\\/])proc[\\/][^\\/]+[\\/]environ\b" + _EXAMPLE_FILE
     + r"|claude_desktop_config\.json" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"\.claude\.json\b" + _EXAMPLE_FILE
