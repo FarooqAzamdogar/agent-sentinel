@@ -18,6 +18,8 @@
               bg, bg-2                  the page, and the bands across it
               surface, surface-2, -3    cards, and what sits inside them
               line, line-2              hairlines: quiet and firm
+              edge                      the outline of a field to type in,
+                                        3:1 on the surface around it
               text, muted, faint        ink; all three pass AA (4.5:1) on
                                         every surface they sit on
               accent, accent-2, grad    violet to teal: the primary button,
@@ -106,6 +108,7 @@
   --surface-3: #252a44;
   --line: rgba(255, 255, 255, 0.09);
   --line-2: rgba(255, 255, 255, 0.18);
+  --edge: #747a9c;
   --text: #f4f5fb;
   --muted: #b9bed2;
   --faint: #979db3;
@@ -176,6 +179,7 @@
     --surface-3: #ebe8e1;
     --line: rgba(27, 22, 50, 0.1);
     --line-2: rgba(27, 22, 50, 0.2);
+    --edge: #827f98;
     --text: #15141f;
     --muted: #474659;
     --faint: #626176;
@@ -214,6 +218,7 @@
   --surface-3: #ebe8e1;
   --line: rgba(27, 22, 50, 0.1);
   --line-2: rgba(27, 22, 50, 0.2);
+  --edge: #827f98;
   --text: #15141f;
   --muted: #474659;
   --faint: #626176;
@@ -3414,7 +3419,7 @@ html:not(.js) .tools__controls {
   width: 100%;
   min-height: 2.75rem;
   padding: 0 1rem 0 2.625rem;
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--edge);
   border-radius: var(--r-pill);
   background: var(--surface);
   color: var(--text);
@@ -3428,7 +3433,7 @@ html:not(.js) .tools__controls {
 }
 
 .tools__find input:hover {
-  border-color: var(--accent-line);
+  border-color: var(--accent);
 }
 
 .tools__find input:focus-visible {
