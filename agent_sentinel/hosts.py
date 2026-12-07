@@ -72,6 +72,9 @@ MAX_EVENT_BYTES = claude_hooks.MAX_EVENT_BYTES
 # What the agent may read when a call could not be judged. Generic on purpose (CONTRIBUTING rule 6).
 UNCHECKED_CALL = claude_hooks._UNCHECKED_CALL
 UNCHECKED_OUTPUT = claude_hooks._UNCHECKED_OUTPUT
+# How long the hook may take over one event of a host whose adapter names no other deadline (Adapter): the
+# rule for a host whose installation gives the hook 60 seconds, as Claude Code's (cli_hook.DEADLINE_SECONDS).
+DEADLINE_SECONDS = 45.0
 
 
 @dataclass(frozen=True)
@@ -162,6 +165,11 @@ class Adapter:
                     (event) -> the shells that may run the event's command, of commands.READERS. The
                     command is read by each of them, and the strictest reading holds (commands.run_as).
                     None: the tool's rule names the shell.
+    deadline_seconds: how long the hook may take over one event before it refuses it, whatever the check
+                    is doing (cli_hook.Deadline): below the timeout the host's installation writes, so that
+                    a slow check ends in the host's refusal (failed) and never in a timeout, which some
+                    hosts answer by letting the call run. event_deadlines: a shorter one for the events
+                    the installation gives a shorter timeout (deadline_of).
 
     Every command of an event is read as run in the folder the event names ("cwd"), on every host.
     """
@@ -178,6 +186,8 @@ class Adapter:
     read_named_event: Callable[[bytes, str | None], dict[str, Any]] | None = None
     new_session_sources: tuple[str, ...] | None = None
     shell_readers: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
+    deadline_seconds: float = DEADLINE_SECONDS
+    event_deadlines: Mapping[str, float] | None = None
 
     @property
     def events(self) -> tuple[str, ...]:
@@ -258,7 +268,15 @@ def settings_for(row: Host, settings: HookSettings) -> HookSettings:
     return dataclasses.replace(settings, server_name=row.name)
 
 
-def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: str | None = None) -> HookAnswer:
+def deadline_of(adapter: Adapter, name: str | None) -> float:
+    """The seconds the hook may take over an event of this name (None: not read yet) before it refuses it."""
+    if name is not None and adapter.event_deadlines is not None and name in adapter.event_deadlines:
+        return adapter.event_deadlines[name]
+    return adapter.deadline_seconds
+
+
+def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: str | None = None,
+                 seen: Callable[[dict[str, Any]], None] | None = None) -> HookAnswer:
     """The answer to one event of a host: the raw bytes from stdin, judged, in the host's output form.
 
     The same steps, in the same order, as the Claude Code adapter takes
@@ -268,6 +286,7 @@ def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: s
 
     named: the event the hook entry names (--event), for a host whose input
     does not say (Adapter.read_named_event). Refused for any other host.
+    seen: given the event as soon as it has been read (the hook's deadline, cli_hook.Deadline).
     """
     settings = settings_for(adapter.host, settings)
     try:
@@ -283,6 +302,8 @@ def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: s
         # not trusted to say which session it belongs to.
         ref = log_failure(settings, None, f"the hook event could not be read: {exc}", RULE_MALFORMED)
         return adapter.failed(exc.event_name, ref)
+    if seen is not None:
+        seen(event)
     name = event["hook_event_name"]
     try:
         firewall = claude_hooks.open_firewall(settings, event["session_id"])

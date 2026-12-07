@@ -90,6 +90,9 @@ NEW_SESSION_SOURCES = ("startup", "clear")
 # and a timeout let the call run.
 EXIT_OK = 0
 EXIT_BLOCK = 2
+# How long the hook may take over one event before it refuses it (hosts.Adapter.deadline_seconds). Gemini CLI lets
+# the call run when its hook runs past the 60 seconds `hook install gemini` writes (gemini_config.HOOK_TIMEOUT_MS).
+DEADLINE_SECONDS = 45.0
 
 # The shell tool and its arguments, from the tools reference.
 SHELL_TOOL = "run_shell_command"
@@ -326,6 +329,7 @@ ADAPTER = hosts.Adapter(
     exit_block=EXIT_BLOCK,
     new_session_sources=NEW_SESSION_SOURCES,
     shell_readers=shell_readers,
+    deadline_seconds=DEADLINE_SECONDS,
 )
 
 

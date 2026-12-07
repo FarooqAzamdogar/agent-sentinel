@@ -7,10 +7,13 @@ except the few marked as using this machine's own rules.
 """
 
 import ipaddress
+import json
 import ntpath
 import os
 import posixpath
+import random
 import re
+import sys
 import tempfile
 import time
 import unittest
@@ -18,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import ROOT  # noqa: F401  (puts the package on the path)
-from agent_sentinel import Policy, PolicyError, matchers
+from agent_sentinel import Policy, PolicyError, matchers, templates
 from agent_sentinel.matchers import PathMatcher, read_email_domain, read_url
 
 
@@ -820,6 +823,243 @@ class PathsAboveARoot(unittest.TestCase):
         rejected(self, {"tools": {"t": {"action": "allow", "deny_args": [{"arg": "p", "contains": "x", "or_above": True}]}}},
                  "goes with \"type\"")
 
+
+# ---- searching a long text --------------------------------------------------------
+
+FIXTURE_FOLDERS = ("claude_code_events", "attack_corpus", "action_fixtures", "pack_tool_lists")
+# Look-alikes of ASCII letters, in the places a pattern might look for that letter.
+LOOKALIKE_SPELLINGS = {"i": ("\u0130", "\u0131"), "s": ("\u017f",), "k": ("\u212a",)}
+SEPARATORS = ("", " ", "/", "\\", ":", "~1", ".", "'", "\n", "=", "@", "-", "_", "\u2018")
+RANDOM_TEXTS_PER_PATTERN = 400
+RANDOM_SEED = 12
+
+
+def strings_in(value):
+    """Every text in a JSON value: its strings and object keys, at any depth."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for key, inner in value.items() for text in [key, *strings_in(inner)]]
+    if isinstance(value, list):
+        return [text for inner in value for text in strings_in(inner)]
+    return []
+
+
+def fixture_texts():
+    """The test fixtures' files as written, and every text in the JSON ones."""
+    texts = {}
+    for folder in FIXTURE_FOLDERS:
+        for path in sorted((Path(__file__).parent / folder).rglob("*")):
+            if not path.is_file() or path.suffix not in (".json", ".md"):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            texts[text] = None
+            if path.suffix == ".json":
+                texts.update(dict.fromkeys(strings_in(json.loads(text))))
+    return list(texts)
+
+
+def fixture_calls():
+    """The arguments of each Claude Code tool call among the fixtures."""
+    calls = []
+    for path in sorted((Path(__file__).parent / "claude_code_events").glob("*.json")):
+        event = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(event.get("tool_input"), dict):
+            calls.append(event["tool_input"])
+    return calls
+
+
+def template_patterns():
+    """Every "pattern" of every template, compiled as a policy compiles it."""
+    found = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "pattern" and isinstance(value, str):
+                    found[value] = None
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for name in templates.TEMPLATES:
+        walk(templates.template(name))
+    return [re.compile(pattern, re.IGNORECASE) for pattern in found]
+
+
+def spellings(piece):
+    """A piece as written, in capitals, and with each letter that has a look-alike written as that look-alike."""
+    found = [piece, piece.upper(), piece.title()]
+    for letter, lookalikes in LOOKALIKE_SPELLINGS.items():
+        for lookalike in lookalikes:
+            if letter in piece:
+                found.append(piece.replace(letter, lookalike))
+    return found
+
+
+def crafted_texts(pattern, rng):
+    """Texts built from the pattern's own pieces, in every spelling and between separators, and random ones."""
+    pieces = sorted({piece for part in matchers._plan_of(pattern) or () for piece in part.pieces or ()})
+    texts = [before + spelled + after for piece in pieces for spelled in spellings(piece)
+             for before in SEPARATORS for after in ("", "/x", "\\y", " ", "'", "~1", ":z")]
+    alphabet = sorted(set("".join(pieces)) | set("".join(SEPARATORS)) | set("ABCxyz09")
+                      | {char for lookalikes in LOOKALIKE_SPELLINGS.values() for char in lookalikes})
+    for _ in range(RANDOM_TEXTS_PER_PATTERN):
+        parts = [rng.choice(pieces) if pieces and rng.random() < 0.4 else rng.choice(alphabet)
+                 for _ in range(rng.randint(1, 12))]
+        texts.append("".join(rng.choice(spellings(part)) for part in parts))
+    return texts
+
+
+class ALongTextIsSearchedAsTheWholePatternWouldBe(unittest.TestCase):
+    """A text of LONG_TEXT_CHARS or more is searched one top-level alternative at a time, each only when the
+    text holds one of its pieces: the answer must be the whole pattern's, for every pattern of every template."""
+
+    def assertSameAnswers(self, pattern, texts):
+        for text in texts:
+            whole = bool(pattern.search(text))
+            if matchers._searched_in_parts(pattern, text) != whole:
+                self.fail(f"pattern {pattern.pattern!r} on {text[:200]!r}: the whole pattern says {whole}")
+
+    def test_every_template_pattern_is_cut_into_its_alternatives(self):
+        patterns = template_patterns()
+        self.assertGreater(len(patterns), 5)
+        for pattern in patterns:
+            with self.subTest(pattern=pattern.pattern[:80]):
+                plan = matchers._plan_of(pattern)
+                self.assertIsNotNone(plan)
+                self.assertEqual(len(plan), len(matchers._top_level_alternatives(pattern.pattern)))
+        credential = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        self.assertTrue(all(part.pieces for part in matchers._plan_of(credential)))
+
+    def test_every_template_pattern_answers_the_same_on_the_fixtures(self):
+        texts = fixture_texts()
+        self.assertGreater(len(texts), 500)
+        for pattern in template_patterns():
+            with self.subTest(pattern=pattern.pattern[:80]):
+                self.assertSameAnswers(pattern, texts)
+
+    def test_every_template_pattern_answers_the_same_on_its_own_pieces_in_any_spelling(self):
+        rng = random.Random(RANDOM_SEED)
+        matched = 0
+        for pattern in template_patterns():
+            texts = crafted_texts(pattern, rng)
+            with self.subTest(pattern=pattern.pattern[:80]):
+                self.assertSameAnswers(pattern, texts)
+            matched += sum(bool(pattern.search(text)) for text in texts)
+        self.assertGreater(matched, 1000)  # the texts reach the patterns, not only their misses
+
+    def test_a_lookalike_letter_is_found_as_the_letter_it_stands_for(self):
+        credential = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        for text in ("cat ~/.\u017f\u017fh/id_r\u017fa", "type C:\\Users\\me\\.aw\u017f\\credentials",
+                     "~/.doc\u212aer/config.json", "C:\\Users\\me\\.\u0130\u0130/x", "ID_RSA", "~/.SSH/x"):
+            with self.subTest(text=text):
+                padded = "x " * matchers.LONG_TEXT_CHARS + text
+                self.assertEqual(matchers.PatternMatcher(credential).found_in(padded), bool(credential.search(text)))
+        self.assertTrue(matchers.PatternMatcher(credential).found_in("x " * matchers.LONG_TEXT_CHARS + "~/.\u017fsh/k"))
+
+    def test_the_lookalikes_are_every_character_ignoring_case_takes_for_an_ascii_one(self):
+        every_character = "".join(map(chr, range(0x80, sys.maxunicode + 1)))
+        found = {}
+        for code in range(0x21, 0x7F):
+            for pattern in (re.escape(chr(code)), "[" + re.escape(chr(code)) + "_]"):
+                for char in re.findall(pattern, every_character, re.IGNORECASE):
+                    found.setdefault(ord(char), set()).add(chr(code).lower())
+        self.assertEqual({code: "".join(sorted(letters)) for code, letters in found.items()},
+                         matchers._ASCII_LOOKALIKES)
+        for code, letter in matchers._ASCII_LOOKALIKES.items():
+            self.assertEqual(matchers._folded("a" + chr(code) + "B"), "a" + letter + "b")
+
+    def test_every_template_gives_the_same_verdicts_on_the_fixture_calls(self):
+        calls = fixture_calls()
+        self.assertGreater(len(calls), 5)
+        for name in templates.TEMPLATES:
+            policy = Policy.from_dict(templates.template(name))
+            tools = [rule.name for rule in policy.tools if "*" not in rule.name] + ["an_unknown_tool"]
+            for tool in tools:
+                for args in calls:
+                    with self.subTest(template=name, tool=tool, args=args):
+                        with mock.patch.object(matchers, "LONG_TEXT_CHARS", sys.maxsize):
+                            whole = policy.evaluate(tool, args)
+                        with mock.patch.object(matchers, "LONG_TEXT_CHARS", 0):  # every text in parts
+                            self.assertEqual(policy.evaluate(tool, args), whole)
+
+    REFUSED_CALLS = [{"command": "cat ~/.SSH/id_rsa"}, {"file_path": r"C:\Users\me\.claude\settings.json",
+                     "content": "{}"}, {"command": "export ANTHROPIC_BASE_URL=http://example.com"},
+                     {"command": "less ~/.\u017f\u017fh/config"}]
+
+    def test_a_long_call_gets_the_verdict_it_got_before(self):
+        padding = "the data value " * (matchers.LONG_TEXT_CHARS // 15 + 1)
+        policy = Policy.from_dict(templates.template("claude-code"))
+        refused = 0
+        for tool in ("Bash", "Write", "an_unknown_tool"):
+            for args in fixture_calls() + self.REFUSED_CALLS:
+                long_args = {key: padding + value if isinstance(value, str) else value for key, value in args.items()}
+                with self.subTest(tool=tool, args=args):
+                    with mock.patch.object(matchers, "LONG_TEXT_CHARS", sys.maxsize):
+                        whole = policy.evaluate(tool, long_args)
+                    self.assertEqual(policy.evaluate(tool, long_args), whole)
+                    refused += whole.action != "allow"
+        self.assertGreaterEqual(refused, len(self.REFUSED_CALLS))
+
+    def test_a_pattern_whose_parts_cannot_stand_alone_is_searched_whole(self):
+        for source, flags in ((r"(a)x|\1", 0), (r"(?P<n>a)x|(?P=n)y", 0), (r"(a)?(?(1)b|c)|d", 0),
+                              (r"ab|cd", re.VERBOSE), (r"ab(?#x|y)|cd", 0),
+                              ("(?x: a # )|(\n)|b", 0), (r"a(b|c", None), (r"[|]", 0), (r"a\|b", 0)):
+            if flags is None:
+                self.assertIsNone(matchers._top_level_alternatives(source))
+                continue
+            pattern = re.compile(source, flags | re.IGNORECASE)
+            with self.subTest(pattern=source):
+                plan = matchers._plan_of(pattern)
+                self.assertTrue(plan is None or len(plan) == 1)
+                for text in ("ax", "aa", "ab", "cd", "d", "|", "a|b", "ac", "b"):
+                    self.assertEqual(matchers._searched_in_parts(pattern, text), bool(pattern.search(text)))
+
+    def test_the_source_is_cut_only_at_a_bar_outside_groups_and_sets(self):
+        self.assertEqual(matchers._top_level_alternatives(r"a|b(c|d)|[|]|\||[]|]|[^]|]e"),
+                         ["a", "b(c|d)", "[|]", r"\|", "[]|]", "[^]|]e"])
+        self.assertIsNone(matchers._top_level_alternatives("a)|(b"))
+        self.assertIsNone(matchers._top_level_alternatives("[a|b"))
+
+    def test_a_part_with_no_piece_is_always_searched(self):
+        pattern = re.compile(r"[0-9]{3}-x|\.ssh\b", re.IGNORECASE)
+        plan = matchers._plan_of(pattern)
+        self.assertEqual([part.pieces for part in plan], [frozenset({"-x"}), frozenset({".ssh"})])
+        pattern = re.compile(r"\d+|\.ssh", re.IGNORECASE)
+        self.assertIsNone(matchers._plan_of(pattern)[0].pieces)
+        self.assertTrue(matchers.PatternMatcher(pattern).found_in("x" * matchers.LONG_TEXT_CHARS + "7"))
+
+    def test_only_a_long_text_is_searched_in_parts(self):
+        matcher = matchers.PatternMatcher(re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE))
+        with mock.patch.object(matchers, "_searched_in_parts", wraps=matchers._searched_in_parts) as parts:
+            self.assertFalse(matcher.found_in("x" * (matchers.LONG_TEXT_CHARS - 1)))
+            self.assertEqual(parts.call_count, 0)
+            self.assertTrue(matcher.found_in("x" * matchers.LONG_TEXT_CHARS + " ~/.ssh/id_rsa"))
+            self.assertEqual(parts.call_count, 1)
+
+
+class ALongTextIsSearchedQuickly(unittest.TestCase):
+    """Every template pattern over a few megabytes of ordinary text. The bound leaves room for a slow machine:
+    on the one these numbers come from, the patterns took MEASURED_SECONDS here, and about WHOLE_SECONDS
+    searched whole."""
+
+    TEXT_CHARS = 2 * 1024 * 1024
+    MEASURED_SECONDS = 0.8
+    WHOLE_SECONDS = 7.0
+    LIMIT_SECONDS = 3.0
+
+    def test_every_template_pattern_searches_a_long_ordinary_text_quickly(self):
+        rng = random.Random(RANDOM_SEED)
+        words = ("the", "data", "value", "config", "return", "import", "function", "path/to/file.txt", "x = 1;")
+        text = " ".join(rng.choice(words) for _ in range(self.TEXT_CHARS // 6))[:self.TEXT_CHARS]
+        patterns = template_patterns()
+        started = time.perf_counter()
+        for pattern in patterns:
+            matchers.PatternMatcher(pattern).found_in(text)
+        self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
 
 if __name__ == "__main__":
     unittest.main()
