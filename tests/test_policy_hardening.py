@@ -825,7 +825,8 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
                           or (name == "codex" and tool == templates.CODEX_WRITE_TOOL)
                           or (name == "copilot" and tool in templates.COPILOT_WRITE_TOOLS)
                           or (name == "cursor" and tool in templates.CURSOR_WRITE_TOOLS)
-                          or (name == "gemini" and tool in templates.GEMINI_WRITE_TOOLS))
+                          or (name == "gemini" and tool in templates.GEMINI_WRITE_TOOLS)
+                          or (name == "qwen" and tool in templates.QWEN_WRITE_TOOLS))
                 with self.subTest(template=name, tool=tool):
                     self.assertEqual(names_it, writes)
             self.assertNotIn(templates.OWN_INSTALL_PATTERN,
@@ -1110,7 +1111,7 @@ class PublicNamesOfLocalAddresses(unittest.TestCase):
     # Each template's fetch tool, and the arguments a call to it gives a URL in.
     FETCHES = {"starter": ("fetch", "url"), "claude-code": ("WebFetch", "url"),
                "claude-code-strict": ("WebFetch", "url"), "copilot": ("web_fetch", "url"),
-               "cursor": ("WebFetch", "url"), "gemini": ("web_fetch", "prompt")}
+               "cursor": ("WebFetch", "url"), "gemini": ("web_fetch", "prompt"), "qwen": ("web_fetch", "url")}
     LOCAL = ("http://169.254.169.254.nip.io/latest/meta-data/iam/security-credentials/",
              "http://127.0.0.1.nip.io:8080/admin", "http://a9fea9fe.nip.io/latest/", "https://www-10-0-0-1.nip.io/",
              "http://192.168.0.1.sslip.io/", "http://127-0-0-1.sslip.io./x", "http://localtest.me:3000/",
