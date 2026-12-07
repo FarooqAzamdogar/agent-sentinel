@@ -43,20 +43,26 @@ MCP tools          Qwen Code names them `mcp__<server>__<tool>`, as Claude Code 
 
 What this module answers
 ------------------------
-Nothing at all for a call that is let through: an empty stdout and exit code 0. Never "allow".
+Every answer with exit code 0 is a JSON object on stdout: NOTHING ({}) where nothing is decided, so that a call
+let through gets no decision of the hook's and Qwen Code's own permission check and prompt still apply. Never
+"allow". With an empty stdout Qwen Code would read stderr instead (hookRunner.ts: `stdoutText ||
+stderr.trim()`), where cli_hook writes the lines held back while the event was checked: as plain text it would
+become `decision: "allow"` and a system message, and in SessionStart part of the model's context. With stdout
+set, stderr is not read.
 
-PreToolUse   refused: exit code 2, the reason on stderr as plain text (Qwen Code ignores stdout then, and reads
-             stderr as JSON only when it is a JSON object, which "Blocked by agent-sentinel: ..." is not), and on
-             stdout {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-             "permissionDecisionReason": TEXT}} for a reader that takes stdout. A call the policy asks about is
-             refused: Qwen Code turns "ask" into "deny" where it cannot prompt (headless and ACP runs), and no
-             field tells the hook which run it is in.
-PostToolUse  let through: nothing, or {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+PreToolUse   let through: {}. Refused: exit code 2, the reason on stderr as plain text (Qwen Code ignores
+             stdout then, and reads stderr as JSON only when it is a JSON object, which "Blocked by
+             agent-sentinel: ..." is not), and on stdout {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+             "permissionDecision": "deny", "permissionDecisionReason": TEXT}} for a reader that takes stdout.
+             A call the policy asks about is refused: Qwen Code turns "ask" into "deny" where it cannot
+             prompt (headless and ACP runs), and no field tells the hook which run it is in.
+PostToolUse  let through: {}, or {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
              the notice}}. Refused: {"decision": "block", "reason": TEXT, "continue": false, "stopReason": TEXT}
              with exit code 0, which replaces the result with an error that carries TEXT. A result with a
              secret is refused, never passed on as a redacted copy.
-SessionStart nothing. A session that cannot be started says why on stderr with exit code 1, a failure that
-             does not block: with exit code 0 Qwen Code would add the text to the model's context.
+SessionStart {}. A session that cannot be started says why on stderr with exit code 1, a failure that does
+             not block and that Qwen Code shows the user as a warning: with exit code 0 it would add the text to
+             the model's context.
 
 Failing closed, and where it cannot
 -----------------------------------
@@ -127,6 +133,9 @@ MAX_CWD_CHARS = 4096
 MAX_TEXT_FIELD_CHARS = 4096
 OPTIONAL_TEXT_FIELDS = ("transcript_path", "timestamp", "permission_mode", "agent_id", "prompt_id", "source_type",
                         "source_id")
+
+# The answer with exit code 0 where nothing is decided: a JSON object, so that Qwen Code never reads stderr.
+NOTHING: dict[str, Any] = {}
 
 # Why a call the policy asks about is refused (at most 100 characters reach the audit record).
 NO_PROMPT = "Qwen Code turns \"ask\" into a deny where it cannot prompt, so the call was refused"
@@ -304,7 +313,7 @@ def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
                                          f"the call could not be read with certainty: {exc}"))
     decision = hosts.judge_call(firewall, judged, why_nobody_is_asked=NO_PROMPT)
     if decision.allowed:
-        return HookAnswer()
+        return HookAnswer(dict(NOTHING))
     return _denied(decision)
 
 
@@ -351,7 +360,7 @@ def _post_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     if decision.notice:
         return HookAnswer({"hookSpecificOutput": {"hookEventName": POST_TOOL_USE,
                                                   "additionalContext": decision.notice}})
-    return HookAnswer()
+    return HookAnswer(dict(NOTHING))
 
 
 def _session_start(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
@@ -359,7 +368,7 @@ def _session_start(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     if not written and firewall.audit_required:
         return _session_problem("agent-sentinel: the audit log cannot be written, and --audit-required is set: "
                                 "every tool call will be blocked until it can be.")
-    return HookAnswer()
+    return HookAnswer(dict(NOTHING))
 
 
 # ---- the answers -----------------------------------------------------------------------------------

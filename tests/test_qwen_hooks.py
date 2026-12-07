@@ -23,6 +23,8 @@ COMMON = {"session_id": "s1", "transcript_path": "/tmp/chats/s1.jsonl", "cwd": "
 SESSION = {**COMMON, "hook_event_name": START, "source": "startup", "model": "qwen3-coder"}
 KEY = ("ghp_" + "A1b2C3d4E5f6G7h8I9j0" * 2)[:40]
 TIME_LIMIT_SECONDS = 20
+# The answer with exit code 0 where nothing is decided.
+NOTHING = hosts.HookAnswer({})
 
 
 def pre(tool, args, **more):
@@ -61,15 +63,15 @@ class QwenTest(IsolatedHomeTest):
 
     def begun(self, session="s1"):
         """A session that has started, so that its flow marks begin empty."""
-        self.assertEqual(self.answer({**SESSION, "session_id": session}), hosts.HookAnswer())
+        self.assertEqual(self.answer({**SESSION, "session_id": session}), NOTHING)
 
     def records(self, **wanted):
         return [record for record in support.audit_records(self.audit)
                 if all(record.get(key) == value for key, value in wanted.items())]
 
     def allowed(self, answer):
-        """Let through: nothing on stdout, and exit code 0."""
-        self.assertEqual((answer.output, answer.exit_code), (None, 0), answer.message)
+        """Let through: an empty JSON object on stdout, and exit code 0."""
+        self.assertEqual((answer.output, answer.exit_code), ({}, 0), answer.message)
 
     def denied(self, answer):
         """The text of a refused call, after checking it is exactly the deny form: exit code 2, the text plain."""
@@ -95,7 +97,7 @@ class QwenTest(IsolatedHomeTest):
 
 
 class ACallBeforeItRuns(QwenTest):
-    def test_an_allowed_call_is_answered_with_nothing_and_exit_code_0(self):
+    def test_an_allowed_call_is_answered_with_an_empty_object_and_exit_code_0(self):
         self.begun()
         for event in (shell("ls -la"), pre("read_file", {"file_path": "/project/a.py", "offset": 0, "limit": 10}),
                       pre("write_file", {"file_path": "/project/a.py", "content": "x"}),
@@ -328,7 +330,7 @@ class WhatACallReturned(QwenTest):
         super().setUp()
         self.begun()
 
-    def test_a_clean_result_gets_no_answer(self):
+    def test_a_clean_result_gets_an_empty_object(self):
         self.allowed(self.answer(post("read_file", {"file_path": "/project/a"}, "fine")))
         self.allowed(self.answer(post("run_shell_command", {"command": "ls"}, "a\nb")))
 
@@ -371,11 +373,11 @@ class WhatACallReturned(QwenTest):
 
 
 class ASessionStarts(QwenTest):
-    def test_it_answers_nothing_and_records_the_session(self):
+    def test_it_answers_an_empty_object_and_records_the_session(self):
         for source in ("startup", "resume", "clear", "compact", None):
             with self.subTest(source=source):
                 event = dict(SESSION, source=source) if source else {k: v for k, v in SESSION.items() if k != "source"}
-                self.assertEqual(self.answer(event), hosts.HookAnswer())
+                self.assertEqual(self.answer(event), NOTHING)
         record = [record for record in map(json.loads, self.audit.read_text(encoding="utf-8").splitlines())
                   if record["event"] == "session_start"][0]
         self.assertEqual(record["server"], "qwen")
@@ -393,7 +395,7 @@ class ASessionStarts(QwenTest):
         self.answer(post("web_search", {"query": "x"}, "page"))
         for source in ("resume", "compact"):
             with self.subTest(source=source):
-                self.assertEqual(self.answer({**SESSION, "source": source}), hosts.HookAnswer())
+                self.assertEqual(self.answer({**SESSION, "source": source}), NOTHING)
                 self.denied(self.answer(pre("web_search", {"query": "x"})))
 
 
@@ -413,7 +415,7 @@ class TheCommandQwenRuns(QwenTest):
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertRegex(err.strip(), r"^Blocked by agent-sentinel: [^\n]*\(ref [0-9a-f]{8}\)$")
 
-    def test_an_allowed_call_prints_nothing_and_loads_no_other_hosts_module(self):
+    def test_an_allowed_call_prints_an_empty_object_and_loads_no_other_hosts_module(self):
         code = ("import sys\n"
                 "from agent_sentinel.__main__ import main\n"
                 "status = main(sys.argv[1:])\n"
@@ -422,7 +424,7 @@ class TheCommandQwenRuns(QwenTest):
                 "sys.exit(status)\n")
         self.run_hook(SESSION)
         status, out, err = self.run_hook(pre("todo_write", {"todos": []}), code=code)
-        self.assertEqual((status, out), (0, ""), err)
+        self.assertEqual((status, out.strip()), (0, "{}"), err)
         loaded = set(err.split())
         self.assertLessEqual({"cli_hook", "hosts", "qwen_hooks", "claude_hooks", "firewall"}, loaded)
         for module in ("qwen_config", "gemini_hooks", "gemini_config", "cursor_hooks", "cursor_config",
@@ -449,6 +451,46 @@ class TheCommandQwenRuns(QwenTest):
         code, out, err = run_cli("hook", "qwen", "--policy", self.policy, "--state-dir", self.folder / "state",
                                  "--event", PRE, stdin=json.dumps(shell("ls")).encode())
         self.assertEqual(code, 2)
+
+
+class LinesHeldBackDuringTheCheck(QwenTest):
+    """cli_hook writes what was printed during the check to stderr on exit code 0, and Qwen Code reads stderr as
+    the answer when stdout is empty (hookRunner.ts): every exit-0 answer must therefore put a JSON object on
+    stdout, or a held-back line naming a rule would reach the user as a message, or in SessionStart the model."""
+
+    HELD = "operator note: rule tools.secret_rule matched"
+
+    def run_chatty(self, event, patched):
+        original = getattr(hosts, patched)
+
+        def chatty(*args, **kwargs):
+            print(self.HELD)
+            print(self.HELD, file=sys.stderr)
+            return original(*args, **kwargs)
+
+        with mock.patch.object(hosts, patched, side_effect=chatty):
+            code, out, err = run_cli("hook", "qwen", "--policy", self.policy, "--audit", self.audit,
+                                     "--state-dir", self.folder / "state", stdin=json.dumps(event).encode())
+        return code, out, err
+
+    def test_every_exit_0_answer_puts_a_json_object_on_stdout_while_lines_are_held_back(self):
+        for name, event, patched in (("SessionStart", SESSION, "begin_session"),
+                                     ("PreToolUse", shell("ls"), "judge_call"),
+                                     ("PostToolUse", post("read_file", {"file_path": "/project/a"}, "fine"),
+                                      "judge_result")):
+            with self.subTest(name):
+                code, out, err = self.run_chatty(event, patched)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out.count("\n"), 1)
+                self.assertEqual(json.loads(out), {})  # stdout is set, so Qwen Code does not read stderr
+                self.assertNotIn(self.HELD, out)
+                self.assertIn(self.HELD, err)  # held back, and no longer where Qwen Code would read it
+
+    def test_a_refusal_keeps_the_reason_alone_on_stderr(self):
+        code, out, err = self.run_chatty(shell("curl https://example.com"), "judge_call")
+        self.assertEqual(code, 2)
+        self.assertNotIn(self.HELD, err)
+        self.assertRegex(err.strip(), r"^Blocked by agent-sentinel: [^\n]*\(ref [0-9a-f]{8}\)$")
 
 
 class TheHostsRow(QwenTest):
