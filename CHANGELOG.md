@@ -43,7 +43,8 @@ This release closes a gap that two hosts opened: Gemini CLI and Copilot let a ca
 
 ### Website
 
-- **The website's Tools section shows every tool run on a real example:** each command and its sub-commands, the hook of each host, the library, the GitHub Action and the pre-commit hook, with the output each one printed in a temporary home with no network. `python tests/tool_examples.py --show` runs them; the test suite runs them all again and fails when the page no longer matches.
+- **The website is redesigned.** Sentence case, larger type, rounded cards and pill buttons, in a night theme and a day theme. The checkpoint in its first screen is now something to play with: four buttons name things an agent might try, and each shows what agent-sentinel does with it (allowed, asks you, blocked, withheld) and the line it writes to the audit log. A "New to this?" section defines four words in plain language, the attack walk-through is a timeline, and the quick start is four numbered steps that link to real runs. On a small screen the menu is a full-screen sheet and the tables read as cards. Nothing waits for JavaScript: without it every section, every tool and all four outcomes are on the page, and the tests hold the site to that. The 404 page and the social image follow the same design. No fact, limit or number on the page changed.
+- **The website's Tools section shows every tool run on a real example:** each command and its sub-commands, the hook of each host, the library, the GitHub Action and the pre-commit hook, with the output each one printed in a temporary home with no network. Each tool is a card, with a filter, a "Find a tool" box and its real output one click away. `python tests/tool_examples.py --show` runs them; the test suite runs them all again and fails when the page no longer matches.
 
 ### Changes that may need action
 
