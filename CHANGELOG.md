@@ -39,6 +39,7 @@ This release closes a gap that two hosts opened: Gemini CLI and Copilot let a ca
 - **The launch check names mcp-remote's `--header-command`** and reads its command.
 - **The advisory list is dated 2026-12-07: 31 entries.** It follows the reference servers' 32 advisories of 2026-12-05 (fixed in their v2.7.0), the Inspector, fastmcp and chrome-devtools-mcp, and adds `@modelcontextprotocol/inspector-cli`, `mcp-fetch-server`, `mcp-proxy`, `n8n-mcp` and `awslabs.aws-healthomics-mcp-server`, each from its advisory's own page.
 - **A proxy waiting for the pins lock no longer gives up** while another saves again and again.
+- **A call the client cancels while it waits for approval gives its place up at once.** Its place was kept until its thread ended, so on a slow machine a client that sent and cancelled calls quickly had its next call refused for lack of room. At most 16 calls still wait; with the cancelled ones not yet recorded, at most 64 are held.
 
 ### Website
 
