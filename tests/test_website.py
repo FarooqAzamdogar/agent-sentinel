@@ -8,7 +8,9 @@ the home page's policy lets it connect to, and reads the visitor's location, and
 the weather, only once they click. styles.css loads only files in docs/, blurs nothing, and
 declares exactly the fonts docs/fonts holds. The animations move only transform and opacity, only
 where motion is allowed, stop with a real "Pause animations" button and for reduced motion, and
-the words they illustrate stay readable to everyone. Without docs/ the whole module is skipped.
+the words they illustrate stay readable to everyone. Nothing a visitor reads waits for the script:
+what the script hides, moves or filters is hidden only once it has run. Without docs/ the whole
+module is skipped.
 """
 
 import functools
@@ -56,6 +58,16 @@ UNSAFE_IN_SCRIPT = {
 CONNECT_SRC = ["'self'", "https://api.github.com", "https://api.open-meteo.com"]
 ADDRESS = re.compile(r"""https?://[^\s'"`<>()\\]+""")
 WEATHER_HANDLER = "addEventListener('click', function onWeatherClick("
+# The checkpoint a visitor plays with: each thing an agent might try, the button that names it, and how it ends.
+SCENARIOS = (("allowed", "Read my notes", "Allowed"), ("asks", "Delete a file", "Asks you"),
+             ("blocked", "Email my keys to a stranger", "Blocked"),
+             ("withheld", "A web page with a hidden instruction", "Withheld"))
+# What the script, and only the script, puts on <html>: "js" as it starts, "motion" while things may move.
+SCRIPT_ONLY = ("html.js ", "html.motion ", ".js ")
+# Words a visitor reads that the stylesheet hides at some moment: each such rule must begin with SCRIPT_ONLY.
+SHOWN_BY_SCRIPT = re.compile(r"\[data-reveal\]|\.(?:cp__step|cp__line|tline|mock__hidden|tabs__panel|tool|tools__group"
+                             r"|tools__list|faq__item|story__step|card|section)(?![\w-])")
+HIDING = {"display": ("none",), "visibility": ("hidden",), "opacity": ("0",)}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 # Every directive of the pages' policy but connect-src, which differs between the two pages.
 STRICT = {"default-src": ["'none'"], "script-src": ["'self'"], "style-src": ["'self'"], "img-src": ["'self'"],
@@ -317,6 +329,28 @@ def parents(element):
         element = element.parent
 
 
+def words(element):
+    """The element's text with its white space collapsed."""
+    return " ".join(element.text().split())
+
+
+def hidden_from_screen_readers(element):
+    """Whether the element or one of its ancestors is aria-hidden."""
+    return any(each.attr("aria-hidden") == "true" for each in [element, *parents(element)])
+
+
+def hiding_rules():
+    """(selector, declarations) of every rule outside @keyframes that hides what it selects."""
+    found = []
+    for enclosing, selector, body in css_rules(stylesheet()):
+        if any(at.startswith("@keyframes") for at in enclosing):
+            continue
+        declared = declarations(body)
+        if any(declared.get(name) in values for name, values in HIDING.items()):
+            found.append((selector, declared))
+    return found
+
+
 class TheVersionTheSiteGives(unittest.TestCase):
     def test_every_json_ld_block_parses(self):
         self.assertTrue(json_ld_blocks(HOME))
@@ -528,6 +562,18 @@ class TheAnimations(unittest.TestCase):
         # Without JavaScript nothing moves, and there is nothing to pause.
         self.assertRegex(stylesheet(), r"html:not\(\.js\)\s+\.motion-toggle\s*\{\s*display:\s*none;\s*\}")
 
+    def test_every_page_with_lights_that_drift_has_the_pause_control_in_its_header(self):
+        # The lights behind a page's first screen move for as long as it is open, so each page that has them
+        # has the button that stops them: the 404 page as well as the home page.
+        for name in PAGES:
+            with self.subTest(page=name):
+                self.assertTrue([element for element in page(name) if "light" in element.classes()])
+                toggles = marked(name, "data-motion-toggle")
+                self.assertTrue(toggles)
+                self.assertEqual((toggles[0].tag, toggles[0].attr("type")), ("button", "button"))
+                self.assertEqual(words(toggles[0]), "Pause animations")
+                self.assertIn("header", [ancestor.tag for ancestor in parents(toggles[0])])
+
     def test_the_pause_is_remembered_for_the_visit_only_and_never_breaks_the_page(self):
         code = without_comments(script())
         for name, writes in (("readMotionPaused", "getItem"), ("storeMotionPaused", "setItem")):
@@ -545,21 +591,129 @@ class TheAnimations(unittest.TestCase):
         first, last = braces(code, code.index("function frame("))
         self.assertEqual(sorted(set(re.findall(r"\bkey\.(\w+)\s*=", code[first:last]))), ["easing", "opacity", "transform"])
 
-    def test_the_drawings_are_hidden_from_screen_readers_and_their_words_are_not(self):
+    def test_the_drawing_is_hidden_from_screen_readers_and_its_words_are_not(self):
         figure = marked(HOME, "data-checkpoint")[0]
+        self.assertEqual(figure.tag, "figure")
         stage = [element for element in figure.walk() if "cp__stage" in element.classes()]
         self.assertEqual([element.attr("aria-hidden") for element in stage], ["true"])
-        for words in ("cp__steps", "cp__log"):
-            with self.subTest(words=words):
-                found = [element for element in figure.walk() if words in element.classes()]
+        for name in ("cp__picker", "cp__steps", "cp__log", "cp__controls"):
+            with self.subTest(words=name):
+                found = [element for element in figure.walk() if name in element.classes()]
                 self.assertEqual(len(found), 1)
-                self.assertEqual([element.tag for element in [found[0], *parents(found[0])]
-                                  if element.attr("aria-hidden") == "true"], [])
-        self.assertEqual(len([element for element in figure.walk() if "cp__step" in element.classes()]), 6)
-        for decoration in ("band", "led"):
-            with self.subTest(decoration=decoration):
-                self.assertEqual([element.attr("aria-hidden") for element in page(HOME) if decoration in element.classes()],
-                                 ["true"])
+                self.assertFalse(hidden_from_screen_readers(found[0]))
+        # Nothing a visitor can press or follow sits inside the hidden drawing.
+        pressed = [element.tag for element in stage[0].walk() if element.tag in ("a", "button", "input")]
+        self.assertEqual(pressed, [])
+        # The old decorations are gone, not left behind without their styles.
+        for gone in ("band", "led", "flow"):
+            with self.subTest(gone=gone):
+                self.assertEqual([element.tag for element in page(HOME) if gone in element.classes()], [])
+
+    def test_each_thing_an_agent_might_try_has_a_button_and_its_words_outside_the_drawing(self):
+        figure = marked(HOME, "data-checkpoint")[0]
+        names = [name for name, _, _ in SCENARIOS]
+        picks = [element for element in figure.walk() if "data-cp-pick" in element.attrs]
+        self.assertEqual([element.attr("data-cp-pick") for element in picks], names)
+        self.assertEqual([(element.tag, element.attr("type"), element.attr("aria-pressed")) for element in picks],
+                         [("button", "button", "false")] * len(SCENARIOS))
+        self.assertEqual([words(element) for element in picks], [label for _, label, _ in SCENARIOS])
+        group = picks[0].parent
+        self.assertEqual((group.attr("role"), bool(group.attr("aria-label"))), ("group", True))
+        steps = [element for element in figure.walk() if "cp__step" in element.classes()]
+        self.assertEqual([element.attr("data-cp-step") for element in steps], names)
+        lines = [element for element in figure.walk() if "cp__line" in element.classes()]
+        self.assertEqual([element.attr("data-cp-line") for element in lines], names)
+        for (name, label, outcome), step, line in zip(SCENARIOS, steps, lines):
+            with self.subTest(scenario=name):
+                self.assertEqual(step.tag, "li")
+                self.assertFalse(hidden_from_screen_readers(step))
+                self.assertFalse(hidden_from_screen_readers(line))
+                self.assertNotIn("hidden", step.attrs)
+                self.assertNotIn("hidden", line.attrs)
+                said = words(step)
+                self.assertTrue(said.startswith(outcome + " " + label + " "), said)
+                # The outcome is a word beside an icon, never a colour alone; and an explanation follows.
+                badge = [element for element in step.walk() if "status" in element.classes()]
+                self.assertEqual([words(element) for element in badge], [outcome])
+                self.assertEqual(len([element for element in badge[0].walk() if element.tag == "svg"]), 1)
+                self.assertGreater(len(said), len(outcome + label) + 40)
+                self.assertTrue(words(line).startswith(("allow ", "block ")), words(line))
+
+    def test_the_checkpoint_says_it_is_an_illustration_and_points_at_the_real_runs(self):
+        figure = marked(HOME, "data-checkpoint")[0]
+        caption = [element for element in figure.walk() if element.tag == "figcaption"]
+        self.assertEqual(len(caption), 1)
+        self.assertIn("illustration", words(caption[0]))
+        self.assertEqual([element.attr("href") for element in caption[0].walk() if element.tag == "a"], ["#tools"])
+        for control in ("data-cp-replay", "data-cp-next"):
+            with self.subTest(control=control):
+                found = [element for element in figure.walk() if control in element.attrs]
+                self.assertEqual([(element.tag, element.attr("type")) for element in found], [("button", "button")])
+                self.assertTrue(words(found[0]))
+
+
+class WithoutTheScript(unittest.TestCase):
+    """The page is written to be read. The script only adds to it, so nothing waits for the script."""
+
+    def test_only_the_script_marks_the_page_as_scripted(self):
+        for name in PAGES:
+            with self.subTest(page=name):
+                root = [element for element in page(name) if element.tag == "html"]
+                self.assertEqual([element.attr("class") for element in root], [""])
+        code = without_comments(script())
+        self.assertIn("root.classList.add('js')", code)
+        self.assertIn("root.classList.toggle('motion', motionAllowed())", code)
+
+    def test_what_a_visitor_reads_is_hidden_only_by_rules_the_script_switches_on(self):
+        checked = []
+        for selector, declared in hiding_rules():
+            for part in (part.strip() for part in selector.split(",")):
+                if SHOWN_BY_SCRIPT.search(part) and "::" not in part:
+                    checked.append(part)
+                    with self.subTest(selector=part):
+                        self.assertTrue(part.startswith(SCRIPT_ONLY), "this rule hides content with no script running")
+        # The search works: what rises in as it is scrolled to, and the checkpoint's outcomes.
+        self.assertIn("html.motion [data-reveal]", checked)
+        self.assertIn(".js .cp__step", checked)
+
+    def test_no_content_carries_the_hidden_attribute(self):
+        # What is hidden in the markup is filled in by the script: the live figures, which need it to
+        # fetch them, and the message that a search of the tools matched nothing.
+        for name in PAGES:
+            for element in marked(name, "hidden"):
+                with self.subTest(page=name, element=element.tag + "." + element.attr("class")):
+                    live = any("live" in ancestor.classes() for ancestor in parents(element))
+                    self.assertTrue(live or "data-tools-none" in element.attrs)
+
+    def test_the_menu_the_tabs_and_the_checkpoint_fall_back_to_plain_lists(self):
+        css = stylesheet()
+        rules = {selector: declarations(body) for enclosing, selector, body in css_rules(css) if not enclosing}
+        self.assertEqual({name: rules["html:not(.js) .site-nav"].get(name) for name in ("visibility", "opacity")},
+                         {"visibility": "visible", "opacity": "1"})
+        # The controls that only the script answers are taken away, never the words they switch between.
+        for selector in ("html:not(.js) .menu-btn", "html:not(.js) .tabs__list",
+                         "html:not(.js) .cp__picker, html:not(.js) .cp__controls, html:not(.js) .cp__bar"):
+            with self.subTest(selector=selector):
+                self.assertEqual(rules[selector].get("display"), "none")
+        for name in ("tabs__panel", "cp__step", "faq__item", "story__step"):
+            with self.subTest(content=name):
+                found = [element for element in page(HOME) if name in element.classes()]
+                self.assertTrue(found)  # the search works
+                self.assertEqual([element.attr("id") for element in found if "hidden" in element.attrs], [])
+
+    def test_every_button_says_what_kind_it_is(self):
+        # A <button> with no type submits a form; every one here is a plain button.
+        for name in PAGES:
+            with self.subTest(page=name):
+                buttons = [element for element in page(name) if element.tag == "button"]
+                self.assertTrue(buttons)  # the search works
+                self.assertEqual([words(element) for element in buttons if element.attr("type") != "button"], [])
+
+    def test_every_button_has_a_name(self):
+        for name in PAGES:
+            for element in (element for element in page(name) if element.tag == "button"):
+                with self.subTest(page=name, button=element.attr("class")):
+                    self.assertTrue(words(element) or element.attr("aria-label"))
 
 
 class WhatThePageFetchesAndWhen(unittest.TestCase):
