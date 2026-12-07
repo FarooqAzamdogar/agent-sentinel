@@ -562,6 +562,18 @@ class TheAnimations(unittest.TestCase):
         # Without JavaScript nothing moves, and there is nothing to pause.
         self.assertRegex(stylesheet(), r"html:not\(\.js\)\s+\.motion-toggle\s*\{\s*display:\s*none;\s*\}")
 
+    def test_every_page_with_lights_that_drift_has_the_pause_control_in_its_header(self):
+        # The lights behind a page's first screen move for as long as it is open, so each page that has them
+        # has the button that stops them: the 404 page as well as the home page.
+        for name in PAGES:
+            with self.subTest(page=name):
+                self.assertTrue([element for element in page(name) if "light" in element.classes()])
+                toggles = marked(name, "data-motion-toggle")
+                self.assertTrue(toggles)
+                self.assertEqual((toggles[0].tag, toggles[0].attr("type")), ("button", "button"))
+                self.assertEqual(words(toggles[0]), "Pause animations")
+                self.assertIn("header", [ancestor.tag for ancestor in parents(toggles[0])])
+
     def test_the_pause_is_remembered_for_the_visit_only_and_never_breaks_the_page(self):
         code = without_comments(script())
         for name, writes in (("readMotionPaused", "getItem"), ("storeMotionPaused", "setItem")):

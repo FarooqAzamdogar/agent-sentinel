@@ -4315,25 +4315,31 @@ html:not(.js) .live {
   position: relative;
   display: grid;
   align-items: center;
-  min-height: calc(100vh - var(--header-h) - 6rem);
+  min-height: calc(100vh - 10rem);
   margin-top: calc(-1 * var(--header-h));
   padding: calc(var(--header-h) + 3rem) 0 4rem;
   overflow: hidden;
 }
 
-.notfound__card {
+.notfound__inner {
   position: relative;
+  display: grid;
+  gap: 2rem;
+  align-items: center;
+}
+
+.notfound__copy {
   display: grid;
   gap: 1.25rem;
   justify-items: start;
-  max-width: 44rem;
+  min-width: 0;
 }
 
 .notfound__code {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.1875rem 0.875rem;
+  gap: 0.4rem;
+  padding: 0.1875rem 0.875rem 0.1875rem 0.625rem;
   border: 1px solid var(--bad-line);
   border-radius: var(--r-pill);
   background: var(--bad-bg);
@@ -4342,10 +4348,26 @@ html:not(.js) .live {
   font-weight: 600;
 }
 
-.notfound__card > p:not(.notfound__code) {
+.notfound__code .icon {
+  stroke-width: 2.6;
+}
+
+.notfound__lead {
   max-width: 34rem;
   color: var(--muted);
-  font-size: 1.1875rem;
+  font-size: clamp(1.0625rem, 1rem + 0.5vw, 1.25rem);
+}
+
+.notfound__nav {
+  display: grid;
+  gap: 0.625rem;
+  margin-top: 0.75rem;
+}
+
+.notfound__label {
+  color: var(--faint);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .notfound__nav ul {
@@ -4386,20 +4408,42 @@ html:not(.js) .live {
   border-radius: var(--r-pill);
 }
 
-.notfound__label {
-  color: var(--faint);
-  font-size: 0.875rem;
-  font-weight: 600;
+/* The number, with the shield standing in for its zero. Decoration: the
+   words beside it say the same. */
+.notfound__art {
+  display: flex;
+  order: -1;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.02em;
+  background: var(--grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-size: clamp(6rem, 30vw, 9rem);
+  font-weight: 700;
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  user-select: none;
 }
 
 .notfound__shield {
-  position: absolute;
-  top: 50%;
-  right: -4rem;
-  width: min(30rem, 60vw);
-  height: min(30rem, 60vw);
-  opacity: 0.14;
-  transform: translateY(-50%) rotate(-10deg);
+  flex: none;
+  width: 0.86em;
+  height: 0.86em;
+}
+
+@media (min-width: 64em) {
+  .notfound__inner {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    gap: 3rem;
+  }
+
+  .notfound__art {
+    order: 0;
+    justify-content: center;
+    font-size: clamp(11rem, 17vw, 16rem);
+  }
 }
 
 /* ---------- Motion ---------- */

@@ -9,8 +9,8 @@
 <meta name="description" content="This page does not exist. Go back to the agent-sentinel home page.">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0a0d12" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f4f2f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0c14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f7f5f1" media="(prefers-color-scheme: light)">
 <!-- Absolute paths: GitHub Pages serves this file for any missing URL, at any depth. -->
 <link rel="icon" href="/agent-sentinel/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/agent-sentinel/favicon.svg" type="image/svg+xml">
@@ -25,17 +25,16 @@
 <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
   <defs>
     <linearGradient id="g-lit" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f3cdfa"/><stop offset=".38" stop-color="#c98ff0"/><stop offset=".7" stop-color="#7e62e6"/><stop offset="1" stop-color="#1aa39c"/>
+      <stop offset="0" stop-color="#d9c8ff"/><stop offset=".45" stop-color="#9a86ff"/><stop offset="1" stop-color="#2fd3c6"/>
     </linearGradient>
     <linearGradient id="g-gloss" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity=".75"/><stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="g-deep" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#b98af2"/><stop offset=".5" stop-color="#5b49c9"/><stop offset="1" stop-color="#0e5a60"/>
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".7"/><stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <symbol id="i-shield-lit" viewBox="0 0 24 24"><path fill="url(#g-lit)" d="M12 2.5l7.5 2.8v6.2c0 4.6-3 8-7.5 10-4.5-2-7.5-5.4-7.5-10V5.3L12 2.5z"/><path fill="url(#g-gloss)" d="M12 3.6l6.4 2.4v3.3C15.6 10.6 8.4 10.6 5.6 9.3V6L12 3.6z"/><path fill="none" stroke="#0a0d12" stroke-width="2" stroke-linecap="square" d="M8.6 12l2.4 2.4 4.4-4.8"/></symbol>
-  <symbol id="i-shield-gloss" viewBox="0 0 24 24"><path fill="url(#g-lit)" d="M12 2.5l7.5 2.8v6.2c0 4.6-3 8-7.5 10-4.5-2-7.5-5.4-7.5-10V5.3L12 2.5z"/><path fill="url(#g-deep)" d="M12 4.1l6.1 2.3v5.1c0 3.8-2.4 6.6-6.1 8.3-3.7-1.7-6.1-4.5-6.1-8.3V6.4L12 4.1z"/><path fill="url(#g-gloss)" d="M12 4.1l6.1 2.3v3.2c-2.4 1.4-9.8 1.4-12.2 0V6.4z"/><path fill="none" stroke="#f7e6fc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8.9 12l2.2 2.2 4-4.4"/></symbol>
+  <symbol id="i-shield-lit" viewBox="0 0 24 24"><path fill="url(#g-lit)" d="M12 2.2l7.8 2.9v6.4c0 4.8-3.1 8.3-7.8 10.3-4.7-2-7.8-5.5-7.8-10.3V5.1L12 2.2z"/><path fill="url(#g-gloss)" d="M12 3.4l6.6 2.5v3.3c-2.9 1.4-10.3 1.4-13.2 0V5.9L12 3.4z"/><path fill="none" stroke="#0b0c14" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M8.5 12l2.5 2.5 4.6-5"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5.2v13.6L18.6 12z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
@@ -49,46 +48,68 @@
 <header class="site-header">
   <div class="container site-header__inner">
     <a class="brand" href="/agent-sentinel/" aria-label="agent-sentinel home">
-      <span class="brand__mark"><svg class="brand__shield" aria-hidden="true" focusable="false" width="24" height="24"><use href="#i-shield-lit"/></svg></span>
+      <svg class="brand__shield" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-shield-lit"/></svg>
       <span class="brand__name">agent-sentinel</span>
     </a>
     <div class="site-header__actions">
-      <button type="button" class="icon-btn theme-toggle" data-theme-toggle aria-label="Switch color theme">
-        <svg class="icon theme-toggle__sun" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-sun"/></svg>
-        <svg class="icon theme-toggle__moon" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-moon"/></svg>
+      <button type="button" class="icon-btn motion-toggle" data-motion-toggle>
+        <svg class="icon motion-toggle__pause" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-pause"/></svg>
+        <svg class="icon motion-toggle__play" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-play"/></svg>
+        <span class="visually-hidden"><span data-motion-word>Pause</span> animations</span>
       </button>
+      <button type="button" class="icon-btn theme-toggle" data-theme-toggle aria-label="Switch color theme">
+        <svg class="icon theme-toggle__sun" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-sun"/></svg>
+        <svg class="icon theme-toggle__moon" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-moon"/></svg>
+      </button>
+      <a class="btn btn--secondary btn--sm site-header__github" href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener"><svg class="icon icon--fill" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-github"/></svg>GitHub</a>
     </div>
   </div>
 </header>
 
 <main id="main">
   <section class="notfound" aria-labelledby="notfound-title">
-    <div class="notfound__sky" aria-hidden="true"><div class="notfound__light light"><span class="light__core"></span><span class="light__px light__px--a"></span><span class="light__px light__px--b"></span><span class="light__px light__px--c"></span></div><svg class="notfound__shield" focusable="false" width="200" height="200"><use href="#i-shield-gloss"/></svg></div>
-    <div class="container">
-      <div class="notfound__card">
-        <p class="notfound__code">Error 404</p>
-        <h1 id="notfound-title">Page not found.</h1>
-        <p>Nothing lives at this address. The site is a single page, so <span class="hl hl--cyan">everything is one click away</span>.</p>
-        <div class="btn-row">
-          <a class="btn btn--primary" href="/agent-sentinel/"><span class="btn__label">Go to the home page</span><span class="btn__cap"><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-arrow"/></svg></span></a>
-          <a class="btn" href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener"><span class="btn__cap btn__cap--start"><svg class="icon icon--fill" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-github"/></svg></span><span class="btn__label">View on GitHub</span></a>
+    <div class="hero__lights" aria-hidden="true"><span class="light light--a"></span><span class="light light--b"></span><span class="light light--c"></span></div>
+    <div class="container notfound__inner">
+      <div class="notfound__copy">
+        <p class="notfound__code"><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-x"/></svg>Error 404</p>
+        <h1 id="notfound-title">Page <span class="grad">not found</span>.</h1>
+        <p class="notfound__lead">Nothing lives at this address. The site is a single page, so <span class="hl">everything is one click away</span>.</p>
+        <div class="hero__actions">
+          <a class="btn btn--primary btn--lg" href="/agent-sentinel/"><span class="btn__text">Go to the home page</span><svg class="icon btn__arrow" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn--secondary btn--lg" href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener"><svg class="icon icon--fill" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-github"/></svg><span class="btn__text">View on GitHub</span></a>
         </div>
         <nav class="notfound__nav" aria-label="Sections of the home page">
+          <p class="notfound__label">Or go straight to</p>
           <ul>
             <li><a href="/agent-sentinel/#quick-start">Quick start</a></li>
             <li><a href="/agent-sentinel/#how-it-works">How it works</a></li>
+            <li><a href="/agent-sentinel/#tools">Tools</a></li>
             <li><a href="/agent-sentinel/#security">Security</a></li>
             <li><a href="/agent-sentinel/#faq">FAQ</a></li>
           </ul>
         </nav>
       </div>
+      <p class="notfound__art" aria-hidden="true"><span>4</span><svg class="notfound__shield" focusable="false" width="200" height="200"><use href="#i-shield-lit"/></svg><span>4</span></p>
     </div>
   </section>
 </main>
 
 <footer class="site-footer">
-  <div class="container">
-    <p>agent-sentinel is released under the MIT license. Built in the open.</p>
+  <div class="container site-footer__inner">
+    <div class="site-footer__brand">
+      <a class="brand" href="/agent-sentinel/" aria-label="agent-sentinel home">
+        <svg class="brand__shield" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-shield-lit"/></svg>
+        <span class="brand__name">agent-sentinel</span>
+      </a>
+      <p>agent-sentinel is released under the MIT license. Built in the open.</p>
+    </div>
+    <nav class="site-footer__nav" aria-label="Project links">
+      <ul>
+        <li><a href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener">GitHub</a></li>
+        <li><a href="https://github.com/FarooqAzamdogar/agent-sentinel#readme" rel="noopener">README</a></li>
+        <li><a href="https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/LICENSE" rel="noopener">License</a></li>
+      </ul>
+    </nav>
   </div>
 </footer>
 
