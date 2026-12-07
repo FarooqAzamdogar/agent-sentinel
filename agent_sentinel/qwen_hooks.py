@@ -98,6 +98,11 @@ NEW_SESSION_SOURCES = ("startup", "clear")
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_BLOCK = 2
+# How long the hook may take over one event before it refuses it (hosts.Adapter.deadline_seconds): below the 30
+# seconds `hook install qwen` writes (qwen_config.HOOK_TIMEOUT_SECONDS), with room for the refusal's record. Qwen
+# Code 0.29.4 and later blocks a call whose hook times out ("onFailure": "block"); the deadline also writes the
+# audit record, and refuses on an older version, which lets such a call run.
+DEADLINE_SECONDS = 20.0
 
 # The shell tool and its arguments (shell.ts: the schema's properties, "command" required).
 SHELL_TOOL = "run_shell_command"
@@ -401,6 +406,7 @@ ADAPTER = hosts.Adapter(
     exit_block=EXIT_BLOCK,
     new_session_sources=NEW_SESSION_SOURCES,
     shell_readers=shell_readers,
+    deadline_seconds=DEADLINE_SECONDS,
 )
 
 

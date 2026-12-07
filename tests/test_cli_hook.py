@@ -1036,21 +1036,21 @@ class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
 
     def test_every_hosts_deadline_is_below_the_timeout_its_installation_writes(self):
         from agent_sentinel import codex_config, codex_hooks, copilot_config, copilot_hooks, cursor_config, cursor_hooks
-        from agent_sentinel import gemini_config, gemini_hooks, hosts
+        from agent_sentinel import gemini_config, gemini_hooks, hosts, qwen_config, qwen_hooks
 
         # The refusal needs room after the deadline: its record (at most DEADLINE_RECORD_SECONDS), one step of the
         # check that does not let go of the interpreter, and the start of Python, which the deadline does not count.
         room = cli_hook.DEADLINE_RECORD_SECONDS + 5
         self.assertLessEqual(cli_hook.DEADLINE_SECONDS + room, cli_hook.HOOK_TIMEOUT_SECONDS)
         timeouts = {"codex": codex_config.HOOK_TIMEOUT_SECONDS, "copilot": copilot_config.HOOK_TIMEOUT_SECONDS,
-                    "gemini": gemini_config.HOOK_TIMEOUT_MS / 1000}
+                    "gemini": gemini_config.HOOK_TIMEOUT_MS / 1000, "qwen": qwen_config.HOOK_TIMEOUT_SECONDS}
         for name, timeout in timeouts.items():
             with self.subTest(host=name):
                 adapter = hosts.adapter_of(hosts.host(name))
                 self.assertIsNone(adapter.event_deadlines)
                 self.assertLessEqual(adapter.deadline_seconds + room, timeout)
-        self.assertEqual((codex_hooks.DEADLINE_SECONDS, copilot_hooks.DEADLINE_SECONDS, gemini_hooks.DEADLINE_SECONDS),
-                         (45, 100, 45))
+        self.assertEqual((codex_hooks.DEADLINE_SECONDS, copilot_hooks.DEADLINE_SECONDS, gemini_hooks.DEADLINE_SECONDS,
+                          qwen_hooks.DEADLINE_SECONDS), (45, 100, 45, 20))
         # Cursor refuses a hook past its timeout ("failClosed"), so its deadlines only need to come first.
         cursor = cursor_hooks.ADAPTER
         for event in cursor_hooks.EVENTS:
