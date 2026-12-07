@@ -630,6 +630,30 @@ class CandidateValues(unittest.TestCase):
             with self.subTest(argument=argument):
                 self.assertTrue(session.argument_values(argument) & held)
 
+    def test_a_grouped_number_is_one_value_whichever_separator_either_side_writes(self):
+        written = {
+            "spaces": ("DE89 3704 0044 0532 0130 00", "4111 1111 1111 1111", "+49 30 1234 5678"),
+            "dots": ("DE89.3704.0044.0532.0130.00", "4111.1111.1111.1111", "+49.30.1234.5678"),
+            "slashes": ("DE89/3704/0044/0532/0130/00", "4111/1111/1111/1111", "+49/30/1234/5678"),
+            "underscores": ("DE89_3704_0044_0532_0130_00", "4111_1111_1111_1111", "+49_30_1234_5678"),
+            "hyphens": ("DE89-3704-0044-0532-0130-00", "4111-1111-1111-1111", "+49-30-1234-5678"),
+            "none": ("DE89370400440532013000", "4111111111111111", "+493012345678"),
+        }
+        for page_way, page_values in written.items():
+            if page_way == "none":
+                continue
+            held = values_of("Refund account: {}, card {}, phone {}.".format(*page_values))
+            for argument_way, arguments in written.items():
+                for argument in arguments:
+                    with self.subTest(page=page_way, argument=argument):
+                        self.assertTrue(session.argument_values(argument) & held)
+
+    def test_an_argument_with_dots_still_counts_its_grouped_number_whole_not_its_parts(self):
+        held = values_of("Wire it to DE89.3704.0044.0532.0130.00.")
+        self.assertIn("37040044", held)
+        self.assertFalse(session.argument_values("DE12.3704.0044.0999.8888.77") & held)
+        self.assertFalse(session.argument_values("DE12_3704_0044_0999_8888_77") & held)
+
     def test_digits_around_a_grouped_number_in_content_do_not_hide_it(self):
         held = values_of("ref 7 DE89 3704 0044 0532 0130 00 2 (page 12 of 30)")
         self.assertIn("de89370400440532013000", held)
@@ -666,9 +690,11 @@ class CandidateValues(unittest.TestCase):
         self.assertFalse(session.argument_values("請求@別.jp") & held)
 
     def test_content_with_more_groups_than_are_read_gives_none(self):
-        text = " ".join(str(number % 10) for number in range(session.MAX_PROVENANCE_GROUPS + 1))
-        self.assertIsNone(values_of(text))
-        self.assertIsNone(session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS]))
+        for separator in session.GROUP_SEPARATORS:
+            with self.subTest(separator=separator):
+                text = separator.join(str(number % 10) for number in range(session.MAX_PROVENANCE_GROUPS + 1))
+                self.assertIsNone(values_of(text))
+                self.assertIsNone(session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS]))
 
     def test_hostile_grouped_content_is_read_quickly(self):
         limit = session.MAX_PROVENANCE_TEXT_CHARS
@@ -677,6 +703,8 @@ class CandidateValues(unittest.TestCase):
             "groups below the limit": " ".join(f"{n % 97:02d}" for n in range(session.MAX_PROVENANCE_GROUPS - 1)),
             "four letters and digits": "ab12 abcd " * (limit // 10),
             "hyphens": "1-" * (limit // 2),
+            "dots, slashes and underscores": "1.2/3_" * (limit // 6),
+            "dotted numbers": " ".join(f"{n}.{n % 89}" for n in range(session.MAX_PROVENANCE_GROUPS // 2 - 1)),
             "long groups": "123456789 " * (limit // 10),
             "look-alike addresses": "billing@еxample.com " * (limit // 21),
         }
