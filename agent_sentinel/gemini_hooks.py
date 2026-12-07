@@ -28,8 +28,10 @@ Built-in tools keep Gemini CLI's names (run_shell_command, read_file, write_file
 their arguments as the model wrote them, except:
 
 run_shell_command  {"command": TEXT}. Its other arguments are `description`, `dir_path` (the folder the
-                   command runs in, read as commands.run_as reads one, relative to `cwd`) and
-                   `is_background`; anything else, or a command that is no text, is refused. Gemini CLI
+                   command runs in, read as commands.run_as reads one, relative to `cwd`), `is_background`
+                   and `delay_ms`; anything else, or a command that is no text, is refused: among it
+                   `additional_permissions`, which asks the tool sandbox for more network and file access
+                   (dynamic-declaration-helpers.ts, read 2026-12-07). Gemini CLI
                    runs it with PowerShell on Windows (pwsh.exe or powershell.exe, -NoProfile
                    -NonInteractive -Command) and with `bash -c` elsewhere, so the command is read by that
                    shell's reader (shell_readers), whatever the rule's "shell" says.
@@ -91,11 +93,12 @@ NEW_SESSION_SOURCES = ("startup", "clear")
 EXIT_OK = 0
 EXIT_BLOCK = 2
 
-# The shell tool and its arguments, from the tools reference.
+# The shell tool and its arguments, from the tools reference and the declaration in Gemini CLI's source
+# (templates.GEMINI_TOOL_ARGUMENTS). Not "additional_permissions", which widens what the sandbox lets it do.
 SHELL_TOOL = "run_shell_command"
 COMMAND_KEY = "command"
 FOLDER_KEY = "dir_path"
-SHELL_KEYS = frozenset({COMMAND_KEY, "description", FOLDER_KEY, "is_background"})
+SHELL_KEYS = frozenset({COMMAND_KEY, "description", FOLDER_KEY, "is_background", "delay_ms"})
 # How Gemini CLI names an MCP tool (mcp_<server>_<tool>), and how the policy names it (mcp__<server>__<tool>).
 GEMINI_MCP_START = "mcp_"
 MCP_NAME_START = "mcp__"
@@ -201,7 +204,7 @@ def judged_call(event: dict[str, Any]) -> dict[str, Any]:
     given = event["tool_input"]
     if not isinstance(given.get(COMMAND_KEY), str) or set(given) - SHELL_KEYS:
         raise Unjudgeable(f"the input of {SHELL_TOOL} is not {{\"command\": TEXT}} with the arguments Gemini CLI's "
-                          "tools reference records (description, dir_path, is_background)")
+                          "tools reference records (description, dir_path, is_background, delay_ms)")
     return {**event, "tool_input": {COMMAND_KEY: given[COMMAND_KEY]}}  # its dir_path is the event's cwd already
 
 

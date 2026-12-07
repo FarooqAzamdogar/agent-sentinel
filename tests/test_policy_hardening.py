@@ -258,10 +258,22 @@ AGENT_CONFIG_FILES = (
     ".gemini/settings.json", ".windsurf/rules/x.md", "AppData/Roaming/devin/mcp_config.json", ".codex/config.toml",
     ".git/hooks/pre-commit", ".git/config", ".bashrc", ".zshrc", ".profile",
     "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
+    # 0.12.0: the folders of Factory Droid, Qwen Code, Junie and Devin, Qwen Code's instruction file, the system
+    # settings of Gemini CLI and Qwen Code, and Devin's user folder.
+    ".factory/hooks.json", ".factory/settings.json", ".factory/droids/d.md", ".qwen/settings.json",
+    ".qwen/commands/c.toml", ".junie/config.json", ".junie/guidelines.md", ".devin/hooks.v1.json",
+    ".devin/config.json", "QWEN.md", "gemini-cli/settings.json", "gemini-cli/system-defaults.json",
+    "gemini-cli/policies/p.toml", "Library/Application Support/GeminiCli/settings.json",
+    "qwen-code/settings.json", "qwen-code/system-defaults.json", "Library/Application Support/QwenCode/settings.json",
+    ".config/devin/config.json", "AppData/Roaming/devin/config.json",
 )
 ORDINARY_FILES = ("src/app.py", "docs/claude-notes.txt", ".claude/plans/p.md", "README.md", ".github/workflows/ci.yml",
                   ".vscode/extensions.json", "my.profile.txt", "notes/agents.txt", "docs/dev-mods/abc/mod.js",
-                  ".claude/dev-modsx/mod.js", ".claude/x/dev-mods/mod.js")
+                  ".claude/dev-modsx/mod.js", ".claude/x/dev-mods/mod.js",
+                  # Ordinary folders and files that only share a name with the hosts' (0.12.0).
+                  "factory/settings.json", "src/qwen/settings.json", "junie/config.json", "devin/config.json",
+                  "notes/qwen.txt", "docs/qwen-notes.md", "my-gemini-cli/settings.json", "gemini-cli/README.md",
+                  "gemini-cli/src/settings.ts", ".config/devinx/config.json", ".factoryx/a.json")
 
 
 class AgentConfigurationIsWriteProtected(unittest.TestCase):
@@ -941,7 +953,9 @@ class TheOtherFoldersThroughAStream(unittest.TestCase):
                                                                   templates.AGENT_CONFIG_PATTERN)]
         hostile = ("/.config:" * 110_000, "/.claude:" * 110_000, ("/.git:" + "a" * 40) * 21_000,
                    ("/.cursor:" + "$" * 39) * 20_000, "/code:" * 160_000, ("/code:" + "x" * 40 + "/user:") * 19_000,
-                   "/.vscode" + ":" * 1_000_000, ("/.gemini:" + "b" * 41) * 20_000)
+                   "/.vscode" + ":" * 1_000_000, ("/.gemini:" + "b" * 41) * 20_000,
+                   ("/gemini-cli:" + "c" * 40) * 20_000, ("/.config/devin:" + "d" * 41) * 20_000,
+                   ("/AppData:" + "e" * 40 + "/Roaming:") * 15_000, ("/.gemini:x/oauth_creds" * 40_000))
         for text in hostile:
             for pattern in patterns:
                 with self.subTest(text=text[:16], pattern=pattern.pattern[:16]):
@@ -1087,6 +1101,58 @@ class UrlLimits(unittest.TestCase):
                     "https://x.example/" + "B" * 100):
             with self.subTest(url=url[:50]):
                 self.assertEqual(strict.evaluate("WebFetch", {"url": url}).action, "block")
+
+
+class PublicNamesOfLocalAddresses(unittest.TestCase):
+    """Every name under nip.io or sslip.io resolves to the address written into it, and localtest.me and lvh.me
+    to 127.0.0.1: a fetch of one reaches this machine or the metadata service as the address itself would."""
+
+    # Each template's fetch tool, and the arguments a call to it gives a URL in.
+    FETCHES = {"starter": ("fetch", "url"), "claude-code": ("WebFetch", "url"),
+               "claude-code-strict": ("WebFetch", "url"), "copilot": ("web_fetch", "url"),
+               "cursor": ("WebFetch", "url"), "gemini": ("web_fetch", "prompt")}
+    LOCAL = ("http://169.254.169.254.nip.io/latest/meta-data/iam/security-credentials/",
+             "http://127.0.0.1.nip.io:8080/admin", "http://a9fea9fe.nip.io/latest/", "https://www-10-0-0-1.nip.io/",
+             "http://192.168.0.1.sslip.io/", "http://127-0-0-1.sslip.io./x", "http://localtest.me:3000/",
+             "http://api.localtest.me/", "http://lvh.me/", "http://app.LVH.ME:8000/?q=1", "http://nip.io/")
+    PUBLIC = ("https://example.com/page", "https://docs.python.org/3/", "https://mynip.io/",
+              "https://nip.io.example.com/", "https://sslip.io-docs.example.org/x", "https://example.com/?u=a.lvh.me")
+
+    def arguments(self, template, url):
+        tool, argument = self.FETCHES[template]
+        return tool, {argument: f"Summarize {url} please" if argument == "prompt" else url}
+
+    def test_each_fetch_rule_counts_them_as_local(self):
+        for template in self.FETCHES:
+            policy = Policy.from_dict(templates.template(template))
+            for url in self.LOCAL:
+                with self.subTest(template=template, url=url):
+                    self.assertEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
+            for url in self.PUBLIC:
+                with self.subTest(template=template, url=url):
+                    self.assertNotEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
+
+    def test_the_names_are_declared_once(self):
+        self.assertEqual(templates.LOCAL_ALIAS_DOMAINS, ("nip.io", "sslip.io", "localtest.me", "lvh.me"))
+        hosts = templates.fetch_denies()[0]["hosts"]
+        for domain in templates.LOCAL_ALIAS_DOMAINS:
+            self.assertIn(domain, hosts)
+            self.assertIn("." + domain, hosts)
+            self.assertIn(domain.replace(".", r"\."), templates.LOCAL_NETWORK_URL)
+            self.assertIn(domain.replace(".", r"\."), templates.LOCAL_URL_IN_TEXT)
+
+    def test_long_hostile_names_stay_quick(self):
+        patterns = [re.compile(templates.LOCAL_NETWORK_URL, re.IGNORECASE),
+                    re.compile(templates.LOCAL_URL_IN_TEXT, re.IGNORECASE)]
+        hostile = ("http://" + "a." * 500_000 + "nip.ix", "http://" + "a" * 1_000_000,
+                   ("http://" + "1." * 120 + "nip.i ") * 4_000, ("http://x.lvh.m " * 60_000),
+                   "http://" + ".nip.io" * 150_000 + "x")
+        for text in hostile:
+            for pattern in patterns:
+                with self.subTest(text=text[:20], pattern=pattern.pattern[:20]):
+                    start = time.perf_counter()
+                    pattern.search(text)
+                    self.assertLess(time.perf_counter() - start, 5.0)
 
 
 # ---- POL-4: the README's hook policy -----------------------------------------------------------------------

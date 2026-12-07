@@ -1023,6 +1023,23 @@ class WriteWarnings(IsolatedHomeTest):
         self.assertIn('{"arg": "file_path", "type": "path", "roots": [', out)
         self.assertIn('{"arg": "path", "type": "path", "roots": [', out)
 
+    def test_the_dry_run_has_each_write_tool_of_the_hosts_once(self):
+        """Factory Droid's Create, Gemini CLI's replace and Qwen Code's edit joined in 0.12.0; each tool once, so
+        that a tool's arguments are not read twice over (installation_roots takes the table as a dict)."""
+        names = [tool for tool, _ in control_plane.WRITE_CALLS]
+        self.assertEqual(len(names), len(set(names)))
+        calls = dict(control_plane.WRITE_CALLS)
+        for tool in ("Create", "replace", "edit"):
+            self.assertEqual(calls[tool], ("file_path",))
+        self.assertEqual(calls["write_file"], ("path",))  # the reference server's; the hook templates hold both
+        self.assertEqual(control_plane.writable_by(Policy.from_dict({"default": "block", "tools": {
+            "Create": "allow", "edit": "allow"}}), str(self.folder / "project" / ".mcp.json")), ["Create", "edit"])
+        gemini = Policy.from_dict(templates.template("gemini"))
+        for target in (self.user / ".qwen" / "settings.json", self.user / ".factory" / "hooks.json",
+                       self.folder / "project" / ".junie" / "config.json", self.user / ".gemini" / "settings.json"):
+            with self.subTest(target=target):
+                self.assertEqual(control_plane.writable_by(gemini, str(target)), [])
+
     def test_the_rules_the_warning_names_are_rules_a_policy_takes(self):
         target = str(self.folder / "project" / ".mcp.json")
         for rules in ({"default": "allow"}, {"default": "block", "tools": {"Edit": "allow", "move_file": "allow"}}):

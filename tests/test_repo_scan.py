@@ -87,11 +87,16 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # A name added to the table belongs in this list or in templates.AGENT_CONFIG_PATTERN.
         # The skill, command, prompt and instruction folders joined the pattern in 0.10.0; the two MCP files
         # are in the credential pattern, which refuses reading them as well.
-        # The hook files of the hosts agent-sentinel has no adapter for joined in 0.11.0.
+        # The hook files of the hosts agent-sentinel has no adapter for joined in 0.11.0. In 0.12.0 the templates
+        # took the whole of Factory Droid's, Qwen Code's and Devin's folders (and Junie's), so only Augment's
+        # remain.
         self.assertEqual(repo_scan.beyond_the_templates(), [
-            "AGENTS.override.md", ".windsurfrules", "SKILL.md", *repo_scan.OTHER_HOSTS_HOOKS,
-            *repo_scan.UNWRAPPED_HOOKS, repo_scan.KIRO_HOOKS_FOLDER, repo_scan.CLINE_HOOKS_FOLDER, ".cursor/mcp.json",
-            ".vscode/mcp.json"])
+            "AGENTS.override.md", ".windsurfrules", "SKILL.md",
+            *(name for name in (*repo_scan.OTHER_HOSTS_HOOKS, *repo_scan.UNWRAPPED_HOOKS)
+              if not name.startswith((".devin/", ".factory/", ".qwen/"))),
+            repo_scan.KIRO_HOOKS_FOLDER, repo_scan.CLINE_HOOKS_FOLDER, ".cursor/mcp.json", ".vscode/mcp.json"])
+        self.assertEqual([name for name in repo_scan.beyond_the_templates() if name.startswith(".augment/")],
+                         [".augment/settings.json", ".augment/settings.local.json"])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".claude/settings.json",
                      ".claude/skills/x/SKILL.md", ".cursor/rules/a.mdc", ".github/copilot-instructions.md"):
@@ -161,11 +166,17 @@ class TheTableOfAgentFiles(unittest.TestCase):
             [".git/hooks", ".git/config", "profile.ps1", repo_scan.CURSOR_ENTERPRISE_HOOKS,
              *repo_scan.SHELL_STARTUP_FILES, *repo_scan.GIT_CONFIGURATION]))
         # Agent files the scan reports as not read ("file.not-read"): their format is not known to it.
-        self.assertEqual(sorted(name for name, kind in kinds.items() if kind == repo_scan.OTHER), [
+        # The system settings of Gemini CLI and Qwen Code and Devin's user folder joined the templates in 0.12.0.
+        # They are not a repository's files, but repo_scan does not list them beside CURSOR_ENTERPRISE_HOOKS
+        # (yet), so a repository that holds one has it reported as not read.
+        system = sorted(f"{folder}/{name}" for folder in ("gemini-cli", "GeminiCli", "qwen-code", "QwenCode")
+                        for name in ("settings.json", "system-defaults.json", "policies"))
+        self.assertEqual(sorted(name for name, kind in kinds.items() if kind == repo_scan.OTHER), sorted([
             ".agents/", ".claude-plugin/", ".claude/dev-mods", ".claude/hooks", ".claude/plugins",
             ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
-            "mcp_config.json"])
+            "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",
+            *system, ".config/devin/", "AppData/Roaming/devin/"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 

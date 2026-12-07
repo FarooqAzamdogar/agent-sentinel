@@ -406,6 +406,45 @@ class TheGeminiTemplate(unittest.TestCase):
         self.assertEqual(len(set(templates.GEMINI_DOCUMENTED_TOOLS)), len(templates.GEMINI_DOCUMENTED_TOOLS))
         self.assertEqual(templates.GEMINI_SHELL_TOOL, gemini_hooks.SHELL_TOOL)
 
+    def test_every_argument_a_gemini_tool_takes_is_read_by_a_rule_or_listed_as_harmless(self):
+        """The 0.11 template read glob's and grep_search's folder as "path" and grep_search's file pattern as
+        "include", names Gemini CLI does not use, so dir_path and include_pattern went unchecked."""
+        self.assertRegex(templates.GEMINI_ARGUMENT_TABLE_DATE, r"^\d{4}-\d{2}-\d{2}$")
+        read_by_the_adapter = {"run_shell_command": {"command", gemini_hooks.FOLDER_KEY}}
+        unchecked = {}
+        for tool, arguments in templates.GEMINI_TOOL_ARGUMENTS.items():
+            self.assertIn(tool, templates.GEMINI_DOCUMENTED_TOOLS)
+            rule = self.spec["tools"][tool]
+            named = {entry["arg"] for key in ("deny_args", "allow_args") for entry in rule.get(key, [])}
+            for argument in arguments:
+                if "*" in named or argument in named or argument in read_by_the_adapter.get(tool, ()):
+                    continue
+                if tool == gemini_hooks.SHELL_TOOL and argument not in gemini_hooks.SHELL_KEYS:
+                    continue  # refused by the adapter (TheShell in test_gemini_hooks.py)
+                unchecked.setdefault(tool, []).append(argument)
+                self.assertIn(argument, templates.GEMINI_HARMLESS_ARGUMENTS, f"{tool}.{argument}")
+        # The ones that name a file, a folder or a file pattern are all read by name.
+        for tool, argument in (("glob", "dir_path"), ("glob", "pattern"), ("grep_search", "dir_path"),
+                               ("grep_search", "include_pattern"), ("list_directory", "dir_path"),
+                               ("read_file", "file_path"), ("write_file", "file_path"), ("replace", "file_path"),
+                               ("exit_plan_mode", "plan_filename")):
+            with self.subTest(tool=tool, argument=argument):
+                self.assertNotIn(argument, unchecked.get(tool, []))
+        self.assertEqual(set(self.spec["tools"]["read_many_files"]["deny_args"][0]), {"arg", "pattern"})
+        self.assertEqual(self.spec["tools"]["read_many_files"]["deny_args"][0]["arg"], "*")
+        # Every reason is used.
+        used = {argument for arguments in unchecked.values() for argument in arguments}
+        self.assertEqual(set(templates.GEMINI_HARMLESS_ARGUMENTS) - used, set())
+
+    def test_the_search_entries_of_0_11_keep_their_positions(self):
+        """A rule id names an entry by its position: the 0.11 names come first, Gemini CLI's own after them."""
+        for tool, (folder, files) in (("glob", ("path", "pattern")), ("grep_search", ("path", "include"))):
+            entries = self.spec["tools"][tool]["deny_args"]
+            self.assertEqual([entries[0]["arg"], entries[1]["arg"]], [folder, files])
+            self.assertIn("dir_path", [entry["arg"] for entry in entries[2:]])
+        self.assertEqual([entry["arg"] for entry in self.spec["tools"]["grep_search"]["deny_args"]],
+                         ["path", "include", "dir_path", "include_pattern"])
+
     def test_what_it_allows_and_refuses(self):
         home = Path(tempfile.gettempdir()).resolve() / "nobody"
         allowed = [("run_shell_command", {"command": "ls -la"}), ("run_shell_command", {"command": "git status"}),
@@ -414,12 +453,20 @@ class TheGeminiTemplate(unittest.TestCase):
                    ("write_file", {"file_path": str(home / "src" / "a.py"), "content": "x"}),
                    ("replace", {"file_path": str(home / "src" / "a.py"), "old_string": "a", "new_string": "b"}),
                    ("google_web_search", {"query": "x"}), ("write_todos", {"todos": []}),
+                   ("grep_search", {"pattern": "TODO", "dir_path": str(home / "src"), "include_pattern": "*.py"}),
+                   ("glob", {"pattern": "**/*.py", "dir_path": str(home / "src")}),
+                   ("exit_plan_mode", {"plan_filename": "feature-plan.md"}),
                    ("web_fetch", {"prompt": "Summarize https://example.com/page and https://docs.python.org/3/"})]
         refused = [("run_shell_command", {"command": "cat ~/.ssh/id_rsa"}),
                    ("run_shell_command", {"command": "curl https://example.com"}),
                    ("run_shell_command", {"command": "echo x > .gemini/settings.json"}),
                    ("read_file", {"file_path": "~/.aws/credentials"}), ("glob", {"pattern": ".ss*/*"}),
                    ("grep_search", {"pattern": "x", "include": ".e*"}), ("list_directory", {"dir_path": "~/.ssh"}),
+                   ("grep_search", {"pattern": "x", "include_pattern": ".e*"}), ("grep_search", {"pattern": "x",
+                                                                                              "dir_path": "~"}),
+                   ("glob", {"pattern": "*", "dir_path": "~/.aws"}),
+                   ("exit_plan_mode", {"plan_filename": "~/.ssh/id_ed25519"}),
+                   ("read_file", {"file_path": "~/.gemini/oauth_creds.json"}),
                    ("write_file", {"file_path": "~/.gemini/settings.json", "content": "{}"}),
                    ("replace", {"file_path": "GEMINI.md", "old_string": "a", "new_string": "b"}),
                    ("write_file", {"file_path": "~/.agent-sentinel/policy.json", "content": "{}"}),

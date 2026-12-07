@@ -313,6 +313,8 @@ PRESET_NAMES = (
     "/proc/self/environ", "claude_desktop_config.json", ".claude.json",
     ".cursor/mcp.json", ".vscode/mcp.json", "/code/user/mcp.json",
     ".claude/.credentials.json", "/home/me/.codex/auth.json",
+    "~/.gemini/oauth_creds.json", "/home/me/.gemini/mcp-oauth-tokens.json", ".gemini/a2a-oauth-tokens.json",
+    "C:\\Users\\me\\.gemini\\gemini-credentials.json",
 )
 
 
@@ -381,6 +383,8 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     ONLY_IN_THE_PRESET = frozenset({
         "azure", "pgpass", "gcloud", "github-copilot", "vscode", "code", "user",
         "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth",
+        # Gemini CLI's sign-in and token files (0.12.0). The detector does not name them yet.
+        "gemini", "oauth_creds", "mcp-oauth-tokens", "a2a-oauth-tokens", "gemini-credentials",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and

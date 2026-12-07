@@ -80,11 +80,14 @@ from .matchers import PathMatcher
 from .policy import Policy
 from .textutil import printable
 
-# The write calls a policy is dry-run with, and the arguments that name the file.
+# The write calls a policy is dry-run with, and the arguments that name the file. Each tool name once: Gemini
+# CLI's and Qwen Code's write_file name the file "file_path", and their templates hold "path" too. The last line
+# came with 0.12: Factory Droid's Create (its hooks reference), Gemini CLI's replace and Qwen Code's edit.
 WRITE_CALLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Write", ("file_path",)), ("Edit", ("file_path",)), ("MultiEdit", ("file_path",)),
     ("NotebookEdit", ("notebook_path",)), ("write_file", ("path",)), ("edit_file", ("path",)),
     ("move_file", ("source", "destination")),
+    ("Create", ("file_path",)), ("replace", ("file_path",)), ("edit", ("file_path",)),
 )
 MAX_CONTROL_FILES = 1000
 MAX_DRY_RUNS = 20_000
