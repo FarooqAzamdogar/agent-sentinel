@@ -1746,6 +1746,16 @@ html:not(.js) .hero {
   line-height: 1.4;
 }
 
+/* On a narrow screen the two wrap, so the frame around them goes. */
+@media (max-width: 29.99em) {
+  .hero__eyebrow {
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+}
+
 .hero__lead {
   max-width: 34rem;
   color: var(--muted);
