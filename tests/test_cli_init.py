@@ -313,6 +313,8 @@ PRESET_NAMES = (
     "/proc/self/environ", "claude_desktop_config.json", ".claude.json",
     ".cursor/mcp.json", ".vscode/mcp.json", "/code/user/mcp.json",
     ".claude/.credentials.json", "/home/me/.codex/auth.json", "/home/me/.gem/credentials",
+    "~/.gemini/oauth_creds.json", "/home/me/.gemini/mcp-oauth-tokens.json", ".gemini/a2a-oauth-tokens.json",
+    "C:\\Users\\me\\.gemini\\gemini-credentials.json",
     "C:\\Users\\me\\GEM~1\\credentials",
 )
 
@@ -382,6 +384,8 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     ONLY_IN_THE_PRESET = frozenset({
         "azure", "pgpass", "gcloud", "github-copilot", "vscode", "code", "user",
         "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth", "gem",
+        # Gemini CLI's sign-in and token files (0.12.0). The detector does not name them yet.
+        "gemini", "oauth_creds", "mcp-oauth-tokens", "a2a-oauth-tokens", "gemini-credentials",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
@@ -434,9 +438,9 @@ class InitFromATemplate(IsolatedHomeTest):
     def test_the_next_step_of_a_template_that_asks_wraps_with_a_way_to_ask(self):
         # A proxy with nobody to ask refuses every "ask": the wrap command the template prints must give it one.
         for name in templates.TEMPLATES:
-            if name.startswith("claude-code") or name in ("codex", "copilot", "cursor", "gemini"):
+            if name.startswith("claude-code") or name in ("codex", "copilot", "cursor", "gemini", "qwen"):
                 # For the hooks: Claude Code's and Copilot's own prompts ask, and the codex, cursor and gemini
-                # templates ask nothing.
+                # templates ask nothing, nor does qwen.
                 continue
             with self.subTest(template=name):
                 policy_path = self.folder / f"{name}.json"

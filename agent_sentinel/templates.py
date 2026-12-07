@@ -86,9 +86,14 @@ CREDENTIAL_PATTERN = (
     + r"|[\\/]code" + FOLDER_STREAM + r"[\\/]user" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
     # Where an agent keeps its own sign-in: Claude Code's ".claude/.credentials.json" (on Linux and Windows;
     # macOS keeps it in the keychain) and Codex's ".codex/auth.json". A tool of one agent has no reason to
-    # read another's, or its own.
-    + r"|" + _NAME_START + r"\.claude" + FOLDER_STREAM + r"[\\/]\.credentials\.json\b" + _EXAMPLE_FILE
-    + r"|" + _NAME_START + r"\.codex" + FOLDER_STREAM + r"[\\/]auth\.json\b" + _EXAMPLE_FILE
+    # read another's, or its own. Since 0.12 also Gemini CLI's sign-in and the tokens it keeps, as its source
+    # names them (packages/core/src/config/storage.ts and services/fileKeychain.ts, read 2026-12-07): the
+    # Google sign-in, the MCP servers' and the A2A agents' OAuth tokens, and the file its keychain falls back
+    # to, in ~/.gemini (or ~/.cache/.gemini under sandbox-exec). One alternative for the three agents, so that
+    # a long text is passed over once for them and not three times.
+    + r"|" + _NAME_START + r"(\.claude" + FOLDER_STREAM + r"[\\/]\.credentials|\.codex" + FOLDER_STREAM + r"[\\/]auth"
+    + r"|\.gemini" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials))"
+    + r"\.json\b" + _EXAMPLE_FILE
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -134,21 +139,30 @@ AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
-    r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI)\.md\b"
+    r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI|QWEN)\.md\b"
     r"|(^|[\\/:])\.github" + FOLDER_STREAM
     + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes)\b"
     r"|(^|[\\/:])\.copilot" + FOLDER_STREAM + r"[\\/](hooks|settings\.json|config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
     r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json|skills|commands)\b"
-    # Cursor's enterprise hooks: /etc/cursor, /Library/Application Support/Cursor, C:\ProgramData\Cursor.
-    r"|(^|[\\/:])cursor" + FOLDER_STREAM + r"[\\/]hooks\.json\b"
+    # Cursor's enterprise hooks: /etc/cursor, /Library/Application Support/Cursor, C:\ProgramData\Cursor. In the
+    # same alternative, so that a long text is passed over once for them (0.12): the system settings of Gemini
+    # CLI and Qwen Code, which override the user's and the project's (/etc/gemini-cli, C:\ProgramData\gemini-cli,
+    # /Library/Application Support/GeminiCli; qwen-code and QwenCode likewise), and Gemini CLI's system policies
+    # folder; a normal user can create these folders. And Devin's user folder on Windows (%APPDATA%\devin).
+    r"|(^|[\\/:])(cursor" + FOLDER_STREAM + r"[\\/]hooks\.json\b"
+    r"|(gemini-cli|GeminiCli|qwen-code|QwenCode)" + FOLDER_STREAM + r"[\\/](settings\.json|system-defaults\.json"
+    r"|policies)\b"
+    r"|AppData" + FOLDER_STREAM + r"[\\/]Roaming" + FOLDER_STREAM + r"[\\/]devin" + FOLDER_STREAM + r"([\\/]|$))"
     r"|(^|[\\/:])\.cursorrules\b"
-    r"|(^|[\\/:])\.(gemini|windsurf|agents|claude-plugin)" + FOLDER_STREAM + r"([\\/]|$)"
+    # The folders of Factory Droid, Qwen Code, Junie and Devin came with 0.12, whole, as Gemini CLI's.
+    r"|(^|[\\/:])\.(gemini|windsurf|agents|claude-plugin|factory|qwen|junie|devin)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
     r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/](config\.toml|hooks\.json|requirements\.toml|skills)\b"
     r"|(^|[\\/:])\.git" + FOLDER_STREAM + r"[\\/](hooks|config)\b"
     r"|(^|[\\/:])\.(gitconfig|gitmodules)\b"
-    r"|(^|[\\/:])\.config" + FOLDER_STREAM + r"[\\/]git" + FOLDER_STREAM + r"([\\/]|$)"
+    # git's configuration in the home folder, and (0.12) Devin's user folder, ~/.config/devin.
+    r"|(^|[\\/:])\.config" + FOLDER_STREAM + r"[\\/](git|devin)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\b"
     r"|(^|[\\/:])([\w.]+_)?profile\.ps1\b"
 )
@@ -208,9 +222,11 @@ OWN_INSTALL_PATTERN = (
 )
 # The folders in the home folder that hold agents' own settings, and agent-sentinel's.
 # A "type": "path" entry with these roots also refuses every Windows short name
-# ("CLAUDE~1") and every value it cannot read with certainty.
+# ("CLAUDE~1") and every value it cannot read with certainty. Devin's ~/.config/devin is
+# not one: a root whose folder above is missing draws a warning, and Windows has no
+# ~/.config. AGENT_CONFIG_PATTERN names it, and %APPDATA%\devin, by text.
 HOME_CONFIG_ROOTS = ("~/.claude", "~/.cursor", "~/.codeium", "~/.gemini", "~/.codex", "~/.copilot",
-                     "~/.agent-sentinel")
+                     "~/.agent-sentinel", "~/.factory", "~/.qwen", "~/.junie")
 # Folders of keys that no tool of an agent needs: a "type": "path" deny for the
 # arguments that name a file, beside the text pattern, because it refuses
 # short names ("SSH~1\\ID_ED2~1") and spellings such as %USERPROFILE%.
@@ -405,12 +421,20 @@ STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_
 # the cloud metadata services, which hand out credentials. A deny rule of type url also
 # refuses any URL it cannot read with certainty (user names in it, backslashes, odd
 # spellings of an address such as http://2130706433/).
-_LOCAL_HOSTS = ["localhost", ".localhost", ".local", ".internal", ".home.arpa", "metadata.goog"]
+# Public names that public DNS answers with the address written into the name, or with this machine's, so that a
+# fetch of one reaches what the address would: every name under nip.io and sslip.io, one service
+# ("10.0.0.1.nip.io", "127-0-0-1.sslip.io", "a9fea9fe.nip.io", as https://nip.io/ gives them), and localtest.me
+# and lvh.me with every name under them (127.0.0.1). Each counts as local, with every name under it.
+LOCAL_ALIAS_DOMAINS = ("nip.io", "sslip.io", "localtest.me", "lvh.me")
+_LOCAL_HOSTS = ["localhost", ".localhost", ".local", ".internal", ".home.arpa", "metadata.goog",
+                *(name for domain in LOCAL_ALIAS_DOMAINS for name in (domain, "." + domain))]
+_ALIAS_NAMES = "|".join(domain.replace(".", r"\.") for domain in LOCAL_ALIAS_DOMAINS)
 # The rest of the local network: a URL whose host is an IP address ("http://10.0.0.5/",
-# "http://[::1]/") or a name without a dot ("http://router/"). A type url rule lists
-# hosts one by one, so this one is a pattern. It refuses public IP addresses too:
-# web pages are fetched by name.
-LOCAL_NETWORK_URL = r"^\s*[a-z][a-z0-9+.-]*:/*(\[|[0-9.]+([:/?#]|$)|[^./?#:@]+([:/?#]|$))"
+# "http://[::1]/"), a name without a dot ("http://router/") or a name under LOCAL_ALIAS_DOMAINS.
+# A type url rule lists hosts one by one, so this one is a pattern. It refuses public IP
+# addresses too: web pages are fetched by name.
+LOCAL_NETWORK_URL = (r"^\s*[a-z][a-z0-9+.-]*:/*(\[|[0-9.]+([:/?#]|$)|[^./?#:@]+([:/?#]|$)"
+                     r"|([^/?#:@\s]{0,255}\.)?(" + _ALIAS_NAMES + r")\.?([:/?#]|$))")
 
 
 @dataclass(frozen=True)
@@ -933,9 +957,68 @@ GEMINI_DOCUMENTED_TOOLS = (
     "google_web_search", "web_fetch",
 )
 GEMINI_SHELL_TOOL = "run_shell_command"
-# The tools whose argument names the pages give, and the argument that names the file or folder.
+# Every argument of Gemini CLI's tools, as its source declares them (packages/core/src/tools/definitions/
+# base-declarations.ts, model-family-sets/default-legacy.ts and gemini-3.ts, which give every model the same
+# names, and dynamic-declaration-helpers.ts for the shell, the plan and the skill tools), read on the day below at
+# the main branch. grep_search lists the arguments of its ripgrep form too. A test holds the gemini template to
+# this table: each argument is read by name by a rule of its tool (or by one for every argument, "*"), or read
+# by the adapter, or is in GEMINI_HARMLESS_ARGUMENTS with the reason. complete_task and the tracker are not here:
+# their arguments are not declared there.
+GEMINI_ARGUMENT_TABLE_DATE = "2026-12-07"
+GEMINI_TOOL_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "run_shell_command": ("command", "description", "dir_path", "is_background", "delay_ms", "additional_permissions"),
+    "glob": ("pattern", "dir_path", "case_sensitive", "respect_git_ignore", "respect_gemini_ignore"),
+    "grep_search": ("pattern", "dir_path", "include_pattern", "exclude_pattern", "names_only", "max_matches_per_file",
+                    "total_max_matches", "case_sensitive", "fixed_strings", "context", "after", "before", "no_ignore"),
+    "list_directory": ("dir_path", "ignore", "file_filtering_options"),
+    "read_file": ("file_path", "start_line", "end_line"),
+    "read_many_files": ("include", "exclude", "recursive", "useDefaultExcludes", "file_filtering_options"),
+    "replace": ("file_path", "instruction", "old_string", "new_string", "allow_multiple"),
+    "write_file": ("file_path", "content"),
+    "web_fetch": ("prompt",),
+    "google_web_search": ("query",),
+    "write_todos": ("todos",),
+    "ask_user": ("questions",),
+    "enter_plan_mode": ("reason",),
+    "exit_plan_mode": ("plan_filename",),
+    "activate_skill": ("name",),
+    "update_topic": ("title", "summary", "strategic_intent"),
+    "get_internal_docs": ("path",),
+    "read_mcp_resource": ("uri",),
+    "list_mcp_resources": ("serverName",),
+}
+# The arguments no rule reads by name, and why that is safe. The baseline's text patterns still read every one.
+GEMINI_HARMLESS_ARGUMENTS: dict[str, str] = {
+    "description": "text shown to the person, not run",
+    "is_background": "a switch",
+    "delay_ms": "how long the tool waits",
+    "case_sensitive": "a switch",
+    "respect_git_ignore": "a switch; what the search finds stays inside the folder it may search",
+    "respect_gemini_ignore": "a switch; what the search finds stays inside the folder it may search",
+    "pattern": "of grep_search: the text looked for, a regular expression; what it finds is scanned",
+    "exclude_pattern": "a regular expression that only takes matched lines out of the result (grep.ts)",
+    "names_only": "a switch", "max_matches_per_file": "a number", "total_max_matches": "a number",
+    "fixed_strings": "a switch", "context": "a number", "after": "a number", "before": "a number",
+    "no_ignore": "a switch; what the search finds stays inside the folder it may search",
+    "ignore": "names left out of the listing",
+    "file_filtering_options": "two switches",
+    "start_line": "a number", "end_line": "a number",
+    "query": "of google_web_search: leaves the machine, which its labels say",
+    "todos": "the to-do list", "questions": "questions to the person", "reason": "text",
+    "name": "of activate_skill: one of the skills Gemini CLI lists",
+    "title": "text", "summary": "text", "strategic_intent": "text",
+    "path": "of get_internal_docs: Gemini CLI keeps it inside its documentation folder (get-internal-docs.ts)",
+    "uri": "of read_mcp_resource: goes to an MCP server, which its labels say",
+    "serverName": "of list_mcp_resources: a server's name",
+}
+# The tools that read one file or folder, and the argument that names it.
 GEMINI_READ_TOOLS: dict[str, str] = {"read_file": "file_path", "list_directory": "dir_path"}
-GEMINI_SEARCH_TOOLS: dict[str, tuple[str, str]] = {"glob": ("path", "pattern"), "grep_search": ("path", "include")}
+# (folders, file patterns) of a search. The FIRST of each is the name the template held in 0.11 ("path",
+# "include"), so that their entries keep the positions their rule ids name; Gemini CLI's own names follow.
+GEMINI_SEARCH_TOOLS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "glob": (("path", "dir_path"), ("pattern",)),
+    "grep_search": (("path", "dir_path"), ("include", "include_pattern")),
+}
 GEMINI_WRITE_TOOLS: dict[str, str] = {"write_file": "file_path", "replace": "file_path"}
 # Tools that neither read nor send anything the flow rules care about: questions to the person, the to-do
 # list, plan mode, the end of a subagent's task, the session's topic.
@@ -947,9 +1030,10 @@ GEMINI_TOOLS_WITHOUT_A_RULE = ("tracker_create_task", "tracker_update_task", "tr
                                "tracker_add_dependency", "tracker_visualize")
 # web_fetch takes no URL argument: its one argument is a prompt that holds the URLs, anywhere in the text. A
 # URL there is refused when its host is this machine or a name of the local network (an IP address, a name
-# without a dot, a local suffix, the cloud metadata service), or when its host part cannot be read with
-# certainty (a user name, a backslash, "%", a character beyond ASCII, more than MAX_URL_HOST_CHARS). Every
-# repetition is bounded, so the search stays linear on any text. URLs without a scheme are not seen.
+# without a dot, a local suffix, the cloud metadata service, a name under LOCAL_ALIAS_DOMAINS), or when its
+# host part cannot be read with certainty (a user name, a backslash, "%", a character beyond ASCII, more than
+# MAX_URL_HOST_CHARS). Every repetition is bounded, so the search stays linear on any text. URLs without a
+# scheme are not seen.
 MAX_URL_HOST_CHARS = 255
 _HOST_END = r"\.?(:[0-9]{0,5})?([/?#\s\"'<>)\]]|$)"
 LOCAL_URL_IN_TEXT = (
@@ -960,8 +1044,9 @@ LOCAL_URL_IN_TEXT = (
     r"|\["
     r"|[0-9.]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
     + r"|[^./?#:@\s\\]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
-    + r"|[^/?#:@\s\\]{0," + str(MAX_URL_HOST_CHARS) + r"}\.(localhost|local|internal|home\.arpa)" + _HOST_END
-    + r"|metadata\.goog" + _HOST_END + r")"
+    + r"|[^/?#:@\s\\]{0," + str(MAX_URL_HOST_CHARS) + r"}\.(localhost|local|internal|home\.arpa|" + _ALIAS_NAMES + r")"
+    + _HOST_END
+    + r"|(metadata\.goog|" + _ALIAS_NAMES + r")" + _HOST_END + r")"
 )
 
 
@@ -977,7 +1062,9 @@ def _gemini() -> dict[str, Any]:
         shell Gemini CLI runs it with (PowerShell on Windows, bash elsewhere);
       * read_file, list_directory, glob and grep_search stay out of the
         credential folders, and a search may not start above one nor spell a
-        hidden name with wildcards in its file pattern;
+        hidden name with wildcards in its file pattern (under the names
+        Gemini CLI's source gives, dir_path and include_pattern, and under
+        path and include, which 0.11 read);
       * write_file and replace are refused for agent settings, hooks and
         instruction files, the home folders of agents' settings, the code
         agent-sentinel runs from and the credential folders;
@@ -997,10 +1084,13 @@ def _gemini() -> dict[str, Any]:
     for name, argument in GEMINI_READ_TOOLS.items():
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
-    for name, (folder, files) in GEMINI_SEARCH_TOOLS.items():
+    for name, (folders, files) in GEMINI_SEARCH_TOOLS.items():
+        # The 0.11 pair first, in its positions; then the other names of the folder and of the file pattern.
+        folder_entries = [{"arg": each, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True}
+                          for each in folders]
+        file_entries = [{"arg": each, "pattern": HIDDEN_GLOB_PATTERN} for each in files]
         tools[name] = {"action": "allow", "labels": ["private"],
-                       "deny_args": [{"arg": folder, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True},
-                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN}]}
+                       "deny_args": [folder_entries[0], file_entries[0], *folder_entries[1:], *file_entries[1:]]}
     # Its arguments are not on the pages read: every one is held to the hidden-name pattern, and the baseline's
     # text patterns keep credential files out by text alone.
     tools["read_many_files"] = {"action": "allow", "labels": ["private"],
@@ -1018,6 +1108,8 @@ def _gemini() -> dict[str, Any]:
     for name in ("google_web_search", "list_mcp_resources", "read_mcp_resource"):
         tools[name] = {"action": "allow", "labels": ["untrusted", "sink"]}
     tools.update(_rules(GEMINI_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    # The plan's file name: Gemini CLI resolves it in its plans folder, through a check this release did not read.
+    tools["exit_plan_mode"]["deny_args"] = [{"arg": "plan_filename", "type": "path", "roots": list(SECRET_ROOTS)}]
     tools.update(_rules(GEMINI_LOCAL_TEXT_TOOLS, {"action": "allow", "labels": ["private"]}))
     # A result that reads like instructions reaches the model with a notice to treat it as data (AfterTool
     # additionalContext). One that holds a secret is refused: Gemini CLI takes no redacted copy from a hook.
@@ -1038,6 +1130,136 @@ TEMPLATES["gemini"] = Template(
     (
         "Validate it: agent-sentinel validate {policy}",
         "Install the hooks: agent-sentinel hook install gemini --policy {policy}",
+    ),
+)
+
+
+# Qwen Code's own tools, as packages/core/src/tools/tool-names.ts (ToolNames) lists them at commit dc0f330 of
+# QwenLM/qwen-code, read on the day below; a test holds the qwen template to the table. To update: read that
+# list, add every name here, and the test says which need a decision. An MCP tool is judged as
+# mcp__<server>__<tool>, as Qwen Code names it (qwen_hooks.py).
+QWEN_TOOL_TABLE_DATE = "2026-12-07"
+QWEN_DOCUMENTED_TOOLS = (
+    "exec", "edit", "write_file", "read_file", "zoom_image", "grep_search", "glob", "run_shell_command", "todo_write",
+    "save_memory", "manage_memory", "search_memory", "agent", "skill", "exit_plan_mode", "enter_plan_mode",
+    "web_fetch", "web_search", "image_gen", "list_directory", "lsp", "ask_user_question", "cron_create", "cron_list",
+    "cron_delete", "autofix_pr", "loop_wakeup", "create_sub_session", "list_agents", "task_stop", "task_create",
+    "task_update", "task_list", "team_create", "team_delete", "team_plan_approval", "request_shutdown",
+    "send_message", "structured_output", "monitor", "notebook_edit", "tool_call", "tool_search", "read_mcp_resource",
+    "advisor", "enter_worktree", "exit_worktree", "workflow", "artifact", "record_artifact", "record_source",
+    "report_findings", "get_goal", "update_goal", "omni_downsample_image", "omni_downscale_video",
+    "omni_downsample_audio", "omni_extract_keyframes", "omni_extract_audio", "omni_clip_video", "omni_convert_image",
+    "omni_transcribe_audio", "omni_clip_image", "omni_clip_audio", "omni_caption_image", "omni_caption_audio",
+    "omni_ocr_image", "omni_understand_video_segments", "omni_recall_media_memory", "propose_goal", "display_image",
+)
+QWEN_SHELL_TOOL = "run_shell_command"
+# The arguments of the tools the qwen template reads by name, from the shell tool's schema (shell.ts) and the
+# tools pages (docs/developers/tools/file-system.md and web-fetch.md) at the same commit. A test holds the
+# template to this table: each argument is read by name by a rule of its tool (or by one for every argument),
+# or read by the adapter, or is in QWEN_HARMLESS_ARGUMENTS with the reason. (The write tools' rules read every
+# argument for the settings that steer an agent, so all their arguments count as read.)
+QWEN_TOOL_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "run_shell_command": ("command", "is_background", "timeout", "description", "directory"),
+    "read_file": ("file_path", "offset", "limit", "pages"),
+    "list_directory": ("path", "ignore", "respect_git_ignore"),
+    "glob": ("pattern", "path"),
+    "grep_search": ("pattern", "path", "glob", "limit"),
+    "write_file": ("file_path", "content"),
+    "edit": ("file_path", "old_string", "new_string", "replace_all"),
+    "notebook_edit": ("notebook_path", "cell_id", "new_source", "cell_type", "edit_mode"),
+    "web_fetch": ("url", "prompt", "format"),
+}
+QWEN_HARMLESS_ARGUMENTS: dict[str, str] = {
+    "is_background": "a switch", "timeout": "how long the tool waits", "description": "text shown to the person",
+    "offset": "a number", "limit": "a number", "pages": "a page range",
+    "ignore": "names left out of the listing",
+    "respect_git_ignore": "a switch; what the listing shows stays inside the folder it may list",
+    "pattern": "of grep_search: the text looked for, a regular expression; what it finds is scanned",
+    "prompt": "of web_fetch: what to take from the page, given to the model", "format": "the Accept header",
+}
+QWEN_READ_TOOLS: dict[str, str] = {"read_file": "file_path", "list_directory": "path"}
+# (folder, file pattern) of a search.
+QWEN_SEARCH_TOOLS: dict[str, tuple[str, str]] = {"glob": ("path", "pattern"), "grep_search": ("path", "glob")}
+QWEN_WRITE_TOOLS: dict[str, str] = {"write_file": "file_path", "edit": "file_path", "notebook_edit": "notebook_path"}
+# Tools that neither read nor send anything the flow rules care about: the to-do list, questions to the person,
+# plan mode, a subagent (whose own calls come to the hook with its agent_id).
+QWEN_PLAIN_TOOLS = ("todo_write", "ask_user_question", "enter_plan_mode", "exit_plan_mode", "agent")
+# Tools that bring text this machine holds into the conversation: a skill's instructions, a tool's definition.
+QWEN_LOCAL_TEXT_TOOLS = ("skill", "tool_search")
+# What the template has no rule for, so the policy's default refuses it. Their inputs were not read, or what
+# they do depends on how they are used: "exec" runs a script whose own tool calls come to the hook one by one
+# (Code Mode); "tool_call" calls another tool by name; the memory tools write QWEN.md files the agent reads as
+# instructions; the others schedule, start or steer more work, or reach other services.
+QWEN_TOOLS_WITHOUT_A_RULE = tuple(name for name in QWEN_DOCUMENTED_TOOLS if name not in (
+    QWEN_SHELL_TOOL, *QWEN_READ_TOOLS, *QWEN_SEARCH_TOOLS, *QWEN_WRITE_TOOLS, *QWEN_PLAIN_TOOLS,
+    *QWEN_LOCAL_TEXT_TOOLS, "web_fetch", "web_search", "read_mcp_resource"))
+
+
+def _qwen() -> dict[str, Any]:
+    """A policy for the Qwen Code hooks (`hook install qwen`, experimental), with Qwen Code's own tool names.
+
+    A hook's "ask" becomes a deny wherever Qwen Code cannot prompt, and the
+    hook cannot tell where it runs, so this template asks about nothing, as
+    the gemini template does. The rules read the file a call names:
+
+      * run_shell_command is judged as Codex's Bash, by the readers of every
+        shell Qwen Code may run it with;
+      * read_file, list_directory, glob and grep_search stay out of the
+        credential folders, and a search may not start above one nor spell a
+        hidden name with wildcards in its file pattern;
+      * write_file, edit and notebook_edit are refused for agent settings,
+        hooks and instruction files, the home folders of agents' settings,
+        the code agent-sentinel runs from and the credential folders;
+      * web_fetch never reaches this machine or the local network.
+
+    MCP tools have no rule and get the default; a rule for one is written
+    mcp__<server>__<tool>.
+    """
+    policy = _baseline()
+    tools = policy["tools"]
+    tools[QWEN_SHELL_TOOL] = {
+        "action": "allow", "labels": ["private"],
+        "deny_args": [{"arg": "command", "pattern": CONTROL_SETTING_PATTERN}],
+        "command": {"shell": "bash", "deny_classes": list(COMMAND_CLASSES_ASKED), "unreadable": "block",
+                    "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
+    }
+    for name, argument in QWEN_READ_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": ["private"],
+                       "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    for name, (folder, files) in QWEN_SEARCH_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": ["private"],
+                       "deny_args": [{"arg": folder, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True},
+                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN}]}
+    # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS).
+    for name, argument in QWEN_WRITE_TOOLS.items():
+        arguments = (argument, "path")
+        secrets = [{"arg": each, "type": "path", "roots": list(SECRET_ROOTS)} for each in arguments]
+        tools[name] = {"action": "allow", "labels": [], "deny_args": [*secrets, *write_protection(arguments, "block")]}
+    tools["web_fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": fetch_denies()}
+    # A search query and a resource URI leave the machine.
+    for name in ("web_search", "read_mcp_resource"):
+        tools[name] = {"action": "allow", "labels": ["untrusted", "sink"]}
+    tools.update(_rules(QWEN_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    tools.update(_rules(QWEN_LOCAL_TEXT_TOOLS, {"action": "allow", "labels": ["private"]}))
+    # A result that reads like instructions reaches the model with a notice to treat it as data (PostToolUse
+    # additionalContext). One that holds a secret is refused: Qwen Code takes no redacted copy from a hook.
+    policy["injection"]["warn_severity"] = "medium"
+    policy["secrets"]["in_results"] = "block"
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
+    return policy
+
+
+TEMPLATES["qwen"] = Template(
+    "qwen",
+    "For the Qwen Code hooks (experimental, written from Qwen Code's source and not run against Qwen Code): Qwen "
+    "Code's own tools. Shell commands are judged as in codex, reads and searches stay out of credential folders, "
+    "writes are refused for agent settings, hooks and instruction files and the code agent-sentinel runs from, and "
+    "web_fetch never reaches the local network. A hook's \"ask\" is a deny wherever Qwen Code cannot prompt, so "
+    "what claude-code asks about is refused here. MCP tools get the default until you add rules for them.",
+    _qwen(),
+    (
+        "Validate it: agent-sentinel validate {policy}",
+        "Install the hooks: agent-sentinel hook install qwen --policy {policy}",
     ),
 )
 
