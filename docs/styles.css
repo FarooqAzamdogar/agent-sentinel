@@ -4399,6 +4399,168 @@ html:not(.js) .tabs__panel + .tabs__panel {
   color: var(--muted);
 }
 
+/* ---------- Tools: every tool, run for real ---------- */
+
+/* Written by tests/tool_examples.py from real runs. One card per example:
+   the name and its result, what it does, the case, then the command, the
+   input and the output on dark screens. Outputs wrap rather than scroll,
+   so a long finding is read whole. */
+.tools__summary {
+  max-width: var(--measure);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.75;
+}
+
+.tools__summary + .tools__summary {
+  margin-top: var(--space-3);
+}
+
+.tools__group {
+  margin-top: var(--space-8);
+}
+
+.tools__title {
+  font-size: var(--text-xl);
+  letter-spacing: -0.01em;
+}
+
+.tools__about {
+  max-width: var(--measure);
+  margin-top: var(--space-3);
+  color: var(--muted);
+  line-height: 1.75;
+}
+
+.tools__list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  margin-top: var(--space-6);
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 75em) {
+  .tools__list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.tool {
+  gap: var(--space-4);
+}
+
+.tool__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.tool__name {
+  margin-right: auto;
+  font-size: var(--text-lg);
+}
+
+.tool__name code {
+  overflow-wrap: anywhere;
+}
+
+.tool__exit,
+.tool__flag,
+.tool__label {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.tool__exit {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tool__flag {
+  padding: 0.1rem 0.5rem;
+  border: 1px dashed var(--ask);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.tool__label {
+  margin-right: 0.5em;
+  color: var(--text);
+}
+
+.card .tool__does {
+  color: var(--text);
+}
+
+.tool__case,
+.tool__note {
+  line-height: 1.7;
+}
+
+.card .tool__note {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--line-2);
+  font-size: var(--text-sm);
+}
+
+.tool .code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool__more {
+  border-top: 1px solid var(--line);
+}
+
+.tool__more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: var(--space-2) 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  list-style: none;
+}
+
+.tool__more > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* A plain sign, not an animated icon: + when closed, - when open. */
+.tool__more > summary::before {
+  content: "+";
+  content: "+" / "";
+  width: 1.5em;
+  color: var(--accent);
+}
+
+.tool__more[open] > summary::before {
+  content: "\2212";
+  content: "\2212" / "";
+}
+
+.tool__more > summary:hover {
+  color: var(--text);
+}
+
+.tool__more > summary:focus-visible {
+  outline-offset: 2px;
+}
+
+.tool__more > summary code {
+  text-transform: none;
+}
+
 /* ---------- Closing call to action ---------- */
 
 .cta {
