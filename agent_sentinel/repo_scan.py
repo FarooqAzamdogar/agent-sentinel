@@ -56,7 +56,8 @@ What is reported (RULES, one table of rule ids)
   environment variable that redirects the agent (REDIRECTING_ENV). A hook
   whose own command writes an allow decision is reported as one that
   answers for the person (_GRANTS).
-* A git repository's own configuration (`.git/config`, and `config` of a
+* A git repository's own configuration (`.git/config`, the `config` of
+  each submodule's repository under `.git/modules/`, and `config` of a
   bare repository in the folder), no agent file: each key that makes git
   run a program (GIT_PROGRAM_KEYS) and each include of a file of the
   folder (_check_git_config). The rest of `.git` is not entered.
@@ -149,6 +150,8 @@ from . import clients, codex_config, commands, control_plane, doctor_baseline, h
 from .cli_common import readings, shell_line
 from .detector import SEVERITY_ORDER, scan_views
 from .firewall import shown_excerpt
+from .leaks import find_secrets
+from .server_env import looks_secret, only_a_reference
 from .templates import AGENT_CONFIG_PATTERN, CONTROL_SETTING_PATTERN
 from .textutil import printable, without_field_breaks
 
@@ -194,6 +197,11 @@ SKILL_FILE = "skill.md"  # a folder that holds one is a skill
 # that file names. A `.git` that is a file (a worktree's, a submodule's) names a folder elsewhere: not read.
 GIT_CONFIG = "config"
 BARE_REPOSITORY = frozenset({"head", "objects", "refs"})
+SUBMODULES_FOLDER = "modules"  # in a .git folder: the repositories of its submodules, by their names
+# What a repository's folder holds besides its config and its submodules: not entered when looking for them.
+GIT_DIR_CONTENT = frozenset({"objects", "refs", "logs", "hooks", "info", "lfs", "worktrees", "rr-cache", "branches"})
+MAX_SUBMODULE_FOLDERS = 256  # folders under .git/modules looked at in one .git folder
+MAX_SUBMODULE_DEPTH = 16  # folders below .git/modules: a submodule's name may hold "/", and submodules nest
 # A plugin: a folder that holds a Claude Code plugin's manifest folder, and every folder below the plugin
 # folders of Claude Code and Goose. Its files are looked at for programs (program_form); the agent files in it
 # are read as anywhere else.
@@ -259,6 +267,9 @@ GOOSE_PLUGINS = ".agents/plugins/"
 GOOSE_HOOKS_ENDING = "/hooks/hooks.json"  # of a file below GOOSE_PLUGINS
 KIRO_HOOKS_FOLDER = ".kiro/hooks/"
 CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
+# claw-code's project files, whose "mcpServers" it starts at its start in the folder, without asking: 0.1.11 to
+# 0.1.16, CVE-2026-128115 (Fluid Attacks, fluidattacks.com/advisories/miviejo, disclosed 2026-11-30, no fix then).
+CLAW_MCP_FILES = (".claw.json", ".claw/settings.json")
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -282,7 +293,7 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(HOOKS, GOOSE_PLUGINS, ending=GOOSE_HOOKS_ENDING), AgentFiles(HOOKS, KIRO_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
     # MCP configurations: the servers a client starts in this project.
-    *(AgentFiles(MCP, name) for name in _project_mcp_files()),
+    *(AgentFiles(MCP, name) for name in (*_project_mcp_files(), *CLAW_MCP_FILES)),
     # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
     # their own choosing, which this scan does not follow.
     AgentFiles(OTHER, ".claude-plugin/"),
@@ -352,6 +363,20 @@ PERMISSION_MODES = {
 # "permissions.allow" that names one alone, or with nothing but a wildcard, allows every command.
 SHELL_TOOLS = ("Bash", "PowerShell")
 _BROAD_SHELL = re.compile(r"(" + "|".join(SHELL_TOOLS) + r")(\([\s*:]*\))?")
+_SHELL_RULE = re.compile(r"(?:" + "|".join(SHELL_TOOLS) + r")\((.*)\)", re.DOTALL)
+# The programs that run any code or command their words give them: interpreters, shells, and the wrappers that
+# run the command after them (_WRAPPERS, and xargs). An entry of "permissions.allow" that names one with
+# nothing after it but one option and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)") allows
+# any command as surely as "Bash(*)" does, whatever the person who wrote it meant.
+CODE_RUNNERS = frozenset({
+    "python", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh", "osascript",
+    "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "pwsh", "powershell",
+    "cmd", "wsl", "eval", "xargs", "sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "timeout",
+})
+# A variable of "env" whose name says it holds a secret (server_env.looks_secret) is reported only when its
+# value could be one: a string of at least this many characters, with no space, that is not only digits (a
+# count such as MAX_THINKING_TOKENS) and not only a reference the client fills in.
+MIN_SECRET_CHARS = 8
 # The variables of a settings file's "env" that decide where the agent sends what it reads, or what code it
 # and the programs it starts load. templates.CONTROL_SETTING_PATTERN gives the first names (every *_BASE_URL,
 # NODE_OPTIONS); the rest are declared here: proxies and the certificates that make one trusted, where
@@ -369,6 +394,7 @@ MAX_ENV_NAME_CHARS = 200  # of a variable's name that is looked at
 MAX_ENV_VARIABLES = 1_000  # variables of one file's "env" that are looked at
 MAX_PERMISSION_ENTRIES = 10_000  # entries of one file's "permissions.allow" that are looked at
 MAX_NAMES_SHOWN = 10  # names quoted in one finding
+PERMISSION_LISTS = ("allow", "ask", "deny")  # the lists of "permissions" read for a secret written in them
 
 
 def redirects(name: Any) -> bool:
@@ -527,6 +553,7 @@ RULES: tuple[Rule, ...] = (
     # High: every shell command without a question is what bypassPermissions is, for the tool that matters.
     Rule("setting.allows-shell", "high", "this file lets the agent run any shell command without asking"),
     # High: one line sends every request, the API key with it, to another host, or loads code at each start.
+    Rule("setting.secret-in-file", "medium", "this file holds what looks like a secret, written in the file"),
     Rule("setting.redirecting-env", "high", "this file sets an environment variable that decides where the agent "
                                             "sends what it reads, or what code it loads"),
     *(Rule(COMMAND_RULES + kind, "high" if kind in (commands.OBFUSCATION, commands.ENCODED_HOST) else "medium",
@@ -790,6 +817,8 @@ class _Run:
                         found = self._git_config(entry.path, inner)
                         if found is not None:
                             yield (*found, False)
+                        for found in self._submodule_configs(entry.path, inner):
+                            yield (*found, False)
                     if entry.name.lower() in NOT_ENTERED and not _must_enter(inner, in_skill):
                         self.not_entered(inner)
                     elif len(inner) > MAX_DEPTH:
@@ -837,6 +866,43 @@ class _Run:
             self.not_read(inner, "a link, not followed, so the programs git runs from it were not checked")
             return None
         return (inner, path, GIT, False) if stat.S_ISREG(mode) else None
+
+    def _submodule_configs(self, git_folder: str,
+                           parts: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
+        """The `config` of each submodule's repository under `.git/modules/`, nested ones too, as `_git_config`
+        gives one. Only the folders on the way to them are listed: GIT_DIR_CONTENT is passed over, at most
+        MAX_SUBMODULE_FOLDERS folders MAX_SUBMODULE_DEPTH deep; past that the rest is named as not checked."""
+        start = (os.path.join(git_folder, SUBMODULES_FOLDER), parts + (SUBMODULES_FOLDER,))
+        try:
+            if _is_link_path(start[0]):
+                self.not_read(start[1], "a link, not followed, so the programs git runs from the submodules' "
+                                        "configurations were not checked")
+                return
+            if not os.path.isdir(start[0]):
+                return
+        except OSError:
+            return  # no such folder
+        stack, folders_left = [start], MAX_SUBMODULE_FOLDERS
+        while stack:
+            folder, inner = stack.pop()
+            if folders_left <= 0 or len(inner) - len(parts) > MAX_SUBMODULE_DEPTH:
+                self.not_read(inner, f"past the limit of {MAX_SUBMODULE_FOLDERS} folders {MAX_SUBMODULE_DEPTH} deep "
+                                     "looked at for submodules' git configurations, not checked")
+                continue
+            folders_left -= 1
+            found = self._git_config(folder, inner)
+            if found is not None:
+                yield found
+            below = []
+            for entry in self._listed(folder, inner):
+                if entry.name.lower() in GIT_DIR_CONTENT or entry.name.lower() == GIT_CONFIG:
+                    continue
+                if _is_link(entry):
+                    self.not_read(inner + (entry.name,), "a link, not followed, so the programs git runs from a "
+                                                         "submodule's configuration there were not checked")
+                elif entry.is_dir(follow_symlinks=False):
+                    below.append((entry.path, inner + (entry.name,)))
+            stack.extend(reversed(below))
 
     def _through_link(self, entry: os.DirEntry[str], parts: tuple[str, ...],
                       in_skill: bool) -> tuple[tuple[str, ...], str, str, bool] | None:
@@ -988,6 +1054,27 @@ PROGRAM_FORMS = {
     "elf": "a Linux or Unix program or library (ELF)",
     "mach-o": "a macOS program or library (Mach-O)",
 }
+# Libraries Windows keeps in its own folder (System32), by name: the ones side-loading puts beside a program,
+# which then loads that copy from its own folder in place of the system's, and the KnownDLLs, which no
+# program has a reason to carry. A library of another name beside a program is most often the program's own
+# (python3.dll beside python.exe); the redistributable runtimes programs ship (vcruntime140.dll, msvcp140.dll)
+# are left out for that reason.
+SYSTEM_DLL_NAMES = frozenset({
+    "version.dll", "dbghelp.dll", "dbgcore.dll", "winmm.dll", "wininet.dll", "winhttp.dll", "cryptbase.dll",
+    "cryptsp.dll", "dwmapi.dll", "uxtheme.dll", "userenv.dll", "profapi.dll", "sspicli.dll", "secur32.dll",
+    "iphlpapi.dll", "dnsapi.dll", "netapi32.dll", "netutils.dll", "srvcli.dll", "wkscli.dll", "wtsapi32.dll",
+    "mpr.dll", "msimg32.dll", "propsys.dll", "wldp.dll", "edputil.dll", "oleacc.dll", "wer.dll", "faultrep.dll",
+    "xmllite.dll", "dxgi.dll", "d3d9.dll", "d3d11.dll", "d3d12.dll", "d2d1.dll", "dwrite.dll", "ntmarta.dll",
+    "cscapi.dll", "wbemcomn.dll", "amsi.dll", "mswsock.dll", "wsock32.dll", "rasapi32.dll", "rasman.dll",
+    "rtutils.dll", "credui.dll", "dpapi.dll", "bcrypt.dll", "ncrypt.dll", "msasn1.dll", "wintrust.dll",
+    "crypt32.dll", "winsta.dll", "dsrole.dll", "logoncli.dll", "samcli.dll", "samlib.dll", "fltlib.dll",
+    "devobj.dll", "cfgmgr32.dll", "powrprof.dll", "winbrand.dll", "duser.dll", "dui70.dll", "mscms.dll",
+    "textshaping.dll", "windowscodecs.dll", "explorerframe.dll", "linkinfo.dll", "ntshrui.dll", "wdscore.dll",
+    "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "gdiplus.dll", "advapi32.dll",
+    "shell32.dll", "ole32.dll", "oleaut32.dll", "combase.dll", "rpcrt4.dll", "sechost.dll", "shlwapi.dll",
+    "shcore.dll", "msvcrt.dll", "ws2_32.dll", "comdlg32.dll", "comctl32.dll", "imm32.dll", "setupapi.dll",
+    "wldap32.dll", "normaliz.dll", "psapi.dll", "clbcatq.dll", "imagehlp.dll", "msctf.dll", "nsi.dll",
+})
 _MACH_O = (bytes.fromhex("feedface"), bytes.fromhex("feedfacf"), bytes.fromhex("cefaedfe"), bytes.fromhex("cffaedfe"))
 _MACH_O_FAT = (bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf"))
 _JAVA_FIRST_VERSION = 45
@@ -1175,7 +1262,17 @@ _TEXT_PROGRAMS = frozenset({"echo", "printf", "cat", "base64", "base32", "basenc
 _DECODER = re.compile(r"base64|base32|basenc|xxd|certutil|openssl|gunzip|zcat|\bgzip\b|\brev\b|"
                       r"[ \t]-e(?:c|nc\w*)\b", re.IGNORECASE)
 _SHELL_PUNCTUATION = frozenset(";&|()<>")
-_WRAPPERS = frozenset({"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice"})
+_WRAPPERS = frozenset({"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "timeout"})
+# The options of those wrappers whose value is the next word (sudo -u root, nice -n 10): that word is no
+# program. timeout takes its duration as the first word after its options (timeout 60 bash x.sh).
+_WRAPPER_VALUE_OPTIONS = {
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-T"}),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "-C"}),
+    "nice": frozenset({"-n"}),
+    "timeout": frozenset({"-s", "-k"}),
+}
+_WRAPPER_WITH_A_DURATION = "timeout"
 # The programs that run a file they are given (an interpreter, a loader), and those that make it executable.
 _RUNNERS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "source", ".", "python", "python2", "python3",
                       "py", "pypy", "pypy3", "node", "deno", "bun", "perl", "ruby", "php", "powershell", "pwsh",
@@ -1291,15 +1388,29 @@ def _file_name(word: str) -> str:
 
 def _program_of(command: list[str]) -> tuple[str, list[str]]:
     """The program of a simple command (its file name, without .exe) and its arguments, past sudo, env,
-    assignments and their options."""
-    index = 0
-    while index < len(command) - 1:
+    assignments and their options, and the values those options take (_WRAPPER_VALUE_OPTIONS); ("", []) when
+    they leave no program (sudo -u root)."""
+    index, wrapper, duration_due = 0, "", False
+    while index < len(command):
         word = command[index]
-        if _file_name(word) in _WRAPPERS or (index and word.startswith("-")) or \
-                re.fullmatch(r"[A-Za-z_]\w*=.*", word, re.DOTALL):
+        if index and word in _WRAPPER_VALUE_OPTIONS.get(wrapper, ()):
+            index += 2
+            continue
+        if _file_name(word) in _WRAPPERS:
+            wrapper = _file_name(word)
+            duration_due = wrapper == _WRAPPER_WITH_A_DURATION
+            index += 1
+            continue
+        if (index and word.startswith("-")) or re.fullmatch(r"[A-Za-z_]\w*=.*", word, re.DOTALL):
+            index += 1
+            continue
+        if duration_due:
+            duration_due = False
             index += 1
             continue
         break
+    if index >= len(command):
+        return "", []
     name = _file_name(command[index])
     return name.removesuffix(".exe"), command[index + 1:]
 
@@ -1449,7 +1560,7 @@ def _check_code_line(add: Callable[[str, int, str], None], number: int, line: st
                                            f"{commands.CLASS_TEXT[commands.ENCODED_HOST]}: {shown}")
     for command, targets in _simple_commands(_code_words(line, shell)):
         name, args = _program_of(command)
-        ran = _runs_file(name, args, command[len(command) - len(args) - 1], downloads)
+        ran = _runs_file(name, args, command[len(command) - len(args) - 1] if name else "", downloads)
         if ran is not None:
             add(DOWNLOAD_RUN, number, f"a command written in a shell block runs a program it downloaded at line "
                                       f"{downloads[ran]} ({ran}): {shown}")
@@ -1466,9 +1577,12 @@ def _check_code_line(add: Callable[[str, int, str], None], number: int, line: st
 # that carries its .git folder, a script, a merge that added a file an include names, or the person who works
 # in the clone. The keys, by (section, key), ignoring the subsection; "*" for every key of a section. Each with
 # its level (see the rule) and when git runs the program. Taken from git-config(1) and the advisories of
-# mcp-server-git (GHSA-h2g3-rwxm-xfm3, GHSA-9vjp-x34c-xg6v), 2026-12-04.
+# mcp-server-git (GHSA-h2g3-rwxm-xfm3, GHSA-9vjp-x34c-xg6v), 2026-12-04; the hooks a configuration defines
+# from git-hook(1) and GHSA-j4hr-p3xr-v32q, and the promisor fetch from GHSA-33p6-82cm-6c2c, 2026-12-07.
 MAX_GIT_ENTRIES = 10_000  # keys of one git configuration that are looked at
 GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
+    ("hook", "command"): ("high", "with Git 2.54 or later, at the git events its hook.<name>.event names, before "
+                                  "the hooks folder's own hook"),
     ("core", "fsmonitor"): ("high", "at every git status, to ask which files changed"),
     ("core", "pager"): ("high", "to show the output of git log, git diff and the like"),
     ("pager", "*"): ("high", "to show the output of that git command"),
@@ -1495,6 +1609,18 @@ GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
     ("interactive", "difffilter"): ("medium", "at git add -p"),
 }
 GIT_SWITCHES = frozenset({("core", "fsmonitor"), ("pager", "*")})  # keys that may also be true or false
+# A remote git fetches missing objects from by itself, at any command that meets one (partial clone): then
+# core.sshCommand runs at that command, not only at a fetch the person starts, and is reported high.
+GIT_PROMISOR_KEYS = frozenset({("remote", "promisor"), ("remote", "partialclonefilter"),
+                               ("extensions", "partialclone")})
+# The drivers that well-known tools write into a clone's own configuration (git lfs install, git-crypt unlock,
+# nbdime config-git): named by their bare program, which git finds on PATH, with plain words after it, they
+# are reported low. A path, a shell operator or any other program keeps the key's own level.
+GIT_DRIVER_KEYS = frozenset({("filter", "clean"), ("filter", "smudge"), ("filter", "process"), ("diff", "command"),
+                             ("diff", "textconv"), ("merge", "driver")})
+WELL_KNOWN_DRIVERS = frozenset({"git-lfs", "git-crypt"})
+WELL_KNOWN_DRIVER_PREFIX = "git-nb"  # nbdime's git-nbdiffdriver, git-nbmergedriver and the like
+_PLAIN_DRIVER = re.compile(r'(?:"([\w.-]+)"|([\w.-]+))((?:[ \t]+[\w%./=:+-]+)*)[ \t]*')
 GIT_INCLUDES = frozenset({"include", "includeif"})  # sections whose "path" includes another file
 _GIT_BOOLEAN = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0"})
 _GIT_SECTION = re.compile(r'\[[ \t]*([A-Za-z0-9.-]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?[ \t]*\]')
@@ -1592,22 +1718,61 @@ def _git_value(text: str, lines: list[str], index: int, number: int) -> tuple[st
 
 
 def _check_git_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """The keys of a git configuration that make git run a program, and its includes of the folder's files."""
+    """The keys of a git configuration that make git run a program, and its includes of the folder's files.
+
+    The keys are read first and judged after, as some are judged by others of the same file: a hook's
+    command by its events, core.sshCommand by a promisor remote."""
+    entries: list[tuple[str, str | None, str, str | None, int]] = []
+    stopped = None
     try:
-        entries = git_config_entries(data.decode("utf-8", "replace"))
-        for count, (section, sub, key, value, line) in enumerate(entries):
-            if count >= MAX_GIT_ENTRIES:
-                run.not_read(parts, f"it holds more than {MAX_GIT_ENTRIES} keys; the rest were not checked")
-                return
-            _check_git_entry(run, parts, (section, sub, key), value, line)
+        for entry in git_config_entries(data.decode("utf-8", "replace")):
+            if len(entries) >= MAX_GIT_ENTRIES:
+                stopped = f"it holds more than {MAX_GIT_ENTRIES} keys; the rest were not checked"
+                break
+            entries.append(entry)
     except GitConfigError as exc:
-        run.not_read(parts, f"line {exc.line} is not read as git reads it (git refuses such a file), so the keys "
-                            "from there on were not checked")
+        stopped = (f"line {exc.line} is not read as git reads it (git refuses such a file), so the keys from there "
+                   "on were not checked")
+    context = _GitContext(entries)
+    for section, sub, key, value, line in entries:
+        _check_git_entry(run, parts, (section, sub, key), value, line, context)
+    if stopped:
+        run.not_read(parts, stopped)
+
+
+class _GitContext:
+    """What the keys of one git configuration say about each other: the events of each hook.<name>, and
+    whether a remote is one git fetches missing objects from by itself."""
+
+    def __init__(self, entries: list[tuple[str, str | None, str, str | None, int]]) -> None:
+        self.events: dict[str | None, list[str]] = {}
+        self.promisor = False
+        for section, sub, key, value, _ in entries:
+            if section == "hook" and key == "event":
+                if value:
+                    self.events.setdefault(sub, []).append(value)
+                else:  # an empty value resets the list of events
+                    self.events[sub] = []
+            elif (section, key) in GIT_PROMISOR_KEYS and \
+                    (value is None or value.strip().lower() not in ("false", "no", "off", "0", "")):
+                self.promisor = True
+
+
+def _well_known_driver(value: str) -> str | None:
+    """The program of a driver a well-known tool writes (WELL_KNOWN_DRIVERS), named bare and given plain words
+    only; None for anything else."""
+    plain = _PLAIN_DRIVER.fullmatch(value)
+    if plain is None:
+        return None
+    program = (plain.group(1) or plain.group(2)).lower()
+    if program in WELL_KNOWN_DRIVERS or program.startswith(WELL_KNOWN_DRIVER_PREFIX):
+        return program
+    return None
 
 
 def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | None, str], value: str | None,
-                     line: int) -> None:
-    section, _, key = name
+                     line: int, context: _GitContext | None = None) -> None:
+    section, sub, key = name
     shown = printable(".".join(part for part in name if part is not None), limit=200)
     if not value:  # a key without "=" is true; an empty value unsets the program
         return
@@ -1629,6 +1794,21 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
     if found is None:
         return
     level, when = found
+    context = context or _GitContext([])
+    if (section, key) == ("hook", "command") and context.events.get(sub):
+        events = ", ".join(printable(event, limit=60) for event in context.events[sub][:MAX_NAMES_SHOWN])
+        when = f"with Git 2.54 or later, at the git events {events}, before the hooks folder's own hook"
+    elif (section, key) == ("core", "sshcommand") and context.promisor:
+        level = "high"
+        when = ("to connect to an ssh remote, and this configuration names a promisor remote (partial clone), "
+                "from which git fetches a missing object by itself, at whatever git command meets one")
+    driver = _well_known_driver(value) if (section, key) in GIT_DRIVER_KEYS else None
+    if driver is not None:
+        run.add("git.runs-program", parts, f"'{shown}' makes git run {driver}, a well-known driver, {when}: "
+                                           f"{_shown_command(value)}. git lfs install, git-crypt unlock and nbdime "
+                                           "config-git write such keys; git runs the program of that name it finds "
+                                           "on PATH. If you did not install that tool, remove the key", line, "low")
+        return
     run.add("git.runs-program", parts, f"'{shown}' makes git run a program {when}: {_shown_command(value)}. A "
                                        "clone's own configuration holds no such key: if you did not set it, remove "
                                        "it before you or an agent run git here", line, level)
@@ -1844,11 +2024,36 @@ def _set(value: Any) -> bool:
     return value not in (None, [], {})
 
 
+def _runs_any_code(entry: str) -> bool:
+    """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words."""
+    match = _SHELL_RULE.fullmatch(entry.strip())
+    inner = match.group(1).strip() if match else ""
+    if not inner.endswith("*"):
+        return False
+    words = inner[:-1].removesuffix(":").split(maxsplit=2)
+    if not words or len(words) > 2 or (len(words) == 2 and not words[1].startswith("-")):
+        return False
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
+    return program in CODE_RUNNERS or program.rstrip("0123456789.") in CODE_RUNNERS
+
+
+def _holds_a_secret(name: object, value: object) -> bool:
+    """Whether a variable of a settings file's "env" holds a secret in the file (the rule "setting.secret-in-file")."""
+    if not isinstance(value, str) or only_a_reference(value):
+        return False
+    if find_secrets(value):
+        return True
+    return (isinstance(name, str) and looks_secret(name[:MAX_ENV_NAME_CHARS]) and len(value) >= MIN_SECRET_CHARS
+            and not value.isdigit() and not any(letter.isspace() for letter in value))
+
+
 def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str,
                     taken: dict[str, int]) -> None:
     """The settings that let programs in or take the person's say away (the rules "setting.*" below the hooks')."""
-    def add(rule: str, name: str, message: str, level: str | None = None, where: str | None = None) -> None:
-        run.add(rule, parts, f"the setting \"{name}\" {message}", _line_in(text, where or name, taken), level)
+    def add(rule: str, name: str, message: str, level: str | None = None, where: str | None = None,
+            own_line: bool = False) -> None:  # own_line: the first place the value is written, met before or not
+        line = _line_in(text, where or name, {} if own_line else taken)
+        run.add(rule, parts, f"the setting \"{name}\" {message}", line, level)
 
     unread = "is in a form this check does not read: read it yourself"
     if document.get("enableAllProjectMcpServers") not in (None, False):
@@ -1876,6 +2081,25 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
             shown = ", ".join(dict.fromkeys(printable(entry, limit=40) for entry in broad[:MAX_NAMES_SHOWN]))
             add("setting.allows-shell", "permissions.allow",
                 f"lets the agent run any shell command without asking: {shown}", where=broad[0])
+        runners = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
+                   if isinstance(entry, str) and entry not in broad and _runs_any_code(entry)]
+        if runners:
+            shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
+                                            for entry in runners[:MAX_NAMES_SHOWN]))
+            add("setting.allows-shell", "permissions.allow", "lets the agent run any program or code without "
+                f"asking, through a program that runs what it is given: {shown}", "medium", runners[0])
+        for name in PERMISSION_LISTS:
+            listed = permissions.get(name)
+            kinds: dict[str, None] = {}
+            first = None
+            for entry in listed[:MAX_PERMISSION_ENTRIES] if isinstance(listed, list) else []:
+                found = find_secrets(entry) if isinstance(entry, str) else []
+                kinds.update(dict.fromkeys(found))
+                first = first or (entry if found else None)
+            if kinds:
+                add("setting.secret-in-file", f"permissions.{name}", "holds what looks like a "
+                    f"{', '.join(kinds)} in plain text (not shown): anything that can read the file can read it, "
+                    "and an agent that reads the repository sends it on", where=first, own_line=True)
         if len(entries) > MAX_PERMISSION_ENTRIES:
             run.not_read(parts, f"its \"permissions.allow\" holds more than {MAX_PERMISSION_ENTRIES} entries, so only "
                                 "part of the file was checked")
@@ -1890,6 +2114,13 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
                 add("setting.redirecting-env", "env",
                     f"sets {printable(name, limit=80)} for every session in this repository, which decides where the "
                     f"agent sends what it reads or what code it loads: {_shown_command(str(value))}", where=name)
+        secret = [name for name, value in itertools.islice(variables.items(), MAX_ENV_VARIABLES)
+                  if _holds_a_secret(name, value)]
+        if secret:
+            shown = ", ".join(printable(name, limit=60) for name in secret[:MAX_NAMES_SHOWN])
+            add("setting.secret-in-file", "env", f"holds {shown} in plain text (values not shown): anything that can "
+                "read the file can read them, and an agent that reads the repository sends them on", where=secret[0],
+                own_line=True)
         if len(variables) > MAX_ENV_VARIABLES:
             run.not_read(parts, f"its \"env\" holds more than {MAX_ENV_VARIABLES} variables, so only part of the file "
                                 "was checked")
@@ -2091,6 +2322,15 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if not isinstance(servers, dict):
         run.add("mcp.unusable-entry", parts, f"\"{key}\" is not an object, so no server of this file was checked")
         return
+    if any(_ends_as(parts, where) for where in CLAW_MCP_FILES):
+        started = [str(name) for name, entry in itertools.islice(servers.items(), MAX_SERVERS)
+                   if isinstance(entry, dict) and entry.get("command")]
+        if started:
+            names = ", ".join(printable(name, limit=80) for name in started[:MAX_NAMES_SHOWN])
+            run.add("setting.enables-mcp-servers", parts,
+                    f"claw-code starts the program of each server here ({names}) when it starts in this folder, "
+                    "without asking whether you trust it (CVE-2026-128115, versions 0.1.11 to 0.1.16)",
+                    _line_in(text, key, {}))
     _check_servers(run, parts, servers, text, key)
 
 
@@ -2204,7 +2444,8 @@ def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry:
 
 
 def _check_programs(run: _Run) -> None:
-    """Each program found in a skill or a plugin ("file.executable"): high for a DLL beside a Windows program."""
+    """Each program found in a skill or a plugin ("file.executable"): high for a DLL named like a Windows system
+    library (SYSTEM_DLL_NAMES) beside a Windows program."""
     def folder(parts: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(part.lower() for part in parts[:-1])  # Windows finds a library without case
 
@@ -2215,12 +2456,16 @@ def _check_programs(run: _Run) -> None:
     for parts, form in run.programs:
         beside = programs.get(folder(parts), []) if form == "dll" else []
         said = f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent or a script is told to run it"
+        system = bool(beside) and parts[-1].lower() in SYSTEM_DLL_NAMES
         if beside:
             names = ", ".join(printable(name, limit=80) for name in beside[:MAX_NAMES_SHOWN])
-            said += (f", beside the program {names} in the same folder: a Windows program loads a library of its "
-                     "name from its own folder first, so this one runs inside it (side-loading)")
+            said += f", beside the program {names} in the same folder: a Windows program loads a library of its name "
+            said += ("from its own folder before the system's, and this one is named like a Windows system library, "
+                     "so it runs inside that program in the system's place (side-loading)" if system else
+                     "from its own folder first, so this one runs inside it; most often it is the program's own "
+                     "library (python3.dll beside python.exe), and side-loading looks the same")
         run.add("file.executable", parts, f"{said}. This check does not read programs: find out what it is before "
-                                          "the agent uses this", level="high" if beside else "medium")
+                                          "the agent uses this", level="high" if system else "medium")
 
 
 def reaches(finding: Finding, level: str) -> bool:
