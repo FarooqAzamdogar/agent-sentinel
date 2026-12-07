@@ -139,7 +139,9 @@ class EveryExampleGivesItsResult(unittest.TestCase):
             with self.subTest(tool=result.example.tool):
                 self.assertNotIn(tool_examples.fake_token(), shown)
                 self.assertNotIn(sys.executable, shown)
-                self.assertNotIn(tempfile.gettempdir(), shown)
+                # The lab's own folder, not the temporary folder it is in: on Linux that is /tmp, and the
+                # events of the examples have paths such as /home/dev/.qwen/tmp/chats.
+                self.assertNotIn(tool_examples.LAB_PREFIX, shown)
 
     def test_the_page_holds_what_the_runs_print(self):
         recorded = re.search(r'data-recorded-on="([^"]+)"', self.section)

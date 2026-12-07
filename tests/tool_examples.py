@@ -1003,9 +1003,12 @@ class Outcome:
     trimmed: bool  # a line of the output, other than a blank one, is left out or cut short
 
 
+LAB_PREFIX = "agent-sentinel-examples-"  # how the lab's folder is named, under whatever the temporary folder is
+
+
 def run_all(examples: tuple[Example, ...] = EXAMPLES) -> list[Outcome]:
     """Run every example in one temporary lab; return what each gave."""
-    with tempfile.TemporaryDirectory(prefix="agent-sentinel-examples-") as folder:
+    with tempfile.TemporaryDirectory(prefix=LAB_PREFIX) as folder:
         lab = Lab(Path(folder))
         return [outcome(lab, example) for example in examples]
 
