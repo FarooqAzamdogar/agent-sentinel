@@ -196,6 +196,7 @@ import json
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -203,7 +204,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from . import jsonutil
-from .filelock import NotARegularFile, lock_file, read_regular_file, replace_file, unlock_file
+from .filelock import (
+    MAX_LOCK_PAUSE_SECONDS, NotARegularFile, lock_file, read_regular_file, replace_file, unlock_file,
+)
 from .textutil import printable
 
 PINS_VERSION = 2
@@ -248,6 +251,11 @@ MAX_PINNED_BYTES = MAX_FILE_BYTES - 1024 * 1024
 MAX_FIRST_SEEN_CHARS = 64
 # How long a writer waits for another one to be done with the pins file before it gives up (pins_lock).
 LOCK_SECONDS = 5.0
+# How long a process that let the pins lock go waits before it takes the same lock again (pins_lock): a writer
+# waiting for it looks again at least every MAX_LOCK_PAUSE_SECONDS, so it has its turn in that time. Without
+# the wait, a writer that saved again and again took the lock back at once, and a waiting one missed every
+# moment it was free until LOCK_SECONDS had passed.
+LOCK_TURN_SECONDS = 3 * MAX_LOCK_PAUSE_SECONDS
 
 # What `check` answers.
 SAME = "same"
@@ -741,6 +749,7 @@ def pins_lock(path: str | Path) -> Iterator[None]:
     within LOCK_SECONDS: the caller then writes nothing.
     """
     lock = lock_path(path)
+    _wait_for_the_others_turn(lock)
     with open(lock, "ab") as handle:
         try:
             lock_file(handle, LOCK_SECONDS)
@@ -750,7 +759,32 @@ def pins_lock(path: str | Path) -> Iterator[None]:
         try:
             yield
         finally:
-            unlock_file(handle)
+            try:
+                unlock_file(handle)
+            finally:
+                _let_go(lock)
+
+
+# The lock this process let go of last, and when (time.monotonic): the one it waits LOCK_TURN_SECONDS to
+# take again. One lock and no more, so nothing grows; a process writes one pins file.
+_last_let_go: tuple[Path, float] | None = None
+_last_let_go_guard = threading.Lock()
+
+
+def _wait_for_the_others_turn(lock: Path) -> None:
+    """Wait until LOCK_TURN_SECONDS have passed since this process let `lock` go, if it did."""
+    with _last_let_go_guard:
+        last = _last_let_go
+    if last is not None and last[0] == lock:
+        left = last[1] + LOCK_TURN_SECONDS - time.monotonic()
+        if left > 0:
+            time.sleep(min(left, LOCK_TURN_SECONDS))
+
+
+def _let_go(lock: Path) -> None:
+    global _last_let_go
+    with _last_let_go_guard:
+        _last_let_go = (lock, time.monotonic())
 
 
 def now() -> str:
