@@ -939,6 +939,20 @@ pre {
   border-radius: 0 0 14px 14px;
 }
 
+/* A short command to copy: it wraps so that all of it can be read, and a
+   prompt mark shows where each command starts. The mark is not in the text,
+   so it is never copied. */
+.code--wrap pre {
+  overflow-x: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cmd::before {
+  content: "$ ";
+  color: var(--t-comment);
+}
+
 /* More code lies that way (site.js sets the classes). */
 .code::before,
 .code::after {
@@ -1780,6 +1794,10 @@ html:not(.js) .hero {
   box-shadow: var(--shadow-2);
 }
 
+.code--hero .code__bar {
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+}
+
 .works {
   display: grid;
   gap: 0.625rem;
@@ -2112,6 +2130,13 @@ html:not(.js) .hero {
   height: 2px;
   border-radius: 2px;
   background: var(--line-2);
+  transition: opacity var(--t3) var(--ease);
+}
+
+/* A lane nothing travelled: the call was stopped before it, or the result
+   was. It fades, with its label and its arrow. */
+.cp__lane.is-unused {
+  opacity: 0.22;
 }
 
 .cp__lane::after {

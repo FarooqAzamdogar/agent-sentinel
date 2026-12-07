@@ -1296,8 +1296,9 @@
   // of beats in milliseconds from its start. "go" sends a packet along a lane
   // (from, to) and "stop" sends one that halts where the lane ends; "on" and
   // "off" show and hide a part of the picture (its data-cp); "ring" rings the
-  // gate. Its words are in the page: the outcome under the drawing says what
-  // the beats show, and the drawing itself is aria-hidden.
+  // gate; "dim" fades a lane nothing will travel and "lit" brings it back.
+  // Its words are in the page: the outcome under the drawing says what the
+  // beats show, and the drawing itself is aria-hidden.
   var CP_ORDER = ['allowed', 'asks', 'blocked', 'withheld'];
   var CP_SCRIPTS = {
     // Allowed: the call goes on to the tool, and its result is scanned on the way back.
@@ -1315,8 +1316,10 @@
     asks: [
       ['go', 'call-asks', 'a-out', 200, 1000],
       ['ring', 1000], ['on', 'b-ask', 1000], ['on', 'glow-ask', 1000], ['on', 'prompt', 1100],
+      ['dim', 'b-out', 1000], ['dim', 'b-back', 1000],
       ['on', 'prompt-yes', 2700],
       ['off', 'prompt', 3100], ['off', 'b-ask', 3100], ['off', 'glow-ask', 3100],
+      ['lit', 'b-out', 3100], ['lit', 'b-back', 3100],
       ['on', 'b-approved', 3100], ['on', 'glow-ok', 3100], ['off', 'prompt-yes', 3400],
       ['go', 'call-asks', 'b-out', 3400, 4200],
       ['on', 't-ran', 4200],
@@ -1329,6 +1332,7 @@
     blocked: [
       ['stop', 'call-blocked', 'a-out', 200, 1000],
       ['ring', 1000], ['on', 'b-block', 1000], ['on', 'glow-bad', 1000], ['on', 't-never', 1300],
+      ['dim', 'b-out', 1000], ['dim', 'b-back', 1000],
       ['go', 'refusal', 'a-back', 1900, 2700],
       ['on', 'a-refusal', 2700]
     ],
@@ -1342,7 +1346,7 @@
       ['ring', 3500], ['off', 'b-allow', 3500], ['off', 'glow-ok', 3500],
       ['on', 'b-withheld', 3500], ['on', 'glow-bad', 3500],
       ['go', 'refusal', 'a-back', 4200, 5000],
-      ['on', 'a-withheld', 5000]
+      ['on', 'a-withheld', 5000], ['dim', 'a-back', 5000]
     ]
   };
   // How long an outcome stays before the next scenario plays by itself.
@@ -1482,6 +1486,9 @@
       Object.keys(parts).forEach(function (name) {
         parts[name].classList.remove('is-on');
       });
+      Object.keys(lanes).forEach(function (name) {
+        lanes[name].classList.remove('is-unused');
+      });
       playing = false;
     }
 
@@ -1515,6 +1522,16 @@
     function play(name) {
       var moving = canMove && motionAllowed();
       var end = 0;
+
+      // At its moment when the picture moves; at once when it shows the end.
+      function now(action, delay) {
+        if (moving) {
+          later(action, delay);
+        } else {
+          action();
+        }
+      }
+
       clear();
       show(name);
       CP_SCRIPTS[name].forEach(function (beat) {
@@ -1532,15 +1549,18 @@
               running.push(ringOnce(ring));
             }, beat[1]);
           }
+        } else if (kind === 'dim' || kind === 'lit') {
+          if (lanes[beat[1]]) {
+            end = Math.max(end, beat[2]);
+            now(function () {
+              lanes[beat[1]].classList.toggle('is-unused', kind === 'dim');
+            }, beat[2]);
+          }
         } else if (parts[beat[1]]) {
           end = Math.max(end, beat[2]);
-          if (moving) {
-            later(function () {
-              parts[beat[1]].classList.toggle('is-on', kind === 'on');
-            }, beat[2]);
-          } else {
+          now(function () {
             parts[beat[1]].classList.toggle('is-on', kind === 'on');
-          }
+          }, beat[2]);
         }
       });
       if (!moving) {
