@@ -312,7 +312,8 @@ PRESET_NAMES = (
     ".config/gh", ".config/gcloud", ".config/github-copilot", "C:\\Users\\me\\CONFIG~1\\gh",
     "/proc/self/environ", "claude_desktop_config.json", ".claude.json",
     ".cursor/mcp.json", ".vscode/mcp.json", "/code/user/mcp.json",
-    ".claude/.credentials.json", "/home/me/.codex/auth.json",
+    ".claude/.credentials.json", "/home/me/.codex/auth.json", "/home/me/.gem/credentials",
+    "C:\\Users\\me\\GEM~1\\credentials",
 )
 
 
@@ -380,7 +381,7 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     # MCP clients' own configuration, which no tool description names.
     ONLY_IN_THE_PRESET = frozenset({
         "azure", "pgpass", "gcloud", "github-copilot", "vscode", "code", "user",
-        "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth",
+        "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth", "gem",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
