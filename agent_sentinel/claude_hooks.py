@@ -700,8 +700,12 @@ def origin_fields(event: dict[str, Any]) -> dict[str, str]:
 
 # ---- answering the command's events -------------------------------------------------------------
 
-def answer_event(data: bytes, settings: HookSettings) -> HookAnswer:
-    """The answer to one event as `agent-sentinel hook claude-code` reads it: the raw bytes from stdin."""
+def answer_event(data: bytes, settings: HookSettings,
+                 seen: Callable[[dict[str, Any]], None] | None = None) -> HookAnswer:
+    """The answer to one event as `agent-sentinel hook claude-code` reads it: the raw bytes from stdin.
+
+    seen: given the event as soon as it has been read (the hook's deadline, cli_hook.Deadline).
+    """
     try:
         event = read_event(data)
     except MalformedEvent as exc:
@@ -712,6 +716,8 @@ def answer_event(data: bytes, settings: HookSettings) -> HookAnswer:
         reason = f"the hook event could not be read: {exc}"
         ref = _log_failure(settings.audit, None, reason, RULE_MALFORMED, settings)
         return failed_answer(exc.event_name, ref)
+    if seen is not None:
+        seen(event)
     name = event["hook_event_name"]
     if name not in HANDLED_EVENTS:
         # Not an event this hook checks (it was installed for one more than it should be): let it be.
@@ -965,6 +971,28 @@ def failed_answer(event_name: str | None, ref: str) -> HookAnswer:
     if event_name == POST_TOOL_USE_FAILURE:
         return HookAnswer({"continue": False, "stopReason": stop}, EXIT_OK, stop)
     return HookAnswer({"continue": False, "stopReason": stop}, EXIT_BLOCK, stop)
+
+
+def late_answer(event_name: str | None, ref: str) -> HookAnswer:
+    """The answer when the check of an event ran past the hook's deadline (cli_hook.Deadline): failed_answer's.
+
+    But for SessionStart, which only the user is told about, as when the
+    session could not be started: a session whose state was not written in
+    time is treated as if it had read everything.
+    """
+    if event_name == SESSION_START:
+        return HookAnswer(exit_code=EXIT_BLOCK, message=(
+            f"agent-sentinel: the session could not be started in time (ref {ref}): see the audit log. Flow rules "
+            "will treat this session as if it had read everything."))
+    return failed_answer(event_name, ref)
+
+
+def log_late(settings: HookSettings, event: dict[str, Any] | None, reason: str) -> str:
+    """Write the audit record of an event refused because its check ran past the deadline; return its ref.
+
+    Never raises. event: as read, or None when the deadline passed before it was.
+    """
+    return _log_failure(settings.audit, event, reason, RULE_HOOK_FAILED, settings)
 
 
 def _policy_problem(path: Path, error: Exception) -> str:

@@ -131,6 +131,13 @@ SECOND_SIGHTINGS = (BEFORE_SHELL, BEFORE_MCP, BEFORE_READ)
 # entry has "failClosed": true.
 EXIT_OK = 0
 EXIT_BLOCK = 2
+# How long the hook may take over one event before it refuses it (hosts.Adapter.deadline_seconds): below the 4
+# seconds `hook install cursor` gives every event but postToolUse, and the 30 it gives postToolUse
+# (cursor_config.HOOK_TIMEOUT_SECONDS, RESULT_TIMEOUT_SECONDS). With "failClosed" Cursor refuses a hook that runs
+# past its timeout too; the deadline adds the audit record, and holds for an entry without "failClosed". An event
+# not read yet gets the longer one.
+DEADLINE_SECONDS = 3.0
+RESULT_DEADLINE_SECONDS = 25.0
 
 # Cursor's tool names in preToolUse, as its reference and its third-party hooks page give them.
 SHELL_TOOL = "Shell"
@@ -672,6 +679,8 @@ ADAPTER = hosts.Adapter(
     # No start says the context is new: the policy a conversation began with stays the one it is held to.
     new_session_sources=(),
     shell_readers=shell_readers,
+    deadline_seconds=RESULT_DEADLINE_SECONDS,
+    event_deadlines={name: DEADLINE_SECONDS for name in EVENTS if name != POST_TOOL_USE},
 )
 
 
