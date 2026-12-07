@@ -184,7 +184,7 @@ class LaunchChecks(DoctorTest):
         self.assertIn("npx mcp-remote@0.1.15 has a known vulnerability, fixed in 0.1.16", texts(found["remote"]))
 
     def test_a_reference_server_is_judged_by_its_release_line(self):
-        # The npm reference servers were numbered by date and went back to 1.0.0: 2.4.0 is the fixed release,
+        # The npm reference servers were numbered by date and went back to 1.0.0: 2.4.2 is the fixed release,
         # and the dated ones, which a package manager ranks above it, never got the fix.
         for program in ("npx", "uvx"):
             self.program_on_path(program)  # the advisories are what is checked here, not the PATH lookup
@@ -192,9 +192,9 @@ class LaunchChecks(DoctorTest):
         code, servers, _ = self.statuses(self.config({
             "dated": self.wrapped("dated", server=["npx", "-y", f"{files}@2026.8.31"]),
             "early": self.wrapped("early", server=["npx", "-y", f"{files}@2.3.0"]),
-            "fixed": self.wrapped("fixed", server=["npx", "-y", f"{files}@2.4.0"]),
+            "fixed": self.wrapped("fixed", server=["npx", "-y", f"{files}@2.4.2"]),
             "git": self.wrapped("git", server=["uvx", "mcp-server-git==2026.11.11"]),
-            "git-fixed": self.wrapped("git-fixed", server=["uvx", "mcp-server-git==2026.11.27"]),
+            "git-fixed": self.wrapped("git-fixed", server=["uvx", "mcp-server-git==2026.12.5"]),
             "fetch": self.wrapped("fetch", server=["uvx", "mcp-server-fetch==2025.4.7"]),
             "inspector": self.wrapped("inspector", server=["npx", "-y", "@modelcontextprotocol/inspector@2.15.0"]),
         }))
@@ -202,13 +202,13 @@ class LaunchChecks(DoctorTest):
         self.assertEqual({server["status"] for server in servers.values()}, {"protected"})
         for name, said in (
             ("dated", f"npx {files}@2026.8.31 has a known vulnerability, and its release line ended at 2026.8.31 "
-                      "without the fix, which is in 2.4.0: "),
-            ("dated", "Change it to 2.4.0, or to a later version numbered like that one"),
-            ("early", f"npx {files}@2.3.0 has a known vulnerability, fixed in 2.4.0: "),
-            ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.11.27: "),
-            ("git", "Update it to 2026.11.27 or later"),
-            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.11.27: "),
-            ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.17.0: "),
+                      "without the fix, which is in 2.4.2: "),
+            ("dated", "Change it to 2.4.2, or to a later version numbered like that one"),
+            ("early", f"npx {files}@2.3.0 has a known vulnerability, fixed in 2.4.2: "),
+            ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.12.5: "),
+            ("git", "Update it to 2026.12.5 or later"),
+            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.12.5: "),
+            ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.18.0: "),
         ):
             with self.subTest(name=name, said=said[:40]):
                 levels = {finding["level"] for finding in servers[name]["findings"] if said in finding["text"]}
