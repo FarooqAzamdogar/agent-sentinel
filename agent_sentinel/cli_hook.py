@@ -136,7 +136,7 @@ The Antigravity CLI is not supported yet.
 # The hosts besides Claude Code that `hook NAME`, `hook install NAME` and `hook uninstall NAME` take. Each is a
 # row of hosts.HOSTS with an adapter (a test holds the two together); the names are written here so that
 # answering a Claude Code event does not load that table.
-OTHER_HOSTS = ("codex", "copilot", "cursor", "gemini")
+OTHER_HOSTS = ("codex", "copilot", "cursor", "gemini", "qwen")
 # How long Claude Code waits for one hook run, in seconds. A timeout blocks the call ("onFailure": "block").
 HOOK_TIMEOUT_SECONDS = 60
 # What the PostToolUse hooks scan by default: what comes from the web and from MCP servers, MCP resources
@@ -166,7 +166,7 @@ OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="hook_command", required=True,
-                                     metavar="{claude-code,codex,copilot,cursor,gemini,install,uninstall}")
+                                     metavar="{claude-code,codex,copilot,cursor,gemini,qwen,install,uninstall}")
     run_parser = commands.add_parser(
         "claude-code", help="answer one Claude Code hook event (what Claude Code runs; the event comes on stdin)",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
@@ -178,16 +178,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             description="Answer one hook event of this host, read as JSON on stdin, in the host's own form.",
         ))
     install = commands.add_parser(
-        "install", help="print the hooks to add for Claude Code, Codex, Copilot, Cursor or Gemini CLI; with --settings FILE "
+        "install", help="print the hooks to add for Claude Code, Codex, Copilot, Cursor, Gemini CLI or Qwen Code; with "
+                        "--settings FILE "
                         "--apply, add them",
         description=(
-            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex, GitHub Copilot, Cursor or Gemini CLI. "
+            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex, GitHub Copilot, Cursor, "
+            "Gemini CLI or Qwen Code. "
             "With --settings FILE, show the change to that file; with --apply too, make it, after a backup."
         ),
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     install.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
-                         help="the host: claude-code, codex, copilot, cursor or gemini")
+                         help="the host: claude-code, codex, copilot, cursor, gemini or qwen")
     _add_paths(install)
     install.add_argument("--settings", metavar="FILE",
                          help="the file to change: a Claude Code settings file, e.g. ~/.claude/settings.json, or "
@@ -195,7 +197,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                               "printed); for copilot a hooks file, by default agent-sentinel's own in the user's "
                               "hooks folder (~/.copilot/hooks/agent-sentinel.json); for cursor a hooks.json, by "
                               "default ~/.cursor/hooks.json; for gemini a settings.json, by default "
-                              "~/.gemini/settings.json")
+                              "~/.gemini/settings.json; for qwen a settings.json, by default "
+                              "~/.qwen/settings.json")
     results = install.add_mutually_exclusive_group()
     results.add_argument("--scan-all-results", action="store_true",
                          help="scan what every tool returns, not only WebFetch, WebSearch, MCP tools and MCP "
@@ -215,13 +218,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "uninstall", help="take agent-sentinel's hooks out of a host's file again; with --apply, write the change",
         description=(
             "Show the change that takes agent-sentinel's own hook entries out of a Claude Code settings file or a "
-            "Codex, Copilot, Cursor or Gemini CLI hooks file; with --apply, make it, after a backup. Every other entry "
+            "Codex, Copilot, Cursor, Gemini CLI or Qwen Code hooks file; with --apply, make it, after a backup. Every "
+            "other entry "
             "stays as it "
             "is."
         ),
     )
     uninstall.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
-                           help="the host: claude-code, codex, copilot, cursor or gemini")
+                           help="the host: claude-code, codex, copilot, cursor, gemini or qwen")
     uninstall.add_argument("--settings", metavar="FILE", required=True, help="the file to take the hooks out of")
     uninstall.add_argument("--apply", action="store_true", help="write the change (after a backup)")
 

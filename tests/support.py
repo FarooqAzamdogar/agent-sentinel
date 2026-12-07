@@ -25,6 +25,9 @@ os.environ.pop("CODEX_HOME", None)
 os.environ.pop("COPILOT_HOME", None)
 # And the variable that switches the grok Terminal UI's Cursor hooks off, which `doctor` names.
 os.environ.pop("GROK_CURSOR_HOOKS_ENABLED", None)
+# And the variables that switch Qwen Code's hooks off, which `doctor` names.
+for _name in ("QWEN_CODE_SAFE_MODE", "QWEN_CODE_SIMPLE"):
+    os.environ.pop(_name, None)
 
 from agent_sentinel import Policy  # noqa: E402
 from agent_sentinel.auditlog import META_EVENTS  # noqa: E402

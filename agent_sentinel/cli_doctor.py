@@ -285,6 +285,7 @@ class Extras:
     copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
     gemini: list[Line] = field(default_factory=list)  # the Gemini CLI hooks (experimental): installed, switched off
+    qwen: list[Line] = field(default_factory=list)  # the Qwen Code hooks (experimental): installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     baseline_file: str | None = None  # --baseline
@@ -391,6 +392,16 @@ def gemini_lines() -> list[Line]:
     return [Line(level, text) for level, text in gemini_config.doctor_lines()]
 
 
+def qwen_lines() -> list[Line]:
+    """What doctor says about the Qwen Code hooks (experimental); nothing where Qwen Code has not been used
+    (qwen_config.py). Qwen Code is never started to ask its version."""
+    from . import qwen_config  # here: only a machine with Qwen Code needs what reads its files
+
+    if not qwen_config.qwen_present():
+        return []
+    return [Line(level, text) for level, text in qwen_config.doctor_lines()]
+
+
 # Devin Local and Devin CLI (formerly Windsurf): the folder of the user's config.json, and the setting in it that
 # makes them load Claude Code's hooks ("read_config_from": {"claude": ...}, true when not set). From Devin's
 # hooks overview and its read_config_from page, read 2026-12-04.
@@ -485,6 +496,8 @@ def run(args: argparse.Namespace) -> int:
     switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
     extras.gemini = gemini_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.gemini)
+    extras.qwen = qwen_lines()
+    switched_off = switched_off or any(line.level == "fail" for line in extras.qwen)
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
@@ -1791,6 +1804,10 @@ def _print_extras(extras: Extras) -> None:
         print("\nGemini CLI hooks, experimental (installed, switched off, and what lets a call run unchecked):")
         for line in extras.gemini:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.qwen:
+        print("\nQwen Code hooks, experimental (installed, switched off, and what lets a call run unchecked):")
+        for line in extras.qwen:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
         if not extras.drift:
@@ -1866,6 +1883,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
         "gemini": [{"level": line.level, "text": line.text} for line in extras.gemini],
+        "qwen": [{"level": line.level, "text": line.text} for line in extras.qwen],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1911,6 +1929,10 @@ SARIF_RULES = {
                                "them off",
     "doctor.gemini-hooks": "agent-sentinel's Gemini CLI hooks leave something unchecked, fail open, or a file "
                            "cannot be read",
+    "doctor.qwen-hooks-off": "Qwen Code does not run agent-sentinel's hooks on every call, a setting switches them "
+                             "off, or an entry fails open",
+    "doctor.qwen-hooks": "agent-sentinel's Qwen Code hooks leave something unchecked, need a newer Qwen Code, or a "
+                         "file cannot be read",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -1984,6 +2006,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.cursor if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.gemini-hooks-off" if line.level == "fail" else "doctor.gemini-hooks"),
                line.level, line.text, None, None) for line in extras.gemini if line.level in _FINDING_LEVELS]
+    found += [(line.rule or ("doctor.qwen-hooks-off" if line.level == "fail" else "doctor.qwen-hooks"),
+               line.level, line.text, None, None) for line in extras.qwen if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]

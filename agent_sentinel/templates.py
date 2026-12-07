@@ -1132,6 +1132,136 @@ TEMPLATES["gemini"] = Template(
 )
 
 
+# Qwen Code's own tools, as packages/core/src/tools/tool-names.ts (ToolNames) lists them at commit dc0f330 of
+# QwenLM/qwen-code, read on the day below; a test holds the qwen template to the table. To update: read that
+# list, add every name here, and the test says which need a decision. An MCP tool is judged as
+# mcp__<server>__<tool>, as Qwen Code names it (qwen_hooks.py).
+QWEN_TOOL_TABLE_DATE = "2026-12-07"
+QWEN_DOCUMENTED_TOOLS = (
+    "exec", "edit", "write_file", "read_file", "zoom_image", "grep_search", "glob", "run_shell_command", "todo_write",
+    "save_memory", "manage_memory", "search_memory", "agent", "skill", "exit_plan_mode", "enter_plan_mode",
+    "web_fetch", "web_search", "image_gen", "list_directory", "lsp", "ask_user_question", "cron_create", "cron_list",
+    "cron_delete", "autofix_pr", "loop_wakeup", "create_sub_session", "list_agents", "task_stop", "task_create",
+    "task_update", "task_list", "team_create", "team_delete", "team_plan_approval", "request_shutdown",
+    "send_message", "structured_output", "monitor", "notebook_edit", "tool_call", "tool_search", "read_mcp_resource",
+    "advisor", "enter_worktree", "exit_worktree", "workflow", "artifact", "record_artifact", "record_source",
+    "report_findings", "get_goal", "update_goal", "omni_downsample_image", "omni_downscale_video",
+    "omni_downsample_audio", "omni_extract_keyframes", "omni_extract_audio", "omni_clip_video", "omni_convert_image",
+    "omni_transcribe_audio", "omni_clip_image", "omni_clip_audio", "omni_caption_image", "omni_caption_audio",
+    "omni_ocr_image", "omni_understand_video_segments", "omni_recall_media_memory", "propose_goal", "display_image",
+)
+QWEN_SHELL_TOOL = "run_shell_command"
+# The arguments of the tools the qwen template reads by name, from the shell tool's schema (shell.ts) and the
+# tools pages (docs/developers/tools/file-system.md and web-fetch.md) at the same commit. A test holds the
+# template to this table: each argument is read by name by a rule of its tool (or by one for every argument),
+# or read by the adapter, or is in QWEN_HARMLESS_ARGUMENTS with the reason. (The write tools' rules read every
+# argument for the settings that steer an agent, so all their arguments count as read.)
+QWEN_TOOL_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "run_shell_command": ("command", "is_background", "timeout", "description", "directory"),
+    "read_file": ("file_path", "offset", "limit", "pages"),
+    "list_directory": ("path", "ignore", "respect_git_ignore"),
+    "glob": ("pattern", "path"),
+    "grep_search": ("pattern", "path", "glob", "limit"),
+    "write_file": ("file_path", "content"),
+    "edit": ("file_path", "old_string", "new_string", "replace_all"),
+    "notebook_edit": ("notebook_path", "cell_id", "new_source", "cell_type", "edit_mode"),
+    "web_fetch": ("url", "prompt", "format"),
+}
+QWEN_HARMLESS_ARGUMENTS: dict[str, str] = {
+    "is_background": "a switch", "timeout": "how long the tool waits", "description": "text shown to the person",
+    "offset": "a number", "limit": "a number", "pages": "a page range",
+    "ignore": "names left out of the listing",
+    "respect_git_ignore": "a switch; what the listing shows stays inside the folder it may list",
+    "pattern": "of grep_search: the text looked for, a regular expression; what it finds is scanned",
+    "prompt": "of web_fetch: what to take from the page, given to the model", "format": "the Accept header",
+}
+QWEN_READ_TOOLS: dict[str, str] = {"read_file": "file_path", "list_directory": "path"}
+# (folder, file pattern) of a search.
+QWEN_SEARCH_TOOLS: dict[str, tuple[str, str]] = {"glob": ("path", "pattern"), "grep_search": ("path", "glob")}
+QWEN_WRITE_TOOLS: dict[str, str] = {"write_file": "file_path", "edit": "file_path", "notebook_edit": "notebook_path"}
+# Tools that neither read nor send anything the flow rules care about: the to-do list, questions to the person,
+# plan mode, a subagent (whose own calls come to the hook with its agent_id).
+QWEN_PLAIN_TOOLS = ("todo_write", "ask_user_question", "enter_plan_mode", "exit_plan_mode", "agent")
+# Tools that bring text this machine holds into the conversation: a skill's instructions, a tool's definition.
+QWEN_LOCAL_TEXT_TOOLS = ("skill", "tool_search")
+# What the template has no rule for, so the policy's default refuses it. Their inputs were not read, or what
+# they do depends on how they are used: "exec" runs a script whose own tool calls come to the hook one by one
+# (Code Mode); "tool_call" calls another tool by name; the memory tools write QWEN.md files the agent reads as
+# instructions; the others schedule, start or steer more work, or reach other services.
+QWEN_TOOLS_WITHOUT_A_RULE = tuple(name for name in QWEN_DOCUMENTED_TOOLS if name not in (
+    QWEN_SHELL_TOOL, *QWEN_READ_TOOLS, *QWEN_SEARCH_TOOLS, *QWEN_WRITE_TOOLS, *QWEN_PLAIN_TOOLS,
+    *QWEN_LOCAL_TEXT_TOOLS, "web_fetch", "web_search", "read_mcp_resource"))
+
+
+def _qwen() -> dict[str, Any]:
+    """A policy for the Qwen Code hooks (`hook install qwen`, experimental), with Qwen Code's own tool names.
+
+    A hook's "ask" becomes a deny wherever Qwen Code cannot prompt, and the
+    hook cannot tell where it runs, so this template asks about nothing, as
+    the gemini template does. The rules read the file a call names:
+
+      * run_shell_command is judged as Codex's Bash, by the readers of every
+        shell Qwen Code may run it with;
+      * read_file, list_directory, glob and grep_search stay out of the
+        credential folders, and a search may not start above one nor spell a
+        hidden name with wildcards in its file pattern;
+      * write_file, edit and notebook_edit are refused for agent settings,
+        hooks and instruction files, the home folders of agents' settings,
+        the code agent-sentinel runs from and the credential folders;
+      * web_fetch never reaches this machine or the local network.
+
+    MCP tools have no rule and get the default; a rule for one is written
+    mcp__<server>__<tool>.
+    """
+    policy = _baseline()
+    tools = policy["tools"]
+    tools[QWEN_SHELL_TOOL] = {
+        "action": "allow", "labels": ["private"],
+        "deny_args": [{"arg": "command", "pattern": CONTROL_SETTING_PATTERN}],
+        "command": {"shell": "bash", "deny_classes": list(COMMAND_CLASSES_ASKED), "unreadable": "block",
+                    "labels_by_class": copy.deepcopy(COMMAND_LABELS)},
+    }
+    for name, argument in QWEN_READ_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": ["private"],
+                       "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    for name, (folder, files) in QWEN_SEARCH_TOOLS.items():
+        tools[name] = {"action": "allow", "labels": ["private"],
+                       "deny_args": [{"arg": folder, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True},
+                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN}]}
+    # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS).
+    for name, argument in QWEN_WRITE_TOOLS.items():
+        arguments = (argument, "path")
+        secrets = [{"arg": each, "type": "path", "roots": list(SECRET_ROOTS)} for each in arguments]
+        tools[name] = {"action": "allow", "labels": [], "deny_args": [*secrets, *write_protection(arguments, "block")]}
+    tools["web_fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": fetch_denies()}
+    # A search query and a resource URI leave the machine.
+    for name in ("web_search", "read_mcp_resource"):
+        tools[name] = {"action": "allow", "labels": ["untrusted", "sink"]}
+    tools.update(_rules(QWEN_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    tools.update(_rules(QWEN_LOCAL_TEXT_TOOLS, {"action": "allow", "labels": ["private"]}))
+    # A result that reads like instructions reaches the model with a notice to treat it as data (PostToolUse
+    # additionalContext). One that holds a secret is refused: Qwen Code takes no redacted copy from a hook.
+    policy["injection"]["warn_severity"] = "medium"
+    policy["secrets"]["in_results"] = "block"
+    policy["flows"] = [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]
+    return policy
+
+
+TEMPLATES["qwen"] = Template(
+    "qwen",
+    "For the Qwen Code hooks (experimental, written from Qwen Code's source and not run against Qwen Code): Qwen "
+    "Code's own tools. Shell commands are judged as in codex, reads and searches stay out of credential folders, "
+    "writes are refused for agent settings, hooks and instruction files and the code agent-sentinel runs from, and "
+    "web_fetch never reaches the local network. A hook's \"ask\" is a deny wherever Qwen Code cannot prompt, so "
+    "what claude-code asks about is refused here. MCP tools get the default until you add rules for them.",
+    _qwen(),
+    (
+        "Validate it: agent-sentinel validate {policy}",
+        "Install the hooks: agent-sentinel hook install qwen --policy {policy}",
+    ),
+)
+
+
 def template(name: str, roots: tuple[str, ...] = ()) -> dict[str, Any]:
     """A fresh copy of the named template's policy. KeyError for an unknown name.
 

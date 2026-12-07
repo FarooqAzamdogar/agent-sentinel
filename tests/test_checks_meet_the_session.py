@@ -606,7 +606,7 @@ class TheTemplatesCarryEveryLane(IsolatedHomeTest):
         expected = {"starter": ("medium", None), "strict": ("medium", "medium"), "readonly": (None, None),
                     "monitor": (None, None), "claude-code": ("medium", None), "claude-code-strict": ("medium", None),
                     "codex": ("medium", None), "copilot": ("medium", None),
-                    "cursor": ("medium", None), "gemini": ("medium", None)}
+                    "cursor": ("medium", None), "gemini": ("medium", None), "qwen": ("medium", None)}
         self.assertEqual(set(expected), set(templates.TEMPLATES))
         for name, settings in expected.items():
             with self.subTest(template=name):

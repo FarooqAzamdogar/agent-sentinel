@@ -51,6 +51,8 @@ Module map:
     cursor_config.py  Cursor's hooks files: what `hook install cursor` writes and `doctor` reads
     gemini_hooks.py   Gemini CLI's hook contract (experimental): its events read in, its answers written out
     gemini_config.py  Gemini CLI's settings file: what `hook install gemini` writes and `doctor` reads
+    qwen_hooks.py     Qwen Code's hook contract (experimental): its events read in, its answers written out
+    qwen_config.py    Qwen Code's settings file: what `hook install qwen` writes and `doctor` reads
 
   The command line
     __main__.py       the `agent-sentinel` command line: the parser, then one module per command

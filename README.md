@@ -32,6 +32,7 @@ Not to be confused with "AgentSentinel", a research system from a 2025 paper tha
 - [GitHub Copilot](#github-copilot)
 - [Cursor (experimental)](#cursor-experimental)
 - [Gemini CLI (experimental)](#gemini-cli-experimental)
+- [Qwen Code (experimental)](#qwen-code-experimental)
 - [Use it as a library](#use-it-as-a-library)
 - [Write a policy](#write-a-policy) and the [policy reference](#policy-reference)
 - [Commands](#commands)
@@ -1062,6 +1063,36 @@ The second command shows the change to `~/.gemini/settings.json` and writes noth
 - **`agent-sentinel doctor`** has a section "Gemini CLI hooks, experimental" when the account or the current folder has a `.gemini` folder. It fails when BeforeTool is not covered, a matcher leaves tools out, or `"hooksConfig"` switches the hooks off (`"enabled": false`, or `agent-sentinel` in `"disabled"`). It always warns that a timeout lets the call run. `--format json` has the lines under `"gemini"`, and SARIF uses `doctor.gemini-hooks-off` and `doctor.gemini-hooks`.
 
 Not known until it is run: whether an empty answer keeps Gemini CLI's own confirmation, how a project's hooks combine with the user's, and the exact payload of an MCP call. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "Gemini CLI hooks (experimental)".
+
+## Qwen Code (experimental)
+
+**This adapter is experimental.** It was written from Qwen Code's hooks and settings pages and the source of its hook runner, hook types, shell set-up and tool names, at commit `dc0f330` of QwenLM/qwen-code (7 December 2026). It has not been run against Qwen Code, and its tests send events in the shape that source builds.
+
+**It needs Qwen Code v0.29.4 or later.** The entries carry `"onFailure": "block"`, which Qwen Code reads from v0.29.4 on: a hook that times out, cannot be started, crashes, or prints JSON that does not parse then denies the call. An older Qwen Code lets such a call run. Inside the hook every error is a refusal.
+
+agent-sentinel answers three of Qwen Code's events:
+
+- **PreToolUse** judges every tool call before it runs. A refused call ends with exit code 2 and the reason on stderr as plain text, which Qwen Code gives the model; stdout carries the same deny as `hookSpecificOutput` (`"permissionDecision": "deny"`). The reason is generic, with a reference (`(ref 7f3a9c21)`). A call that is let through gets nothing: an empty stdout and exit code 0, never `"allow"`. Qwen Code turns a hook's "ask" into a deny wherever it cannot prompt (headless and IDE runs), and the hook cannot tell where it runs, so a policy's "ask" is a refusal.
+- **PostToolUse** scans what every tool returned. A refused result is replaced: `{"decision": "block", "reason": ..., "continue": false, "stopReason": ...}` turns it into an error that carries the reason, and the session is marked as having read it. A result that reads like instructions gets the notice as `additionalContext`. A result that holds a secret is refused, never passed on redacted. Qwen Code sends this event only for a call that succeeded.
+- **SessionStart** begins the session's state. A start the hook cannot serve says why on stderr with exit code 1, which does not block; the session's calls are then refused.
+
+`run_shell_command` is read as `{"command": ...}` with its `is_background`, `timeout`, `description` and `directory`; anything else is refused. The command is judged in its `directory`, by bash's reader off Windows. On Windows Qwen Code runs it with cmd, PowerShell or bash depending on its own environment, so the command is read by all three and the strictest reading holds. An MCP tool keeps the name Qwen Code gives it, `mcp__<server>__<tool>`. A name Qwen Code had to shorten ends in `_` and a 7-character hash (`mcp__my_server__create_issue_0k3x9a1`), and its server cannot be told from it: such a name is judged under the strictest verdict the policy gives any MCP tool. Qwen Code does not say where a server was configured, so a rule with `"sources"` refuses every call.
+
+```
+agent-sentinel init --template qwen --out ~/.agent-sentinel/qwen-policy.json
+agent-sentinel hook install qwen --policy ~/.agent-sentinel/qwen-policy.json
+agent-sentinel hook install qwen --policy ~/.agent-sentinel/qwen-policy.json --apply
+```
+
+The second command shows the change to `~/.qwen/settings.json` and writes nothing. The third writes it after a backup. Only `"hooks"` changes: every other setting and another program's hooks are kept, and a file that is not strict JSON is refused and left as it is.
+
+- **The entries** are PreToolUse and PostToolUse with the matcher `"*"`, and SessionStart. Each handler is in exec form: `"command"` is this Python by its full path, `"args"` the words of `hook qwen`, with no shell in between. The tool entries have `"timeout": 30` (seconds, under the 60 seconds Qwen Code waits for a batch of hooks) and `"onFailure": "block"`. No handler has a `"name"`, so none can be switched off by name while Qwen Code runs. On Windows exec form starts only a real `.exe`, so `hook install qwen` refuses a Python started through a `.cmd` or `.bat` file.
+- **`--settings FILE`** names another file, such as a project's `.qwen/settings.json`. Qwen Code runs a project's hooks only after the user approves that exact configuration, and never in a run that cannot ask (`-p`, `--acp`). agent-sentinel never writes the system's settings (`/etc/qwen-code`, `C:\ProgramData\qwen-code`, `/Library/Application Support/QwenCode`), and `--managed` is refused.
+- **`hook uninstall qwen --settings FILE [--apply]`** takes agent-sentinel's entries out again.
+- **The qwen template** has a rule for Qwen Code's shell, file, search, edit, web and planning tools as its source listed them on 2026-12-07, and none for the rest (`exec`, `tool_call`, the memory tools, which write `QWEN.md`, the scheduling, team and media tools), which the default refuses. Shell commands are judged as in codex. Reads and searches stay out of credential folders. Writes are refused for agent settings, hooks and instruction files, the code agent-sentinel runs from, and the credential folders. `web_fetch` never reaches this machine or the local network. It asks about nothing, and MCP tools get the default until you add rules.
+- **`agent-sentinel doctor`** has a section "Qwen Code hooks, experimental" when the account or the current folder has a `.qwen` folder. It fails when PreToolUse is not covered, a tool entry lacks `"onFailure": "block"`, a matcher leaves tools out, or `"disableAllHooks": true` is in the user's or the project's file (a project's value outranks the user's, and needs no approval). It always warns that the hooks need Qwen Code v0.29.4 or later, since it does not ask Qwen Code its version. `--format json` has the lines under `"qwen"`, and SARIF uses `doctor.qwen-hooks-off` and `doctor.qwen-hooks`.
+
+Not known until it is run: the exact payload of each event, the input of Code Mode's `exec` tool, and how flow marks behave when Qwen Code runs the PreToolUse hooks of a whole batch of calls before any of them. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) has the full list under "Qwen Code hooks (experimental)".
 
 ## Use it as a library
 
