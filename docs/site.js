@@ -1,8 +1,8 @@
-/* agent-sentinel site script: theme toggle, mobile menu, tabs, copy buttons,
-   current-section highlight, reading progress, back to top, code-block fades,
-   the live panel under the hero, and the animations that show how the tool
-   works, with their pause control. No dependencies. The page works without
-   it, and is then complete and still.
+/* agent-sentinel site script: theme toggle, the menu, tabs, copy buttons,
+   current-section marker, reading progress, back to top, code-block fades,
+   the tools filter, the live strip, and the motion: what rises in as it is
+   scrolled to and the checkpoint in the hero, with their pause control. No
+   dependencies. The page works without it, and is then complete and still.
    What it requests, and when: on the home page, as it loads, two GET
    requests to api.github.com, one for the repository's stars, forks and last
    push and one for the latest run of the tests on main, and none while this
@@ -20,7 +20,7 @@
 
   var root = document.documentElement;
   var THEME_KEY = 'agent-sentinel-theme';
-  var THEME_COLORS = { dark: '#0a0d12', light: '#f4f2f9' };
+  var THEME_COLORS = { dark: '#0b0c14', light: '#f7f5f1' };
 
   // Runs in <head>, before first paint, so the stored theme applies at once.
   root.classList.add('js');
@@ -144,21 +144,56 @@
     describe();
   }
 
+  function slice(list) {
+    return Array.prototype.slice.call(list);
+  }
+
+  // Says something to screen readers, politely, through the page's status line.
+  function announce(message) {
+    var live = document.querySelector('[data-live]');
+    if (!live) {
+      return;
+    }
+    live.textContent = '';
+    window.setTimeout(function () {
+      live.textContent = message;
+    }, 50);
+  }
+
+  // The menu. Below 70em the links are a full-screen sheet that the Menu
+  // button opens; from there they are a row in the bar, and the last few sit
+  // in a small menu under "More".
   function initMenu() {
     var button = document.querySelector('[data-menu-toggle]');
     var nav = document.getElementById('site-nav');
     if (!button || !nav) {
       return;
     }
+    var header = button.closest('.site-header');
+    var more = nav.querySelector('[data-more-toggle]');
+    var moreItem = more ? more.parentNode : null;
 
     function isOpen() {
       return button.getAttribute('aria-expanded') === 'true';
     }
 
     // The button keeps its name, "Menu"; aria-expanded carries the state.
+    // While the sheet is open the page behind it does not scroll.
     function setOpen(open) {
       nav.classList.toggle('is-open', open);
+      root.classList.toggle('menu-open', open);
       button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function moreIsOpen() {
+      return !!more && more.getAttribute('aria-expanded') === 'true';
+    }
+
+    function setMore(open) {
+      if (more) {
+        moreItem.classList.toggle('is-open', open);
+        more.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
     }
 
     button.addEventListener('click', function () {
@@ -172,43 +207,57 @@
       }
     });
 
+    if (more) {
+      more.addEventListener('click', function () {
+        setMore(!moreIsOpen());
+      });
+    }
+
     nav.addEventListener('click', function (event) {
       if (event.target && event.target.closest && event.target.closest('a')) {
         setOpen(false);
+        setMore(false);
       }
     });
 
-    // A click or tap anywhere outside the open panel closes it.
+    // A click or tap outside the small menu closes it.
     document.addEventListener('click', function (event) {
-      if (isOpen() && !nav.contains(event.target) && !button.contains(event.target)) {
-        setOpen(false);
+      if (moreIsOpen() && !moreItem.contains(event.target)) {
+        setMore(false);
       }
     });
 
-    // Focus that moves out of the header closes the panel, so the panel
-    // never covers the element that has focus.
-    var header = button.closest('.site-header');
+    // Focus that moves out of the header closes the sheet, so it never
+    // covers the element that has focus; out of the small menu, that menu.
     document.addEventListener('focusin', function (event) {
       if (isOpen() && header && !header.contains(event.target)) {
         setOpen(false);
       }
+      if (moreIsOpen() && !moreItem.contains(event.target)) {
+        setMore(false);
+      }
     });
 
     document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && isOpen()) {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      if (moreIsOpen()) {
+        setMore(false);
+        more.focus();
+      } else if (isOpen()) {
         setOpen(false);
         button.focus();
       }
     });
 
-    // The panel only exists on narrow screens. Reset it when the window grows.
+    // The sheet only exists on narrow screens. Reset it when the window grows.
     if (window.matchMedia) {
-      var wide = window.matchMedia('(min-width: 80em)');
+      var wide = window.matchMedia('(min-width: 70em)');
       if (wide.addEventListener) {
-        wide.addEventListener('change', function (event) {
-          if (event.matches) {
-            setOpen(false);
-          }
+        wide.addEventListener('change', function () {
+          setOpen(false);
+          setMore(false);
         });
       }
     }
@@ -310,18 +359,7 @@
   }
 
   function initCopy() {
-    var live = document.querySelector('[data-live]');
     var buttons = document.querySelectorAll('[data-copy]');
-
-    function announce(message) {
-      if (!live) {
-        return;
-      }
-      live.textContent = '';
-      window.setTimeout(function () {
-        live.textContent = message;
-      }, 50);
-    }
 
     Array.prototype.forEach.call(buttons, function (button) {
       var block = button.closest('.code');
@@ -352,25 +390,45 @@
     });
   }
 
-  // Marks the header link of the section that is on screen with aria-current.
+  // Marks the header link of the section that is on screen with aria-current,
+  // and slides the marker under it. A link inside "More" marks that button.
   function initSectionSpy() {
     var nav = document.getElementById('site-nav');
     if (!nav || !('IntersectionObserver' in window)) {
       return;
     }
+    var marker = nav.querySelector('[data-nav-marker]');
+    var more = nav.querySelector('[data-more-toggle]');
+    var marked = null;
 
     var links = {};
     Array.prototype.forEach.call(nav.querySelectorAll('a[href^="#"]'), function (link) {
       links[link.getAttribute('href').slice(1)] = link;
     });
 
-    var sections = Array.prototype.slice.call(document.querySelectorAll('main > section[id]'));
+    var sections = slice(document.querySelectorAll('main > section[id]'));
     if (!sections.length) {
       return;
     }
     var onScreen = sections.map(function () {
       return false;
     });
+
+    function place() {
+      if (!marker) {
+        return;
+      }
+      var target = marked && more && marked.closest('.site-nav__sub') ? more : marked;
+      var box = target ? target.getBoundingClientRect() : null;
+      if (!box || box.width < 30 || window.getComputedStyle(marker).display === 'none') {
+        marker.classList.remove('is-on');
+        return;
+      }
+      var inset = 12;
+      marker.style.transform = 'translateX(' + (box.left - nav.getBoundingClientRect().left + inset).toFixed(1) +
+        'px) scaleX(' + (box.width - 2 * inset).toFixed(1) + ')';
+      marker.classList.add('is-on');
+    }
 
     function update() {
       var current = null;
@@ -379,13 +437,16 @@
           current = section.id;
         }
       });
+      marked = null;
       Object.keys(links).forEach(function (id) {
         if (id === current) {
           links[id].setAttribute('aria-current', 'location');
+          marked = links[id];
         } else {
           links[id].removeAttribute('aria-current');
         }
       });
+      place();
     }
 
     // A thin band a little above the middle of the window decides which
@@ -400,28 +461,39 @@
     sections.forEach(function (section) {
       observer.observe(section);
     });
+    window.addEventListener('resize', place);
   }
 
-  // Reading-progress bar under the header, and the back-to-top link.
+  // What follows the scroll: the reading-progress bar under the header, the
+  // header's own surface, the back-to-top link, and the line beside the
+  // attack's steps, which fills as far as the page has been read. Returns
+  // the function that draws them again.
   function initScrollCues() {
     var bar = document.querySelector('[data-progress]');
     var toTop = document.querySelector('[data-to-top]');
-    if (!bar && !toTop) {
-      return;
-    }
+    var story = document.querySelector('[data-story]');
+    var fill = story ? story.querySelector('[data-story-fill]') : null;
     var waiting = false;
 
     function update() {
       waiting = false;
       var page = document.documentElement;
+      var height = window.innerHeight || page.clientHeight;
       var y = window.pageYOffset || page.scrollTop || 0;
-      var max = page.scrollHeight - window.innerHeight;
+      var max = page.scrollHeight - height;
+      root.classList.toggle('is-scrolled', y > 8);
       if (bar) {
         var done = max > 0 ? Math.min(1, Math.max(0, y / max)) : 0;
         bar.style.transform = 'scaleX(' + done.toFixed(4) + ')';
       }
       if (toTop) {
-        toTop.classList.toggle('is-visible', y > window.innerHeight * 0.9);
+        toTop.classList.toggle('is-visible', y > height * 0.9);
+      }
+      if (fill) {
+        // Read as far as two thirds down the window. Not moving: whole.
+        var box = story.getBoundingClientRect();
+        var read = motionAllowed() && box.height > 0 ? (height * 0.66 - box.top) / box.height : 1;
+        fill.style.transform = 'scaleY(' + Math.min(1, Math.max(0, read)).toFixed(4) + ')';
       }
     }
 
@@ -435,6 +507,7 @@
     window.addEventListener('scroll', request, { passive: true });
     window.addEventListener('resize', request);
     update();
+    return update;
   }
 
   // Shows a fade at the edge of a code block while more code lies that way,
@@ -472,7 +545,7 @@
     });
   }
 
-  // ---------- The live panel under the hero ----------
+  // ---------- The live strip ----------
 
   var REPO_API = 'https://api.github.com/repos/FarooqAzamdogar/agent-sentinel';
   var RUNS_API = REPO_API + '/actions/workflows/tests.yml/runs?branch=main&per_page=1';
@@ -1069,106 +1142,220 @@
   }
 
   function initLive() {
-    var panel = document.querySelector('.live');
-    if (!panel) {
+    if (!document.querySelector('.live')) {
       return;
     }
     initStats();
     initClock();
     initWeather();
+  }
 
-    // The light blinks when the panel first comes into view.
+  // ---------- The tools: chips for the groups, and a box to find one ----------
+
+  // Without this script every card shows. With it, a chip shows one group
+  // and the box keeps the cards whose name, purpose or example holds every
+  // word typed. A link to a card (#tool-...) opens its output.
+  function initTools() {
+    var controls = document.querySelector('[data-tools-controls]');
+    var input = controls ? controls.querySelector('[data-tools-find]') : null;
+    if (!controls || !input) {
+      return;
+    }
+    var chips = slice(controls.querySelectorAll('[data-tools-group]'));
+    var count = controls.querySelector('[data-tools-count]');
+    var none = document.querySelector('[data-tools-none]');
+    var reset = document.querySelector('[data-tools-reset]');
+    var groups = slice(document.querySelectorAll('[data-tools-section]')).map(function (section) {
+      return {
+        node: section,
+        name: section.getAttribute('data-tools-section'),
+        cards: slice(section.querySelectorAll('.tool')).map(function (card) {
+          var words = slice(card.querySelectorAll('.tool__head, .tool__does, .tool__case')).map(function (part) {
+            return part.textContent;
+          }).join(' ');
+          return { node: card, words: words.toLowerCase() };
+        })
+      };
+    });
+    var chosen = 'all';
+
+    function apply() {
+      var terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      var shown = 0;
+      var total = 0;
+      groups.forEach(function (group) {
+        var inGroup = chosen === 'all' || chosen === group.name;
+        var kept = 0;
+        group.cards.forEach(function (card) {
+          var match = inGroup && terms.every(function (term) {
+            return card.words.indexOf(term) !== -1;
+          });
+          card.node.hidden = !match;
+          kept += match ? 1 : 0;
+        });
+        group.node.hidden = kept === 0;
+        shown += kept;
+        total += group.cards.length;
+      });
+      if (none) {
+        none.hidden = shown > 0;
+      }
+      if (count) {
+        count.textContent = shown === total ? total + ' examples' : shown + ' of ' + total + ' shown';
+      }
+    }
+
+    function choose(name) {
+      chosen = name;
+      chips.forEach(function (chip) {
+        chip.setAttribute('aria-pressed', chip.getAttribute('data-tools-group') === name ? 'true' : 'false');
+      });
+      apply();
+    }
+
+    function showAll() {
+      input.value = '';
+      choose('all');
+    }
+
+    // The card a link names is never left hidden by the filter, and its
+    // output is open when the visitor arrives.
+    function openLinked() {
+      var target = null;
+      try {
+        target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+      } catch (err) {
+        target = null;
+      }
+      if (!target || !target.classList.contains('tool')) {
+        return;
+      }
+      if (target.hidden) {
+        showAll();
+      }
+      var output = target.querySelector('details');
+      if (output) {
+        output.open = true;
+      }
+    }
+
+    chips.forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        choose(chip.getAttribute('data-tools-group'));
+      });
+    });
+    input.addEventListener('input', apply);
+    if (reset) {
+      reset.addEventListener('click', function () {
+        showAll();
+        input.focus();
+      });
+    }
+    window.addEventListener('hashchange', openLinked);
+    apply();
+    openLinked();
+  }
+
+  // ---------- Motion: what rises in, and the checkpoint ----------
+
+  // Everything marked data-reveal rises in the first time it is scrolled to
+  // (styles.css hides it only while html.motion is set). The members of a
+  // data-reveal-group follow each other 60 ms apart, four to a beat.
+  function initReveal() {
+    var items = slice(document.querySelectorAll('[data-reveal]'));
+    Array.prototype.forEach.call(document.querySelectorAll('[data-reveal-group]'), function (group) {
+      slice(group.children).filter(function (child) {
+        return child.hasAttribute('data-reveal');
+      }).forEach(function (child, i) {
+        child.style.setProperty('--d', (i % 4) * 60 + 'ms');
+      });
+    });
+
+    function show(item) {
+      item.classList.add('is-in');
+    }
+
     if (!('IntersectionObserver' in window)) {
-      panel.classList.add('is-seen');
+      items.forEach(show);
       return;
     }
     var observer = new IntersectionObserver(function (entries) {
-      if (entries.some(function (entry) { return entry.isIntersecting; })) {
-        panel.classList.add('is-seen');
-        observer.disconnect();
-      }
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          show(entry.target);
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { rootMargin: '0px 0px -6% 0px', threshold: 0.06 });
+    items.forEach(function (item) {
+      observer.observe(item);
     });
-    observer.observe(panel);
   }
 
-  // ---------- Motion: the animations that show how it works ----------
+  // The checkpoint in the hero: four things an agent might try, each a list
+  // of beats in milliseconds from its start. "go" sends a packet along a lane
+  // (from, to) and "stop" sends one that halts where the lane ends; "on" and
+  // "off" show and hide a part of the picture (its data-cp); "ring" rings the
+  // gate. Its words are in the page: the outcome under the drawing says what
+  // the beats show, and the drawing itself is aria-hidden.
+  var CP_ORDER = ['allowed', 'asks', 'blocked', 'withheld'];
+  var CP_SCRIPTS = {
+    // Allowed: the call goes on to the tool, and its result is scanned on the way back.
+    allowed: [
+      ['go', 'call-allowed', 'a-out', 200, 1000],
+      ['ring', 1000], ['on', 'b-allow', 1000], ['on', 'glow-ok', 1000],
+      ['go', 'call-allowed', 'b-out', 1400, 2200],
+      ['on', 't-ran', 2200],
+      ['go', 'result', 'b-back', 2700, 3500],
+      ['ring', 3500], ['off', 'b-allow', 3500], ['on', 'b-clean', 3500],
+      ['go', 'result', 'a-back', 3900, 4700],
+      ['on', 'a-result', 4700]
+    ],
+    // Asks you: the call waits at the gate until a person approves it.
+    asks: [
+      ['go', 'call-asks', 'a-out', 200, 1000],
+      ['ring', 1000], ['on', 'b-ask', 1000], ['on', 'glow-ask', 1000], ['on', 'prompt', 1100],
+      ['on', 'prompt-yes', 2700],
+      ['off', 'prompt', 3100], ['off', 'b-ask', 3100], ['off', 'glow-ask', 3100],
+      ['on', 'b-approved', 3100], ['on', 'glow-ok', 3100], ['off', 'prompt-yes', 3400],
+      ['go', 'call-asks', 'b-out', 3400, 4200],
+      ['on', 't-ran', 4200],
+      ['go', 'result', 'b-back', 4600, 5300],
+      ['ring', 5300],
+      ['go', 'result', 'a-back', 5500, 6200],
+      ['on', 'a-result', 6200]
+    ],
+    // Blocked: the call stops at the gate, and a refusal goes back.
+    blocked: [
+      ['stop', 'call-blocked', 'a-out', 200, 1000],
+      ['ring', 1000], ['on', 'b-block', 1000], ['on', 'glow-bad', 1000], ['on', 't-never', 1300],
+      ['go', 'refusal', 'a-back', 1900, 2700],
+      ['on', 'a-refusal', 2700]
+    ],
+    // Withheld: the call is allowed, and its result is stopped on the way back.
+    withheld: [
+      ['go', 'call-withheld', 'a-out', 200, 1000],
+      ['ring', 1000], ['on', 'b-allow', 1000], ['on', 'glow-ok', 1000],
+      ['go', 'call-withheld', 'b-out', 1400, 2200],
+      ['on', 't-ran', 2200],
+      ['stop', 'hostile', 'b-back', 2700, 3500],
+      ['ring', 3500], ['off', 'b-allow', 3500], ['off', 'glow-ok', 3500],
+      ['on', 'b-withheld', 3500], ['on', 'glow-bad', 3500],
+      ['go', 'refusal', 'a-back', 4200, 5000],
+      ['on', 'a-withheld', 5000]
+    ]
+  };
+  // How long an outcome stays before the next scenario plays by itself.
+  var CP_REST = 2600;
+  // How far under a node a packet starts and ends, in px.
+  var CP_REACH = 14;
+  var EASE_MOVE = 'cubic-bezier(0.45, 0, 0.25, 1)';
+  var EASE_HOUSE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 
-  // The checkpoint in the hero, in milliseconds of one 19 s loop. Each line
-  // names a part (its data-cp) and what it does: a chip goes "down" or "up"
-  // its lane (a "burst" one breaks into squares where it stops), a light or a
-  // caption mark "show"s for a while, a tag or a bubble "pop"s in and out, an
-  // audit line is "uncover"ed, and a "burst" scatters its squares. Its words
-  // are in the page: the six captions under the drawing say what each beat
-  // shows, and the drawing itself is aria-hidden.
-  var CP_LOOP = 19000;
-  var CP_RECOVER = 18600;
-  var CP_SCRIPT = [
-    // 1. allow: read_file goes on to the tool server.
-    ['s1', 'show', 0, 2700],
-    ['c1a', 'down', 300, 1000],
-    ['lit1', 'show', 1000, 1700],
-    ['t1', 'pop', 1050, 2400],
-    ['l1', 'uncover', 1150],
-    ['lit3', 'show', 1150, 1650],
-    ['c1b', 'down', 1300, 2000],
-    ['ping-server', 'show', 2000, 2450],
-    // 2. Its result comes back and is scanned before the agent reads it.
-    ['s2', 'show', 2700, 5300],
-    ['r1a', 'up', 2700, 3400],
-    ['lit2', 'show', 3400, 4100],
-    ['t5', 'pop', 3450, 4800],
-    ['r1b', 'up', 3700, 4400],
-    ['ping-agent', 'show', 4400, 4850],
-    // 3. ask: send_email waits until a person approves it, then goes on.
-    ['s3', 'show', 5300, 9300],
-    ['c2a', 'down', 5500, 6200],
-    ['lit1', 'show', 6200, 6700],
-    ['t2', 'pop', 6250, 9000],
-    ['person', 'pop', 6400, 8900],
-    ['wait', 'pop', 6400, 7700],
-    ['ok', 'pop', 7700, 8900],
-    ['l2', 'uncover', 7800],
-    ['lit3', 'show', 7800, 8300],
-    ['c2b', 'down', 7900, 8600],
-    ['ping-server', 'show', 8600, 9050],
-    // 4. block: delete_file stops here, and the agent is refused.
-    ['s4', 'show', 9300, 12300],
-    ['c3a', 'down burst', 9500, 10200],
-    ['burst-in', 'burst', 10200],
-    ['lit1-bad', 'show', 10200, 10900],
-    ['t3', 'pop', 10250, 12000],
-    ['l3', 'uncover', 10400],
-    ['lit3', 'show', 10400, 10900],
-    ['r3', 'up', 10900, 11600],
-    ['ping-agent', 'show', 11600, 12050],
-    // 5. fetch_page's result hides an instruction: it is withheld, and the
-    //    agent is told so.
-    ['s5', 'show', 12300, 17400],
-    ['c4a', 'down', 12500, 13200],
-    ['lit1', 'show', 13200, 13700],
-    ['t4', 'pop', 13250, 14200],
-    ['c4b', 'down', 13500, 14200],
-    ['ping-server', 'show', 14200, 14650],
-    ['r4a', 'up burst', 14700, 15400],
-    ['burst-out', 'burst', 15400],
-    ['lit2-bad', 'show', 15400, 16100],
-    ['t6', 'pop', 15450, 17200],
-    ['l4', 'uncover', 15600],
-    ['lit3', 'show', 15600, 16100],
-    ['r4b', 'up', 16100, 16800],
-    ['ping-agent', 'show', 16800, 17250],
-    // 6. Every decision is a line in the audit log. Then the lines are covered
-    //    again (CP_RECOVER) and the loop starts over.
-    ['s6', 'show', 17400, 18900],
-    ['lit3', 'show', 17400, 18600]
-  ];
-  // Where the squares of a burst fly, in px: eight directions.
-  var BURST = [[-24, -16], [0, -26], [24, -16], [-30, 0], [30, 0], [-20, 16], [20, 16], [0, 24]];
-  var EASE_MOVE = 'cubic-bezier(0.45, 0, 0.55, 1)';
-
-  // One keyframe of a loop: only transform and opacity are ever animated.
+  // One keyframe, at a fraction of its animation: only transform and opacity
+  // are ever animated.
   function frame(at, transform, opacity, easing) {
-    var key = { offset: Math.min(1, Math.max(0, at / CP_LOOP)) };
+    var key = { offset: Math.min(1, Math.max(0, at)) };
     if (transform !== null) {
       key.transform = transform;
     }
@@ -1181,190 +1368,252 @@
     return key;
   }
 
-  // A value that is "off" except in the given windows ([from, to] in ms),
-  // where it eases to "on" and back.
-  function windows(spans, on, off, rise, fall, isOpacity) {
-    var keys = [];
-    function add(at, value) {
-      keys.push(isOpacity ? frame(at, null, value) : frame(at, value, null));
+  // The one place that starts an animation; its keys come from frame().
+  function animate(element, keys, duration) {
+    return element.animate(keys, { duration: duration, easing: 'linear', fill: 'none' });
+  }
+
+  // Where a lane starts and ends inside the scene, in px, in the direction
+  // its traffic goes: calls go right (or down, when the scene stands
+  // upright), results come back.
+  function lanePoints(scene, lane) {
+    var box = scene.getBoundingClientRect();
+    var rect = lane.getBoundingClientRect();
+    var from;
+    var to;
+    if (rect.width > rect.height) {
+      var y = rect.top + rect.height / 2 - box.top;
+      from = [rect.left - CP_REACH - box.left, y];
+      to = [rect.right + CP_REACH - box.left, y];
+    } else {
+      var x = rect.left + rect.width / 2 - box.left;
+      from = [x, rect.top - CP_REACH - box.top];
+      to = [x, rect.bottom + CP_REACH - box.top];
     }
-    add(0, off);
-    spans.sort(function (a, b) {
-      return a[0] - b[0];
-    }).forEach(function (span) {
-      add(span[0], off);
-      add(Math.min(span[0] + rise, span[1]), on);
-      add(Math.max(span[1] - fall, span[0] + rise), on);
-      add(span[1], off);
-    });
-    add(CP_LOOP, off);
-    return keys;
+    return lane.getAttribute('data-cp-lane').indexOf('back') === -1 ? [from, to] : [to, from];
   }
 
-  // A chip's lane runs the length of its wire; the chip rides at its top end.
-  function travel(down, from, to) {
-    var start = down ? 'translateY(8%)' : 'translateY(92%)';
-    var end = down ? 'translateY(92%)' : 'translateY(8%)';
-    return [frame(0, start, null), frame(from, start, null, EASE_MOVE), frame(to, end, null), frame(CP_LOOP, end, null)];
+  function placed(point, scale) {
+    return 'translate(' + point[0].toFixed(1) + 'px, ' + point[1].toFixed(1) + 'px) scale(' + scale + ')';
   }
 
-  function cover(at) {
-    return [frame(0, 'scaleX(1)', null), frame(at, 'scaleX(1)', null, 'steps(10, end)'), frame(at + 420, 'scaleX(0)', null),
-      frame(CP_RECOVER, 'scaleX(0)', null), frame(CP_RECOVER + 250, 'scaleX(1)', null), frame(CP_LOOP, 'scaleX(1)', null)];
-  }
-
-  function scatter(at, dx, dy) {
-    var gone = 'translate(' + dx + 'px, ' + dy + 'px) scale(0.4)';
-    return [frame(0, 'translate(0px, 0px) scale(0)', 1), frame(at, 'translate(0px, 0px) scale(0)', 1),
-      frame(at + 40, 'translate(0px, 0px) scale(1)', 1, 'cubic-bezier(0.2, 0.7, 0.3, 1)'), frame(at + 700, gone, 0),
-      frame(CP_LOOP, gone, 0)];
-  }
-
-  // Builds the checkpoint's animations, all on one clock. Returns them.
-  function buildCheckpoint(figure) {
-    var parts = {};
-    Array.prototype.forEach.call(figure.querySelectorAll('[data-cp]'), function (part) {
-      parts[part.getAttribute('data-cp')] = part;
-    });
-    var shows = {};
-    var pops = {};
-    var made = [];
-    var timing = { duration: CP_LOOP, iterations: Infinity, easing: 'linear' };
-
-    function animate(element, keys) {
-      if (element && keys.length) {
-        made.push(element.animate(keys, timing));
-      }
+  // A packet crosses its lane and slips under the node at the far end. One
+  // that is stopped halts short of the node, shakes once and fades.
+  function travel(packet, points, duration, stopped) {
+    var from = points[0];
+    var to = points[1];
+    if (!stopped) {
+      return animate(packet, [
+        frame(0, placed(from, 0.5), 0, null),
+        frame(0.16, placed(from, 1), 1, EASE_MOVE),
+        frame(0.86, placed(to, 1), 1, null),
+        frame(1, placed(to, 0.5), 0, null)
+      ], duration);
     }
+    var along = [to[0] - from[0], to[1] - from[1]];
+    var length = Math.sqrt(along[0] * along[0] + along[1] * along[1]) || 1;
+    var halt = [to[0] - along[0] / length * 2.6 * CP_REACH, to[1] - along[1] / length * 2.6 * CP_REACH];
+    var back = [halt[0] - along[0] / length * 9, halt[1] - along[1] / length * 9];
+    return animate(packet, [
+      frame(0, placed(from, 0.5), 0, null),
+      frame(0.1, placed(from, 1), 1, EASE_MOVE),
+      frame(0.5, placed(halt, 1), 1, EASE_HOUSE),
+      frame(0.62, placed(back, 1), 1, EASE_HOUSE),
+      frame(0.74, placed(halt, 1), 1, null),
+      frame(0.86, placed(halt, 1), 1, null),
+      frame(1, placed(halt, 0.4), 0, null)
+    ], duration + 700);
+  }
 
-    CP_SCRIPT.forEach(function (step) {
-      var name = step[0];
-      var kind = step[1];
-      var part = parts[name];
-      if (!part) {
-        return;
-      }
-      if (kind === 'show') {
-        (shows[name] = shows[name] || []).push([step[2], step[3]]);
-      } else if (kind === 'pop') {
-        (pops[name] = pops[name] || []).push([step[2], step[3]]);
-      } else if (kind === 'uncover') {
-        animate(part, cover(step[2]));
-      } else if (kind === 'burst') {
-        Array.prototype.forEach.call(part.children, function (square, i) {
-          var to = BURST[i % BURST.length];
-          animate(square, scatter(step[2], to[0], to[1]));
-        });
-      } else {
-        // A chip: its lane moves, and the chip pops in before and out after.
-        var burst = kind.indexOf('burst') !== -1;
-        animate(part, travel(kind.indexOf('down') === 0, step[2], step[3]));
-        animate(part.firstElementChild, windows([[step[2] - 160, step[3] + (burst ? 60 : 170)]], 'scale(1)', 'scale(0)',
-          160, burst ? 60 : 170, false));
-      }
-    });
-    Object.keys(shows).forEach(function (name) {
-      animate(parts[name], windows(shows[name], 1, 0, 160, 260, true));
-    });
-    Object.keys(pops).forEach(function (name) {
-      animate(parts[name], windows(pops[name], 'scale(1)', 'scale(0)', 150, 150, false));
-    });
-    // One clock for all: the same start time keeps every part in step.
-    var start = document.timeline ? document.timeline.currentTime : null;
-    if (start !== null) {
-      made.forEach(function (animation) {
-        animation.startTime = start;
+  function ringOnce(ring) {
+    return animate(ring, [frame(0, 'scale(1)', 0.9, EASE_HOUSE), frame(1, 'scale(1.5)', 0, null)], 650);
+  }
+
+  // The checkpoint's player. It plays the four scenarios in turn while the
+  // figure is in view and motion is allowed, until the visitor picks one;
+  // from then on it plays what they pick. Not moving, a scenario shows its
+  // end state at once. Returns the function to call when motion changes.
+  function initCheckpoint() {
+    var figure = document.querySelector('[data-checkpoint]');
+    var scene = figure ? figure.querySelector('.cp__scene') : null;
+    if (!scene) {
+      return function () {};
+    }
+    var picks = slice(figure.querySelectorAll('[data-cp-pick]'));
+    var call = figure.querySelector('[data-cp-now]');
+    var ring = figure.querySelector('[data-cp-ring]');
+    var replay = figure.querySelector('[data-cp-replay]');
+    var next = figure.querySelector('[data-cp-next]');
+
+    function named(attribute) {
+      var found = {};
+      Array.prototype.forEach.call(figure.querySelectorAll('[' + attribute + ']'), function (node) {
+        found[node.getAttribute(attribute)] = node;
       });
+      return found;
     }
-    return made;
-  }
 
-  // The checkpoint: built the first time it is seen with motion allowed, held
-  // while it is off screen or the tab is hidden, and removed when the visitor
-  // pauses, which leaves the still picture whole.
-  function checkpointPlayer(figure) {
-    var animations = [];
-    function stop() {
-      animations.forEach(function (animation) {
+    var parts = named('data-cp');
+    var packets = named('data-cp-packet');
+    var lanes = named('data-cp-lane');
+    var steps = named('data-cp-step');
+    var lines = named('data-cp-line');
+    var canMove = typeof scene.animate === 'function';
+    var current = CP_ORDER[0];
+    var timers = [];
+    var running = [];
+    var auto = true;
+    var playing = false;
+    var inView = !('IntersectionObserver' in window);
+
+    function later(action, delay) {
+      timers.push(window.setTimeout(action, delay));
+    }
+
+    function clear() {
+      timers.forEach(function (timer) {
+        window.clearTimeout(timer);
+      });
+      timers = [];
+      running.forEach(function (animation) {
         animation.cancel();
       });
-      animations = [];
+      running = [];
+      Object.keys(parts).forEach(function (name) {
+        parts[name].classList.remove('is-on');
+      });
+      playing = false;
     }
-    function update() {
-      if (!figure || typeof figure.animate !== 'function') {
-        return;
-      }
-      if (!motionAllowed()) {
-        stop();
-        return;
-      }
-      if (!figure.classList.contains('is-revealed')) {
-        return;
-      }
-      if (!animations.length) {
-        animations = buildCheckpoint(figure);
-      }
-      var hold = motion.hidden || figure.classList.contains('is-offscreen');
-      animations.forEach(function (animation) {
-        if (hold) {
-          animation.pause();
-        } else {
-          animation.play();
+
+    // The scenario's button, its words and the call it makes.
+    function show(name) {
+      current = name;
+      picks.forEach(function (pick) {
+        var mine = pick.getAttribute('data-cp-pick') === name;
+        pick.setAttribute('aria-pressed', mine ? 'true' : 'false');
+        if (mine && call) {
+          call.textContent = pick.getAttribute('data-cp-call') || '';
         }
       });
+      Object.keys(steps).forEach(function (key) {
+        steps[key].classList.toggle('is-current', key === name);
+      });
     }
-    return update;
-  }
 
-  // The band: each line's run is doubled inside a track, which slides by
-  // half its width, one run, and starts again where it began.
-  function prepareBand() {
-    Array.prototype.forEach.call(document.querySelectorAll('.band__line'), function (line) {
-      var run = line.querySelector('.band__run');
-      if (!run || line.querySelector('.band__track')) {
+    function after(name) {
+      var at = CP_ORDER.indexOf(name);
+      return CP_ORDER[(at + 1) % CP_ORDER.length];
+    }
+
+    function finish(name) {
+      playing = false;
+      if (lines[name]) {
+        lines[name].classList.add('is-written');
+      }
+    }
+
+    function play(name) {
+      var moving = canMove && motionAllowed();
+      var end = 0;
+      clear();
+      show(name);
+      CP_SCRIPTS[name].forEach(function (beat) {
+        var kind = beat[0];
+        if (kind === 'go' || kind === 'stop') {
+          end = Math.max(end, beat[4]);
+          if (moving && packets[beat[1]] && lanes[beat[2]]) {
+            later(function () {
+              running.push(travel(packets[beat[1]], lanePoints(scene, lanes[beat[2]]), beat[4] - beat[3], kind === 'stop'));
+            }, beat[3]);
+          }
+        } else if (kind === 'ring') {
+          if (moving && ring) {
+            later(function () {
+              running.push(ringOnce(ring));
+            }, beat[1]);
+          }
+        } else if (parts[beat[1]]) {
+          end = Math.max(end, beat[2]);
+          if (moving) {
+            later(function () {
+              parts[beat[1]].classList.toggle('is-on', kind === 'on');
+            }, beat[2]);
+          } else {
+            parts[beat[1]].classList.toggle('is-on', kind === 'on');
+          }
+        }
+      });
+      if (!moving) {
+        finish(name);
         return;
       }
-      var track = element('span', 'band__track');
-      line.insertBefore(track, run);
-      track.appendChild(run);
-      track.appendChild(run.cloneNode(true));
-    });
-  }
+      playing = true;
+      later(function () {
+        finish(name);
+        later(turn, CP_REST);
+      }, end + 250);
+    }
 
-  // The demo terminal: each line is typed in turn, about 18 ms a character,
-  // and its verdict stamped when it is done; in all, about 8 s.
-  function prepareTyping() {
-    var start = 300;
-    Array.prototype.forEach.call(document.querySelectorAll('[data-typing] .tline'), function (line) {
-      var call = line.querySelector('.tline__call');
-      if (!call) {
+    // The next scenario by itself, if the visitor has not chosen and it
+    // can be seen.
+    function turn() {
+      if (auto && !playing && inView && !motion.hidden && canMove && motionAllowed()) {
+        play(lines[current] && lines[current].classList.contains('is-written') ? after(current) : current);
+      }
+    }
+
+    function chosen(name) {
+      auto = false;
+      play(name);
+      if (steps[name]) {
+        announce(steps[name].textContent.replace(/\s+/g, ' ').trim());
+      }
+    }
+
+    picks.forEach(function (pick) {
+      pick.addEventListener('click', function () {
+        chosen(pick.getAttribute('data-cp-pick'));
+      });
+    });
+    if (replay) {
+      replay.addEventListener('click', function () {
+        chosen(current);
+      });
+    }
+    if (next) {
+      next.addEventListener('click', function () {
+        chosen(after(current));
+      });
+    }
+
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          inView = entry.isIntersecting;
+        });
+        turn();
+      }, { threshold: 0.35 }).observe(figure);
+    }
+
+    show(current);
+
+    // Called at the start and whenever motion is paused, resumed or the tab
+    // comes back: not moving, a scenario in flight jumps to its end, and the
+    // first one shows its end state so that the picture says something.
+    return function update() {
+      if (!canMove || !motionAllowed()) {
+        if (playing || !lines[current].classList.contains('is-written')) {
+          play(current);
+        }
         return;
       }
-      var chars = call.textContent.length;
-      var typing = Math.max(450, Math.min(900, chars * 18));
-      line.style.setProperty('--n', String(chars));
-      line.style.setProperty('--t0', start + 'ms');
-      line.style.setProperty('--td', typing + 'ms');
-      start += typing + 420;
-    });
+      turn();
+    };
   }
 
-  // The sign: column by column from the left, with a little scatter, so it
-  // lights dot by dot in about 1.6 s. Each dot changes once: no flashing.
-  function prepareSign() {
-    Array.prototype.forEach.call(document.querySelectorAll('[data-led] .led__on circle'), function (dot, i) {
-      var column = parseFloat(dot.getAttribute('cx')) || 0;
-      dot.style.setProperty('--d', Math.round(column * 34 + (i * 37 % 11) * 18) + 'ms');
-    });
-  }
-
-  function initMotion() {
-    var groups = Array.prototype.slice.call(document.querySelectorAll('[data-motion]'));
-    var toggles = Array.prototype.slice.call(document.querySelectorAll('[data-motion-toggle]'));
-    var checkpoint = checkpointPlayer(document.querySelector('[data-checkpoint]'));
-    prepareBand();
-    prepareTyping();
-    prepareSign();
+  function initMotion(redraw) {
+    var toggles = slice(document.querySelectorAll('[data-motion-toggle]'));
+    var checkpoint = initCheckpoint();
 
     function describe() {
       toggles.forEach(function (button) {
@@ -1372,21 +1621,14 @@
         if (word) {
           word.textContent = motion.paused ? 'Play' : 'Pause';
         }
+        button.setAttribute('title', (motion.paused ? 'Play' : 'Pause') + ' animations');
       });
     }
 
-    // A pause, or a reduced-motion request, leaves every "once" group that
-    // has started finished: its still picture, whole.
     function update() {
       showMotionState();
-      if (!motionAllowed()) {
-        groups.forEach(function (group) {
-          if (group.getAttribute('data-motion') === 'once' && group.classList.contains('is-revealed')) {
-            group.classList.add('is-done');
-          }
-        });
-      }
       checkpoint();
+      redraw();
     }
 
     toggles.forEach(function (button) {
@@ -1416,40 +1658,7 @@
     }
 
     describe();
-
-    // Without IntersectionObserver everything starts at once and nothing
-    // pauses off screen.
-    if (!('IntersectionObserver' in window)) {
-      groups.forEach(function (group) {
-        group.classList.add('is-revealed');
-      });
-      update();
-      return;
-    }
-
-    // Off screen until seen. A group counts as seen when a fifth of it, or
-    // two fifths of the window, is in view; it pauses once none of it is.
-    groups.forEach(function (group) {
-      group.classList.add('is-offscreen');
-    });
-    var observer = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        var group = entry.target;
-        group.classList.toggle('is-offscreen', !entry.isIntersecting);
-        var seen = entry.intersectionRatio >= 0.2 ||
-          entry.intersectionRect.height >= 0.4 * (window.innerHeight || document.documentElement.clientHeight);
-        if (seen && !group.classList.contains('is-revealed')) {
-          group.classList.add('is-revealed');
-          if (!motionAllowed() && group.getAttribute('data-motion') === 'once') {
-            group.classList.add('is-done');
-          }
-        }
-      });
-      update();
-    }, { threshold: [0, 0.2, 0.4] });
-    groups.forEach(function (group) {
-      observer.observe(group);
-    });
+    update();
   }
 
   function init() {
@@ -1458,10 +1667,11 @@
     initTabs();
     initCopy();
     initSectionSpy();
-    initScrollCues();
     initCodeScroll();
     initLive();
-    initMotion();
+    initTools();
+    initReveal();
+    initMotion(initScrollCues());
   }
 
   if (document.readyState === 'loading') {
