@@ -9,8 +9,8 @@ the weather, only once they click. styles.css loads only files in docs/, blurs n
 declares exactly the fonts docs/fonts holds. The animations move only transform and opacity, only
 where motion is allowed, stop with a real "Pause animations" button and for reduced motion, and
 the words they illustrate stay readable to everyone. Nothing a visitor reads waits for the script:
-what the script hides, moves or filters is hidden only once it has run. Without docs/ the whole
-module is skipped.
+what the script hides, moves or filters is hidden only once it has run, and a link to a tool's card
+reaches the card whatever the filter was hiding. Without docs/ the whole module is skipped.
 """
 
 import functools
@@ -574,6 +574,35 @@ class TheAnimations(unittest.TestCase):
                 self.assertEqual(words(toggles[0]), "Pause animations")
                 self.assertIn("header", [ancestor.tag for ancestor in parents(toggles[0])])
 
+    def test_with_reduced_motion_the_pause_control_goes_and_the_checkpoint_says_why(self):
+        # A visitor whose device asks for reduced motion has nothing to pause. A button that did nothing
+        # when pressed is taken away by the stylesheet, and a line in the checkpoint says why it is still.
+        rules = css_rules(stylesheet())
+        reduced = {selector: declarations(body) for enclosing, selector, body in rules
+                   if enclosing == ("@media (prefers-reduced-motion: reduce)",)}
+        self.assertEqual(reduced[".motion-toggle"].get("display"), "none")
+        figure = marked(HOME, "data-checkpoint")[0]
+        controls = next(element for element in figure.walk() if "cp__controls" in element.classes())
+        note = [element for element in controls.walk() if "cp__still" in element.classes()]
+        self.assertEqual([element.tag for element in note], ["p"])
+        self.assertIn("reduced motion", words(note[0]))
+        self.assertNotIn("hidden", note[0].attrs)
+        self.assertFalse(hidden_from_screen_readers(note[0]))
+        # The line shows for reduced motion only, and only with the script: without it nothing moves at all.
+        anywhere = {selector: declarations(body) for enclosing, selector, body in rules if not enclosing}
+        self.assertEqual(anywhere[".cp__still"].get("display"), "none")
+        self.assertEqual(reduced[".js .cp__still"].get("display"), "block")
+        self.assertEqual([selector for enclosing, selector, body in rules
+                          if "cp__still" in selector and declarations(body).get("display") not in (None, "none")],
+                         [".js .cp__still"])
+
+    def test_play_again_is_disabled_while_nothing_may_move(self):
+        code = without_comments(script())
+        first, last = braces(code, code.index("return function update("))
+        body = code[first:last]
+        self.assertIn("var still = !canMove || !motionAllowed();", body)
+        self.assertIn("replay.disabled = still;", body)
+
     def test_the_pause_is_remembered_for_the_visit_only_and_never_breaks_the_page(self):
         code = without_comments(script())
         for name, writes in (("readMotionPaused", "getItem"), ("storeMotionPaused", "setItem")):
@@ -714,6 +743,126 @@ class WithoutTheScript(unittest.TestCase):
             for element in (element for element in page(name) if element.tag == "button"):
                 with self.subTest(page=name, button=element.attr("class")):
                     self.assertTrue(words(element) or element.attr("aria-label"))
+
+
+class WhatMovesAndWhatIsLeftAlone(unittest.TestCase):
+    """Small things seen in frames of the page in motion, and kept right here."""
+
+    def setUp(self):
+        self.rules = {selector: declarations(body) for enclosing, selector, body in css_rules(stylesheet())
+                      if not enclosing}
+
+    def test_the_main_button_keeps_its_label_above_the_light_its_hover_adds(self):
+        # The light is a layer over the button's color. Under the label, or the label fades as it comes.
+        self.assertEqual(self.rules[".btn--primary"].get("isolation"), "isolate")
+        self.assertEqual(self.rules[".btn--primary::before"].get("z-index"), "-1")
+
+    def test_the_menu_fades_in_and_goes_at_once(self):
+        # A sheet that fades out is read through the page under it, and it would show for a moment whenever
+        # the window was made narrower: only the open sheet has a transition.
+        self.assertEqual((self.rules[".site-nav"].get("visibility"), self.rules[".site-nav"].get("opacity")),
+                         ("hidden", "0"))
+        self.assertNotIn("transition", self.rules[".site-nav"])
+        self.assertIn("opacity", self.rules[".site-nav.is-open"].get("transition", ""))
+
+    def test_one_outcome_of_the_checkpoint_leaves_before_the_next_arrives(self):
+        leaving, arriving = self.rules[".js .cp__step"], self.rules[".js .cp__step.is-current"]
+        self.assertEqual(leaving.get("transition"), "opacity var(--t1) var(--ease), transform var(--t1) var(--ease), "
+                                                    "visibility 0s linear var(--t1)")
+        self.assertEqual(arriving.get("transition-delay"), "var(--t1)")
+        # Only the delay and the length are set there, so "transition: none" still stops it when nothing may move.
+        self.assertNotIn("transition", arriving)
+
+    def test_a_step_of_the_attack_keeps_its_number_whole_while_its_card_rises_in(self):
+        self.assertEqual(self.rules["html.motion .story__step[data-reveal]"].get("opacity"), "1")
+        self.assertEqual(self.rules["html.motion .story__step[data-reveal] .story__body"].get("opacity"), "0")
+        self.assertEqual(self.rules["html.motion .story__step[data-reveal].is-in .story__body"].get("opacity"), "1")
+
+
+class OnPaperAndInForcedColors(unittest.TestCase):
+    """The page printed, and the page in a contrast theme, were rendered and mended: this keeps what was mended."""
+
+    def within(self, at_rule):
+        return [(selector.split(", "), declarations(body)) for enclosing, selector, body in css_rules(stylesheet())
+                if enclosing == (at_rule,)]
+
+    def test_paper_gets_dark_ink_whatever_the_theme(self):
+        tokens = [(names, declared) for names, declared in self.within("@media print") if "--text" in declared]
+        self.assertEqual(len(tokens), 1)
+        names, declared = tokens[0]
+        # Night without a choice, a choice of either theme, and day by the system's setting.
+        self.assertEqual(names, [":root", ":root[data-theme]", ':root:not([data-theme="dark"])'])
+        self.assertEqual({name: declared.get(name) for name in ("--bg", "--text", "--screen", "--screen-text")},
+                         {"--bg": "#ffffff", "--text": "#15141f", "--screen": "#ffffff", "--screen-text": "#15141f"})
+        ink = [declared for names, declared in self.within("@media print") if ".grad" in names]
+        self.assertEqual([(each.get("background"), each.get("color")) for each in ink], [("none", "var(--link)")])
+
+    def test_paper_leaves_out_what_is_pressed_and_shows_what_waits_to_be_picked_or_opened(self):
+        printed = self.within("@media print")
+        gone = [names for names, declared in printed if declared.get("display") == "none !important"]
+        self.assertEqual(len(gone), 1)
+        for name in (".skip-link", ".site-header", ".to-top", ".cp__picker", ".cp__stage", ".cp__controls"):
+            with self.subTest(gone=name):
+                self.assertIn(name, gone[0])
+        shown = [names for names, declared in printed
+                 if (declared.get("visibility"), declared.get("opacity")) == ("visible !important", "1 !important")]
+        self.assertEqual(len(shown), 1)
+        for name in ("html.motion [data-reveal]", ".js .cp__step", ".js .cp__line > *"):
+            with self.subTest(shown=name):
+                self.assertIn(name, shown[0])
+        opened = [names for names, declared in printed if declared.get("content-visibility") == "visible"]
+        self.assertEqual(opened, [[".faq__item::details-content", ".more::details-content"]])
+        wrapped = [declared.get("white-space") for names, declared in printed if names == ["pre"]]
+        self.assertEqual(wrapped, ["pre-wrap !important"])
+
+    def test_forced_colors_draw_the_lines_that_were_only_a_background(self):
+        forced = self.within("@media (forced-colors: active)")
+        drawn = [names for names, declared in forced if declared.get("background") == "CanvasText"]
+        self.assertEqual(len(drawn), 1)
+        for name in (".cp__lane", ".story__rail", ".limits__list li::before", ".live__dot"):
+            with self.subTest(line=name):
+                self.assertIn(name, drawn[0])
+
+
+class ALinkToATool(unittest.TestCase):
+    """A link to a tool's card reaches the card, whatever the filter of the tools was hiding."""
+
+    def test_every_link_to_a_tool_names_a_card_with_output_to_open(self):
+        cards = {element.attr("id"): element for element in page(HOME) if "tool" in element.classes()}
+        named = [address[1:] for address in links(HOME, "#tool-")]
+        self.assertGreaterEqual(len(named), 9)  # the search works: the quick start alone has nine
+        for name in named:
+            with self.subTest(card=name):
+                self.assertIn(name, cards)
+                self.assertTrue([element for element in cards[name].walk() if element.tag == "details"])
+                self.assertNotIn("hidden", cards[name].attrs)
+
+    def test_the_script_shows_the_card_before_it_opens_it_and_goes_to_it(self):
+        code = without_comments(script())
+        first, last = braces(code, code.index("function openLinked("))
+        body = code[first:last]
+        # A browser does not scroll to a hidden element, so the filter is cleared first, and a card
+        # that had to be shown is scrolled to by the script.
+        for later in (".open = true", "scrollIntoView()"):
+            with self.subTest(step=later):
+                self.assertIn(later, body)
+                self.assertLess(body.index("showAll()"), body.index(later))
+        self.assertIn("var wasHidden = target.hidden;", body)
+        first, last = braces(code, code.index("function showAll("))
+        self.assertIn("input.value = ''", code[first:last])
+        self.assertIn("choose('all')", code[first:last])
+
+    def test_the_script_answers_a_click_a_change_of_address_and_the_address_the_page_opens_with(self):
+        code = without_comments(script())
+        # A click on a link whose card the address already names brings no hashchange, so the click
+        # itself is answered. Nothing is prevented: the browser still follows the link.
+        click = code.index("""closest('a[href^="#tool-"]')""")
+        first, last = braces(code, code.rindex("addEventListener('click'", 0, click))
+        self.assertIn("openLinked(linked(link.getAttribute('href')))", code[first:last])
+        self.assertNotIn("preventDefault", code[first:last])
+        self.assertRegex(code, r"addEventListener\('hashchange', function \(\) \{\s*"
+                               r"openLinked\(linked\(window\.location\.hash\)\);")
+        self.assertRegex(code, r"apply\(\);\s*openLinked\(linked\(window\.location\.hash\)\);")
 
 
 class WhatThePageFetchesAndWhen(unittest.TestCase):
