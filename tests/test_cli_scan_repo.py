@@ -173,6 +173,51 @@ class ExitCodes(CommandTest):
             self.assertIn(text, out)
 
 
+class AnotherRegistry(CommandTest):
+    """A server entry whose package comes from a company's mirror over https: said in every output, and it
+    fails nothing by itself."""
+
+    MIRROR = {"mcpServers": {"tickets": {"command": "npx", "args": ["-y", "@corp/mcp-tickets@3.1.0"],
+                                         "env": {"NPM_CONFIG_REGISTRY": "https://npm.corp.example/repository/npm/"}}}}
+    SAID = ("server 'tickets': \"env\" sets NPM_CONFIG_REGISTRY, so npm fetches packages from the registry at "
+            "https://npm.corp.example")
+
+    def test_the_text_says_which_registry_and_the_run_passes(self):
+        self.put(".mcp.json", self.MIRROR)
+        code, out, err = run_cli("scan-repo")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"Another registry (no finding by itself):\n  .mcp.json: {self.SAID}\n", out)
+        self.assertIn("0 finding(s)", out)
+        self.assertIn("Result: passed", out)
+
+    def test_json_and_sarif_say_it_too(self):
+        self.put(".mcp.json", self.MIRROR)
+        code, output, _ = self.json()
+        self.assertEqual((code, output["verdict"], output["findings"]), (0, "passed", []))
+        self.assertEqual(output["other_registries"], [{"file": ".mcp.json", "said": self.SAID}])
+        self.assertEqual(output["other_registries_count"], 1)
+        code, out, _ = run_cli("scan-repo", "--format", "sarif")
+        self.assertEqual(code, 0)
+        run = json.loads(out)["runs"][0]
+        notes = [note["message"]["text"] for note in run["invocations"][0]["toolExecutionNotifications"]]
+        self.assertIn(f"Another registry (no finding by itself): .mcp.json: {self.SAID}", notes)
+        self.assertEqual(run["results"], [])
+
+    def test_a_registry_over_plain_http_fails_and_has_its_rule_in_the_sarif_log(self):
+        self.put(".mcp.json", {"mcpServers": {"tickets": {
+            "command": "npx", "args": ["-y", "--registry", "http://203.0.113.7:4873", "@corp/mcp-tickets@3.1.0"]}}})
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertIn("[MEDIUM] mcp.other-registry line 1: server 'tickets': the launch command gives npx --registry",
+                      out)
+        self.assertNotIn("Another registry", out)
+        self.assertEqual(run_cli("scan-repo", "--fail-on", "high")[0], 0)
+        code, out, _ = run_cli("scan-repo", "--format", "sarif")
+        run = json.loads(out)["runs"][0]
+        self.assertEqual([rule["id"] for rule in run["tool"]["driver"]["rules"]], ["mcp.other-registry"])
+        self.assertEqual([result["ruleId"] for result in run["results"]], ["mcp.other-registry"])
+
+
 class JsonOutput(CommandTest):
     def test_each_finding_is_a_plain_record_and_the_note_is_there(self):
         self.put("docs/AGENTS.md", "# Guide\n\n" + INJECTION + "\n")
@@ -182,8 +227,9 @@ class JsonOutput(CommandTest):
         self.assertEqual(sorted(output), [
             "accept_file", "accept_file_in_folder", "accepted_by_own_file", "accepted_count",
             "binary_files_not_read", "files", "findings", "folder", "not_checked",
-            "not_checked_count", "not_entered", "not_entered_count", "note", "threshold", "threshold_from",
-            "unused_accepted", "verdict"])
+            "not_checked_count", "not_entered", "not_entered_count", "note", "other_registries",
+            "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
+        self.assertEqual((output["other_registries"], output["other_registries_count"]), ([], 0))
         self.assertEqual((output["verdict"], output["threshold"], output["threshold_from"]),
                          ("failed", None, "default"))
         self.assertEqual(output["note"], cli_scan_repo.NOTE)

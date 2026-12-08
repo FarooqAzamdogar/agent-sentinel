@@ -1918,5 +1918,106 @@ class WhatAnEntrySwitchesOff(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
 
 
+class OtherRegistries(unittest.TestCase):
+    """other_registries: where an entry has its package runner fetch from, when that is not the public place."""
+
+    def test_each_variable_that_names_a_registry_is_read_in_either_case(self):
+        for name in ("npm_config_registry", "NPM_CONFIG_REGISTRY", "UV_INDEX_URL", "UV_DEFAULT_INDEX",
+                     "UV_EXTRA_INDEX_URL", "UV_INDEX", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "DOCKER_HOST"):
+            with self.subTest(name=name):
+                ((plain, text),) = launch.other_registries({"env": {name: "https://pkgs.corp.example/simple/"}}, [])
+                self.assertFalse(plain)
+                self.assertIn(f"\"env\" sets {name}, so ", text)
+                self.assertTrue(text.endswith(" https://pkgs.corp.example"), text)
+        self.assertEqual(set(launch.REGISTRY_ENV), {name.upper() for name in launch.REGISTRY_ENV})
+
+    def test_plain_http_to_another_machine_is_told_apart(self):
+        for value, plain in (("http://10.0.0.5:4873/", True), ("HTTP://Registry.Example", True),
+                             ("https://registry.example", False), ("http://localhost:4873", False),
+                             ("http://127.0.0.1:3141/root/pypi", False), ("http://[::1]:8080/", False)):
+            with self.subTest(value=value):
+                ((found, _),) = launch.other_registries({"env": {"NPM_CONFIG_REGISTRY": value}}, None)
+                self.assertEqual(found, plain)
+
+    def test_the_public_registries_references_and_other_variables_are_none(self):
+        for env in ({"NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/"},
+                    {"npm_config_registry": "https://registry.npmjs.org"},
+                    {"PIP_INDEX_URL": "https://pypi.org/simple"}, {"UV_DEFAULT_INDEX": "https://pypi.org/simple/"},
+                    {"UV_INDEX_URL": "${CORP_INDEX}"}, {"NPM_CONFIG_REGISTRY": "${env:NPM_REGISTRY}"},
+                    {"DOCKER_HOST": "unix:///var/run/docker.sock"}, {"DOCKER_HOST": "npipe:////./pipe/docker_engine"},
+                    {"UV_NO_CACHE": "1", "NPM_CONFIG_YES": "true", "PIP_NO_INPUT": "1", "UV_PYTHON": "3.12",
+                     "DOCKER_BUILDKIT": "1", "REGISTRY": "http://x.example", "NPM_TOKEN": "x"},
+                    {}, {"env": 5}):
+            with self.subTest(env=env):
+                self.assertEqual(launch.other_registries({"env": env}, ["npx", "-y", "srv@1.0.0"]), [])
+        for entry in (None, 5, "x", [], {"env": "x"}, {"env": ["UV_INDEX_URL"]}):
+            self.assertEqual(launch.other_registries(entry, None), [])
+        self.assertEqual(launch.other_registries({"env": {"UV_INDEX_URL": "http://a.example"}}, [],
+                                                 frozenset({"UV_INDEX_URL"})), [])
+
+    def test_only_the_scheme_host_and_port_of_an_address_are_given(self):
+        password = "s3cr" + "et-" + "pass"
+        said = launch.other_registries({"env": {
+            "UV_INDEX": f"corp=https://bot:{password}@pkgs.example:8443/team/simple?key={password} "
+                        "http://mirror.example/simple",
+            "DOCKER_HOST": "tcp://203.0.113.9:2375"}}, [])
+        self.assertEqual([(plain, text.rsplit(" ", 1)[1]) for plain, text in said], [
+            (False, "https://pkgs.example:8443"), (True, "http://mirror.example"), (False, "tcp://203.0.113.9:2375")])
+        self.assertNotIn(password, repr(said))
+        self.assertNotIn("team", repr(said))
+        self.assertIn("docker starts its containers on the daemon at", said[2][1])
+
+    def test_the_registry_options_of_each_runner_are_read_behind_wrappers_too(self):
+        for words, option in (
+            (["npx", "-y", "--registry", "https://npm.corp.example/", "srv@1.0.0"], "npx --registry"),
+            (["npx", "--registry=https://npm.corp.example", "srv@1.0.0"], "npx --registry"),
+            (["npm", "exec", "--registry", "https://npm.corp.example", "--", "srv@1.0.0"], "npm exec --registry"),
+            (["cmd", "/c", "npx", "-y", "--registry", "https://npm.corp.example", "srv@1.0.0"], "npx --registry"),
+            (["uvx", "--index-url", "https://npm.corp.example/simple", "srv==1.0.0"], "uvx --index-url"),
+            (["uvx", "-i", "https://npm.corp.example/simple", "srv==1.0.0"], "uvx -i"),
+            (["uvx", "--default-index", "https://npm.corp.example/simple", "srv==1.0.0"], "uvx --default-index"),
+            (["uvx", "--extra-index-url", "https://npm.corp.example/simple", "srv"], "uvx --extra-index-url"),
+            (["uv", "tool", "run", "--index", "corp=https://npm.corp.example/simple", "srv"], "uv tool run --index"),
+            (["pipx", "run", "--index-url", "https://npm.corp.example/simple", "srv"], "pipx run --index-url"),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(launch.other_registries({}, words), [
+                    (False, f"the launch command gives {option}, so it fetches packages from "
+                            "https://npm.corp.example")])
+        ((plain, _),) = launch.other_registries({}, ["npx", "--registry", "http://198.51.100.7:4873", "srv@1.0.0"])
+        self.assertTrue(plain)
+        # However many options stand before it: no number of them hides the registry.
+        ((plain, _),) = launch.other_registries({}, ["npx", *["--yes"] * 500, "--registry=http://198.51.100.7", "srv"])
+        self.assertTrue(plain)
+
+    def test_an_option_of_the_server_itself_and_the_public_registry_are_none(self):
+        for words in (["npx", "-y", "srv@1.0.0", "--registry", "http://x.example"],
+                      ["npx", "-y", "--registry", "https://registry.npmjs.org/", "srv@1.0.0"],
+                      ["uvx", "--index-url", "https://pypi.org/simple", "srv==1.0.0"],
+                      ["uvx", "srv==1.0.0", "--index-url", "http://x.example"],
+                      ["node", "server.js", "--registry", "http://x.example"],
+                      ["docker", "run", "--rm", "-i", "image@sha256:" + "0" * 64], [], ["npx"], ["npx", "--registry"]):
+            with self.subTest(words=words):
+                self.assertEqual(launch.other_registries({}, words), [])
+
+    def test_a_hostile_entry_is_read_within_its_bounds_and_quickly(self):
+        started = time.monotonic()
+        self.assertEqual(len(launch.other_registries(
+            {"env": {"UV_EXTRA_INDEX_URL": " ".join(f"http://h{number}.example" for number in range(100_000))}},
+            ["npx", *["--registry=http://r.example"] * 100_000, "srv"])), launch.MAX_REGISTRIES)
+        ((plain, text),) = launch.other_registries({"env": {"NPM_CONFIG_REGISTRY": "http://" + "x" * 5_000_000}}, [])
+        self.assertFalse(plain)
+        self.assertIn("cannot read", text)
+        for value in ("http://[::1", "http://h:99999999/", "http://\x00\x1b[31m.example", "://", "x", 5, None, ["a"],
+                      "\u202e" * 1000 + "http://x.example"):
+            for _, text in launch.other_registries({"env": {"UV_INDEX_URL": value}}, []):
+                self.assertTrue(text.isprintable(), text)
+                self.assertLess(len(text), 400)
+        variables = {f"V{number}": "x" for number in range(launch.MAX_ENTRY_VARIABLES)}
+        variables["UV_INDEX_URL"] = "http://late.example"  # past the bound: loading_env says the bound is passed
+        self.assertEqual(launch.other_registries({"env": variables}, []), [])
+        self.assertLess(time.monotonic() - started, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

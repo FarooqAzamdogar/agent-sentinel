@@ -58,6 +58,8 @@ from .textutil import printable
 NOTE = ("A hygiene check with pattern rules, not malware detection: a clean result does not say that the "
         "repository is safe.")
 MAX_FOLDERS_IN_A_NOTE = 20  # folders that were not entered, named in one note of a SARIF log
+# The heading of the registries a server entry names that are no finding (repo_scan.RepoScan.registries).
+OTHER_REGISTRY = "Another registry (no finding by itself)"
 HELP = "check a repository's agent files (instructions, skills, hooks, MCP configurations)"
 DESCRIPTION = (
     "Check the files of a repository that steer an agent, before an agent reads them: instruction files "
@@ -200,6 +202,12 @@ def _print_text(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str
         print(f"Not entered: {', '.join(scan.not_entered)}" + (f" and {more} more" if more else ""))
     if scan.binary_files:
         print(f"Not read as text: {scan.binary_files} file(s) beside a skill that start like a binary file")
+    if scan.registries:
+        print(f"{OTHER_REGISTRY}:")
+        for file, said in scan.registries:
+            print(f"  {file}: {said}")
+        if scan.registries_count > len(scan.registries):
+            print(f"  ... and {scan.registries_count - len(scan.registries)} more")
     opened = scan.open_findings()
     print(f"Checked {len(scan.files)} agent file(s) in {printable(args.folder, limit=300)}: {len(opened)} finding(s)"
           f"{_level_counts(opened)}, {by.count} accepted, {scan.not_read_count} file(s) not checked"
@@ -256,6 +264,9 @@ def sarif_notes(scan: repo_scan.RepoScan, by: _AcceptedBy) -> list[str]:
                      "(agent files in them are not checked): " + ", ".join(scan.not_entered[:MAX_FOLDERS_IN_A_NOTE]))
     if scan.binary_files:
         notes.append(f"not read as text: {scan.binary_files} file(s) beside a skill that start like a binary file")
+    notes += [f"{OTHER_REGISTRY}: {file}: {said}" for file, said in scan.registries]
+    if scan.registries_count > len(scan.registries):
+        notes.append(f"{OTHER_REGISTRY}: {scan.registries_count - len(scan.registries)} more")
     return notes + [NOTE]
 
 
@@ -297,6 +308,8 @@ def as_json(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, by
         "not_entered": scan.not_entered,
         "not_entered_count": scan.not_entered_count,
         "binary_files_not_read": scan.binary_files,
+        "other_registries": [{"file": file, "said": said} for file, said in scan.registries],
+        "other_registries_count": scan.registries_count,
         "accept_file": printable(by.file, limit=500) if by.file is not None else None,
         "accept_file_in_folder": by.own,
         "accepted_count": by.count,

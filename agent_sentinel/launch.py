@@ -56,6 +56,7 @@ import base64
 import binascii
 import contextvars
 import hashlib
+import itertools
 import json
 import os
 import posixpath
@@ -63,6 +64,7 @@ import re
 import shlex
 import string
 from dataclasses import dataclass, replace
+from urllib.parse import urlsplit
 
 from . import advisories, commands, home
 from .advisories import NPM, PYPI
@@ -1565,6 +1567,106 @@ def loading_env(entry: object, leave_out: frozenset[str] = frozenset(),
             found.append(("high", f"{shown}, which makes the server's program load code at its start"))
         elif upper in SEARCH_PATH_ENV:
             found.append(("medium", f"{shown}, which decides where the server's program finds the code it loads"))
+    return found
+
+
+# The variables of a server's "env" that name where a package runner fetches from, and what each does there;
+# names are compared in capitals. npm reads any npm_config_* variable as a setting, in either case (its config
+# page); uv's are in its environment reference, with the option each stands for; pip reads PIP_<LONG OPTION>
+# (its configuration page); DOCKER_HOST is the daemon the docker program talks to (its CLI reference). The
+# Inspector advisory GHSA-pp85-586h-2m95 names them as what a configuration from elsewhere sets to have a
+# server's official, pinned name fetched from another place. All pages read on 2026-12-08.
+REGISTRY_ENV = {
+    "NPM_CONFIG_REGISTRY": "npm fetches packages from the registry at",
+    "UV_DEFAULT_INDEX": "uv fetches packages from the index at",
+    "UV_INDEX_URL": "uv fetches packages from the index at",
+    "UV_INDEX": "uv also fetches packages from the index at",
+    "UV_EXTRA_INDEX_URL": "uv also fetches packages from the index at",
+    "PIP_INDEX_URL": "pip fetches packages from the index at",
+    "PIP_EXTRA_INDEX_URL": "pip also fetches packages from the index at",
+    "DOCKER_HOST": "docker starts its containers on the daemon at",
+}
+# The same as options of the runners themselves: npm's --registry, uv's index options, pipx's --index-url.
+_NPM_REGISTRY_OPTIONS = ("--registry",)
+_UV_REGISTRY_OPTIONS = ("--default-index", "--index-url", "-i", "--index", "--extra-index-url")
+_PIPX_REGISTRY_OPTIONS = ("--index-url", "-i")
+# What each program uses when nothing is set, which is not another registry: npm's and PyPI's public ones, and
+# the Docker daemon of this machine (a socket or a named pipe).
+_PUBLIC_REGISTRIES = frozenset({("https", "registry.npmjs.org", ""), ("https", "pypi.org", "/simple")})
+_LOCAL_SCHEMES = frozenset({"unix", "npipe", "fd"})
+_THIS_MACHINE = frozenset({"localhost", "127.0.0.1", "::1"})
+MAX_REGISTRIES = 8  # registries named for one entry, and addresses read in one value
+MAX_REGISTRY_CHARS = 2048  # of one value that names registries; a longer one is not read, and is said
+
+
+def other_registries(entry: object, words: list[str] | None,
+                     leave_out: frozenset[str] = frozenset()) -> list[tuple[bool, str]]:
+    """(whether it is reached over plain http, what names it and which it is) for each other place a server
+    entry has its package runner fetch from: the variables of REGISTRY_ENV in its "env", and the registry
+    options of the runner in its command `words` (behind wrappers too).
+
+    The public registries and the Docker daemon of this machine are none.
+    Only the address's scheme, host and port are given, never a path, a
+    name or a password in it; the text is printable. A value that is only a
+    reference the client fills in (${VAR}) is the user's own and is left
+    out, and so is a name in `leave_out`. Plain http to this machine itself
+    does not count as plain. At most MAX_REGISTRIES are named.
+    """
+    from .server_env import only_a_reference  # here: only the entry checks need it
+
+    found: list[tuple[bool, str]] = []
+    variables = entry.get("env") if isinstance(entry, dict) else None
+    if isinstance(variables, dict):
+        for name, value in itertools.islice(variables.items(), MAX_ENTRY_VARIABLES):
+            name = str(name)
+            does = REGISTRY_ENV.get(name.upper()) if len(name) <= MAX_VARIABLE_NAME_CHARS else None
+            if does is None or name.upper() in leave_out or only_a_reference(value):
+                continue
+            found += [(plain, f"\"env\" sets {printable(name, limit=80)}, so {does} {shown}")
+                      for plain, shown in _addresses(value)]
+    for command in commands_run(words or [])[:MAX_COMMANDS]:
+        runner = _runner_of(command) if command else None
+        if runner is None:
+            continue
+        name, ecosystem, start = runner
+        if ecosystem == NPM:
+            value_options, flags, wanted = _npx_value_options(name), _NPX_FLAGS, _NPM_REGISTRY_OPTIONS
+        elif name == "pipx run":
+            value_options, flags, wanted = _PIPX_VALUE_OPTIONS, _PIPX_FLAGS, _PIPX_REGISTRY_OPTIONS
+        else:
+            value_options = _UV_VALUE_OPTIONS if name == "uv run" else _UVX_VALUE_OPTIONS
+            flags, wanted = (_UV_RUN_FLAGS if name == "uv run" else _UVX_FLAGS), _UV_REGISTRY_OPTIONS
+        options, _, _ = _runner_words(command[start:MAX_WORDS_LINTED], value_options | frozenset(wanted), flags)
+        for option, value, sure in options:
+            if sure and value and option in wanted:  # after the package, the option is the package's own
+                found += [(plain, f"the launch command gives {name} {option}, so it fetches packages from {shown}")
+                          for plain, shown in _addresses(value)]
+    return found[:MAX_REGISTRIES]
+
+
+def _addresses(value: object) -> list[tuple[bool, str]]:
+    """(whether it is plain http to another machine, its scheme, host and port) for each address of a value
+    that names registries (uv takes several, separated by spaces, each with a name before it or not: "corp=URL");
+    the public registries and a daemon of this machine are left out. A value that cannot be read is said so."""
+    if not isinstance(value, str) or len(value) > MAX_REGISTRY_CHARS:
+        return [(False, "a place this check cannot read (the value is no text, or too long)")]
+    found = []
+    for piece in value.split()[:MAX_REGISTRIES]:
+        named, equals, address = piece.partition("=")
+        address = address if equals and "://" not in named else piece
+        try:
+            parts = urlsplit(address)
+            scheme, host, path = parts.scheme.lower(), parts.hostname or "", parts.path.rstrip("/")
+            port = parts.port
+        except ValueError:
+            scheme, host, path, port = "", "", "", None
+        if (scheme, host, path) in _PUBLIC_REGISTRIES and port in (None, 443) or scheme in _LOCAL_SCHEMES:
+            continue
+        if not scheme or not host:
+            found.append((False, "a place this check cannot read as a web address"))
+            continue
+        shown = printable(f"{scheme}://{host}" + (f":{port}" if port is not None else ""), limit=200)
+        found.append((scheme == "http" and host not in _THIS_MACHINE, shown))
     return found
 
 

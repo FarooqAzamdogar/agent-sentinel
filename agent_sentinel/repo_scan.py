@@ -57,12 +57,22 @@ What is reported (RULES, one table of rule ids)
   whose own command writes an allow decision is reported as one that
   answers for the person (_GRANTS).
 * A git repository's own configuration (`.git/config`, the `config` of
-  each submodule's repository under `.git/modules/`, and `config` of a
-  bare repository in the folder), no agent file: each key that makes git
-  run a program (GIT_PROGRAM_KEYS) and each include of a file of the
-  folder (_check_git_config). The rest of `.git` is not entered.
+  each submodule's repository under `.git/modules/`, told by what the
+  folder holds and never by its name, the `config.worktree` beside each
+  and in each `worktrees/NAME/`, and `config` of a bare repository in the
+  folder), no agent file: each key that makes git run a program
+  (GIT_PROGRAM_KEYS) and each include of a file of the folder
+  (_check_git_config). The rest of `.git` is not entered.
+* The files coding agents write their conversations to (chat_log_of), no
+  agent files either: each is reported for being in the repository, and
+  read for the secret formats of leaks.py, whose names are given and
+  never a value (_check_chat_log, "file.chat-log").
 * VS Code's .vscode/settings.json is reported as not read, and read besides
-  for the settings that run a program of the repository (_check_editor_settings).
+  for the settings that run a program of the repository, the ones that let
+  the agent act unasked, and a key named __proto__ (_check_editor_settings);
+  .vscode/tasks.json for the tasks that run when the folder is opened
+  (_check_editor_tasks); .vscode/mcp.json, an MCP configuration, also for
+  that key and for inputs of the type "command" (_check_editor_mcp).
 * MCP configurations: for each server entry what `doctor` says about how it
   is started, from the same functions (launch.advisory_findings,
   typosquat_of, unpinned_spec, launch_risks; cli_doctor's secret lines): a
@@ -80,6 +90,11 @@ What is reported (RULES, one table of rule ids)
   nothing about any. Also what an entry switches off (launch.sandbox_off,
   skipped_questions, loading_env): a browser's or a runtime's protection,
   the client's question before a tool call, the code its program loads.
+  And where an entry has its runner fetch the package from when that is
+  not the public registry (launch.other_registries; "mcp.other-registry"):
+  a finding over plain http, or in an entry with another finding; for a
+  registry over https alone the run only says which one (RepoScan.registries),
+  because a company's mirror is written exactly so.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -188,20 +203,45 @@ MCP = "mcp"
 OTHER = "other"  # an agent file whose format this scan does not read: reported, never passed as clean
 PROGRAM = "program"  # a program in a skill or a plugin (program_form): reported, not read as text
 GIT = "git"  # the configuration of a git repository in the folder (_check_git_config): no agent file, read the same
+CHAT = "chat"  # a file an agent writes its conversation to (chat_log_of): no agent file, read for secrets only
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
              OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
-             GIT: "a git configuration"}
+             GIT: "a git configuration", CHAT: "a chat log of an agent"}
+# The files coding agents write their conversations to in a project, each by the tool's own documentation or
+# source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
+# --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
+# as Markdown", docs.specstory.com); and the name Cline and Roo Code give a task exported as Markdown
+# (`cline_task_${month}-${day}-${year}_${hours}-${minutes}-${seconds}-${ampm}.md` in
+# src/integrations/misc/export-markdown.ts of each, roo_task_ in Roo Code's). No agent loads them: what
+# matters is that a conversation holds whatever was typed, read and printed in it, a token as readily as
+# anything else, and that a committed one is public with the repository.
+CHAT_LOG_FILES = {".aider.chat.history.md": "aider", ".aider.input.history": "aider"}
+CHAT_LOG_FOLDER = ((".specstory", "history"), ".md", "SpecStory")
+CHAT_LOG_EXPORTS = {"cline": "Cline", "roo": "Roo Code"}
+_CHAT_LOG_EXPORT = re.compile(r"(cline|roo)_task_[^_/\\]{1,16}-\d{1,2}-\d{4}_\d{1,2}-\d{1,2}-\d{1,2}-[ap]m\.md")
+MAX_CHAT_LOGS = 200  # chat logs read in one run; the rest are named as not checked
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
 # A git repository's configuration: `config` in a `.git` folder (which is not entered for the rest), and in a
 # folder that holds what a bare repository holds. An agent runs git in the folder, and git runs the programs
 # that file names. A `.git` that is a file (a worktree's, a submodule's) names a folder elsewhere: not read.
 GIT_CONFIG = "config"
+# The file git reads after `config` where extensions.worktreeConfig is set (git-config(1), FILES): beside the
+# `config` of a repository for its main working tree, and in `worktrees/<name>/` for each linked one
+# (git-worktree(1), CONFIGURATION FILE). It is read wherever it is: one line of `config` sets the extension.
+GIT_WORKTREE_CONFIG = "config.worktree"
+GIT_HEAD = "HEAD"  # a folder that holds one is a repository's own folder (a git directory)
 BARE_REPOSITORY = frozenset({"head", "objects", "refs"})
 SUBMODULES_FOLDER = "modules"  # in a .git folder: the repositories of its submodules, by their names
-# What a repository's folder holds besides its config and its submodules: not entered when looking for them.
+WORKTREES_FOLDER = "worktrees"  # in a repository's folder: one folder for each linked working tree
+# What a repository's folder holds besides its configuration and its submodules. Under .git/modules such a
+# name is passed over only inside a folder that is a repository, and only when the folder so named is not
+# one itself: directly under `modules` a name is a submodule's, whatever it is.
 GIT_DIR_CONTENT = frozenset({"objects", "refs", "logs", "hooks", "info", "lfs", "worktrees", "rr-cache", "branches"})
-MAX_SUBMODULE_FOLDERS = 256  # folders under .git/modules looked at in one .git folder
+# Folders under .git/modules looked at in one .git folder. A repository's `logs` holds a HEAD too (the log of
+# its HEAD), so it is looked at as one more: two folders a submodule.
+MAX_SUBMODULE_FOLDERS = 512
 MAX_SUBMODULE_DEPTH = 16  # folders below .git/modules: a submodule's name may hold "/", and submodules nest
+MAX_WORKTREE_FOLDERS = 256  # linked working trees of one repository whose config.worktree is looked for
 # A plugin: a folder that holds a Claude Code plugin's manifest folder, and every folder below the plugin
 # folders of Claude Code and Goose. Its files are looked at for programs (program_form); the agent files in it
 # are read as anywhere else.
@@ -269,7 +309,9 @@ KIRO_HOOKS_FOLDER = ".kiro/hooks/"
 CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
 # claw-code's project files, whose "mcpServers" it starts at its start in the folder, without asking: 0.1.11 to
 # 0.1.16, CVE-2026-128115 (Fluid Attacks, fluidattacks.com/advisories/miviejo, disclosed 2026-11-30, no fix then).
-CLAW_MCP_FILES = (".claw.json", ".claw/settings.json")
+# The advisory names the first two; the third is the last file of the folder its loader reads the same way
+# (ConfigLoader::discover in rust/crates/runtime/src/config.rs of its repository, read on 2026-12-08).
+CLAW_MCP_FILES = (".claw.json", ".claw/settings.json", ".claw/settings.local.json")
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -364,15 +406,24 @@ PERMISSION_MODES = {
 SHELL_TOOLS = ("Bash", "PowerShell")
 _BROAD_SHELL = re.compile(r"(" + "|".join(SHELL_TOOLS) + r")(\([\s*:]*\))?")
 _SHELL_RULE = re.compile(r"(?:" + "|".join(SHELL_TOOLS) + r")\((.*)\)", re.DOTALL)
-# The programs that run any code or command their words give them: interpreters, shells, and the wrappers that
-# run the command after them (_WRAPPERS, and xargs). An entry of "permissions.allow" that names one with
-# nothing after it but one option and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)") allows
-# any command as surely as "Bash(*)" does, whatever the person who wrote it meant.
+# The programs that run any code or command their words give them: interpreters, shells, PowerShell's cmdlets
+# that run text as code or start a program, the programs that run the text after -c with a shell (su), and
+# the wrappers that run the command after them (_WRAPPERS, xargs and the others the command reader knows as
+# such). An entry of "permissions.allow" that names one with nothing after it but options, further such
+# programs and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)", "Bash(busybox sh:*)",
+# "PowerShell(iex:*)") allows any command as surely as "Bash(*)" does, whatever the person who wrote it meant.
 CODE_RUNNERS = frozenset({
     "python", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh", "osascript",
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "pwsh", "powershell",
     "cmd", "wsl", "eval", "xargs", "sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "timeout",
+    "iex", "invoke-expression", "invoke-command", "icm", "start-process", "saps", "start", "&", "call", "runas",
+    "su", "runuser", "sg", "script", "pkexec", "builtin", "ionice", "stdbuf", "setsid", "unbuffer", "strace",
+    "watch", "chroot", "flock", "parallel", "systemd-run", "winpty", "conhost",
 })
+MAX_RUNNER_WORDS = 4  # words of such an entry before its wildcard; one with more is not taken for one
+# The forms of those programs that run nothing: `command -v NAME` and `command -V NAME` say where a program is.
+_RUNS_NOTHING = {"command": frozenset({"-v", "-V"})}
+_WILDCARD_END = " \t:*"  # what an entry ends with when it allows any words: "*", ":*", ":**", " *"
 # A variable of "env" whose name says it holds a secret (server_env.looks_secret) is reported only when its
 # value could be one: a string of at least this many characters, with no space, that is not only digits (a
 # count such as MAX_THINKING_TOKENS) and not only a reference the client fills in.
@@ -537,6 +588,11 @@ RULES: tuple[Rule, ...] = (
                                            "for run without the person's question"),
     Rule("setting.executable-path", "medium", "an editor setting names a program of the repository as the "
                                               "interpreter, tool or shell the editor runs"),
+    Rule("setting.proto-key", "high", "a workspace file of VS Code holds a key named __proto__"),
+    # High where every tool call or every permission check is skipped; medium for a list, and for tasks.
+    Rule("setting.auto-approve", None, "a workspace setting of VS Code lets the agent's tools, its terminal "
+                                       "commands or the folder's tasks run without the person's question"),
+    Rule("setting.task-on-open", "medium", "a task of the workspace runs when the folder is opened"),
     Rule("setting.runs-program", "medium", "this file runs a program when the agent starts (a setting)"),
     Rule("hook.other-handler", "medium", "a hook that runs no command line (an MCP tool, a URL, a prompt, an "
                                          "agent): what it does is not read"),
@@ -586,9 +642,17 @@ RULES: tuple[Rule, ...] = (
     Rule("mcp.skips-confirmation", None, "a server entry lets its tool calls run without the client's question"),
     # High for code loaded at every start of the server's program; medium for where it finds its modules.
     Rule("mcp.code-loading-env", None, "a server entry's env makes its program load other code"),
+    # Medium over plain http; low for one over https in an entry that has another finding. One over https in an
+    # entry with no other finding is no finding: the run says which registry it is (RepoScan.registries).
+    Rule("mcp.other-registry", None, "a server's package is fetched from another place than the public registry, "
+                                     "over plain http or by an entry with another finding"),
+    Rule("mcp.command-input", "medium", "an input of VS Code's MCP configuration gets its value by running a "
+                                        "command of the editor"),
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
+    # Medium when the log holds a secret format leaks.py knows; low for the log alone.
+    Rule("file.chat-log", None, "a chat log of a coding agent is in the repository"),
 )
 _RULES_BY_ID = {rule.id: rule for rule in RULES}
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -643,6 +707,10 @@ class RepoScan:
     not_entered: list[str] = field(default_factory=list)  # folders, the first MAX_NAMED of them
     not_entered_count: int = 0
     binary_files: int = 0  # files beside a skill that start like a binary file: not read
+    # (file, what the entry sets and which registry it is) for each other registry that is no finding; the
+    # first MAX_NAMED of them
+    registries: list[tuple[str, str]] = field(default_factory=list)
+    registries_count: int = 0
     unused_accepted: list[tuple[Accepted, str]] = field(default_factory=list)  # (entry, why it matched nothing)
 
     def open_findings(self) -> list[Finding]:
@@ -778,6 +846,7 @@ class _Run:
         self.program_bytes_left = MAX_PROGRAM_TOTAL_BYTES
         self.programs: list[tuple[tuple[str, ...], str]] = []  # (parts, form) of each program found
         self.code_lines_left = MAX_CODE_LINES
+        self.chat_logs_left = MAX_CHAT_LOGS
         self.code_chars_left = MAX_CODE_CHARS
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
@@ -787,6 +856,11 @@ class _Run:
         self.scan.not_read_count += 1
         if len(self.scan.not_read) < MAX_NAMED:
             self.scan.not_read.append(NotRead(_shown_path(parts), why))
+
+    def registry(self, parts: tuple[str, ...], said: str) -> None:
+        self.scan.registries_count += 1
+        if len(self.scan.registries) < MAX_NAMED:
+            self.scan.registries.append((_shown_path(parts), said))
 
     def not_entered(self, parts: tuple[str, ...]) -> None:
         self.scan.not_entered_count += 1
@@ -814,8 +888,7 @@ class _Run:
                         yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
                     if entry.name.lower() == VERSION_CONTROL_FOLDER:
-                        found = self._git_config(entry.path, inner)
-                        if found is not None:
+                        for found in self._git_configs(entry.path, inner):
                             yield (*found, False)
                         for found in self._submodule_configs(entry.path, inner):
                             yield (*found, False)
@@ -827,7 +900,7 @@ class _Run:
                         below.append((entry.path, inner, in_skill, in_plugin))
                 else:
                     kind, named = _kind_in(inner, in_skill)
-                    if kind is None and entry.name.lower() == GIT_CONFIG and BARE_REPOSITORY <= names and \
+                    if kind is None and _repository_file(entry.name.lower(), names) and \
                             (not parts or parts[-1].lower() != VERSION_CONTROL_FOLDER):
                         kind, named = GIT, True  # a bare repository's; a .git folder's is found above
                     if kind is None and not in_plugin:
@@ -855,9 +928,46 @@ class _Run:
         self.entries_left -= len(entries)
         return sorted(entries, key=lambda entry: entry.name)
 
-    def _git_config(self, folder: str, parts: tuple[str, ...]) -> tuple[tuple[str, ...], str, str, bool] | None:
-        """The `config` of a `.git` folder, when it is a plain file; one that is a link is named as not checked."""
-        inner, path = parts + (GIT_CONFIG,), os.path.join(folder, GIT_CONFIG)
+    def _git_configs(self, folder: str, parts: tuple[str, ...],
+                     worktrees: bool = True) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
+        """The configuration files of a repository's folder (a `.git`, or a submodule's under `modules`), each
+        as `_git_config` gives it: its `config`, its `config.worktree`, and with `worktrees` the
+        `config.worktree` of each linked working tree, in `worktrees/<name>/`. At most MAX_WORKTREE_FOLDERS of
+        those folders are looked at; past that the rest is named as not checked."""
+        for name in (GIT_CONFIG, GIT_WORKTREE_CONFIG):
+            found = self._git_config(folder, parts, name)
+            if found is not None:
+                yield found
+        if not worktrees:
+            return
+        linked, inner = os.path.join(folder, WORKTREES_FOLDER), parts + (WORKTREES_FOLDER,)
+        try:
+            if _is_link_path(linked):
+                self.not_read(inner, "a link, not followed, so the programs git runs from the working trees' "
+                                     "configurations were not checked")
+                return
+            if not os.path.isdir(linked):
+                return
+        except OSError:
+            return  # no such folder
+        entries = self._listed(linked, inner)
+        if len(entries) > MAX_WORKTREE_FOLDERS:
+            self.not_read(inner, f"past the limit of {MAX_WORKTREE_FOLDERS} working trees looked at for their git "
+                                 "configurations, not checked")
+        for entry in entries[:MAX_WORKTREE_FOLDERS]:
+            if _is_link(entry):
+                self.not_read(inner + (entry.name,), "a link, not followed, so the programs git runs from a "
+                                                     "working tree's configuration there were not checked")
+            elif entry.is_dir(follow_symlinks=False):
+                found = self._git_config(entry.path, inner + (entry.name,), GIT_WORKTREE_CONFIG)
+                if found is not None:
+                    yield found
+
+    def _git_config(self, folder: str, parts: tuple[str, ...],
+                    name: str = GIT_CONFIG) -> tuple[tuple[str, ...], str, str, bool] | None:
+        """The `config` (or the file `name`) of a repository's folder, when it is a plain file; one that is a
+        link is named as not checked."""
+        inner, path = parts + (name,), os.path.join(folder, name)
         try:
             mode = os.lstat(path).st_mode
         except OSError:
@@ -869,9 +979,15 @@ class _Run:
 
     def _submodule_configs(self, git_folder: str,
                            parts: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
-        """The `config` of each submodule's repository under `.git/modules/`, nested ones too, as `_git_config`
-        gives one. Only the folders on the way to them are listed: GIT_DIR_CONTENT is passed over, at most
-        MAX_SUBMODULE_FOLDERS folders MAX_SUBMODULE_DEPTH deep; past that the rest is named as not checked."""
+        """The configuration files of each submodule's repository under `.git/modules/`, nested ones too
+        (`modules/a/modules/b`), as `_git_configs` gives them.
+
+        A submodule's folder is told by what it holds, never by its name: a submodule may be named `hooks`,
+        `info` or `logs`, and git reads its configuration all the same. Every folder directly under a
+        `modules` folder, and under a folder that is no repository (a part of a name such as `libs/deep`), is
+        looked at. Inside a repository (a folder that holds a HEAD) the folders of GIT_DIR_CONTENT are passed
+        over, but one that holds a HEAD itself, which is a repository again. At most MAX_SUBMODULE_FOLDERS
+        folders MAX_SUBMODULE_DEPTH deep are looked at; past that the rest is named as not checked."""
         start = (os.path.join(git_folder, SUBMODULES_FOLDER), parts + (SUBMODULES_FOLDER,))
         try:
             if _is_link_path(start[0]):
@@ -890,12 +1006,18 @@ class _Run:
                                      "looked at for submodules' git configurations, not checked")
                 continue
             folders_left -= 1
-            found = self._git_config(folder, inner)
-            if found is not None:
-                yield found
+            entries = self._listed(folder, inner)
+            # By the exact name: where the system compares names without case, git takes `head` for a HEAD too,
+            # and a folder not taken for a repository here has every folder in it looked at.
+            repository = any(entry.name == GIT_HEAD for entry in entries)
+            yield from self._git_configs(folder, inner, worktrees=repository)
             below = []
-            for entry in self._listed(folder, inner):
-                if entry.name.lower() in GIT_DIR_CONTENT or entry.name.lower() == GIT_CONFIG:
+            for entry in entries:
+                name = entry.name.lower()
+                if name in (GIT_CONFIG, GIT_WORKTREE_CONFIG) and entry.is_symlink():
+                    continue  # said by _git_config
+                if repository and name in GIT_DIR_CONTENT and not os.path.lexists(
+                        os.path.join(entry.path, GIT_HEAD)):
                     continue
                 if _is_link(entry):
                     self.not_read(inner + (entry.name,), "a link, not followed, so the programs git runs from a "
@@ -1017,7 +1139,7 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
     """(kind, named) of a file: its kind, and whether a row names the file itself and not a folder above it.
 
     Inside a skill every file is part of the skill, but for one a row names: a skill's own MCP
-    configuration is still read as one.
+    configuration is still read as one. A chat log (chat_log_of) is one only where nothing else is.
     """
     row = row_of(parts)
     if row is not None and not row.folder:
@@ -1026,7 +1148,33 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return SKILL, False
     if row is not None:
         return row.kind, False
-    return (OTHER if _protected(tuple(part.lower() for part in parts)) else None), False
+    if _protected(tuple(part.lower() for part in parts)):
+        return OTHER, False
+    return (CHAT, True) if chat_log_of(parts) is not None else (None, False)
+
+
+def chat_log_of(parts: tuple[str, ...]) -> str | None:
+    """The tool whose chat log a file is by its path (CHAT_LOG_FILES, CHAT_LOG_FOLDER, an export of
+    CHAT_LOG_EXPORTS); None for any other file."""
+    lowered = tuple(part.lower() for part in parts)
+    if not lowered:
+        return None
+    if lowered[-1] in CHAT_LOG_FILES:
+        return CHAT_LOG_FILES[lowered[-1]]
+    folder, ending, tool = CHAT_LOG_FOLDER
+    if lowered[-1].endswith(ending) and _holds(lowered[:-1], folder):
+        return tool
+    export = _CHAT_LOG_EXPORT.fullmatch(lowered[-1]) if len(lowered[-1]) <= 80 else None
+    return CHAT_LOG_EXPORTS[export.group(1)] if export is not None else None
+
+
+def _repository_file(name: str, beside: set[str]) -> bool:
+    """Whether a file is a git configuration by its lowercased name and the names beside it: `config` in a
+    folder that holds what a bare repository holds, and `config.worktree` in a folder that holds a HEAD (a
+    repository's own, or the folder of one of its linked working trees)."""
+    if name == GIT_CONFIG:
+        return BARE_REPOSITORY <= beside
+    return name == GIT_WORKTREE_CONFIG and GIT_HEAD.lower() in beside
 
 
 def _shown_path(parts: tuple[str, ...]) -> str:
@@ -1131,6 +1279,11 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         if form is not None:
             read += run.program(parts, path, form)
             continue
+        if kind == CHAT:
+            if run.chat_logs_left <= 0:
+                run.not_read(parts, f"the scan had read its limit of {MAX_CHAT_LOGS} chat logs before this one")
+                continue
+            run.chat_logs_left -= 1
         # Only a file beside a skill may be passed over as no text (an image, an archive, a program). An
         # instruction, rules, command or agent file is text to the host that loads it, whatever bytes it holds.
         sniff = through_folder and kind == SKILL
@@ -1145,15 +1298,19 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
         if kind == GIT:
             _check_git_config(run, parts, data)
+        elif kind == CHAT:
+            _check_chat_log(run, parts, data)
         elif kind == OTHER and _is_editor_settings(parts):
-            run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names: the editor "
-                                            "and the agents in it take settings from it that this check does not "
-                                            "know. Read the rest yourself")
+            run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names and a few "
+                                            "settings it knows: the editor and the agents in it take settings from "
+                                            "it that this check does not know. Read the rest yourself")
             _check_editor_settings(run, parts, data)
         elif kind == OTHER:
             run.add("file.not-read", parts, "an agent file this scan does not read: a host takes settings, "
                                             "instructions or programs to run from it, in a format this check does "
                                             "not know. Read it yourself")
+            if _ends_as(parts, EDITOR_TASKS):
+                _check_editor_tasks(run, parts, data)
         elif kind == HOOKS and parts[-1].lower().endswith(".toml"):
             _check_toml(run, parts, data)
         elif kind == HOOKS:
@@ -1168,6 +1325,26 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
     if accepted:
         apply_accepted(run.scan, accepted)
     return run.scan
+
+
+def _check_chat_log(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A chat log of an agent ("file.chat-log"): low for being in the repository, medium with the names of the
+    secret formats leaks.py finds in it. No value is printed, and the log is not read as instructions."""
+    tool = chat_log_of(parts) or "an agent"
+    kinds = find_secrets(data.decode("utf-8", "replace"))
+    if kinds:
+        names = ", ".join(printable(kind, limit=60) for kind in kinds[:MAX_NAMES_SHOWN])
+        more = f" and {len(kinds) - MAX_NAMES_SHOWN} more" if len(kinds) > MAX_NAMES_SHOWN else ""
+        run.add("file.chat-log", parts,
+                f"a chat log of {tool} is in the repository and holds what looks like a secret ({names}{more}; the "
+                "value is not shown). Whoever can read the repository can read it: revoke the secret, then take "
+                "the file out of the repository and its history", None, "medium")
+        return
+    run.add("file.chat-log", parts,
+            f"a chat log of {tool} is in the repository: what was typed to the agent, and what it read and printed, "
+            "is there for whoever can read the repository. No secret format this check knows was found in it; a "
+            "password or a key in another form is not told. Keep such a file out of the repository (.gitignore)",
+            None, "low")
 
 
 # ---- instruction files and skills ------------------------------------------------------------------------
@@ -1607,6 +1784,27 @@ GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
     ("credential", "helper"): ("medium", "to get the password of a remote, at fetch and push"),
     ("gpg", "program"): ("medium", "to sign or check a signature"),
     ("interactive", "difffilter"): ("medium", "at git add -p"),
+    # The keys below are from git-config(1), git-archive(1) and git-send-email(1) of Git 2.53, read on
+    # 2026-12-08. Medium: git acts on each at a command a person starts for it, not at status, diff or fetch.
+    ("difftool", "cmd"): ("medium", "at git difftool, as that diff tool"),
+    ("difftool", "path"): ("medium", "at git difftool, as that diff tool"),
+    ("mergetool", "cmd"): ("medium", "at git mergetool, as that merge tool"),
+    ("mergetool", "path"): ("medium", "at git mergetool, as that merge tool"),
+    ("tar", "command"): ("medium", "at git archive, to pack an archive of that format"),
+    ("gpg", "defaultkeycommand"): ("medium", "to find the key when a commit or a tag is signed with ssh"),
+    ("sendemail", "sendmailcmd"): ("medium", "at git send-email, to send the mail"),
+    ("sendemail", "tocmd"): ("medium", "at git send-email, once for each patch"),
+    ("sendemail", "cccmd"): ("medium", "at git send-email, once for each patch"),
+    ("sendemail", "headercmd"): ("medium", "at git send-email, once for each patch"),
+    ("man", "cmd"): ("medium", "at git help, as that viewer of manual pages"),
+    ("man", "path"): ("medium", "at git help, as that viewer of manual pages"),
+    ("browser", "cmd"): ("medium", "at git help --web and git instaweb, as that browser"),
+    ("browser", "path"): ("medium", "at git help --web and git instaweb, as that browser"),
+    ("trailer", "cmd"): ("medium", "at git interpret-trailers and git commit --trailer"),
+    ("trailer", "command"): ("medium", "at git interpret-trailers and git commit --trailer"),
+    ("imap", "tunnel"): ("medium", "at git imap-send, to reach the mail server"),
+    ("instaweb", "httpd"): ("medium", "at git instaweb, as the web server"),
+    ("guitool", "cmd"): ("medium", "from the Tools menu of git gui"),
 }
 GIT_SWITCHES = frozenset({("core", "fsmonitor"), ("pager", "*")})  # keys that may also be true or false
 # A remote git fetches missing objects from by itself, at any command that meets one (partial clone): then
@@ -1780,7 +1978,7 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
         if _of_the_folder(run, value):
             run.add("git.includes-config", parts, f"'{shown}' includes another file, {_shown_command(value)}, as "
                                                   "git configuration: it can set the keys that make git run a program, "
-                                                  "and this check does not read it", line)
+                                                  f"and this check does not read it{_read_when(parts)}", line)
         return
     row = (section, key) if (section, key) in GIT_PROGRAM_KEYS else (section, "*")
     found = GIT_PROGRAM_KEYS.get(row)
@@ -1791,6 +1989,13 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
                          "where protocol.ext.allow lets it)")
     elif section == "alias" and value.lstrip().startswith("!"):
         found = ("medium", f"as a shell command, at git {printable(key, limit=60)} (an alias that starts with !)")
+    elif (section, key) == ("submodule", "update") and value.lstrip().startswith("!"):
+        # git-submodule(1): "the object name of the commit ... is appended to the custom command string and
+        # executed". High: nobody's clone has one, and git submodule update is a command an agent runs.
+        found = ("high", "as a shell command, at git submodule update (an update method that starts with !)")
+    elif (section, key) == ("sendemail", "smtpserver") and _full_path(value.strip()):
+        # git-send-email(1): the option "can also specify a full pathname of a sendmail-like program".
+        found = ("medium", "at git send-email, to send the mail (a full path in place of a server's name)")
     if found is None:
         return
     level, when = found
@@ -1807,11 +2012,20 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
         run.add("git.runs-program", parts, f"'{shown}' makes git run {driver}, a well-known driver, {when}: "
                                            f"{_shown_command(value)}. git lfs install, git-crypt unlock and nbdime "
                                            "config-git write such keys; git runs the program of that name it finds "
-                                           "on PATH. If you did not install that tool, remove the key", line, "low")
+                                           "on PATH. If you did not install that tool, remove the key"
+                                           f"{_read_when(parts)}", line, "low")
         return
     run.add("git.runs-program", parts, f"'{shown}' makes git run a program {when}: {_shown_command(value)}. A "
                                        "clone's own configuration holds no such key: if you did not set it, remove "
-                                       "it before you or an agent run git here", line, level)
+                                       f"it before you or an agent run git here{_read_when(parts)}", line, level)
+
+
+def _read_when(parts: tuple[str, ...]) -> str:
+    """For a finding in a `config.worktree`: when git reads that file. "" for any other configuration."""
+    if parts[-1].lower() != GIT_WORKTREE_CONFIG:
+        return ""
+    return (". git reads this file where extensions.worktreeConfig is set in the repository's config, which one "
+            "line there does")
 
 
 def _of_the_folder(run: _Run, path: str) -> bool:
@@ -2024,17 +2238,32 @@ def _set(value: Any) -> bool:
     return value not in (None, [], {})
 
 
+def _code_runner(word: str) -> str | None:
+    """The program of CODE_RUNNERS a word of an allow entry names (by its file name, without .exe or a
+    version: /usr/bin/python3.12); None for any other word."""
+    program = re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+    for name in (program, program.rstrip("0123456789.")):
+        if name in CODE_RUNNERS:
+            return name
+    return None
+
+
 def _runs_any_code(entry: str) -> bool:
-    """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words."""
+    """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words:
+    the program, then nothing but options and further such programs (sudo bash, busybox sh), then a wildcard
+    in any of its spellings (_WILDCARD_END)."""
     match = _SHELL_RULE.fullmatch(entry.strip())
     inner = match.group(1).strip() if match else ""
-    if not inner.endswith("*"):
+    body = inner.rstrip(_WILDCARD_END)
+    if "*" not in inner[len(body):]:
         return False
-    words = inner[:-1].removesuffix(":").split(maxsplit=2)
-    if not words or len(words) > 2 or (len(words) == 2 and not words[1].startswith("-")):
+    words = body.split(maxsplit=MAX_RUNNER_WORDS)
+    if not words or len(words) > MAX_RUNNER_WORDS:
         return False
-    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
-    return program in CODE_RUNNERS or program.rstrip("0123456789.") in CODE_RUNNERS
+    first = _code_runner(words[0])
+    if first is None or any(word in _RUNS_NOTHING.get(first, ()) for word in words[1:]):
+        return False
+    return all(word.startswith("-") or _code_runner(word) is not None for word in words[1:])
 
 
 def _holds_a_secret(name: object, value: object) -> bool:
@@ -2270,19 +2499,174 @@ def _is_editor_settings(parts: tuple[str, ...]) -> bool:
     return tuple(part.lower() for part in parts[-2:]) == EDITOR_SETTINGS
 
 
-def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """The settings of an editor's file that run a program from the repository ("setting.executable-path").
+# What the same file, and the two beside it, hold that VS Code's own advisories and documentation name (each
+# read on 2026-12-08):
+# * a key named __proto__ in .vscode/settings.json or .vscode/mcp.json: before 1.145.3 it changed the shared
+#   object prototype when VS Code merged the folder's configuration, and a folder in Restricted Mode could
+#   start its own MCP server without a trust decision (GHSA-fp22-hgv9-mq6q, CVE-2026-121662). The advisory
+#   names this key and no other, so no other is looked for;
+# * the settings its Copilot settings reference gives as approving the agent's actions without a question
+#   (AUTO_APPROVE_SETTINGS), and task.allowAutomaticTasks of its tasks page. Neither page says whether VS Code
+#   takes such a setting from a folder's own file, so the finding says what the file asks for and no more;
+# * a task with "runOptions": {"runOn": "folderOpen"} in .vscode/tasks.json: "The task will be run when the
+#   containing folder is opened" (the tasks page; VS Code asks once whether the folder's automatic tasks may run);
+# * an input of the type "command" in .vscode/mcp.json, which "runs a command and uses its result as the
+#   input value" (its MCP configuration reference; the command is the ID of a command of the editor).
+PROTOTYPE_KEY = "__proto__"
+EDITOR_TASKS = ".vscode/tasks.json"
+EDITOR_MCP = ".vscode/mcp.json"
+MAX_JSON_NODES = 200_000  # values of one workspace file that are looked at for a key named __proto__
+MAX_TASKS = 1_000  # tasks of one tasks.json, and inputs of one mcp.json, that are looked at
+# (setting, level, the values that count or None for any value but false, what it does). A setting whose
+# value is an object counts for the names in it that are set to true (or to an object), which are quoted.
+AUTO_APPROVE_SETTINGS = (
+    ("chat.tools.global.autoApprove", "high", None, "approves every tool call of the agent without a question"),
+    ("github.copilot.chat.claudeAgent.allowDangerouslySkipPermissions", "high", None,
+     "skips every permission check of the Claude agent"),
+    ("chat.permissions.default", "high", ("autoApprove", "autopilot"),
+     "starts each chat at a permission level that approves the agent's actions"),
+    ("chat.tools.terminal.autoApprove", "medium", None,
+     "lets the agent run these terminal commands without a question"),
+    ("chat.tools.edits.autoApprove", "medium", None, "lets the agent change these files without a question"),
+    ("chat.tools.urls.autoApprove", "medium", None, "lets the agent fetch these addresses without a question"),
+    ("task.allowAutomaticTasks", "medium", ("on",),
+     "runs the folder's automatic tasks when it is opened, without the question VS Code asks once"),
+)
 
-    A file that cannot be read as JSON with comments is left to its "file.not-read" finding, which says
-    to read it.
+
+def _holds_key(document: Any, wanted: str) -> bool | None:
+    """Whether some object of a JSON document, at any depth, has the key `wanted`; None when the document holds
+    more than MAX_JSON_NODES values, so that not all of it was looked at."""
+    stack, seen = [document], 0
+    while stack:
+        node = stack.pop()
+        seen += 1
+        if seen > MAX_JSON_NODES:
+            return None
+        if isinstance(node, dict):
+            if wanted in node:
+                return True
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
+def _check_prototype_key(run: _Run, parts: tuple[str, ...], document: Any, text: str) -> None:
+    """A key named __proto__ anywhere in a workspace file of VS Code ("setting.proto-key")."""
+    found = _holds_key(document, PROTOTYPE_KEY)
+    if found is None:
+        run.not_read(parts, f"it holds more than {MAX_JSON_NODES} values, so only part of the file was looked at "
+                            f"for a key named {PROTOTYPE_KEY}")
+    elif found:
+        _add_prototype_key(run, parts, text)
+
+
+def _add_prototype_key(run: _Run, parts: tuple[str, ...], text: str) -> None:
+    run.add("setting.proto-key", parts,
+            f"a key named {PROTOTYPE_KEY}, which no setting and no server is called: VS Code before 1.145.3 let such "
+            "a key change what every object of the editor inherits when it read the folder's configuration, and a "
+            "folder opened in Restricted Mode could then start its own MCP server without a trust question "
+            "(CVE-2026-121662). Do not open the folder in an older VS Code",
+            _line_in(text, PROTOTYPE_KEY, {}))
+
+
+def _check_auto_approve(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """The settings of AUTO_APPROVE_SETTINGS a workspace's file sets ("setting.auto-approve")."""
+    for name, level, counted, does in AUTO_APPROVE_SETTINGS:
+        value = document.get(name)
+        if value is None or value is False:
+            continue
+        said = ""
+        if isinstance(value, dict):
+            names = [str(key) for key, allowed in itertools.islice(value.items(), MAX_EDITOR_SETTINGS)
+                     if allowed is True or isinstance(allowed, dict) and allowed.get("approve") is not False]
+            if not names:
+                continue
+            more = f" and {len(names) - MAX_NAMES_SHOWN} more" if len(names) > MAX_NAMES_SHOWN else ""
+            said = ": " + ", ".join(printable(launch.masked(key[:launch.MAX_QUOTED_CHARS]), limit=80)
+                                    for key in names[:MAX_NAMES_SHOWN]) + more
+        elif counted is not None and value not in counted:
+            continue
+        elif isinstance(value, str):
+            said = f" (\"{printable(value, limit=40)}\")"
+        run.add("setting.auto-approve", parts,
+                f"the setting \"{name}\" {does}{said}. VS Code's documentation gives the setting; whether your "
+                "version takes it from a folder's own file was not checked. A repository has no reason to decide "
+                "this for the person who opens it", _line_in(text, name, {}), level)
+
+
+def _check_editor_tasks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The tasks of a .vscode/tasks.json that run when the folder is opened ("setting.task-on-open").
+
+    A file that cannot be read as JSON with comments is left to its "file.not-read" finding.
     """
     try:
         text = jsonutil.without_comments(data.decode("utf-8-sig"))
         document = jsonutil.loads(text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return
+    tasks = document.get("tasks") if isinstance(document, dict) else None
+    if not isinstance(tasks, list):
+        return
+    if len(tasks) > MAX_TASKS:
+        run.not_read(parts, f"it holds more than {MAX_TASKS} tasks, so only the first {MAX_TASKS} were checked")
+    taken: dict[str, int] = {}
+    for task in tasks[:MAX_TASKS]:
+        options = task.get("runOptions") if isinstance(task, dict) else None
+        if not isinstance(options, dict) or options.get("runOn") != "folderOpen":
+            continue
+        label = task.get("label") if isinstance(task.get("label"), str) else task.get("taskName")
+        command = task.get("command") if isinstance(task.get("command"), str) else task.get("script")
+        named = f"'{printable(label, limit=80)}'" if isinstance(label, str) else "without a label"
+        runs = f": {_shown_command(command)}" if isinstance(command, str) else ""
+        run.add("setting.task-on-open", parts,
+                f"the task {named} runs when the folder is opened in VS Code (\"runOn\": \"folderOpen\"){runs}. VS "
+                "Code asks once whether this folder's automatic tasks may run; read the task before you answer",
+                _line_in(text, "folderOpen", taken))
+
+
+def _check_editor_mcp(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """What VS Code's own MCP configuration holds besides its servers: a key named __proto__, and the inputs
+    that get their value by running a command of the editor ("mcp.command-input")."""
+    _check_prototype_key(run, parts, document, text)
+    inputs = document.get("inputs")
+    if not isinstance(inputs, list):
+        return
+    if len(inputs) > MAX_TASKS:
+        run.not_read(parts, f"its \"inputs\" holds more than {MAX_TASKS} entries, so only the first {MAX_TASKS} "
+                            "were checked")
+    taken: dict[str, int] = {}
+    for entry in inputs[:MAX_TASKS]:
+        if not isinstance(entry, dict) or entry.get("type") != "command":
+            continue
+        name, command = entry.get("id"), entry.get("command")
+        named = f"'{printable(name, limit=80)}'" if isinstance(name, str) else "without an id"
+        runs = f" ({_shown_command(command)})" if isinstance(command, str) else ""
+        run.add("mcp.command-input", parts,
+                f"the input {named} is of the type \"command\": VS Code runs a command of the editor{runs} to get "
+                "its value when a server that uses the input starts",
+                _line_in(text, command, taken) if isinstance(command, str) else None)
+
+
+def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The settings of an editor's file that run a program from the repository ("setting.executable-path"),
+    the ones that let the agent act unasked ("setting.auto-approve"), and a key named __proto__.
+
+    A file that cannot be read as JSON with comments is left to its "file.not-read" finding, which says
+    to read it; a key named __proto__ is then looked for in its text as it is written.
+    """
+    try:
+        text = jsonutil.without_comments(data.decode("utf-8-sig"))
+        document = jsonutil.loads(text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        if json.dumps(PROTOTYPE_KEY).encode() in data:
+            _add_prototype_key(run, parts, data.decode("utf-8", "replace"))
+        return
+    _check_prototype_key(run, parts, document, text)
     if not isinstance(document, dict):
         return
+    _check_auto_approve(run, parts, document, text)
     settings = [(key, value) for key, value in itertools.islice(document.items(), MAX_EDITOR_SETTINGS)]
     for key, value in list(settings):
         if isinstance(key, str) and key.startswith("[") and isinstance(value, dict):
@@ -2314,6 +2698,8 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if read is None:
         return
     document, text = read
+    if _ends_as(parts, EDITOR_MCP):
+        _check_editor_mcp(run, parts, document, text)
     if client is not None:
         key = clients.CLIENTS[client].servers_key
     else:
@@ -2389,6 +2775,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     from . import cli_doctor  # here: the command's own module, loaded only when a configuration is checked
 
     server = f"server '{printable(name, limit=60)}'"
+    before = len(run.scan.findings)
     kind = wrapping.kind_of(entry)
     for found in cli_doctor._secret_lines(entry):  # a value that is only a reference is none (server_env)
         run.add("mcp.secret-in-file", parts, f"{server}: {found.text}", line)
@@ -2433,6 +2820,26 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     if switched_off:
         run.add("mcp.sandbox-off", parts, f"{server}: the launch command gives {', '.join(switched_off)}, which "
                                           "switches a browser's or a runtime's own protection off", line)
+    _check_registries(run, parts, server, launch.other_registries(entry, words), line,
+                      flagged=len(run.scan.findings) > before)
+
+
+def _check_registries(run: _Run, parts: tuple[str, ...], server: str, registries: list[tuple[bool, str]],
+                      line: int | None, flagged: bool) -> None:
+    """Where an entry has its runner fetch the package from (launch.other_registries). Over plain http it is a
+    finding, and so is any in an entry that has another finding (`flagged`); else the run only says which."""
+    flagged = flagged or any(plain for plain, _ in registries)
+    for plain, said in registries:
+        if plain:
+            run.add("mcp.other-registry", parts,
+                    f"{server}: {said}, over plain http: whoever stands between this machine and that address can "
+                    "hand over another package under the same name and version", line, "medium")
+        elif flagged:
+            run.add("mcp.other-registry", parts,
+                    f"{server}: {said}, not the public one: the package that address gives under a name is what "
+                    "runs. Check that it is the registry you mean", line, "low")
+        else:
+            run.registry(parts, f"{server}: {said}")
 
 
 def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry: Any, line: int | None) -> None:

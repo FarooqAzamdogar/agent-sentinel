@@ -1482,6 +1482,16 @@ def setting_lines(entry: Any, proxy: ProxyCommand | None = None) -> list[Line]:
     lines += [Line("warn", f"the entry's \"env\" sets {text}. Check that you mean it: code from that place runs as the "
                            "server (the value is not shown)", "doctor.code-loading-env")
               for _, text in launch.loading_env(entry, said, values=False)]
+    # Where the entry has its runner fetch the package from, when that is not the public registry: a warning
+    # over plain http, and otherwise only said (a company's mirror is written exactly so).
+    words = proxy.server if proxy is not None else command_line(entry)
+    for plain, text in launch.other_registries(entry, words, said):
+        text = ("" if text.startswith("the ") else "the entry's ") + text
+        lines.append(Line("warn", f"{text}, over plain http: whoever stands between this machine and that address "
+                                  "can hand over another package under the same name and version. Use an https "
+                                  "address", "doctor.other-registry") if plain else
+                     Line("info", f"{text}, not the public one: the package that address gives under a name is "
+                                  "what runs"))
     return lines
 
 
@@ -1911,6 +1921,8 @@ SARIF_RULES = {
                                  "autoApprove, alwaysAllow)",
     "doctor.code-loading-env": "A server entry's env makes its program load other code (NODE_OPTIONS, LD_PRELOAD, "
                                "PYTHONPATH ...)",
+    "doctor.other-registry": "A server entry has its package fetched from another place than the public registry, "
+                             "over plain http",
     "doctor.session-group": "The wrapped servers of one client do not share one session group",
     "doctor.desktop-extension": "Desktop Extensions cannot be wrapped, so they are not protected",
     "doctor.policy-does-not-load": "A policy does not load, so the proxy that names it will not start",
