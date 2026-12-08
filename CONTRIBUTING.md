@@ -46,7 +46,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | File | What it does | Depends on |
 |---|---|---|
 | `mcp_proxy.py` | Puts the firewall between an MCP client and server: parses, checks, rebuilds and forwards each message; the `proxy` command's options and its order at startup. | firewall, stderr_lines, the modules below, and launch and home |
-| `mcp_protocol.py` | What the proxy knows about MCP message shapes and protocol revisions; the protocol coverage table (`COVERAGE`). Pure functions. | matchers, textutil |
+| `mcp_protocol.py` | What the proxy knows about MCP message shapes and protocol revisions; the protocol coverage table (`COVERAGE`). Pure functions. | matchers, templates, textutil |
 | `pins.py` | What the proxy remembers of tools, prompts, templates and instructions, and of the server itself (`--pin-server`): the pins file (version 2) and its `.pending` file. | filelock, jsonutil, textutil |
 | `elicitation.py` | What an elicitation may ask the user (URLs, form fields, links in its message and labels). Pure functions. Also used by the Claude Code hook. | matchers, mcp_protocol, textutil |
 | `server_env.py` | The environment the server is started with (`--clean-env`, `--pass-env`, `--env-file`), and which names look secret. | nothing |

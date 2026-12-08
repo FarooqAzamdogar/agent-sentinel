@@ -421,20 +421,84 @@ STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_
 # the cloud metadata services, which hand out credentials. A deny rule of type url also
 # refuses any URL it cannot read with certainty (user names in it, backslashes, odd
 # spellings of an address such as http://2130706433/).
+#
+# What "an address on this machine or this network" is, is declared ONCE, in the three lists below and in
+# _local_host, the spellings of an IP address. Every template's fetch rule is made from them (fetch_denies,
+# LOCAL_NETWORK_URL, LOCAL_URL_IN_TEXT), and so is the check of an address a client is asked to open
+# (is_local_host_name, which mcp_protocol.public_https_problem and the elicitation checks use). Before 0.13
+# each of those kept a list of its own, and they did not agree: the cursor and copilot templates let
+# "http://printer.local/" through, the gemini template "http://0x7f.1/", an elicitation "127.0.0.1.nip.io".
+#
+# Top-level names that only ever mean this machine or a private network: a host under one of them is never a
+# public web site, whatever DNS says. "arpa" covers "home.arpa", the name for a home network, and no web site
+# lives under the rest of it.
+LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private")
+# A name that means a cloud metadata service and has no local-only suffix (Google's).
+LOCAL_NAMES = ("metadata.goog",)
 # Public names that public DNS answers with the address written into the name, or with this machine's, so that a
 # fetch of one reaches what the address would: every name under nip.io and sslip.io, one service
 # ("10.0.0.1.nip.io", "127-0-0-1.sslip.io", "a9fea9fe.nip.io", as https://nip.io/ gives them), and localtest.me
 # and lvh.me with every name under them (127.0.0.1). Each counts as local, with every name under it.
 LOCAL_ALIAS_DOMAINS = ("nip.io", "sslip.io", "localtest.me", "lvh.me")
-_LOCAL_HOSTS = ["localhost", ".localhost", ".local", ".internal", ".home.arpa", "metadata.goog",
+
+
+def is_local_host_name(host: str) -> bool:
+    """True for a host name (lowercase, no port, no trailing dot) that means this machine or this network.
+
+    A name without a dot ("router", "localhost"), one of LOCAL_NAMES, and a
+    name that is, or lies under, one of LOCAL_SUFFIXES or LOCAL_ALIAS_DOMAINS.
+    An IP address is not a name: its caller tells that first.
+    """
+    if "." not in host or host in LOCAL_NAMES:
+        return True
+    return any(host == name or host.endswith("." + name) for name in (*LOCAL_SUFFIXES, *LOCAL_ALIAS_DOMAINS))
+
+
+# The hosts of a type url rule. A name without a dot is left to the pattern beside it; "localhost" is here as
+# it always was.
+_LOCAL_HOSTS = ["localhost", *("." + suffix for suffix in LOCAL_SUFFIXES), *LOCAL_NAMES,
                 *(name for domain in LOCAL_ALIAS_DOMAINS for name in (domain, "." + domain))]
-_ALIAS_NAMES = "|".join(domain.replace(".", r"\.") for domain in LOCAL_ALIAS_DOMAINS)
-# The rest of the local network: a URL whose host is an IP address ("http://10.0.0.5/",
-# "http://[::1]/"), a name without a dot ("http://router/") or a name under LOCAL_ALIAS_DOMAINS.
-# A type url rule lists hosts one by one, so this one is a pattern. It refuses public IP
-# addresses too: web pages are fetched by name.
-LOCAL_NETWORK_URL = (r"^\s*[a-z][a-z0-9+.-]*:/*(\[|[0-9.]+([:/?#]|$)|[^./?#:@]+([:/?#]|$)"
-                     r"|([^/?#:@\s]{0,255}\.)?(" + _ALIAS_NAMES + r")\.?([:/?#]|$))")
+_SUFFIX_NAMES = "|".join(name.replace(".", r"\.") for name in (*LOCAL_SUFFIXES, *LOCAL_ALIAS_DOMAINS))
+_EXACT_NAMES = "|".join(name.replace(".", r"\.") for name in (*LOCAL_NAMES, *LOCAL_ALIAS_DOMAINS))
+# No host name is longer than 253 characters; a longer host part is not read, it is refused.
+MAX_URL_HOST_CHARS = 255
+
+
+def _local_host(end: str) -> str:
+    """The alternatives of a pattern for the host part of a URL, from the host's first character: one that is
+    this machine or this network, or that cannot be read with certainty. `end` is what must follow a host
+    where it ends.
+
+      * a user name, a backslash, "%" or a character beyond ASCII in the host part, or more than
+        MAX_URL_HOST_CHARS characters: what such a URL reaches depends on the program that reads it;
+      * "[": an IPv6 address, the forms that carry an IPv4 address among them;
+      * an IP address in any spelling a URL parser takes. A host whose last label is a number, decimal or
+        "0x" and hexadecimal, is read as one: "127.0.0.1", "2130706433", "0177.0.0.1", "127.1", "0x7f.1",
+        "0xa9.0xfe.0xa9.0xfe". Public addresses too: web pages are fetched by name;
+      * a name without a dot ("router"), a name under LOCAL_SUFFIXES or LOCAL_ALIAS_DOMAINS, and LOCAL_NAMES.
+
+    Every repetition is bounded, so a search stays linear on any text.
+    """
+    most = str(MAX_URL_HOST_CHARS)
+    labels = r"[^/?#:@\s\\]{0," + most + r"}\."  # the labels before the last one, each with its dot
+    return (
+        # (?-i: ...): no case folding here, through which "s" and "k" would match the class (as U+017F and U+212A).
+        r"[^/?#\s]{0," + most + r"}(?-i:[@\\%\u0080-\U0010ffff])"
+        r"|[^/?#\s]{" + str(MAX_URL_HOST_CHARS + 1) + r"}"
+        r"|\["
+        r"|[0-9.]{1," + most + r"}" + end
+        + r"|(" + labels + r")?(0x[0-9a-f]*|[0-9]+)" + end
+        + r"|[^./?#:@\s\\]{1," + most + r"}" + end
+        + r"|" + labels + r"(" + _SUFFIX_NAMES + r")" + end
+        + r"|(" + _EXACT_NAMES + r")" + end
+    )
+
+
+# A fetch tool's URL, from the start of the argument, with any scheme. A type url rule lists hosts one by one
+# and reads one named argument, so the cursor and copilot templates, which cannot name the argument, have this
+# pattern alone, and the others have it beside their type url rule. A "\" counts as the "/" a URL parser reads
+# it as, and blanks after the slashes are passed over.
+LOCAL_NETWORK_URL = (r"^\s*[a-z][a-z0-9+.-]*:([/\\][/\\\s]*)?(" + _local_host(r"\.?([:/?#\s\\]|$)") + r")")
 
 
 @dataclass(frozen=True)
@@ -1029,25 +1093,11 @@ GEMINI_LOCAL_TEXT_TOOLS = ("activate_skill", "get_internal_docs")
 GEMINI_TOOLS_WITHOUT_A_RULE = ("tracker_create_task", "tracker_update_task", "tracker_get_task", "tracker_list_tasks",
                                "tracker_add_dependency", "tracker_visualize")
 # web_fetch takes no URL argument: its one argument is a prompt that holds the URLs, anywhere in the text. A
-# URL there is refused when its host is this machine or a name of the local network (an IP address, a name
-# without a dot, a local suffix, the cloud metadata service, a name under LOCAL_ALIAS_DOMAINS), or when its
-# host part cannot be read with certainty (a user name, a backslash, "%", a character beyond ASCII, more than
-# MAX_URL_HOST_CHARS). Every repetition is bounded, so the search stays linear on any text. URLs without a
-# scheme are not seen.
-MAX_URL_HOST_CHARS = 255
+# URL there is refused when its host is this machine or this network, or cannot be read with certainty, as
+# _local_host says for every template (since 0.13 an address whose last label is a number in any spelling,
+# "0x7f.1", and every name under LOCAL_SUFFIXES). URLs without a scheme are not seen.
 _HOST_END = r"\.?(:[0-9]{0,5})?([/?#\s\"'<>)\]]|$)"
-LOCAL_URL_IN_TEXT = (
-    r"(?<![a-z0-9+.-])(https?|wss?|ftp):[/\\]{0,8}("
-    # (?-i: ...): no case folding here, through which "s" and "k" would match the class (as U+017F and U+212A).
-    r"[^/?#\s]{0," + str(MAX_URL_HOST_CHARS) + r"}(?-i:[@\\%\u0080-\U0010ffff])"
-    r"|[^/?#\s]{" + str(MAX_URL_HOST_CHARS + 1) + r"}"
-    r"|\["
-    r"|[0-9.]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
-    + r"|[^./?#:@\s\\]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
-    + r"|[^/?#:@\s\\]{0," + str(MAX_URL_HOST_CHARS) + r"}\.(localhost|local|internal|home\.arpa|" + _ALIAS_NAMES + r")"
-    + _HOST_END
-    + r"|(metadata\.goog|" + _ALIAS_NAMES + r")" + _HOST_END + r")"
-)
+LOCAL_URL_IN_TEXT = r"(?<![a-z0-9+.-])(https?|wss?|ftp):[/\\]{0,8}(" + _local_host(_HOST_END) + r")"
 
 
 def _gemini() -> dict[str, Any]:

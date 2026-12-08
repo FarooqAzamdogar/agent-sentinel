@@ -25,7 +25,10 @@ what it asks the person to do, so two things are checked here:
   a "command:" link in an elicitation's message, CVE-2026-120779). The
   message of any mode, of the elicitations in a URLElicitationRequiredError,
   and a form field's title and description may hold no link that is not
-  https (link_refusal).
+  https (link_refusal). Since 0.13 an https link may not lead to this
+  machine or a local network either, as a URL-mode address may not, and a
+  link to another machine may not be written with backslashes, as a Windows
+  share is, any more than with "//".
 
 The functions are pure: they return a Review, or raise ShapeError for a
 request whose shape cannot be checked, and the proxy acts on it.
@@ -39,7 +42,13 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from .matchers import Matcher, build
-from .mcp_protocol import ShapeError, fold_lookalikes, public_https_problem, shell_active_problem
+from .mcp_protocol import (
+    ShapeError,
+    fold_lookalikes,
+    local_host_problem,
+    public_https_problem,
+    shell_active_problem,
+)
 from .textutil import printable
 
 ELICITATION_CREATE = "elicitation/create"
@@ -91,6 +100,8 @@ _NOT_A_WORD = re.compile(r"[^a-z0-9]+")
 # places any other scheme is refused: a Markdown link's destination "[text](scheme:...)" (and one with no
 # scheme that starts "//", which takes the scheme of the page it is shown in), a reference "[text]: scheme:x",
 # an autolink "<scheme:x>", an HTML attribute href, src, action or formaction, and a bare "scheme://...".
+# A "\" at the start of a target counts as the "/" a URL parser reads it as: "\\host\share\x.lnk", "/\host/x"
+# and "\/host/x" lead to another machine as "//host/x" does, and Windows opens the first as a share.
 LINK_SCHEME = "https"
 # Schemes refused also written bare, as "scheme:x" in running text: a client that finds links in plain
 # text may make one of them, and each opens an editor command, a local file or a script, not a web page.
@@ -103,12 +114,19 @@ BARE_LINK_SCHEMES = (
 # another target ("]", "="), so that each character is read once.
 _TARGET_SCHEME = r"(?=([^\s:/?#\"'<>()\[\]=]+))\%d:"  # given the number of its group
 _AUTOLINK_SCHEME = r"([a-z][a-z0-9+.-]+):"  # a scheme of two characters or more; one letter is a drive ("c:")
-# Where a link's target begins, then its scheme (or "//"). Each optional space is followed by a character that
-# no space is, so that a long run of spaces is read once.
+# Where a link's target begins, then its scheme (or two separators). Each optional space is followed by a
+# character that no space is, so that a long run of spaces is read once.
+_MARKDOWN_TARGET = r"\]\(\s*(?:<\s*)?"
+_ATTRIBUTE_TARGET = r"\b(?:href|src|action|formaction)\s*=\s*(?:[\"']\s*)?"
+_NO_SCHEME = r"([/\\]{2})"
 _LINK_TARGET = re.compile(
-    r"\]\(\s*(?:<\s*)?(?:" + _TARGET_SCHEME % 1 + r"|(//))"
-    r"|\b(?:href|src|action|formaction)\s*=\s*(?:[\"']\s*)?(?:" + _TARGET_SCHEME % 3 + r"|(//))"
+    _MARKDOWN_TARGET + r"(?:" + _TARGET_SCHEME % 1 + r"|" + _NO_SCHEME + r")"
+    r"|" + _ATTRIBUTE_TARGET + r"(?:" + _TARGET_SCHEME % 3 + r"|" + _NO_SCHEME + r")"
 )
+# The same two places with no scheme, for the text as it stands before Markdown's escapes are dropped: a
+# renderer makes "\\host\share" of "\\\\host\\share" and "/host" of "\/host", and a client that shows the text
+# without rendering it has the two separators as they were written.
+_TARGET_WITHOUT_A_SCHEME = re.compile(_MARKDOWN_TARGET + _NO_SCHEME + r"|" + _ATTRIBUTE_TARGET + _NO_SCHEME)
 # A target that needs a character after its colon, as an autolink and a reference do: "<note: this>" and
 # "[1]: see below" are prose.
 _LINK_TARGET_WITHOUT_SPACE = re.compile(r"(?:<|\]:\s*(?:<\s*)?)" + _AUTOLINK_SCHEME + r"(?=\S)")
@@ -122,6 +140,16 @@ _SCHEME_BEFORE = re.compile(r"[a-z0-9+.-]+\Z")
 MAX_SCHEME_CHARS = 64
 # A backslash before ASCII punctuation, which CommonMark drops: "command\:x" is "command:x" in a link.
 _MARKDOWN_ESCAPE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")
+# An https address anywhere in the text, with what stands where its host does: up to the first character that
+# ends an address in running text or in a link, and no more than MAX_LINK_HOST_CHARS of it. "https:x" and
+# "https:/x" are read like "https://x", as a URL parser reads them, and a "\" like a "/".
+MAX_LINK_HOST_CHARS = 255
+_HTTPS_LINK = re.compile(r"https:[/\\]{0,8}([^/?#\s\"'<>()]{0,%d})" % MAX_LINK_HOST_CHARS)
+_HOST_NAME = re.compile(r"[a-z0-9._-]*")
+# What may follow a host name where an address ends: a port, and the punctuation of the sentence around it.
+_AFTER_A_HOST_NAME = re.compile(r"(?::[0-9]{0,5})?[.,;:!?*_~]*")
+# The ideographic full stop, which a browser reads as the "." between a host's labels.
+_FULL_STOPS = {0x3002: "."}
 # Control characters, which fold_lookalikes deletes, read as spaces: a line break still ends a word.
 _BREAKS_AS_SPACES = {code: " " for code in (*range(0x20), 0x7F, 0x85)}
 
@@ -248,29 +276,30 @@ def link_refusal(text: str, where: str) -> str | None:
     """Why `text`, shown to the user as `where` ("the elicitation's message", ...), may not be shown, or None.
 
     It may hold no link whose scheme is not https (_LINK_TARGET,
-    _LINK_TARGET_WITHOUT_SPACE, _BARE_LINK). The text is read as a renderer
-    reads it: HTML character references decoded ("&#99;ommand:"), Markdown's
-    backslash escapes dropped, look-alike and full-width letters folded and
-    case ignored. A URL parser removes tabs and line breaks from an address,
-    so link targets are also read with them removed ("java<TAB>script:").
+    _LINK_TARGET_WITHOUT_SPACE, _BARE_LINK), and no https address whose host
+    is this machine or a local network (_local_link_problem). The text is
+    read as a renderer reads it: HTML character references decoded
+    ("&#99;ommand:"), Markdown's backslash escapes dropped, look-alike and
+    full-width letters folded and case ignored. A URL parser removes tabs
+    and line breaks from an address, so link targets are also read with
+    them removed ("java<TAB>script:"). A target with no scheme is looked
+    for before the escapes are dropped as well (_TARGET_WITHOUT_A_SCHEME).
     """
     # Loaded here: only an elicitation's text needs it.
     from html import unescape
 
-    decoded = _normalised(unescape(text))
-    if ":" not in decoded and "/" not in decoded:
-        return None  # every link this looks for has one of the two, also once folded
-    decoded = _MARKDOWN_ESCAPE.sub("", decoded)
-    # fold_lookalikes deletes control characters, line breaks among them: read once with them as spaces.
-    with_spaces = decoded.translate(_BREAKS_AS_SPACES)
-    spaced = fold_lookalikes(with_spaces)
-    views = (spaced,) if with_spaces == decoded else (spaced, fold_lookalikes(decoded))
+    written = _normalised(unescape(text))
+    if ":" not in written and "/" not in written and "\\" not in written:
+        return None  # every link this looks for has one of the three, also once folded
+    decoded = _MARKDOWN_ESCAPE.sub("", written)
+    views = _folded_views(decoded)
     for view in views:
         for pattern in (_LINK_TARGET, _LINK_TARGET_WITHOUT_SPACE):
             for match in pattern.finditer(view):
                 found = next(group for group in match.groups() if group is not None)
                 if found != LINK_SCHEME:
                     return _link_reason(where, found)
+    spaced = views[0]
     match = _BARE_LINK.search(spaced)
     if match is not None:
         return _link_reason(where, match.group(1))
@@ -278,12 +307,64 @@ def link_refusal(text: str, where: str) -> str | None:
         before = _SCHEME_BEFORE.search(spaced, max(0, match.start() - MAX_SCHEME_CHARS), match.start())
         if before is not None and before.group() != LINK_SCHEME:
             return _link_reason(where, before.group())
+    if written != decoded and "\\" in written:
+        for view in _folded_views(written):
+            match = _TARGET_WITHOUT_A_SCHEME.search(view)
+            if match is not None:
+                return _link_reason(where, next(group for group in match.groups() if group is not None))
+    for view in views:
+        problem = _local_link_problem(view)
+        if problem is not None:
+            return f"{where} holds an https link whose address {problem}"
     return None
 
 
+def _folded_views(text: str) -> tuple[str, ...]:
+    """`text` as fold_lookalikes reads it: with its line breaks and other control characters as spaces, and,
+    when it has any, with them deleted as well (fold_lookalikes deletes them, and a URL parser does)."""
+    with_spaces = text.translate(_BREAKS_AS_SPACES)
+    spaced = fold_lookalikes(with_spaces)
+    return (spaced,) if with_spaces == text else (spaced, fold_lookalikes(text))
+
+
 def _link_reason(where: str, scheme: str) -> str:
-    shown = "a link with no scheme ('//')" if scheme == "//" else f"a '{printable(scheme, limit=40)}:' link"
+    if len(scheme) == 2 and scheme[0] in "/\\" and scheme[1] in "/\\":
+        shown = f"a link with no scheme ('{scheme}')"
+    else:
+        shown = f"a '{printable(scheme, limit=40)}:' link"
     return f"{where} holds {shown}, which opens something other than an https address"
+
+
+def _local_link_problem(view: str) -> str | None:
+    """Why an https address in `view` (text folded by fold_lookalikes) leads to this machine or a local
+    network, or cannot be read with certainty, or None.
+
+    The person's own machine opens a link, as it opens a URL-mode address, so
+    the same hosts are refused (mcp_protocol.local_host_problem): an IP
+    address in any spelling, a name without a dot, a local suffix, a public
+    name that answers with a local address. A user name, a backslash or "%"
+    in the host part is refused too: what such an address reaches depends on
+    who reads it. A host is read up to the port or the punctuation that ends
+    it; where other text runs on from it with no space between, as it does
+    in a language written without spaces, the name before that text is
+    judged, but not for having no dot, so that "https://tenant-{id}.example.com"
+    in a sentence stays what it is.
+    """
+    for match in _HTTPS_LINK.finditer(view):
+        authority = match.group(1).translate(_FULL_STOPS)
+        if authority.startswith("["):
+            return "names an IP address instead of a host name"
+        if any(char in authority for char in "@\\%"):
+            return "cannot be read with certainty (a user name, a backslash or an escape in its host)"
+        name = _HOST_NAME.match(authority).group()
+        ended = _AFTER_A_HOST_NAME.fullmatch(authority, len(name)) is not None
+        name = name.rstrip(".")
+        if not name or (not ended and "." not in name and name != "localhost"):
+            continue
+        problem = local_host_problem(name)
+        if problem is not None:
+            return problem
+    return None
 
 
 def _review_form(schema: Any) -> Review:

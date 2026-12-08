@@ -617,9 +617,9 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         {
           "arg": "url",
           "type": "url",
-          "hosts": ["localhost", ".localhost", ".local", ".internal", ".home.arpa", "metadata.goog", "nip.io", ".nip.io", "sslip.io", ".sslip.io", "localtest.me", ".localtest.me", "lvh.me", ".lvh.me"]
+          "hosts": ["localhost", ".localhost", ".local", ".internal", ".arpa", ".lan", ".home", ".corp", ".intranet", ".private", "metadata.goog", "nip.io", ".nip.io", "sslip.io", ".sslip.io", "localtest.me", ".localtest.me", "lvh.me", ".lvh.me"]
         },
-        { "arg": "url", "pattern": "^\\s*[a-z][a-z0-9+.-]*:/*(\\[|[0-9.]+([:/?#]|$)|[^./?#:@]+([:/?#]|$)|([^/?#:@\\s]{0,255}\\.)?(nip\\.io|sslip\\.io|localtest\\.me|lvh\\.me)\\.?([:/?#]|$))" }
+        { "arg": "url", "pattern": "^\\s*[a-z][a-z0-9+.-]*:([/\\\\][/\\\\\\s]*)?([^/?#\\s]{0,255}(?-i:[@\\\\%\\u0080-\\U0010ffff])|[^/?#\\s]{256}|\\[|[0-9.]{1,255}\\.?([:/?#\\s\\\\]|$)|([^/?#:@\\s\\\\]{0,255}\\.)?(0x[0-9a-f]*|[0-9]+)\\.?([:/?#\\s\\\\]|$)|[^./?#:@\\s\\\\]{1,255}\\.?([:/?#\\s\\\\]|$)|[^/?#:@\\s\\\\]{0,255}\\.(localhost|local|internal|arpa|lan|home|corp|intranet|private|nip\\.io|sslip\\.io|localtest\\.me|lvh\\.me)\\.?([:/?#\\s\\\\]|$)|(metadata\\.goog|nip\\.io|sslip\\.io|localtest\\.me|lvh\\.me)\\.?([:/?#\\s\\\\]|$))" }
       ]
     },
     "WebSearch": { "action": "allow", "labels": ["untrusted", "sink"] },
