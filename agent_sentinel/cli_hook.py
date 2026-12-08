@@ -395,18 +395,16 @@ def _host_answer(args: argparse.Namespace, adapter: Any, deadline: Deadline) -> 
     """The answer of a host's adapter to the event on stdin, and the line that goes to stdout for it."""
     from . import hosts
 
-    data = sys.stdin.buffer.read(hosts.MAX_EVENT_BYTES + 1)
-    try:
-        settings = _hook_settings(args)
-    except Exception as exc:  # e.g. the home folder for the default state folder cannot be worked out
-        audit = Path(os.path.abspath(args.audit)) if args.audit else None
-        unset = HookSettings(Path(os.path.abspath(args.policy)), audit, Path(os.getcwd()),
-                             server_name=adapter.host.name)
-        ref = hosts.log_failure(unset, None, f"the hook could not start: {exc}", hosts.RULE_HOOK_FAILED)
-        answer = adapter.failed(None, ref)
-        return answer, _line(answer)
+    settings, problem = _settings_or_problem(args)
     host_settings = hosts.settings_for(adapter.host, settings)
-    deadline.record_with(lambda event, reason: hosts.log_failure(host_settings, event, reason, hosts.RULE_HOOK_FAILED))
+    # Before the event is read: a host that never closes stdin is refused at the deadline, and the ref of that
+    # refusal must name a record too.
+    deadline.record_with(lambda event, reason: hosts.log_failure(
+        host_settings, event, reason if problem is None else f"{reason} ({problem})", hosts.RULE_HOOK_FAILED))
+    data = sys.stdin.buffer.read(hosts.MAX_EVENT_BYTES + 1)
+    if problem is not None:
+        answer = adapter.failed(None, hosts.log_failure(host_settings, None, problem, hosts.RULE_HOOK_FAILED))
+        return answer, _line(answer)
     answer = hosts.answer_event(adapter, data, settings, args.event, seen=deadline.seen)
     return answer, _line(answer)
 
@@ -445,14 +443,15 @@ def run_claude_code(args: argparse.Namespace) -> int:
 
 def _answer(args: argparse.Namespace, deadline: Deadline) -> tuple[HookAnswer, str | None]:
     """The answer to the event on stdin, and the line that goes to stdout for it (None: nothing)."""
+    settings, problem = _settings_or_problem(args)
+    # Before the event is read: a host that never closes stdin is refused at the deadline, and the ref of that
+    # refusal must name a record too.
+    deadline.record_with(lambda event, reason: claude_hooks.log_late(
+        settings, event, reason if problem is None else f"{reason} ({problem})"))
     data = sys.stdin.buffer.read(claude_hooks.MAX_EVENT_BYTES + 1)
-    try:
-        settings = _hook_settings(args)
-    except Exception as exc:  # e.g. the home folder for the default state folder cannot be worked out
-        audit = Path(os.path.abspath(args.audit)) if args.audit else None
-        answer = claude_hooks.refusal_without_settings(data, audit, f"the hook could not start: {exc}")
+    if problem is not None:
+        answer = claude_hooks.refusal_without_settings(data, settings.audit, problem)
         return answer, _line(answer)
-    deadline.record_with(lambda event, reason: claude_hooks.log_late(settings, event, reason))
     answer = claude_hooks.answer_event(data, settings, seen=deadline.seen)
     try:
         return answer, _line(answer)
@@ -585,7 +584,7 @@ class Deadline:
     def _recorded(self, event: dict[str, Any] | None, reason: str) -> str:
         """The ref of the refusal's audit record, written within its time; a ref of its own when it was not."""
         record = self._record
-        if record is None:  # the hook's settings were not read yet: there is no log to write to
+        if record is None:  # the hook's options were not read yet: there is no log to write to
             return new_ref()
         refs: list[str] = []
         writer = threading.Thread(target=lambda: refs.append(record(event, reason)), name="agent-sentinel record",
@@ -607,6 +606,20 @@ def _wait_for_the_end() -> None:
 def _line(answer: HookAnswer) -> str | None:
     """One line of ASCII JSON and nothing else: Claude Code reads stdout as the answer only then."""
     return None if answer.output is None else json.dumps(answer.output, ensure_ascii=True)
+
+
+def _settings_or_problem(args: argparse.Namespace) -> tuple[HookSettings, str | None]:
+    """The hook's settings, read before its event; or what is known of them, and why they could not be used.
+
+    The second is for the audit record of the refusal alone: the audit log
+    as named, and none of the options that sign or rotate it.
+    """
+    try:
+        return _hook_settings(args), None
+    except Exception as exc:  # e.g. the home folder for the default state folder cannot be worked out
+        audit = Path(os.path.abspath(args.audit)) if args.audit else None
+        unset = HookSettings(Path(os.path.abspath(args.policy)), audit, Path(os.getcwd()))
+        return unset, f"the hook could not start: {exc}"
 
 
 def _hook_settings(args: argparse.Namespace) -> HookSettings:
