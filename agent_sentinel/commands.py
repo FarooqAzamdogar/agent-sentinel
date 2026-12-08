@@ -214,7 +214,9 @@ quote or $( ), a heredoc or here-string, ANSI-C quoting ($'...'), a program
 chosen at run time ($c args, PowerShell's & $c, & (...) and . (...), zsh's
 =curl, cmd's %a%rl and !a!rl), a program name with a wildcard or a brace
 expansion (/???/cur?, {curl,x}), a shell's -c that cannot be placed (bash -o -c
-x), more than 8 wrappers before the program (nice nice ... curl), a bracket
+x), more than 8 wrappers before the program (nice nice ... curl), an option the
+reader does not know on a wrapper whose options it knows whole (env -Z x: the
+word after it may be its value or the program; _WRAPPER_FLAGS), a bracket
 that is not closed or closes nothing, more than MAX_SEGMENTS commands, more
 than MAX_COMMAND_CHARS characters, deeper nesting than MAX_DEPTH, or a control
 character. The policy decides what happens to it (see CommandRule). A "#" after
@@ -523,7 +525,7 @@ def _read(text: str, shell: str, budget: _Budget, depth: int) -> list[_Command]:
             for command in _simple_commands(words, targets, shell, number, position, _group_words(groups)):
                 commands.append(command)
                 commands.extend(_inner_commands(command, budget, depth))
-            for value in _git_variable_texts(words, shell):
+            for value in _git_variable_texts(words, shell, _group_words(groups)):
                 commands.extend(_read(value, "bash", budget, depth + 1))
     return commands
 
@@ -1217,28 +1219,39 @@ _HEADERS = frozenset({"for", "select", "case", "in", "esac"})
 _ASSIGNMENT = LazyPattern(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 # Programs that run the program named after them, and their options that take a value.
 _WRAPPERS: dict[str, frozenset[str]] = {
-    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "--user", "--group", "--chdir"}),
-    "doas": frozenset({"-u", "-C"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-a", "-c", "-R", "-T", "--user",
+                       "--group", "--chdir", "--auth-type", "--close-from", "--login-class", "--host", "--prompt",
+                       "--chroot", "--role", "--command-timeout", "--type", "--other-user"}),
+    "doas": frozenset({"-u", "-C", "-a"}),
     "nohup": frozenset(),
     "nice": frozenset({"-n", "--adjustment"}),
-    "ionice": frozenset({"-c", "-n", "-p"}),
-    "time": frozenset({"-f", "-o"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"}),
+    "time": frozenset({"-f", "-o", "--format", "--output-file"}),
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
     "exec": frozenset({"-a"}),
     "command": frozenset(),
     "builtin": frozenset(),
-    "env": frozenset({"-u", "-C", "--unset", "--chdir"}),
-    "xargs": frozenset({"-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a", "--max-args", "--max-procs",
-                        "--delimiter", "--arg-file"}),
-    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "env": frozenset({"-u", "-C", "-a", "-P", "-L", "-U", "--unset", "--chdir", "--argv0", "--env0-from",
+                      "--quoting-style"}),
+    "xargs": frozenset({"-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a", "-J", "-R", "-S", "--max-args",
+                        "--max-procs", "--delimiter", "--arg-file", "--max-chars", "--process-slot-var"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "chronic": frozenset(),  # moreutils: chronic [-ev] COMMAND
     "setsid": frozenset(),
     "unbuffer": frozenset(),
-    "strace": frozenset({"-o", "-e", "-p", "-s"}),
-    "watch": frozenset({"-n", "-d", "--interval"}),
+    "strace": frozenset({
+        "-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X", "--columns",
+        "--detach-on", "--env", "--interruptible", "--stack-trace-frame-limit", "--syscall-limit", "--output",
+        "--summary-syscall-overhead", "--attach", "--trace-path", "--string-limit", "--summary-sort-by", "--user",
+        "--summary-columns", "--const-print-style", "--argv0", "--color", "--trace", "--trace-fds", "--abbrev",
+        "--verbose", "--raw", "--signals", "--status", "--read", "--write", "--fault", "--inject", "--kvm",
+        "--decode-pids"}),
+    "watch": frozenset({"-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"}),
     "busybox": frozenset(),  # busybox wget ...
     "corepack": frozenset(),  # corepack pnpm add ...
     "chroot": frozenset({"--userspec", "--groups"}),  # then the new root folder
-    "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}),  # then the lock file
+    "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "--start", "--length",
+                        "--fd"}),  # then the lock file
     "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file", "--delay", "-n", "-N",
                            "--max-args", "-I", "--timeout", "--joblog", "--results", "-d", "--delimiter", "-E"}),
     "&": frozenset(),  # PowerShell's call operator
@@ -1257,17 +1270,83 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "torsocks": frozenset({"-u", "-p", "-a", "-P", "--user", "--pass", "--address", "--port"}),
     "proxychains": frozenset({"-f"}),
     "proxychains4": frozenset({"-f"}),
-    "pkexec": frozenset({"--user"}),
+    "pkexec": frozenset({"--user", "-u"}),
     "systemd-run": frozenset({
         "-u", "--unit", "-p", "--property", "-E", "--setenv", "-M", "--machine", "-H", "--host", "--uid", "--gid",
         "--nice", "--slice", "--description", "--working-directory", "--path-property", "--socket-property",
         "--timer-property", "--service-type", "--on-active", "--on-boot", "--on-startup", "--on-unit-active",
         "--on-unit-inactive", "--on-calendar"}),
 }
+# The wrappers whose options are ALL known here, each with its options that take no value; _WRAPPERS has
+# the ones that take one. Read on 2026-12-08 in each program's own source or manual: sudo's parse_args.c
+# (and the three options Windows' own sudo adds, from its main.rs), OpenBSD's and OpenDoas' doas.c, GNU
+# coreutils' env.c, nice.c, timeout.c, stdbuf.c, nohup.c and chroot.c, FreeBSD's env(1) and xargs(1) for the
+# options macOS and the BSDs add (env -P, -L, -U; xargs -J, -R, -S), util-linux' ionice.c, setsid.c and
+# flock.c, findutils 4.10's xargs --help, and moreutils' chronic(1). An option of one of these that is in
+# neither table is one the reader does not know: the word after it may be its value or the program, so the
+# line is unreadable (_wrapper_option_words). Before, such an option was taken to have no value, and
+# "sudo -R /srv curl x" was read as running a program named "srv". Read the same day: GNU time's time.c and
+# FreeBSD's time(1), strace's strace.c, procps' watch.c, polkit's pkexec.c, the torsocks script,
+# proxychains-ng's main.c and expect's unbuffer script. The other wrappers are read as before: Bash's own
+# exec, command and builtin refuse an option they do not know, and no list of parallel's, systemd-run's,
+# busybox's, corepack's, winpty's, wsl's, conhost's, start's and runas' options was read whole.
+_WRAPPER_FLAGS: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-A", "-B", "-b", "-E", "-e", "-H", "-i", "-K", "-k", "-l", "-N", "-n", "-P", "-S", "-s",
+                       "-V", "-v", "--askpass", "--bell", "--background", "--preserve-env", "--edit", "--set-home",
+                       "--login", "--remove-timestamp", "--list", "--preserve-groups", "--shell", "--validate",
+                       "--help", "--reset-timestamp", "--no-update", "--non-interactive", "--stdin", "--version",
+                       "--new-window", "--disable-input", "--inline"}),
+    "doas": frozenset({"-L", "-n", "-s"}),
+    "nohup": frozenset({"--help", "--version"}),
+    "nice": frozenset({"--help", "--version"}),
+    "ionice": frozenset({"-t", "-V", "-h", "--ignore", "--help", "--version"}),
+    "timeout": frozenset({"-f", "-p", "-q", "-v", "--foreground", "--preserve-status", "--quiet", "--verbose",
+                          "--help", "--version"}),
+    "env": frozenset({"-i", "-0", "-v", "--ignore-environment", "--null", "--debug", "--list-signal-handling",
+                      "--block-signal", "--default-signal", "--ignore-signal", "--help", "--version"}),
+    "xargs": frozenset({"-0", "-o", "-p", "-r", "-t", "-x", "--null", "--open-tty", "--interactive",
+                        "--no-run-if-empty", "--verbose", "--show-limits", "--exit", "--eof", "--replace",
+                        "--max-lines", "--help", "--version"}),
+    "stdbuf": frozenset({"--help", "--version"}),
+    "chronic": frozenset({"-e", "-v"}),
+    "setsid": frozenset({"-c", "-f", "-w", "-V", "-h", "--ctty", "--fork", "--wait", "--version", "--help"}),
+    "chroot": frozenset({"--skip-chdir", "--help", "--version"}),
+    "time": frozenset({"-a", "-h", "-l", "-p", "-q", "-v", "-V", "--append", "--help", "--portability", "--quiet",
+                       "--verbose", "--version"}),
+    "strace": frozenset({
+        "-A", "-c", "-C", "-d", "-D", "-f", "-F", "-h", "-i", "-k", "-n", "-N", "-q", "-r", "-t", "-T", "-v", "-V",
+        "-w", "-x", "-y", "-Y", "-z", "-Z", "--output-append-mode", "--summary-only", "--summary", "--debug",
+        "--daemonize", "--daemonised", "--daemonized", "--follow-forks", "--output-separately", "--help",
+        "--instruction-pointer", "--kill-on-exit", "--stack-trace", "--stack-traces", "--syscall-number",
+        "--arg-names", "--relative-timestamps", "--absolute-timestamps", "--timestamps", "--syscall-times",
+        "--no-abbrev", "--version", "--summary-wall-clock", "--strings-in-hex", "--pidns-translation",
+        "--successful-only", "--failed-only", "--failing-only", "--seccomp-bpf", "--tips", "--always-show-pid",
+        "--hyperlink", "--namespace", "--quiet", "--silent", "--silence", "--decode-fds", "--secontext"}),
+    "watch": frozenset({"-b", "-c", "-C", "-e", "-f", "-g", "-h", "-p", "-r", "-t", "-v", "-w", "-x", "--color",
+                        "--no-color", "--differences", "--help", "--beep", "--errexit", "--follow", "--chgexit",
+                        "--exec", "--precise", "--no-rerun", "--no-title", "--no-wrap", "--version"}),
+    "pkexec": frozenset({"--help", "--version", "--disable-internal-agent", "--keep-cwd"}),
+    "torsocks": frozenset({"-h", "-i", "-d", "-q", "--help", "--isolate", "--debug", "--quiet", "--shell",
+                           "--version"}),
+    "proxychains": frozenset({"-q", "--help"}),
+    "proxychains4": frozenset({"-q", "--help"}),
+    "unbuffer": frozenset({"-p"}),
+    "flock": frozenset({"-s", "-e", "-x", "-n", "-o", "-F", "-u", "-h", "-V", "--shared", "--exclusive",
+                        "--unlock", "--nonblocking", "--nb", "--close", "--no-fork", "--verbose", "--fcntl",
+                        "--help", "--version"}),
+}
+# Their one-letter options whose value, if they have one, is the rest of their own word and never the next
+# word: xargs -e[eof], -i[replace] and -l[max-lines], and watch -d[permanent].
+_WRAPPER_LETTERS_WITH_ATTACHED_VALUE = {"xargs": "eil", "watch": "d"}
+# nice's old way of giving the adjustment: -5, --5 (which is -(-5)) and -+5 (nice.c).
+_NICE_ADJUSTMENT = LazyPattern(r"-[-+]?[0-9]+")
 # PowerShell's Start-Process (and saps, start): read by _start_process, which knows its parameters.
 _LAUNCHERS = frozenset({"start-process", "saps"})
 # Wrappers followed by one word that is not the program: timeout's duration, chroot's root, flock's lock file.
 _WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "chroot", "flock"})
+# Wrappers that take NAME=value words before the program and set them for it: env, and sudo, whose
+# parse_args.c takes one wherever it stands among the options.
+_WRAPPERS_THAT_SET_VARIABLES = frozenset({"env", "sudo"})
 # Wrappers whose options start with "/" (cmd's start, runas).
 _SLASH_OPTION_WRAPPERS = frozenset({"start", "runas"})
 # The options of a wrapper (or of git and make) that name the folder the program runs in. Case counts
@@ -1509,7 +1588,7 @@ def _from_the_input(word: str, placeholder: str, feeder: str) -> bool:
     word = word.split()[0] if word.strip() else word
     if placeholder in word:
         return True
-    return feeder == "parallel" and bool(_PARALLEL_REPLACEMENT.search(word))
+    return feeder in ("parallel", "fd") and bool(_PARALLEL_REPLACEMENT.search(word))  # fd's {/}, {.} ...
 
 
 def _powershell_statement(words: list[str]) -> list[str]:
@@ -1532,12 +1611,18 @@ def _after_wrapper(name: str, words: list[str]) -> tuple[list[str], list[str]] |
     if name == "command" and words and words[0] in ("-v", "-V"):
         return None
     slash_options = name in _SLASH_OPTION_WRAPPERS
+    whole = name in _WRAPPER_FLAGS  # every option of it is known: one that is not is unreadable
+    ended = False  # past a "--", after which nothing is an option
     i = 0
     while i < len(words):
         word = words[i]
         lowered = word.lower()
-        if name in ("env", "sudo") and _ASSIGNMENT.match(word):
+        if name in _WRAPPERS_THAT_SET_VARIABLES and _ASSIGNMENT.match(word):
             i += 1  # env A=1 curl, sudo A='x y' curl: settings for the program
+        elif ended:
+            break
+        elif name == "env" and word == "-":
+            i += 1  # "A mere - implies -i" (env --help)
         elif name == "env" and (word in ("-S", "--split-string") or word.startswith(("-S", "--split-string="))):
             # env -S 'curl x' splits the text into the program and its words.
             if word in ("-S", "--split-string"):
@@ -1547,7 +1632,11 @@ def _after_wrapper(name: str, words: list[str]) -> tuple[list[str], list[str]] |
             if name in ("start-process", "saps") and "-filepath".startswith(lowered) and len(lowered) > 1:
                 return (words[i + 1:], words[:i + 1]) if words[i + 1:] else None
             # Case counts for Unix options (xargs -I {} takes a value, -i does not); not for cmd's and PowerShell's.
-            i += 2 if word in takes_value or name in _CASELESS_OPTIONS and lowered in takes_value else 1
+            if whole:
+                ended = word == "--"
+                i += _wrapper_option_words(name, word)
+            else:
+                i += 2 if word in takes_value or name in _CASELESS_OPTIONS and lowered in takes_value else 1
         else:
             break
     if name in _WRAPPERS_WITH_A_VALUE and i < len(words):
@@ -1557,6 +1646,38 @@ def _after_wrapper(name: str, words: list[str]) -> tuple[list[str], list[str]] |
     if name == "flock" and words[i:i + 1] and words[i] in ("-c", "--command"):
         return (words[i + 1:i + 2], words[:i + 1]) if words[i + 1:i + 2] else None  # flock f -c 'curl x'
     return (words[i:], words[:i]) if words[i:] else None
+
+
+def _wrapper_option_words(name: str, word: str) -> int:
+    """How many words one option of a wrapper whose options are all known (_WRAPPER_FLAGS) takes: 1, or 2
+    when its value is the word after it. A long option is taken by any start of its name that begins no
+    other (they all read their words with getopt_long), a value may be stuck to its option (-uroot,
+    --user=root), and one-letter options may share a word (-iu root). Unreadable for an option that is not
+    one of the wrapper's: nothing says whether the word after it is its value or the program."""
+    takes_value, flags = _WRAPPERS[name], _WRAPPER_FLAGS[name]
+    if word == "--" or name == "nice" and _NICE_ADJUSTMENT.fullmatch(word):
+        return 1
+    if word.startswith("--"):
+        written, equals, _ = word.partition("=")
+        long_options = {option: option for option in (*takes_value, *flags) if option.startswith("--")}
+        option = _long_option(name, written, long_options)
+        if option is None:
+            raise _unknown_option(name, word)
+        return 2 if option in takes_value and not equals else 1
+    attached = _WRAPPER_LETTERS_WITH_ATTACHED_VALUE.get(name, "")
+    for at, letter in enumerate(word[1:], start=2):
+        if letter in attached:
+            break  # the rest of the word is its value
+        if "-" + letter in takes_value:
+            return 1 if word[at:] else 2  # -uroot, or -u root
+        if "-" + letter not in flags:
+            raise _unknown_option(name, word)
+    return 1
+
+
+def _unknown_option(name: str, word: str) -> Unreadable:
+    return Unreadable(f"{name} is given an option the reader does not know ('{_shortened(word)}'): the word "
+                      f"after it may be its value or the program")
 
 
 # Programs that run the program named in their words, read without a table of their options: no manual of
@@ -1745,7 +1866,7 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
     expansion = budget.aliases.get((command.shell, program)) if program else None
     if depth + 1 > MAX_DEPTH:
         if (texts or git_texts or kept or definitions or expansion is not None or program in ("find", ":::")
-                or quoted_text or command.relined):
+                or program in _FD_PROGRAMS or quoted_text or command.relined):
             raise Unreadable("it nests commands more deeply than is followed")
         return
     for text, shell in call.texts if call else ():
@@ -1778,21 +1899,16 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
             yield from _read(word, "bash", budget, depth + 1)
     if command.relined:
         yield from _read(" ".join([command.written, *words]), "bash", budget, depth + 1)
-    if program == "find":
-        for index, word in enumerate(words):
-            if word in ("-exec", "-execdir", "-ok", "-okdir"):
-                inner = []
-                for part in words[index + 1:]:
-                    if part in (";", "+"):
-                        break
-                    inner.append(part)
-                budget.spend()
-                for found in _simple_commands(inner, [], command.shell, budget.next_pipeline(), 0):
-                    if _from_the_input(found.written, "{}", "find"):
-                        raise Unreadable("the program is taken from the input (find puts each file it finds "
-                                         "in the place of {})")
-                    yield found
-                    yield from _inner_commands(found, budget, depth + 1)
+    if program == "find" or program in _FD_PROGRAMS:
+        searcher = "find" if program == "find" else "fd"
+        for inner in _find_commands(words) if program == "find" else _fd_commands(words):
+            budget.spend()
+            for found in _simple_commands(inner, [], command.shell, budget.next_pipeline(), 0):
+                if _from_the_input(found.written, "{}", searcher):
+                    raise Unreadable(f"the program is taken from the input ({searcher} puts each file it finds "
+                                     f"in the place of {{}})")
+                yield found
+                yield from _inner_commands(found, budget, depth + 1)
     if quoted_text:
         # A quoted program word with spaces: "C:\Program Files\x\curl.exe" (read above by its last part), or a
         # command text ("watch -n1 'curl https://x'", "env -S 'curl x'"), so it is read as a command line too,
@@ -2107,15 +2223,28 @@ def _encoded_command_option(option: str) -> bool:
 # remote.<name>.uploadpack and .receivepack name the program run for a fetch or a push, which for a
 # repository on this machine runs here (git-config's documentation, read 2026-12-04). hook.<name>.command
 # is a hook defined in the configuration (Git 2.54 and later), "an executable path or a shell oneliner" that
-# git runs at the event hook.<name>.event names (git-hook's documentation, read 2026-12-07).
+# git runs at the event hook.<name>.event names (git-hook's documentation, read 2026-12-07). Read on
+# 2026-12-08 in git's own pages: tar.<format>.command is "a shell command through which the tar output
+# generated by git archive should be piped" (git-archive), gpg.ssh.defaultKeyCommand "will be run when
+# user.signingkey is not set and a ssh signature is requested" (git-config), browser.<tool>.cmd is run with
+# "a shell eval" (git-web--browse), imap.tunnel is the "command used to set up a tunnel to the IMAP server"
+# (git-imap-send), and sendemail.sendmailCmd, toCmd, ccCmd and headerCmd are the defaults of git send-email's
+# --sendmail-cmd, --to-cmd, --cc-cmd and --header-cmd. submodule.<name>.update is one only when its value
+# starts with "!" (_GIT_UPDATE_SETTING).
 _GIT_COMMAND_SETTING = LazyPattern(
     r"alias\..+|core\.(sshcommand|fsmonitor|pager|editor|askpass|alternaterefscommand|gitproxy)|"
     r"credential\..*helper|diff\.external|"
     r"(diff|merge|filter)\..+\.(command|driver|textconv|clean|smudge|process)|gpg(\..+)?\.program|"
-    r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|(difftool|mergetool|man)\..+\.cmd|"
-    r"gc\.recentobjectshook|remote\..+\.(uploadpack|receivepack)|hook\..+\.command",
+    r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|"
+    r"(difftool|mergetool|man|browser)\..+\.cmd|"
+    r"gc\.recentobjectshook|remote\..+\.(uploadpack|receivepack)|hook\..+\.command|"
+    r"tar\..+\.command|gpg\.ssh\.defaultkeycommand|imap\.tunnel|sendemail\.(sendmail|to|cc|header)cmd|"
+    r"submodule\..+\.update",
     re.IGNORECASE,
 )
+# submodule.<name>.update names a way to update (checkout, rebase, merge, none) or, as "!<custom-command>",
+# a command git submodule update runs (git-submodule's page, read 2026-12-08).
+_GIT_UPDATE_SETTING = LazyPattern(r"submodule\..+\.update", re.IGNORECASE)
 # The settings that make git read another configuration file ("include.path", "includeIf.<condition>.path"):
 # what that file sets, which may be any setting above, is not seen here, so a line that gives one is unreadable.
 _GIT_INCLUDE_SETTING = LazyPattern(r"include\.path|includeif\..+\.path", re.IGNORECASE)
@@ -2175,6 +2304,8 @@ def _git_setting_texts(key: str, value: str) -> list[str]:
         raise Unreadable("git is given a configuration file to include, whose settings the reader cannot see")
     if not _GIT_COMMAND_SETTING.fullmatch(key) or not value:
         return []
+    if _GIT_UPDATE_SETTING.fullmatch(key) and not value.startswith("!"):
+        return []  # checkout, rebase, merge or none
     if key.lower().startswith("alias.") and not value.startswith("!"):
         return ["git " + value]
     return [value[1:] if value.startswith("!") else value]
@@ -2190,6 +2321,7 @@ class _GitOptions:
     letter: str = ""
     with_value: str = ""
     attached_only: str = ""  # letters whose value, if any, is the rest of their word (rebase -S<keyid>)
+    stuck: bool = False  # the program is given only stuck to its option (grep -O<pager>); alone, it names none
 
 
 # git subcommands given a program to run in an option, from each one's page on git-scm.com (read 2026-12-07):
@@ -2198,8 +2330,17 @@ class _GitOptions:
 # fetch-pack --upload-pack/--exec and send-pack --receive-pack/--exec ("Same as"), rebase -x/--exec ("one or
 # more shell commands"), difftool -x/--extcmd ("runs <command> $LOCAL $REMOTE"). Each network subcommand is
 # held to --exec too: git takes it as a hidden name for the same option in some of them, and a git that
-# does not know it refuses the line, so reading its value as a command costs nothing.
+# does not know it refuses the line, so reading its value as a command costs nothing. Read on 2026-12-08:
+# grep -O[<pager>] and --open-files-in-pager[=<pager>] ("Open the matching files in the pager ... if
+# specified, it must be stuck to the option without a space"), filter-branch's --setup and its seven
+# filters, each "<command>" ("The argument is evaluated in shell"), and instaweb -d/--httpd ("The HTTP
+# daemon command-line that will be executed"), daemon --access-hook=<path> ("run an external command").
 _GIT_COMMAND_OPTIONS = {
+    "grep": _GitOptions(("open-files-in-pager",), "O", "efABCm", stuck=True),
+    "filter-branch": _GitOptions(("setup", "env-filter", "tree-filter", "index-filter", "parent-filter",
+                                  "msg-filter", "commit-filter", "tag-name-filter")),
+    "instaweb": _GitOptions(("httpd",), "d", "pbm"),
+    "daemon": _GitOptions(("access-hook",)),
     "clone": _GitOptions(("upload-pack", "exec"), "u", "objc"),
     "fetch": _GitOptions(("upload-pack", "exec")),
     "pull": _GitOptions(("upload-pack", "exec")),
@@ -2211,13 +2352,18 @@ _GIT_COMMAND_OPTIONS = {
     "rebase": _GitOptions(("exec",), "x", "sXC", "S"),
     "difftool": _GitOptions(("extcmd",), "x", "t"),
 }
+# git send-email's options that name a command it runs ("Specify a command to run to send the email",
+# "a command to execute once per patch file"; its page, read 2026-12-08). They are read by their whole
+# names: a start of one is also the whole name of another option (--to, --cc).
+_GIT_SEND_EMAIL_COMMANDS = ("--sendmail-cmd", "--to-cmd", "--cc-cmd", "--header-cmd")
 # git clone's -c/--config, whose value is a setting (_git_settings).
 _GIT_CLONE_CONFIG = _GitOptions(("config",), "c", "obuj")
 
 
 def _git_option_values(words: list[str], options: _GitOptions) -> list[str]:
     """The values these options are given in a git subcommand's words: --name=x, --name x, a start of the
-    name, -Lx, -L x, and the letter at the end of a group of letters (-qL x)."""
+    name, -Lx, -L x, and the letter at the end of a group of letters (-qL x). An option whose value must be
+    stuck to it (options.stuck) gives "" when it stands alone."""
     values: list[str] = []
     i = 0
     while i < len(words):
@@ -2229,7 +2375,7 @@ def _git_option_values(words: list[str], options: _GitOptions) -> list[str]:
         if word.startswith("--"):
             name, equals, value = word[2:].partition("=")
             if name and any(full.startswith(name) for full in options.names):
-                if not equals:
+                if not equals and not options.stuck:
                     if following is None:
                         continue
                     value, i = following, i + 1
@@ -2240,6 +2386,9 @@ def _git_option_values(words: list[str], options: _GitOptions) -> list[str]:
                     break
                 if letter == options.letter or letter in options.with_value:
                     value = word[at:]
+                    if letter == options.letter and options.stuck:
+                        values.append(value)
+                        break
                     if not value and following is not None:
                         value, i = following, i + 1
                     if letter == options.letter and value:
@@ -2251,13 +2400,27 @@ def _git_option_values(words: list[str], options: _GitOptions) -> list[str]:
 def _git_option_command_texts(words: list[str]) -> list[str]:
     """The command lines a git subcommand is given to run in its own words (_GIT_COMMAND_OPTIONS), and those
     of git submodule foreach <command> ("Evaluate an arbitrary shell command in each checked out submodule")
-    and git bisect run <cmd> [<arg>...] (git-submodule's and git-bisect's pages, read 2026-12-07)."""
+    and git bisect run <cmd> [<arg>...] (git-submodule's and git-bisect's pages, read 2026-12-07). Also, from
+    their pages as read on 2026-12-08: git merge-index [-o] [-q] <merge-program>, which is handed the files
+    to merge, and git for-each-repo --config=<config> [--] <arguments>, which runs "git -C <repo>
+    <arguments>" and is read as git given those arguments."""
     following = words[len(_leading_options(words, _GIT_OPTIONS_WITH_VALUE)):]
     if not following:
         return []
     subcommand, rest = following[0].lower(), following[1:]
     if subcommand in _GIT_COMMAND_OPTIONS:
-        return _git_option_values(rest, _GIT_COMMAND_OPTIONS[subcommand])
+        return [value for value in _git_option_values(rest, _GIT_COMMAND_OPTIONS[subcommand]) if value]
+    if subcommand == "send-email":
+        return [value for _, value in _option_values(rest, _GIT_SEND_EMAIL_COMMANDS) if value]
+    if subcommand == "merge-index":
+        return [_quoted(word, "bash") for word in rest if word and not word.startswith("-")][:1]
+    if subcommand == "for-each-repo":
+        at = 0  # past its own --config <config>, --config=<config> and --keep-going, and one "--"
+        while at < len(rest) and rest[at] != "--" and len(rest[at]) > 2 and (
+                "--config".startswith(rest[at].partition("=")[0]) or "--keep-going".startswith(rest[at])):
+            at += 1 if "=" in rest[at] or "--keep-going".startswith(rest[at]) else 2
+        arguments = rest[at + 1:] if rest[at:at + 1] == ["--"] else rest[at:]
+        return [" ".join(["git", *(_quoted(word, "bash") for word in arguments)])] if arguments else []
     if subcommand not in ("submodule", "bisect"):
         return []
     action = "foreach" if subcommand == "submodule" else "run"
@@ -2278,9 +2441,11 @@ def _git_option_command_texts(words: list[str]) -> list[str]:
 # GIT_SSH_COMMAND ("interpreted by the shell"), GIT_ASKPASS, GIT_EXTERNAL_DIFF, and GIT_PROXY_COMMAND, which
 # overrides core.gitProxy (git-config's page). The plain PAGER, EDITOR and VISUAL count too: git runs them
 # when its own are not set. Windows does not mind the case of a variable's name, so neither does this.
+# SSH_ASKPASS is the program git falls back to for a password when core.askPass and GIT_ASKPASS are not set
+# (core.askPass in git-config's page, read 2026-12-08).
 _GIT_PROGRAM_VARIABLES = frozenset({
     "git_pager", "git_editor", "git_sequence_editor", "git_ssh", "git_ssh_command", "git_askpass",
-    "git_external_diff", "git_proxy_command", "pager", "editor", "visual",
+    "git_external_diff", "git_proxy_command", "pager", "editor", "visual", "ssh_askpass",
 })
 # GIT_CONFIG_COUNT with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> add settings as git -c does (git-config's
 # page, read 2026-12-07); GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM name the files git takes its global and
@@ -2288,34 +2453,181 @@ _GIT_PROGRAM_VARIABLES = frozenset({
 _GIT_CONFIG_PAIR = LazyPattern(r"git_config_(key|value)_(\d{1,9})", re.IGNORECASE)
 _GIT_CONFIG_FILE_VARIABLES = frozenset({"git_config_global", "git_config_system"})
 _NO_FILE = frozenset({"", "/dev/null", "nul"})  # a configuration file that holds nothing
+# GIT_CONFIG_PARAMETERS is how git hands the settings of its -c options to the git commands it starts: a
+# git that finds it set takes those settings as its own ("GIT_CONFIG_PARAMETERS=\"'alias.x=!id'\" git x"
+# ran id under git 2.53 on 2026-12-08). Its quoting is git's own, so a line that sets it is unreadable.
+_GIT_PARAMETERS_VARIABLE = "git_config_parameters"
+# A ${NAME:=text} or ${NAME=text} in a word sets NAME to the text when it is not set (or is empty).
+_DEFAULT_ASSIGNMENT = LazyPattern(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=")
+_MAX_DEFAULTS = 8  # of those that set one of git's variables in one simple command; more is unreadable
+# read's options that take a value (help read): the words after them are not names it sets.
+_READ_OPTIONS_WITH_VALUE = frozenset({"-a", "-d", "-i", "-n", "-N", "-p", "-t", "-u"})
+# PowerShell's cmdlets that set an item of the env: drive (Set-Item env:NAME value, New-Item env:NAME -Value
+# value, Set-Content env:NAME value), and a word that names that drive, with the item after it if it has one.
+_ENV_DRIVE_SETTERS = frozenset({"set-item", "si", "new-item", "ni", "set-content", "sc", "add-content", "ac"})
+_ENV_DRIVE_WORD = LazyPattern(r"(?:-(?:literal)?path:)?env:[\\/]?(.*)", re.IGNORECASE | re.DOTALL)
+_DOTNET_SET_VARIABLE = LazyPattern(r"\[(system\.)?environment\]::setenvironmentvariable", re.IGNORECASE)
 
 
-def _git_variable_texts(words: list[str], shell: str) -> list[str]:
+def _is_git_variable(lowered: str) -> bool:
+    """Whether a variable (its name lowercased) is one git runs a program or takes its settings from."""
+    return (lowered in _GIT_PROGRAM_VARIABLES or lowered in _GIT_CONFIG_FILE_VARIABLES
+            or lowered == _GIT_PARAMETERS_VARIABLE or _GIT_CONFIG_PAIR.fullmatch(lowered) is not None)
+
+
+def _name_and_value(word: str) -> tuple[str, str]:
+    """The name and the text of an assignment word: NAME=text, NAME+=text, NAME[0]=text."""
+    return word.partition("=")[0].rstrip("+").partition("[")[0], word.partition("=")[2]
+
+
+def _assigned_in_bash(words: list[str]) -> list[tuple[str, str]]:
+    """The variables a simple command's words set by an assignment, as (name, text). An assignment sets a
+    variable at the start and after the programs that set one (export GIT_PAGER=x, env GIT_PAGER=x git log,
+    sudo GIT_EDITOR=x git commit); elsewhere "EDITOR=x" is a word (git commit -m EDITOR=x).
+
+    env and sudo may stand anywhere in the words (xargs env ..., find -exec env ...), and their own options
+    are read as _after_wrapper reads them: before, the value of one (env -u X, sudo -u root) was taken for
+    the program, and the variables after it were not read. Where the options of such a word cannot be read
+    it is no wrapper standing where a program does (that would have made the line unreadable already), and
+    the words after it are read as they were. Every assignment among the words of export, declare, typeset,
+    readonly and local counts, a bare name before it or not (export A GIT_PAGER=x)."""
+    assigned: list[tuple[str, str]] = []
+    setting = True  # an assignment here sets a variable
+    to_the_end = False  # the words belong to a builtin that sets variables: so does every one after it
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if _ASSIGNMENT.match(word):
+            if setting:
+                assigned.append(_name_and_value(word))
+        elif not word.startswith("-") and not to_the_end:
+            name = _program_name(word)
+            setting = name in _VARIABLE_SETTERS
+            to_the_end = setting and name not in _WRAPPERS_THAT_SET_VARIABLES
+            if name in _WRAPPERS_THAT_SET_VARIABLES:
+                try:
+                    found = _after_wrapper(name, words[i:])
+                except Unreadable:
+                    continue
+                own = words[i:] if found is None else found[1]
+                assigned.extend(_name_and_value(own_word) for own_word in own if _ASSIGNMENT.match(own_word))
+                i += len(own)
+                setting = False
+    return assigned
+
+
+def _defaults_set(words: list[str]) -> list[tuple[str, str]]:
+    """The git variables a ${NAME:=text} or ${NAME=text} in the words sets, as (name, text), found in one
+    pass over each word. More than _MAX_DEFAULTS of them is unreadable: each text is read as a command."""
+    found: list[tuple[str, str]] = []
+    for word in words:
+        if "${" not in word:
+            continue
+        opened: list[tuple[str, int] | None] = []  # for each "${" not closed yet: the name it sets, and where
+        i = 0
+        while i < len(word):
+            if word.startswith("${", i):
+                setter = _DEFAULT_ASSIGNMENT.match(word, i)
+                opened.append(None if setter is None else (setter.group(1), setter.end()))
+                i = i + 2 if setter is None else setter.end()
+                continue
+            if word[i] == "}" and opened:
+                setter = opened.pop()
+                if setter is not None and _is_git_variable(setter[0].lower()):
+                    if len(found) >= _MAX_DEFAULTS:
+                        raise Unreadable(f"it sets git's variables in more than {_MAX_DEFAULTS} ${{NAME:=text}}")
+                    found.append((setter[0], word[setter[1]:i]))
+            i += 1
+    return found
+
+
+def _set_by_a_program(words: list[str], shell: str) -> list[tuple[str, str | None]]:
+    """The variables a simple command sets through its program, as (name, text): printf -v NAME, read NAME
+    and Windows' setx NAME text. The text is None where the reader cannot say what it is: a printf format
+    that puts its arguments together in any way but one "%s", and what read takes from its input."""
+    rest = list(words)
+    while shell == "bash" and rest and _ASSIGNMENT.match(rest[0]):
+        rest.pop(0)
+    if not rest:
+        return []
+    program, rest = _program_name(rest[0]), rest[1:]
+    if program == "setx" and len(rest) >= 2:
+        return [(rest[0], rest[1])]
+    if shell != "bash":
+        return []
+    if program == "printf" and rest and rest[0].startswith("-v"):
+        name, rest = (rest[0][2:], rest[1:]) if len(rest[0]) > 2 else (rest[1] if len(rest) > 1 else "", rest[2:])
+        if not rest:
+            return [(name, "")]
+        if rest[0] == "%s" and len(rest) == 2:
+            return [(name, rest[1])]
+        return [(name, rest[0] if len(rest) == 1 and "%" not in rest[0] and "\\" not in rest[0] else None)]
+    if program == "read":
+        return [(name, None) for name in _positional(rest, _READ_OPTIONS_WITH_VALUE)]
+    return []
+
+
+def _set_in_powershell(words: list[str], groups: tuple[str, ...]) -> list[tuple[str, str | None]]:
+    """The variables a PowerShell statement sets, as (name, text): $env:NAME = 'text', an item of the env:
+    drive set by a cmdlet (Set-Item env:NAME text, New-Item -Path env: -Name NAME -Value text), and
+    [Environment]::SetEnvironmentVariable('NAME', 'text'). The text is None where the statement names the
+    variable and shows no text for it (one taken from the pipeline). A name that is itself a variable is
+    not followed."""
+    assigned: list[tuple[str, str | None]] = list(_powershell_assignment(words))
+    if words and _program_name(words[0]) in _ENV_DRIVE_SETTERS:
+        rest = words[1:]
+        items = [found.group(1) for word in rest if (found := _ENV_DRIVE_WORD.fullmatch(word)) is not None]
+        if items:
+            names = [item for item in items if item] or [word for word in rest if _is_git_variable(word.lower())]
+            texts = [word for word in rest if not word.startswith("-") and word not in names
+                     and _ENV_DRIVE_WORD.fullmatch(word) is None]
+            assigned.extend((name, text) for name in names for text in texts or [None])
+    if any(_DOTNET_SET_VARIABLE.search(word) for word in words):
+        for at, word in enumerate(groups):
+            if _is_git_variable(word.lower()):
+                assigned.append((word, groups[at + 1] if at + 1 < len(groups) else None))
+    return assigned
+
+
+def _git_grep_opens_a_pager(words: Iterable[str]) -> bool:
+    """Whether a git command's words are a git grep given -O or --open-files-in-pager, with a pager or
+    without: it then runs a program on the files it finds, and is no command that only reads."""
+    words = list(words)
+    following = words[len(_leading_options(words, _GIT_OPTIONS_WITH_VALUE)):]
+    return [word.lower() for word in following[:1]] == ["grep"] and bool(
+        _git_option_values(following[1:], _GIT_COMMAND_OPTIONS["grep"]))
+
+
+def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = ()) -> list[str]:
     """The command lines a simple command's words give git to run through the environment: GIT_PAGER='curl
     ...' git log, export GIT_SSH_COMMAND=..., env GIT_EDITOR=... git commit, $env:GIT_PAGER = '...', and a
     GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair read as the setting it adds. A variable counts wherever the
     line sets it, whether or not git runs in the same line: what a variable holds may outlast the line.
-    Unreadable for a configuration file the reader cannot see, and for a pair whose other half it cannot."""
+    One set by something other than an assignment counts too: printf -v NAME, a ${NAME:=text} in any word,
+    read NAME, setx NAME, and PowerShell's env: drive and [Environment]::SetEnvironmentVariable.
+    Unreadable for a configuration file the reader cannot see, for a pair whose other half it cannot, for
+    GIT_CONFIG_PARAMETERS, and for one of these variables set to text the reader cannot follow."""
     words = _past_keywords(words, shell)
+    assigned: list[tuple[str, str | None]] = []
     if shell == "powershell":
-        assigned = _powershell_assignment(words)
+        assigned.extend(_set_in_powershell(words, groups))
     else:
-        assigned = []
-        # An assignment sets a variable at the start and after the programs that set one (export GIT_PAGER=x,
-        # env GIT_PAGER=x git log, sudo GIT_EDITOR=x git commit); elsewhere "EDITOR=x" is a word (git commit
-        # -m EDITOR=x).
-        setting = True
-        for word in words:
-            if _ASSIGNMENT.match(word):
-                if setting:
-                    assigned.append((word.partition("=")[0].rstrip("+").partition("[")[0], word.partition("=")[2]))
-            elif not word.startswith("-"):
-                setting = _program_name(word) in _VARIABLE_SETTERS
+        assigned.extend(_assigned_in_bash(words))
+        assigned.extend(_defaults_set(words))
+    assigned.extend(_set_by_a_program(words, shell))
     texts: list[str] = []
     keys: dict[str, str] = {}
     values: dict[str, str] = {}
     for name, value in assigned:
         lowered = name.lower()
+        if not _is_git_variable(lowered):
+            continue
+        if value is None:
+            raise Unreadable("a variable git runs a program from, or takes its settings from, is set to text "
+                             "the reader cannot follow (printf -v, read, a value from the pipeline)")
+        if lowered == _GIT_PARAMETERS_VARIABLE and value:
+            raise Unreadable("git is given settings in GIT_CONFIG_PARAMETERS, which the reader does not read")
         pair = _GIT_CONFIG_PAIR.fullmatch(lowered)
         if lowered in _GIT_PROGRAM_VARIABLES and value:
             texts.append(value)
@@ -2386,6 +2698,20 @@ _SED_LONG_OPTIONS = {
     "unbuffered": "unbuffered", "null-data": "null-data", "help": "help", "version": "version",
 }
 _ZIP_COMMAND_OPTIONS = ("-TT", "--unzip-command")  # the second, zip's long form, if it has one, read alike
+# ripgrep's flags that name a program it runs (its flag definitions, crates/core/flags/defs.rs, read
+# 2026-12-08): --pre COMMAND ("search the standard output of COMMAND PATH instead of the contents of PATH")
+# and --hostname-bin COMMAND ("ripgrep will run this executable"). Each names one program, not a command
+# line, and ripgrep takes a long flag by its whole name only.
+_RG_PROGRAM_OPTIONS = ("--pre", "--hostname-bin")
+# fd (fdfind on Debian) runs a command for what it finds (its manual, doc/fd.1, read 2026-12-08): "-x,
+# --exec command" for each result and "-X, --exec-batch command" once, where "all subsequent positional
+# arguments are considered to be arguments to the command", up to "a ';' argument" or the end, and the
+# command is given each result in the place of {}, {/}, {//}, {.} and {/.}. Its other one-letter options
+# that take a value end a group of letters: -d, -t, -e, -E, -c, -j, -S, -o and -C.
+_FD_PROGRAMS = frozenset({"fd", "fdfind"})
+_FD_RUNNERS = ("--exec", "--exec-batch")
+_FD_RUNNER_LETTERS = "xX"
+_FD_LETTERS_WITH_VALUE = "dteEcjSoC"
 _SED_PROGRAMS = frozenset({"sed", "gsed"})
 _VIM_PROGRAMS = frozenset({"vi", "vim", "nvim", "ex", "view", "gvim", "rvim", "vimdiff"})
 # vim's letters that take the rest of their word as their value: -t{tag}, -q{errorfile}, -V{N}{file}.
@@ -2416,6 +2742,8 @@ def _option_command_texts(program: str, words: list[str]) -> list[str]:
         texts = [text for script in _sed_scripts(words) for text in _sed_command_texts(script)]
     elif program in _VIM_PROGRAMS:
         texts = [text for command in _vim_ex_commands(words) for text in _ex_command_texts(command)]
+    elif program == "rg":
+        texts = [_quoted(name, "bash") for name in _rg_programs(words)]
     else:
         return []
     if any(_SUBST in text for text in texts):
@@ -2433,6 +2761,62 @@ def _option_values(words: list[str], names: tuple[str, ...]) -> list[tuple[str, 
                 found.append((name, attached))
             elif index + 1 < len(words):
                 found.append((name, words[index + 1]))
+    return found
+
+
+def _rg_programs(words: list[str]) -> list[str]:
+    """The programs ripgrep is told to run: the values of --pre and --hostname-bin before a "--"."""
+    words = words[:words.index("--")] if "--" in words else words
+    return [value for _, value in _option_values(words, _RG_PROGRAM_OPTIONS) if value]
+
+
+def _fd_commands(words: list[str]) -> list[list[str]]:
+    """The commands fd is given to run, each as its words: what follows -x, --exec, -X or --exec-batch up
+    to a ";" or the end. The first word may be stuck to the option (-xcurl, --exec=curl), and the letter
+    may end a group of letters (-Hx)."""
+    found: list[list[str]] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            break
+        if word in _FD_RUNNERS:
+            inner: list[str] = []
+        elif word.startswith(tuple(option + "=" for option in _FD_RUNNERS)):
+            inner = [word.partition("=")[2]]
+        elif word.startswith("--") or not word.startswith("-"):
+            continue
+        else:
+            at = next((at for at, letter in enumerate(word[1:], start=2)
+                       if letter in _FD_RUNNER_LETTERS or letter in _FD_LETTERS_WITH_VALUE), None)
+            if at is None:
+                continue
+            if word[at - 1] in _FD_LETTERS_WITH_VALUE:
+                i += 0 if word[at:] else 1  # its value is the rest of the word, or the next word
+                continue
+            inner = [word[at:]] if word[at:] else []
+        while i < len(words) and words[i] != ";":
+            inner.append(words[i])
+            i += 1
+        i += 1  # the ";"
+        if inner:
+            found.append(inner)
+    return found
+
+
+def _find_commands(words: list[str]) -> list[list[str]]:
+    """The commands find is given to run, each as its words: what follows -exec, -execdir, -ok or -okdir up
+    to a ";" or a "+"."""
+    found = []
+    for index, word in enumerate(words):
+        if word in _FIND_RUNNERS:
+            inner = []
+            for part in words[index + 1:]:
+                if part in (";", "+"):
+                    break
+                inner.append(part)
+            found.append(inner)
     return found
 
 
@@ -2762,23 +3146,38 @@ _GIVEN_URL = LazyPattern(r"(?:^|[=:])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://", re.IG
 # A path to another machine's share: \\host\share, and //host/share, which Windows takes for the same.
 # Windows opens it over SMB or WebDAV for any program that is given it, so \\host\share is network
 # whatever the program and the shell are. The device and long-path forms (\\.\, \\?\) and the names of
-# this machine and of WSL's own file system are not another machine.
-_SHARE_PATH = LazyPattern(r"(\\\\|//)([A-Za-z0-9._$@-]+)[\\/][^\\/\s]")
+# this machine and of WSL's own file system are not another machine; the device form of a share is one
+# (\\?\UNC\host\share, \\.\UNC\host\share, and the same with "/").
+_SHARE_PATH = LazyPattern(r"(\\\\|//)(?:[.?][\\/][Uu][Nn][Cc][\\/])?([A-Za-z0-9._$@-]+)[\\/][^\\/\s]")
+# A value stuck to a one-dash option, where it begins like a share: tar -cf//host/share/x, sort -o//host/s/out.
+_STUCK_SHARE = LazyPattern(r"-[A-Za-z0-9]+(?=//|\\\\)")
 _THIS_MACHINE = frozenset({".", "localhost", "127.0.0.1", "wsl$", "wsl.localhost"})
 # A Bash word that begins with "//" is a share wherever Git Bash's own programs are given it: their runtime
 # opens //host/share over SMB as Windows does (sort -o //host/s/out, mkdir //host/s/x), and a program the
 # reader does not know may be one of them. It counts in the words of every program but these, and in every
 # word of every program in PowerShell. (POSIX leaves a leading "//" to the system, and Linux reads it as "/".)
 # Build tools that read a word starting with "//" as a target of their own and never as a path, in every
-# shell: Bazel (and bazelisk), Buck, Pants and Please ("bazel build //src/main:app").
-_LABEL_PROGRAMS = frozenset({"bazel", "bazelisk", "buck", "buck2", "pants", "plz"})
+# shell: Bazel (and bazelisk), Buck, Pants and Please ("bazel build //src/main:app"), and since 0.13.0
+# ibazel, buildozer and gn ("gn desc out/Default //chrome/browser:browser").
+_LABEL_PROGRAMS = frozenset({"bazel", "bazelisk", "buck", "buck2", "pants", "plz", "ibazel", "buildozer", "gn"})
+# Programs given a name that starts with "//" in a language or a store of their own, in every shell: an
+# XPath expression (xmllint --xpath '//project/version', xmlstarlet sel -v, xpath -e) and a Perforce depot
+# path (p4 sync //depot/main/...). 0.12.0 asked about each of these as a share.
+_EXPRESSION_PROGRAMS = frozenset({"xmllint", "xmlstarlet", "xpath", "p4"})
 # Programs that hand the paths they are given to a Linux system of their own (a container, the machine that
 # runs it, a pod), which Git Bash users write with "//" to keep Git Bash from turning them into Windows
 # paths: "docker run -v //c/Users/me/project:/app", "-v //var/run/docker.sock:...", "docker exec c //bin/sh".
 # Only the "//" form is left to them; \\host\share counts everywhere.
 _CONTAINER_PROGRAMS = frozenset({"docker", "docker-compose", "podman", "nerdctl", "kubectl"})
+# Programs given the name of something on a device or a service of their own, written with "//" for the same
+# reason: adb's paths on the phone (adb push app.apk //sdcard/Download/), AWS log groups and parameters
+# (aws logs tail //aws/lambda/my-fn), Azure scopes (az ... --scope //subscriptions/...) and Vault paths.
+_REMOTE_NAME_PROGRAMS = frozenset({"adb", "aws", "az", "vault"})
 # Programs that only print their words: "echo //cdn.example/lib.js" opens nothing.
 _PRINTERS = frozenset({"echo", "printf"})
+# The programs whose words in the "//" form are never read as a share, and those left out in Bash only.
+_NEVER_GIVEN_A_SHARE = _LABEL_PROGRAMS | _EXPRESSION_PROGRAMS
+_NOT_GIVEN_A_SHARE_IN_BASH = _CONTAINER_PROGRAMS | _REMOTE_NAME_PROGRAMS | _PRINTERS
 
 
 def _on_another_machine(word: str, slashes: bool = True) -> bool:
@@ -2787,6 +3186,17 @@ def _on_another_machine(word: str, slashes: bool = True) -> bool:
     found = _SHARE_PATH.match(word)
     return (found is not None and (slashes or found.group(1) == "\\\\")
             and found.group(2).lower() not in _THIS_MACHINE)
+
+
+def _share_texts(word: str) -> Iterator[str]:
+    """The texts of a word that may each be a path: the word itself, the value after its "=" (dd
+    if=//host/s/x, sort --output=//host/s/out) and a value stuck to a one-dash option (tar -cf//host/s/x)."""
+    yield word
+    if "=" in word:
+        yield word.partition("=")[2]
+    stuck = _STUCK_SHARE.match(word)
+    if stuck is not None:
+        yield word[stuck.end():]
 
 
 def _opens_url(word: str) -> bool:
@@ -4456,7 +4866,9 @@ def _may_write(command: _Command) -> bool:
         return command.shell == "powershell" and bool(command.words)  # an expression may call .NET
     if program == "git":
         subcommand = _positional(command.words, _GIT_OPTIONS_WITH_VALUE)[:1]
-        return not (subcommand and subcommand[0].lower() in _GIT_READ_ONLY)
+        return not (subcommand and subcommand[0].lower() in _GIT_READ_ONLY) or _git_grep_opens_a_pager(command.words)
+    if program == "rg":
+        return bool(_rg_programs(list(command.words)))  # with --pre or --hostname-bin it runs a program
     if program == "find":
         return any(word in ("-delete", "-fprint", "-fprint0", "-fprintf", "-fls") for word in command.words)
     return program not in _READ_ONLY_PROGRAMS
@@ -4566,12 +4978,15 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
             return f"a connection through '{word}'"
     if program in _URL_SENDERS and any(_GIVEN_URL.search(word) for word in words):
         return f"program '{program}' given a URL"
-    takes_shares = program not in _LABEL_PROGRAMS and (
-        command.shell == "powershell" or program not in _CONTAINER_PROGRAMS | _PRINTERS)
+    takes_shares = program not in _NEVER_GIVEN_A_SHARE and (
+        command.shell == "powershell" or program not in _NOT_GIVEN_A_SHARE_IN_BASH)
     for word, slashes in ((command.written, True), *((word, takes_shares) for word in words),
-                          *((target, True) for target in command.targets)):
-        # The value after a word's "=" too: dd if=//host/s/x, sort --output=//host/s/out.
-        if _on_another_machine(word, slashes) or "=" in word and _on_another_machine(word.partition("=")[2], slashes):
+                          *((target, True) for target in command.targets),
+                          *((folder, True) for folder in command.chdir)):
+        # The word as written and as what the same line shows its variables to hold (X=//host/s; cp x $X/),
+        # and the value after its "=" or stuck to its option too (_share_texts).
+        if any(_on_another_machine(text, slashes) for reading in _resolved(word, command.shell, values)
+               for text in _share_texts(reading)):
             return f"a path on another machine '{_shortened(word)}'"
     if command.shell == "powershell":
         for word in (program, *words):
@@ -4658,7 +5073,8 @@ def _named_files(command: _Command) -> Iterator[str]:
 # print-access-token ("print an access token"); az account get-access-token ("Get a token for utilities to
 # access Azure"); aws configure export-credentials ("display the credentials") and aws sts get-session-token
 # (an access key ID, a secret access key and a session token); git credential fill (the username and password
-# "are then printed to stdout"); kubectl config view --raw ("Display raw byte data and sensitive data").
+# "are then printed to stdout"); kubectl config view --raw ("Display raw byte data and sensitive data") and
+# --flatten, with which its view.go does not redact the credentials either (read 2026-12-08).
 # The words are the command's words that are not options, next to one another, wherever they stand among
 # the options; an option named after them must be there too.
 _CREDENTIAL_PRINTERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
@@ -4671,7 +5087,7 @@ _CREDENTIAL_PRINTERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] =
     ("aws", ("configure", "export-credentials"), ()),
     ("aws", ("sts", "get-session-token"), ()),
     ("git", ("credential", "fill"), ()),
-    ("kubectl", ("config", "view"), ("--raw",)),
+    ("kubectl", ("config", "view"), ("--raw", "--flatten")),
 )
 _CREDENTIAL_PRINTER_PROGRAMS = frozenset(name for name, _, _ in _CREDENTIAL_PRINTERS)
 
@@ -4685,11 +5101,12 @@ def _prints_a_credential(program: str, words: tuple[str, ...]) -> str | None:
     options = {word.lower().partition("=")[0] for word in words if word.startswith("--")}
     options.update("-" + letter for word in words if word[:1] == "-" and word[1:2] != "-" for letter in word[1:])
     for name, subcommand, needed in _CREDENTIAL_PRINTERS:
-        if program != name or needed and not options & set(needed):
+        given = [option for option in needed if option in options]
+        if program != name or needed and not given:
             continue
         length = len(subcommand)
         if any(tuple(plain[at:at + length]) == subcommand for at in range(len(plain) - length + 1)):
-            return " ".join((name, *subcommand, *needed[:1]))
+            return " ".join((name, *subcommand, *given[:1]))
     return None
 
 
