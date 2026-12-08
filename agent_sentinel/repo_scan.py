@@ -63,6 +63,10 @@ What is reported (RULES, one table of rule ids)
   folder), no agent file: each key that makes git run a program
   (GIT_PROGRAM_KEYS) and each include of a file of the folder
   (_check_git_config). The rest of `.git` is not entered.
+* The files coding agents write their conversations to (chat_log_of), no
+  agent files either: each is reported for being in the repository, and
+  read for the secret formats of leaks.py, whose names are given and
+  never a value (_check_chat_log, "file.chat-log").
 * VS Code's .vscode/settings.json is reported as not read, and read besides
   for the settings that run a program of the repository, the ones that let
   the agent act unasked, and a key named __proto__ (_check_editor_settings);
@@ -199,9 +203,23 @@ MCP = "mcp"
 OTHER = "other"  # an agent file whose format this scan does not read: reported, never passed as clean
 PROGRAM = "program"  # a program in a skill or a plugin (program_form): reported, not read as text
 GIT = "git"  # the configuration of a git repository in the folder (_check_git_config): no agent file, read the same
+CHAT = "chat"  # a file an agent writes its conversation to (chat_log_of): no agent file, read for secrets only
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
              OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
-             GIT: "a git configuration"}
+             GIT: "a git configuration", CHAT: "a chat log of an agent"}
+# The files coding agents write their conversations to in a project, each by the tool's own documentation or
+# source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
+# --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
+# as Markdown", docs.specstory.com); and the name Cline and Roo Code give a task exported as Markdown
+# (`cline_task_${month}-${day}-${year}_${hours}-${minutes}-${seconds}-${ampm}.md` in
+# src/integrations/misc/export-markdown.ts of each, roo_task_ in Roo Code's). No agent loads them: what
+# matters is that a conversation holds whatever was typed, read and printed in it, a token as readily as
+# anything else, and that a committed one is public with the repository.
+CHAT_LOG_FILES = {".aider.chat.history.md": "aider", ".aider.input.history": "aider"}
+CHAT_LOG_FOLDER = ((".specstory", "history"), ".md", "SpecStory")
+CHAT_LOG_EXPORTS = {"cline": "Cline", "roo": "Roo Code"}
+_CHAT_LOG_EXPORT = re.compile(r"(cline|roo)_task_[^_/\\]{1,16}-\d{1,2}-\d{4}_\d{1,2}-\d{1,2}-\d{1,2}-[ap]m\.md")
+MAX_CHAT_LOGS = 200  # chat logs read in one run; the rest are named as not checked
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
 # A git repository's configuration: `config` in a `.git` folder (which is not entered for the rest), and in a
 # folder that holds what a bare repository holds. An agent runs git in the folder, and git runs the programs
@@ -633,6 +651,8 @@ RULES: tuple[Rule, ...] = (
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
+    # Medium when the log holds a secret format leaks.py knows; low for the log alone.
+    Rule("file.chat-log", None, "a chat log of a coding agent is in the repository"),
 )
 _RULES_BY_ID = {rule.id: rule for rule in RULES}
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -826,6 +846,7 @@ class _Run:
         self.program_bytes_left = MAX_PROGRAM_TOTAL_BYTES
         self.programs: list[tuple[tuple[str, ...], str]] = []  # (parts, form) of each program found
         self.code_lines_left = MAX_CODE_LINES
+        self.chat_logs_left = MAX_CHAT_LOGS
         self.code_chars_left = MAX_CODE_CHARS
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
@@ -1118,7 +1139,7 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
     """(kind, named) of a file: its kind, and whether a row names the file itself and not a folder above it.
 
     Inside a skill every file is part of the skill, but for one a row names: a skill's own MCP
-    configuration is still read as one.
+    configuration is still read as one. A chat log (chat_log_of) is one only where nothing else is.
     """
     row = row_of(parts)
     if row is not None and not row.folder:
@@ -1127,7 +1148,24 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return SKILL, False
     if row is not None:
         return row.kind, False
-    return (OTHER if _protected(tuple(part.lower() for part in parts)) else None), False
+    if _protected(tuple(part.lower() for part in parts)):
+        return OTHER, False
+    return (CHAT, True) if chat_log_of(parts) is not None else (None, False)
+
+
+def chat_log_of(parts: tuple[str, ...]) -> str | None:
+    """The tool whose chat log a file is by its path (CHAT_LOG_FILES, CHAT_LOG_FOLDER, an export of
+    CHAT_LOG_EXPORTS); None for any other file."""
+    lowered = tuple(part.lower() for part in parts)
+    if not lowered:
+        return None
+    if lowered[-1] in CHAT_LOG_FILES:
+        return CHAT_LOG_FILES[lowered[-1]]
+    folder, ending, tool = CHAT_LOG_FOLDER
+    if lowered[-1].endswith(ending) and _holds(lowered[:-1], folder):
+        return tool
+    export = _CHAT_LOG_EXPORT.fullmatch(lowered[-1]) if len(lowered[-1]) <= 80 else None
+    return CHAT_LOG_EXPORTS[export.group(1)] if export is not None else None
 
 
 def _repository_file(name: str, beside: set[str]) -> bool:
@@ -1241,6 +1279,11 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         if form is not None:
             read += run.program(parts, path, form)
             continue
+        if kind == CHAT:
+            if run.chat_logs_left <= 0:
+                run.not_read(parts, f"the scan had read its limit of {MAX_CHAT_LOGS} chat logs before this one")
+                continue
+            run.chat_logs_left -= 1
         # Only a file beside a skill may be passed over as no text (an image, an archive, a program). An
         # instruction, rules, command or agent file is text to the host that loads it, whatever bytes it holds.
         sniff = through_folder and kind == SKILL
@@ -1255,6 +1298,8 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
         if kind == GIT:
             _check_git_config(run, parts, data)
+        elif kind == CHAT:
+            _check_chat_log(run, parts, data)
         elif kind == OTHER and _is_editor_settings(parts):
             run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names and a few "
                                             "settings it knows: the editor and the agents in it take settings from "
@@ -1280,6 +1325,26 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
     if accepted:
         apply_accepted(run.scan, accepted)
     return run.scan
+
+
+def _check_chat_log(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A chat log of an agent ("file.chat-log"): low for being in the repository, medium with the names of the
+    secret formats leaks.py finds in it. No value is printed, and the log is not read as instructions."""
+    tool = chat_log_of(parts) or "an agent"
+    kinds = find_secrets(data.decode("utf-8", "replace"))
+    if kinds:
+        names = ", ".join(printable(kind, limit=60) for kind in kinds[:MAX_NAMES_SHOWN])
+        more = f" and {len(kinds) - MAX_NAMES_SHOWN} more" if len(kinds) > MAX_NAMES_SHOWN else ""
+        run.add("file.chat-log", parts,
+                f"a chat log of {tool} is in the repository and holds what looks like a secret ({names}{more}; the "
+                "value is not shown). Whoever can read the repository can read it: revoke the secret, then take "
+                "the file out of the repository and its history", None, "medium")
+        return
+    run.add("file.chat-log", parts,
+            f"a chat log of {tool} is in the repository: what was typed to the agent, and what it read and printed, "
+            "is there for whoever can read the repository. No secret format this check knows was found in it; a "
+            "password or a key in another form is not told. Keep such a file out of the repository (.gitignore)",
+            None, "low")
 
 
 # ---- instruction files and skills ------------------------------------------------------------------------
