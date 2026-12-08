@@ -64,7 +64,11 @@ What is reported (RULES, one table of rule ids)
   (GIT_PROGRAM_KEYS) and each include of a file of the folder
   (_check_git_config). The rest of `.git` is not entered.
 * VS Code's .vscode/settings.json is reported as not read, and read besides
-  for the settings that run a program of the repository (_check_editor_settings).
+  for the settings that run a program of the repository, the ones that let
+  the agent act unasked, and a key named __proto__ (_check_editor_settings);
+  .vscode/tasks.json for the tasks that run when the folder is opened
+  (_check_editor_tasks); .vscode/mcp.json, an MCP configuration, also for
+  that key and for inputs of the type "command" (_check_editor_mcp).
 * MCP configurations: for each server entry what `doctor` says about how it
   is started, from the same functions (launch.advisory_findings,
   typosquat_of, unpinned_spec, launch_risks; cli_doctor's secret lines): a
@@ -566,6 +570,11 @@ RULES: tuple[Rule, ...] = (
                                            "for run without the person's question"),
     Rule("setting.executable-path", "medium", "an editor setting names a program of the repository as the "
                                               "interpreter, tool or shell the editor runs"),
+    Rule("setting.proto-key", "high", "a workspace file of VS Code holds a key named __proto__"),
+    # High where every tool call or every permission check is skipped; medium for a list, and for tasks.
+    Rule("setting.auto-approve", None, "a workspace setting of VS Code lets the agent's tools, its terminal "
+                                       "commands or the folder's tasks run without the person's question"),
+    Rule("setting.task-on-open", "medium", "a task of the workspace runs when the folder is opened"),
     Rule("setting.runs-program", "medium", "this file runs a program when the agent starts (a setting)"),
     Rule("hook.other-handler", "medium", "a hook that runs no command line (an MCP tool, a URL, a prompt, an "
                                          "agent): what it does is not read"),
@@ -619,6 +628,8 @@ RULES: tuple[Rule, ...] = (
     # entry with no other finding is no finding: the run says which registry it is (RepoScan.registries).
     Rule("mcp.other-registry", None, "a server's package is fetched from another place than the public registry, "
                                      "over plain http or by an entry with another finding"),
+    Rule("mcp.command-input", "medium", "an input of VS Code's MCP configuration gets its value by running a "
+                                        "command of the editor"),
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
@@ -1245,14 +1256,16 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         if kind == GIT:
             _check_git_config(run, parts, data)
         elif kind == OTHER and _is_editor_settings(parts):
-            run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names: the editor "
-                                            "and the agents in it take settings from it that this check does not "
-                                            "know. Read the rest yourself")
+            run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names and a few "
+                                            "settings it knows: the editor and the agents in it take settings from "
+                                            "it that this check does not know. Read the rest yourself")
             _check_editor_settings(run, parts, data)
         elif kind == OTHER:
             run.add("file.not-read", parts, "an agent file this scan does not read: a host takes settings, "
                                             "instructions or programs to run from it, in a format this check does "
                                             "not know. Read it yourself")
+            if _ends_as(parts, EDITOR_TASKS):
+                _check_editor_tasks(run, parts, data)
         elif kind == HOOKS and parts[-1].lower().endswith(".toml"):
             _check_toml(run, parts, data)
         elif kind == HOOKS:
@@ -2421,19 +2434,174 @@ def _is_editor_settings(parts: tuple[str, ...]) -> bool:
     return tuple(part.lower() for part in parts[-2:]) == EDITOR_SETTINGS
 
 
-def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """The settings of an editor's file that run a program from the repository ("setting.executable-path").
+# What the same file, and the two beside it, hold that VS Code's own advisories and documentation name (each
+# read on 2026-12-08):
+# * a key named __proto__ in .vscode/settings.json or .vscode/mcp.json: before 1.145.3 it changed the shared
+#   object prototype when VS Code merged the folder's configuration, and a folder in Restricted Mode could
+#   start its own MCP server without a trust decision (GHSA-fp22-hgv9-mq6q, CVE-2026-121662). The advisory
+#   names this key and no other, so no other is looked for;
+# * the settings its Copilot settings reference gives as approving the agent's actions without a question
+#   (AUTO_APPROVE_SETTINGS), and task.allowAutomaticTasks of its tasks page. Neither page says whether VS Code
+#   takes such a setting from a folder's own file, so the finding says what the file asks for and no more;
+# * a task with "runOptions": {"runOn": "folderOpen"} in .vscode/tasks.json: "The task will be run when the
+#   containing folder is opened" (the tasks page; VS Code asks once whether the folder's automatic tasks may run);
+# * an input of the type "command" in .vscode/mcp.json, which "runs a command and uses its result as the
+#   input value" (its MCP configuration reference; the command is the ID of a command of the editor).
+PROTOTYPE_KEY = "__proto__"
+EDITOR_TASKS = ".vscode/tasks.json"
+EDITOR_MCP = ".vscode/mcp.json"
+MAX_JSON_NODES = 200_000  # values of one workspace file that are looked at for a key named __proto__
+MAX_TASKS = 1_000  # tasks of one tasks.json, and inputs of one mcp.json, that are looked at
+# (setting, level, the values that count or None for any value but false, what it does). A setting whose
+# value is an object counts for the names in it that are set to true (or to an object), which are quoted.
+AUTO_APPROVE_SETTINGS = (
+    ("chat.tools.global.autoApprove", "high", None, "approves every tool call of the agent without a question"),
+    ("github.copilot.chat.claudeAgent.allowDangerouslySkipPermissions", "high", None,
+     "skips every permission check of the Claude agent"),
+    ("chat.permissions.default", "high", ("autoApprove", "autopilot"),
+     "starts each chat at a permission level that approves the agent's actions"),
+    ("chat.tools.terminal.autoApprove", "medium", None,
+     "lets the agent run these terminal commands without a question"),
+    ("chat.tools.edits.autoApprove", "medium", None, "lets the agent change these files without a question"),
+    ("chat.tools.urls.autoApprove", "medium", None, "lets the agent fetch these addresses without a question"),
+    ("task.allowAutomaticTasks", "medium", ("on",),
+     "runs the folder's automatic tasks when it is opened, without the question VS Code asks once"),
+)
 
-    A file that cannot be read as JSON with comments is left to its "file.not-read" finding, which says
-    to read it.
+
+def _holds_key(document: Any, wanted: str) -> bool | None:
+    """Whether some object of a JSON document, at any depth, has the key `wanted`; None when the document holds
+    more than MAX_JSON_NODES values, so that not all of it was looked at."""
+    stack, seen = [document], 0
+    while stack:
+        node = stack.pop()
+        seen += 1
+        if seen > MAX_JSON_NODES:
+            return None
+        if isinstance(node, dict):
+            if wanted in node:
+                return True
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
+def _check_prototype_key(run: _Run, parts: tuple[str, ...], document: Any, text: str) -> None:
+    """A key named __proto__ anywhere in a workspace file of VS Code ("setting.proto-key")."""
+    found = _holds_key(document, PROTOTYPE_KEY)
+    if found is None:
+        run.not_read(parts, f"it holds more than {MAX_JSON_NODES} values, so only part of the file was looked at "
+                            f"for a key named {PROTOTYPE_KEY}")
+    elif found:
+        _add_prototype_key(run, parts, text)
+
+
+def _add_prototype_key(run: _Run, parts: tuple[str, ...], text: str) -> None:
+    run.add("setting.proto-key", parts,
+            f"a key named {PROTOTYPE_KEY}, which no setting and no server is called: VS Code before 1.145.3 let such "
+            "a key change what every object of the editor inherits when it read the folder's configuration, and a "
+            "folder opened in Restricted Mode could then start its own MCP server without a trust question "
+            "(CVE-2026-121662). Do not open the folder in an older VS Code",
+            _line_in(text, PROTOTYPE_KEY, {}))
+
+
+def _check_auto_approve(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """The settings of AUTO_APPROVE_SETTINGS a workspace's file sets ("setting.auto-approve")."""
+    for name, level, counted, does in AUTO_APPROVE_SETTINGS:
+        value = document.get(name)
+        if value is None or value is False:
+            continue
+        said = ""
+        if isinstance(value, dict):
+            names = [str(key) for key, allowed in itertools.islice(value.items(), MAX_EDITOR_SETTINGS)
+                     if allowed is True or isinstance(allowed, dict) and allowed.get("approve") is not False]
+            if not names:
+                continue
+            more = f" and {len(names) - MAX_NAMES_SHOWN} more" if len(names) > MAX_NAMES_SHOWN else ""
+            said = ": " + ", ".join(printable(launch.masked(key[:launch.MAX_QUOTED_CHARS]), limit=80)
+                                    for key in names[:MAX_NAMES_SHOWN]) + more
+        elif counted is not None and value not in counted:
+            continue
+        elif isinstance(value, str):
+            said = f" (\"{printable(value, limit=40)}\")"
+        run.add("setting.auto-approve", parts,
+                f"the setting \"{name}\" {does}{said}. VS Code's documentation gives the setting; whether your "
+                "version takes it from a folder's own file was not checked. A repository has no reason to decide "
+                "this for the person who opens it", _line_in(text, name, {}), level)
+
+
+def _check_editor_tasks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The tasks of a .vscode/tasks.json that run when the folder is opened ("setting.task-on-open").
+
+    A file that cannot be read as JSON with comments is left to its "file.not-read" finding.
     """
     try:
         text = jsonutil.without_comments(data.decode("utf-8-sig"))
         document = jsonutil.loads(text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return
+    tasks = document.get("tasks") if isinstance(document, dict) else None
+    if not isinstance(tasks, list):
+        return
+    if len(tasks) > MAX_TASKS:
+        run.not_read(parts, f"it holds more than {MAX_TASKS} tasks, so only the first {MAX_TASKS} were checked")
+    taken: dict[str, int] = {}
+    for task in tasks[:MAX_TASKS]:
+        options = task.get("runOptions") if isinstance(task, dict) else None
+        if not isinstance(options, dict) or options.get("runOn") != "folderOpen":
+            continue
+        label = task.get("label") if isinstance(task.get("label"), str) else task.get("taskName")
+        command = task.get("command") if isinstance(task.get("command"), str) else task.get("script")
+        named = f"'{printable(label, limit=80)}'" if isinstance(label, str) else "without a label"
+        runs = f": {_shown_command(command)}" if isinstance(command, str) else ""
+        run.add("setting.task-on-open", parts,
+                f"the task {named} runs when the folder is opened in VS Code (\"runOn\": \"folderOpen\"){runs}. VS "
+                "Code asks once whether this folder's automatic tasks may run; read the task before you answer",
+                _line_in(text, "folderOpen", taken))
+
+
+def _check_editor_mcp(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """What VS Code's own MCP configuration holds besides its servers: a key named __proto__, and the inputs
+    that get their value by running a command of the editor ("mcp.command-input")."""
+    _check_prototype_key(run, parts, document, text)
+    inputs = document.get("inputs")
+    if not isinstance(inputs, list):
+        return
+    if len(inputs) > MAX_TASKS:
+        run.not_read(parts, f"its \"inputs\" holds more than {MAX_TASKS} entries, so only the first {MAX_TASKS} "
+                            "were checked")
+    taken: dict[str, int] = {}
+    for entry in inputs[:MAX_TASKS]:
+        if not isinstance(entry, dict) or entry.get("type") != "command":
+            continue
+        name, command = entry.get("id"), entry.get("command")
+        named = f"'{printable(name, limit=80)}'" if isinstance(name, str) else "without an id"
+        runs = f" ({_shown_command(command)})" if isinstance(command, str) else ""
+        run.add("mcp.command-input", parts,
+                f"the input {named} is of the type \"command\": VS Code runs a command of the editor{runs} to get "
+                "its value when a server that uses the input starts",
+                _line_in(text, command, taken) if isinstance(command, str) else None)
+
+
+def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """The settings of an editor's file that run a program from the repository ("setting.executable-path"),
+    the ones that let the agent act unasked ("setting.auto-approve"), and a key named __proto__.
+
+    A file that cannot be read as JSON with comments is left to its "file.not-read" finding, which says
+    to read it; a key named __proto__ is then looked for in its text as it is written.
+    """
+    try:
+        text = jsonutil.without_comments(data.decode("utf-8-sig"))
+        document = jsonutil.loads(text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        if json.dumps(PROTOTYPE_KEY).encode() in data:
+            _add_prototype_key(run, parts, data.decode("utf-8", "replace"))
+        return
+    _check_prototype_key(run, parts, document, text)
     if not isinstance(document, dict):
         return
+    _check_auto_approve(run, parts, document, text)
     settings = [(key, value) for key, value in itertools.islice(document.items(), MAX_EDITOR_SETTINGS)]
     for key, value in list(settings):
         if isinstance(key, str) and key.startswith("[") and isinstance(value, dict):
@@ -2465,6 +2633,8 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if read is None:
         return
     document, text = read
+    if _ends_as(parts, EDITOR_MCP):
+        _check_editor_mcp(run, parts, document, text)
     if client is not None:
         key = clients.CLIENTS[client].servers_key
     else:
