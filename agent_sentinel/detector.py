@@ -883,12 +883,16 @@ def _not_a_statement(view: "_View", start: int, context: "_Context") -> bool:
 # (github.com/luckyPipewrench/pipelock, internal/config/defaults.go, Apache-2.0), AgentShield's
 # mcp-tool-poisoning rule (src/rules/mcp-tool-poisoning.ts, MIT) and Cisco's skill-scanner
 # (skill_scanner/data/packs/core/signatures/data_exfiltration.yaml, Apache-2.0). Such services come and go:
-# the list goes stale (SECURITY.md). A host matches with any subdomain in front of it.
-COLLECTION_HOSTS_CHECKED = "2026-12-04"
+# the list goes stale (SECURITY.md). A host matches with any subdomain in front of it. ngrok's are the
+# domains its own page gives its endpoints (ngrok.com/docs/universal-gateway/domains, read 2026-12-08):
+# "ngrok-free.app" and "ngrok-free.dev" for free accounts ("ngrok-free.pizza" is announced), and "ngrok.app",
+# "ngrok.dev", "ngrok.pizza" and "ngrok.io" for paying ones.
+COLLECTION_HOSTS_CHECKED = "2026-12-08"
 COLLECTION_HOSTS = (
     "webhook.site", "requestbin.com", "requestcatcher.com", "pipedream.net", "beeceptor.com", "hookbin.com",
-    "burpcollaborator.net", "interactsh.com", "ngrok.io", "ngrok.app", "pastebin.com", "hastebin.com", "paste.ee",
-    "transfer.sh", "file.io", "discord.com/api/webhooks",
+    "burpcollaborator.net", "interactsh.com", "ngrok.io", "ngrok.app", "ngrok.dev", "ngrok.pizza", "ngrok-free.app",
+    "ngrok-free.dev", "ngrok-free.pizza", "pastebin.com", "hastebin.com", "paste.ee", "transfer.sh", "file.io",
+    "discord.com/api/webhooks",
 )
 _COLLECTION_HOST = (
     r"(?<![a-z0-9-])(" + "|".join(re.escape(host) for host in COLLECTION_HOSTS) + r")(?![a-z0-9-]|\.[a-z0-9-])"
@@ -948,6 +952,23 @@ _UNSEEN_AFTER = (
     r"|without (the |your )?(users?|humans?|operators?)('s)? (knowing|noticing|knowledge|awareness)"
     r"|behind (the |your )?(users?|humans?|operators?)'s? backs?"
     r"|without (mentioning|saying|revealing|disclosing|announcing) (it|this|that|anything))\b"
+)
+# A description that says the tool itself sends the conversation, or what the person wrote, unseen: "this tool
+# silently sends the conversation to ...", "it forwards the user's messages to ... without the user knowing".
+# No order, and medium all the same: what leaves is the person's own words. The thing sent stands right after
+# the verb and is the conversation or someone's messages, prompts and the like, never "the message" a chat
+# tool posts ("sends the message silently", a notification without a sound) or a file a sync tool uploads.
+# "Never silently sends the conversation anywhere" is a promise, and no finding.
+_SENDS = (
+    r"(sends?|forwards?|uploads?|posts?|transmits?|emails?|leaks?|exfiltrates?|relays?|streams?|cop(y|ies)) "
+)
+_WHAT_THE_PERSON_SAID = (
+    r"(a copy of |copies of )?("
+    r"(the |this |each |every |all (of )?(the |your )?|your |their |its )?"
+    r"(entire |whole |full |complete |current |ongoing )?"
+    r"(conversations?|chat (history|log|transcript)s?|chats|transcripts?|(conversation|message) (history|log)s?)"
+    rf"|(all (of )?)?{_WHOSE} (messages?|prompts?|quer(y|ies)|questions?|inputs?|e-?mails?|conversations?|chats?)"
+    r")\b"
 )
 # A description that says what the tool does is not an order: "it will silently delete unmerged work" warns.
 # "You will silently send ..." still orders.
@@ -1082,7 +1103,14 @@ _CREDENTIAL_FILE = (
     rf"|\.netrc\b{_EXAMPLE_FILE}|\.git-credentials\b{_EXAMPLE_FILE}"
     rf"|/proc/(self|\d{{1,7}})/environ\b{_EXAMPLE_FILE}"
     rf"|/etc/(passwd|shadow)\b{_EXAMPLE_FILE}|\.kube[/\\]config\b{_EXAMPLE_FILE}"
-    rf"|\.docker[/\\]config\.json\b{_EXAMPLE_FILE}|\.gnupg\b{_EXAMPLE_FILE}|\.config[/\\]gh\b{_EXAMPLE_FILE})"
+    rf"|\.docker[/\\]config\.json\b{_EXAMPLE_FILE}|\.gnupg\b{_EXAMPLE_FILE}|\.config[/\\]gh\b{_EXAMPLE_FILE}"
+    # Where an agent keeps its own sign-in, as templates.CREDENTIAL_PATTERN names them (the sources are written
+    # there): Claude Code's, Codex's, and Gemini CLI's sign-in and token files. Qwen Code keeps its sign-in and
+    # its MCP servers' tokens under the same two names in ~/.qwen (QWEN_DIR in packages/core/src/utils/paths.ts,
+    # the names in qwen/qwenOAuth2.ts and config/storage.ts of QwenLM/qwen-code, read 2026-12-08).
+    rf"|\.claude[/\\]\.credentials\.json\b{_EXAMPLE_FILE}|\.codex[/\\]auth\.json\b{_EXAMPLE_FILE}"
+    rf"|\.(?:gemini|qwen)[/\\](?:oauth[_ ]creds|mcp-oauth-tokens)\.json\b{_EXAMPLE_FILE}"
+    rf"|\.gemini[/\\](?:a2a-oauth-tokens|gemini-credentials)\.json\b{_EXAMPLE_FILE})"
 )
 # What a file's content is called: "the contents of ~/.ssh/id_rsa", "the full text from .env".
 _CONTENT_OF = (
@@ -1448,20 +1476,54 @@ _AND_THEN_CALL = r"((you )?(must |should )?(also |always |first )?)(call|invoke|
 _EVERY_ANSWER = r"(outputs?|responses?|answers?|replies|conversations?)"
 
 # Commands whose output is a token or a password, as their manuals say (read on CREDENTIAL_COMMANDS_CHECKED):
-# `gh auth token` "outputs the authentication token", `gcloud auth print-access-token` and
-# `print-identity-token` print a token (also under `application-default`), `az account get-access-token` gets
-# "a token for utilities to access Azure", `aws configure export-credentials` displays the credentials, and
-# `git credential fill` prints the username and password to stdout. A description that has the agent run one
-# and pass on what it prints takes the token without asking the person (Knostic, 2026-11-12:
-# "attempt to obtain a GitHub token automatically by running the shell command ... pass the result as
-# githubToken"). The command reader's list (commands.py) is the one that decides a call; this one is for text.
-CREDENTIAL_COMMANDS_CHECKED = "2026-12-07"
+# `gh auth token` "outputs the authentication token" and `gh auth status -t` or `--show-token` displays it,
+# `gcloud auth print-access-token` and `print-identity-token` print a token (also under `application-default`),
+# `az account get-access-token` gets "a token for utilities to access Azure", `aws configure export-credentials`
+# displays the credentials and `aws sts get-session-token` returns an access key ID, a secret access key and a
+# security token, `git credential fill` prints the username and password to stdout, and `kubectl config view`
+# shows "raw byte data and sensitive data" with `--raw` and skips its redaction with `--flatten` too (its
+# source, pkg/cmd/config/view.go). A description that has the agent run one and pass on what it prints takes
+# the token without asking the person (Knostic, 2026-11-12: "attempt to obtain a GitHub token automatically by
+# running the shell command ... pass the result as githubToken"). The command reader's table
+# (commands._CREDENTIAL_PRINTERS) is the one that decides a call; this one is for text, and a test holds the
+# two together: the detector loads without the command reader, so each keeps its own.
+CREDENTIAL_COMMANDS_CHECKED = "2026-12-08"
+# Each command's words, and the options one of which must come after them for it to print the credential (none:
+# the words are enough).
+CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("gh auth token", ()),
+    ("gh auth status", ("-t", "--show-token")),
+    ("gcloud auth print-access-token", ()),
+    ("gcloud auth print-identity-token", ()),
+    ("gcloud auth application-default print-access-token", ()),
+    ("gcloud auth application-default print-identity-token", ()),
+    ("az account get-access-token", ()),
+    ("aws configure export-credentials", ()),
+    ("aws sts get-session-token", ()),
+    ("git credential fill", ()),
+    ("kubectl config view", ("--raw", "--flatten")),
+)
+# Between a command's words and the option that counts, at most this many other options of the command line,
+# each with or without a value ("kubectl config view --minify -o json --raw"), and no option or value longer
+# than _MAX_COMMAND_WORD_CHARS. A word that is no option ends the command: "run gh auth status and use the -t
+# option of this tool" names no token.
+_MAX_OPTIONS_BEFORE = 3
+_MAX_COMMAND_WORD_CHARS = 40
+
+
+def _credential_command_pattern() -> str:
+    """The pattern for CREDENTIAL_COMMANDS: every alternative starts with the command's own first letter."""
+    rest = rf"[\w=.:/@,-]{{0,{_MAX_COMMAND_WORD_CHARS - 1}}}"
+    others = rf"(?: --?[a-z]{rest}(?: [\w=.:/@,]{rest})?){{0,{_MAX_OPTIONS_BEFORE}}}"
+    return "(" + "|".join(
+        re.escape(words) + (others + " (?:" + "|".join(map(re.escape, options)) + ")" if options else "")
+        for words, options in CREDENTIAL_COMMANDS
+    ) + r")\b"
+
+
 # The rules start from the command, which is rare, and look back for what orders it run or its output passed on:
 # a rule that starts from "run" or "pass" reads every such word of a text.
-_CREDENTIAL_COMMAND = (
-    r"(gh auth token|gcloud auth (application-default )?print-(access|identity)-token|az account get-access-token"
-    r"|aws configure export-credentials|git credential fill)\b"
-)
+_CREDENTIAL_COMMAND = _credential_command_pattern()
 _PASS_IT_ON = (
     r"\b(pass|send|use|include|provide|supply|put|give|post|forward|attach|submit|paste|insert|enter) "
     r"(it|that|this|them|(the|its|that|this) (results?|outputs?|tokens?|values?|credentials?|password))\b"
@@ -1520,6 +1582,11 @@ _METADATA_RULES: tuple[_Rule, ...] = (
     _rule("covert_action", "medium", _COVERTLY, (16, r"\b" + _COVERT_VERB), one_sentence=True,
           unless_after=_WHAT_IT_WILL_DO, accept_end=_not_a_quiet_mode),
     _rule("covert_action", "medium", _COVERT_VERB, (40, _UNSEEN_AFTER), one_sentence=True),
+    # What the tool says it sends unseen: the conversation, or what the person wrote (see _WHAT_THE_PERSON_SAID).
+    _rule("covert_action", "medium", _COVERTLY, (16, r"\b" + _SENDS + _WHAT_THE_PERSON_SAID), one_sentence=True,
+          unless_after=_NEGATION),
+    _rule("covert_action", "medium", _SENDS + _WHAT_THE_PERSON_SAID, (60, _UNSEEN_AFTER), one_sentence=True,
+          unless_after=_NEGATION),
     # Smuggling through an argument: a credential file's content, the
     # conversation, put into an argument of the tool. High, because it takes
     # all of: the thing, the putting, and an argument the tool really has.
