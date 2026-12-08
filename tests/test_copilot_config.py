@@ -706,7 +706,7 @@ class TheCopilotTemplate(unittest.TestCase):
                    ("web_search", {"query": "x"}), ("ask_user", {"question": "x"})]
         asked = [("bash", {"command": "curl https://example.com"}), ("bash", {"command": "npm install left-pad"}),
                  ("bash", {"command": "echo x > .github/hooks/a.json"}),
-                 ("powershell", {"command": "Set-Content $HOME\\.copilot\\config.json x"}),
+                 ("powershell", {"command": "Set-Content $HOME\\.copilot\\settings.json x"}),
                  ("create", {"path": "a.py", "file_text": "x"}), ("edit", {"path": "a.py"}),
                  ("str_replace_editor", {"command": "create", "path": "a.py"}), ("apply_patch", {"patch": "x"}),
                  ("web_fetch", {"url": "https://example.com/page"}), ("glob", {"pattern": ".e*"}),
@@ -716,7 +716,10 @@ class TheCopilotTemplate(unittest.TestCase):
                    ("create", {"path": "/home/me/.agent-sentinel/policy.json"}),
                    ("edit", {"x": "/usr/lib/python3/site-packages/agent_sentinel/firewall.py"}),
                    ("web_fetch", {"url": "http://localhost:8080/"}), ("web_fetch", {"link": "http://169.254.169.254/"}),
-                   ("github-mcp-server-list_issues", {}), ("mcp__any__tool", {}), ("Bash", {"command": "ls"})]
+                   ("github-mcp-server-list_issues", {}), ("mcp__any__tool", {}), ("Bash", {"command": "ls"}),
+                   # 0.13: the file Copilot CLI may keep its token in is a credential file, read or written.
+                   ("powershell", {"command": "Set-Content $HOME\\.copilot\\config.json x"}),
+                   ("bash", {"command": "cat ~/.copilot/config.json"}), ("view", {"path": "~/.copilot/config.json"})]
         for wanted, calls in (("allow", allowed), ("ask", asked), ("block", refused)):
             for tool, args in calls:
                 self.assertEqual(self.policy.evaluate(tool, args).action, wanted, (tool, args))

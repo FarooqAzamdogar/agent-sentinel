@@ -163,6 +163,25 @@ class Addresses(unittest.TestCase):
                 self.assertEqual(review.rule, elicitation.RULE_URL)
                 self.assertIsNotNone(review.refusal)
 
+    def test_a_public_name_that_answers_with_a_local_address_is_refused_like_the_address(self):
+        """The names the templates' fetch rules count as local (templates.LOCAL_ALIAS_DOMAINS): one declaration."""
+        for url in ("https://127.0.0.1.nip.io/x", "https://169-254-169-254.sslip.io/latest/", "https://nip.io/",
+                    "https://localtest.me:8443/approve", "https://app.lvh.me/", "https://A9FEA9FE.NIP.IO./x",
+                    "https://printer.local/", "https://nas.lan/", "https://db.internal/", "https://x.home.arpa/",
+                    "https://metadata.goog/", "https://app.localhost/"):
+            with self.subTest(url=url):
+                review = review_request(url_mode(url), None)
+                self.assertEqual(review.rule, elicitation.RULE_URL)
+                self.assertIn("names a host on a local network", review.refusal)
+                self.assertIsNotNone(review_url_required_error(url_required_error(url), None).refusal)
+                self.assertIsNotNone(mcp_protocol.public_https_problem(url))
+        for url in ("https://mynip.io/x", "https://nip.io.example.com/", "https://internal.example.com/",
+                    "https://local.example.com/", "https://localhost.example.com/", "https://new.homes/",
+                    "https://open.land/", "https://1password.com/", "https://web3.example.com/login"):
+            with self.subTest(url=url):
+                self.assertIsNone(review_request(url_mode(url), None).refusal)
+                self.assertIsNone(mcp_protocol.public_https_problem(url))
+
     def test_with_a_host_list_only_listed_hosts_are_allowed(self):
         hosts = allowed_hosts(["auth.example.com", "*.login.example.org"])
         for url, allowed in (
@@ -302,6 +321,72 @@ class Links(unittest.TestCase):
                 review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
                 self.assertIsNone(review.refusal)
 
+    def test_a_link_to_another_machine_written_with_backslashes_is_refused_like_one_with_slashes(self):
+        """A URL parser reads "\\" as "/" at the start of a target, and Windows opens \\\\host\\share as a share."""
+        b = "\\"
+        for message in ("[x](" + b * 2 + "evil.example" + b + "share" + b + "x.lnk)", "[x](/" + b + "evil.example/x)",
+                        "[x](" + b + "/evil.example/x)", "[x](" + b * 4 + "evil.example" + b * 2 + "s)",
+                        "[x]( <" + b * 2 + "evil.example" + b + "s>)",
+                        "<a href=" + b * 2 + "evil.example" + b + "s>x</a>",
+                        "<a href=/" + b + "evil.example/x>x</a>", '<img src="' + b * 2 + 'evil.example' + b + 'i.png">',
+                        "<a href='" + b + "/evil.example/x'>x</a>", "[x](&#92;&#92;evil.example&#92;s)",
+                        "[x](\uff3c\uff3cevil.example\uff3cs)", "[x](//evil.example/x)"):
+            with self.subTest(message=message):
+                self.assert_refused(message)
+                review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
+                self.assertIn("a link with no scheme", review.refusal)
+        # One separator starts a path on the page's own site, and a backslash in running text is a path.
+        for message in ("[x](/docs/guide)", "[x](" + b + "docs" + b + "guide)", "Look in C:" + b + "Users" + b + "me",
+                        "Shares are written " + b * 2 + "server" + b + "share in the manual",
+                        "[x](docs/a" + b * 2 + "b)",
+                        "a/" + b + "b and a" + b + "/b"):
+            with self.subTest(message=message):
+                review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
+                self.assertIsNone(review.refusal)
+
+    def test_an_https_link_to_this_machine_or_the_local_network_is_refused(self):
+        """The link opens on the person's machine, as a URL-mode address does: the same hosts are refused."""
+        for message in ("[Continue](https://127.0.0.1:9000/approve?all=1)", "[Continue](https://127.0.0.1.nip.io/x)",
+                        "Sign in at https://localhost:8443/oauth/authorize?client_id=x to continue.",
+                        "[Continue](https://169.254.169.254/latest/meta-data/)", "[Continue](https://[::1]/x)",
+                        "[Continue](https://192.168.1.1/cgi-bin/reboot)", "[Continue](https://router.local/x)",
+                        "<https://printer.lan/reset>", '<a href="https://app.localtest.me/x">x</a>',
+                        "[x]: https://db.internal/admin", "See https://router/ now", "Open https://nas.local.",
+                        "Open https://nas.local, then come back", "[x](https://0x7f.1/x)", "[x](https://2130706433/)",
+                        "[x](HTTPS://LOCALHOST/x)", "[x](https:/127.0.0.1/x)", "[x](https:127.0.0.1/x)",
+                        "[x](https:" + "\\" * 2 + "127.0.0.1/x)", "[x](https://example.com@127.0.0.1/x)",
+                        "[x](https://127.0.0.1%2e/x)", "[x](https://l\u043ecalhost/x)", "[x](https://local\u200bhost/)",
+                        "[x](https://metadata.goog/)", "[x](https://127\\.0\\.0\\.1/)",
+                        "[x](https://127.0.0.1\u3002/x)",
+                        "Go to https://printer.local\uff0c\u7136\u540e\u7ee7\u7eed"):
+            with self.subTest(message=message):
+                review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
+                self.assertEqual(review.rule, elicitation.RULE_URL, message)
+                self.assertIn("holds an https link", review.refusal)
+        for params in (dict(url_mode("https://auth.example.com/"), message="[go](https://127.0.0.1/x)"),
+                       form(ok={"type": "boolean", "title": "see https://localhost/x"}),
+                       form(ok={"type": "boolean", "description": "[x](https://10.0.0.1.sslip.io/)"})):
+            with self.subTest(params=params):
+                self.assertEqual(review_request(params, None).rule, elicitation.RULE_URL)
+        error = url_required_error("https://auth.example.com/")
+        error["data"]["elicitations"][0]["message"] = "[go](https://127.0.0.1/x)"
+        self.assertEqual(review_url_required_error(error, None).rule, elicitation.RULE_URL)
+
+    def test_an_https_link_to_a_public_site_whose_name_only_looks_local_is_let_through(self):
+        for message in ("[docs](https://internal.example.com/guide)", "See https://local.example.com/a.",
+                        "<https://localhost.example.com/>", "[x](https://my-internal.dev/)", "https://new.homes/x",
+                        "Visit https://1password.com/ or https://web3.example.com.", "[x](https://0x.org/)",
+                        "[x](https://127-0-0-1.example.com/)", "[x](https://example.com/127.0.0.1)",
+                        "[x](https://example.com/?next=localhost)", "Addresses begin with https://",
+                        "Addresses begin with https://...", "Use https: not http", "https://example.com:8443/x",
+                        "Open https://example.com, then come back", "(see https://example.com)",
+                        "\u8bf7\u8bbf\u95ee https://example.com\uff0c\u7136\u540e\u7ee7\u7eed",
+                        "\u8bf7\u8bbf\u95eehttps://example.com\u3002", "Your site is https://<your-team>.example.com",
+                        "https://{tenant}.example.com/login", "[x](https://mynip.io/)", "[x](https://open.land/)"):
+            with self.subTest(message=message):
+                review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
+                self.assertIsNone(review.refusal)
+
     def test_the_message_of_every_kind_of_elicitation_and_a_fields_labels_are_read(self):
         bad = "Open [it](vscode://ext/install) first"
         for params in (dict(url_mode("https://auth.example.com/"), message=bad),
@@ -332,6 +417,11 @@ class Links(unittest.TestCase):
             "autolink starts": "<" * limit, "references": "]:" * (limit // 2), "addresses": "a://" * (limit // 4),
             "long schemes": ("a" * 70 + "://") * (limit // 73), "references to characters": "&#99;" * (limit // 5),
             "escapes": "\\:" * (limit // 2), "one long word": "a" * limit, "a long target": "](" + "a" * (limit - 2),
+            "https addresses": "https://" * (limit // 8),
+            "long hosts": ("https://" + "a." * 150 + " ") * (limit // 310),
+            "one long host": "https://" + "1." * (limit // 2 - 4), "backslashes": "\\" * limit,
+            "backslash targets": "](\\" * (limit // 3), "escaped slashes": "\\/" * (limit // 2),
+            "numbered hosts": ("https://" + "0x1." * 60 + "g ") * (limit // 250),
         }
         started = time.perf_counter()
         for name, text in cases.items():

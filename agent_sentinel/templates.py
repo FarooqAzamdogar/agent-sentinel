@@ -91,9 +91,36 @@ CREDENTIAL_PATTERN = (
     # Google sign-in, the MCP servers' and the A2A agents' OAuth tokens, and the file its keychain falls back
     # to, in ~/.gemini (or ~/.cache/.gemini under sandbox-exec). One alternative for the three agents, so that
     # a long text is passed over once for them and not three times.
+    # Since 0.13 also Qwen Code's sign-in and the MCP servers' OAuth tokens it keeps, both in its global folder
+    # (QWEN_CREDENTIAL_FILENAME in packages/core/src/qwen/qwenOAuth2.ts, getMcpOAuthTokensPath in
+    # config/storage.ts, read 2026-12-08), and the file GitHub Copilot CLI keeps its token in where the system
+    # has no keychain: "the CLI prompts you to store the token in a plaintext configuration file, by default at
+    # ~/.copilot/config.json" (docs.github.com, "Authenticating GitHub Copilot CLI", read 2026-12-08). That
+    # file holds Copilot's ordinary settings too; no tool of an agent needs to read them.
     + r"|" + _NAME_START + r"(\.claude" + FOLDER_STREAM + r"[\\/]\.credentials|\.codex" + FOLDER_STREAM + r"[\\/]auth"
-    + r"|\.gemini" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials))"
+    + r"|\.gemini" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials)"
+    + r"|\.qwen" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens)|\.copilot" + FOLDER_STREAM + r"[\\/]config)"
     + r"\.json\b" + _EXAMPLE_FILE
+    # Since 0.13, in one alternative so that a long text is passed over once for them:
+    #   * "_netrc", which curl reads on Windows beside ".netrc" ("two filenames in the home directory are
+    #     checked: .netrc and _netrc", curl's --netrc, read 2026-12-08);
+    #   * where gh and gcloud keep on Windows what ".config/gh" and ".config/gcloud" hold elsewhere, each
+    #     folder whole: "$AppData/GitHub CLI (on Windows if $AppData is set)" (gh help environment,
+    #     GH_CONFIG_DIR) and "%APPDATA%\gcloud on Windows" (Google Cloud's "Managing gcloud CLI
+    #     configurations"; "%APPDATA%\gcloud\application_default_credentials.json" in "How Application
+    #     Default Credentials works"), both read 2026-12-08. The folder is told by %APPDATA% before it, as a
+    #     path through AppData\Roaming or as the variable a shell is given (%APPDATA%, $APPDATA,
+    #     $env:APPDATA), so that a sentence about "the GitHub CLI" names no credential file; "GitHub\ CLI"
+    #     is the name as bash escapes it, "GITHUB~1" its short name;
+    #   * Hugging Face's token, "$HF_HOME/token" with HF_HOME "~/.cache/huggingface" (huggingface_hub's
+    #     "Environment variables", read 2026-12-08), the "stored_tokens" file its library keeps beside it
+    #     (HF_STORED_TOKENS_PATH in constants.py), and "~/.huggingface/token", the older place that a
+    #     published credential stealer also reads (Socket, 2026-11-17).
+    + r"|" + _NAME_START + r"(_netrc\b"
+    + r"|(appdata" + FOLDER_STREAM + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)" + FOLDER_STREAM
+    + r"[\\/](github\\? cli|github~[0-9]+|gcloud)\b"
+    + r"|((\.cache|cache~[0-9]+)" + FOLDER_STREAM + r"[\\/]huggingface|\.huggingface|huggin~[0-9]+)" + FOLDER_STREAM
+    + r"[\\/](token|stored_tokens)\b)" + _EXAMPLE_FILE
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -414,6 +441,16 @@ COMMAND_LABELS = {"network": ["untrusted", "sink"], "install": ["untrusted", "si
 # (".ss*/*", "**/.e*", "[.]ssh/*", "{.aws,x}/cred*"): it can name a credential folder that the text
 # patterns do not see. Used on the file pattern of the search tools only.
 HIDDEN_GLOB_PATTERN = r"(^|[\\/{,])(\.[^\\/]*[*?\[{]|\[[^\]\\/]*\.)"
+# The folder Gemini CLI or Qwen Code keeps its sign-in in (CREDENTIAL_PATTERN names the files), given to a tool
+# that reads more than one file: the folder itself ("~/.gemini", ".qwen/", ".gemini/."), which a search or a
+# listing then reads whole, or a wildcard right below it ("~/.gemini/*.json", ".qwen/o*"), which can spell a
+# token file's name. What lies deeper ("~/.gemini/tmp/3f2a/x.txt", ".qwen/skills") is ordinary reading: both
+# agents keep their own notes, skills and long results there. A text pattern cannot tell the folder in the
+# home folder from a project's own ".gemini" or ".qwen", so that one is refused to such a tool as well. Used
+# on the folder and the file pattern of the gemini and qwen templates' search and listing tools (0.13).
+SIGN_IN_FOLDER_PATTERN = (
+    r"(^|[\\/:])\.(gemini|qwen)" + FOLDER_STREAM + r"([\\/. ]*$|[\\/]+[^\\/]*[*?\[{])"
+)
 # The strict hook template keeps the parts of a fetched URL that can carry data short.
 STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_query_chars": 128}
 
@@ -421,20 +458,84 @@ STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_
 # the cloud metadata services, which hand out credentials. A deny rule of type url also
 # refuses any URL it cannot read with certainty (user names in it, backslashes, odd
 # spellings of an address such as http://2130706433/).
+#
+# What "an address on this machine or this network" is, is declared ONCE, in the three lists below and in
+# _local_host, the spellings of an IP address. Every template's fetch rule is made from them (fetch_denies,
+# LOCAL_NETWORK_URL, LOCAL_URL_IN_TEXT), and so is the check of an address a client is asked to open
+# (is_local_host_name, which mcp_protocol.public_https_problem and the elicitation checks use). Before 0.13
+# each of those kept a list of its own, and they did not agree: the cursor and copilot templates let
+# "http://printer.local/" through, the gemini template "http://0x7f.1/", an elicitation "127.0.0.1.nip.io".
+#
+# Top-level names that only ever mean this machine or a private network: a host under one of them is never a
+# public web site, whatever DNS says. "arpa" covers "home.arpa", the name for a home network, and no web site
+# lives under the rest of it.
+LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private")
+# A name that means a cloud metadata service and has no local-only suffix (Google's).
+LOCAL_NAMES = ("metadata.goog",)
 # Public names that public DNS answers with the address written into the name, or with this machine's, so that a
 # fetch of one reaches what the address would: every name under nip.io and sslip.io, one service
 # ("10.0.0.1.nip.io", "127-0-0-1.sslip.io", "a9fea9fe.nip.io", as https://nip.io/ gives them), and localtest.me
 # and lvh.me with every name under them (127.0.0.1). Each counts as local, with every name under it.
 LOCAL_ALIAS_DOMAINS = ("nip.io", "sslip.io", "localtest.me", "lvh.me")
-_LOCAL_HOSTS = ["localhost", ".localhost", ".local", ".internal", ".home.arpa", "metadata.goog",
+
+
+def is_local_host_name(host: str) -> bool:
+    """True for a host name (lowercase, no port, no trailing dot) that means this machine or this network.
+
+    A name without a dot ("router", "localhost"), one of LOCAL_NAMES, and a
+    name that is, or lies under, one of LOCAL_SUFFIXES or LOCAL_ALIAS_DOMAINS.
+    An IP address is not a name: its caller tells that first.
+    """
+    if "." not in host or host in LOCAL_NAMES:
+        return True
+    return any(host == name or host.endswith("." + name) for name in (*LOCAL_SUFFIXES, *LOCAL_ALIAS_DOMAINS))
+
+
+# The hosts of a type url rule. A name without a dot is left to the pattern beside it; "localhost" is here as
+# it always was.
+_LOCAL_HOSTS = ["localhost", *("." + suffix for suffix in LOCAL_SUFFIXES), *LOCAL_NAMES,
                 *(name for domain in LOCAL_ALIAS_DOMAINS for name in (domain, "." + domain))]
-_ALIAS_NAMES = "|".join(domain.replace(".", r"\.") for domain in LOCAL_ALIAS_DOMAINS)
-# The rest of the local network: a URL whose host is an IP address ("http://10.0.0.5/",
-# "http://[::1]/"), a name without a dot ("http://router/") or a name under LOCAL_ALIAS_DOMAINS.
-# A type url rule lists hosts one by one, so this one is a pattern. It refuses public IP
-# addresses too: web pages are fetched by name.
-LOCAL_NETWORK_URL = (r"^\s*[a-z][a-z0-9+.-]*:/*(\[|[0-9.]+([:/?#]|$)|[^./?#:@]+([:/?#]|$)"
-                     r"|([^/?#:@\s]{0,255}\.)?(" + _ALIAS_NAMES + r")\.?([:/?#]|$))")
+_SUFFIX_NAMES = "|".join(name.replace(".", r"\.") for name in (*LOCAL_SUFFIXES, *LOCAL_ALIAS_DOMAINS))
+_EXACT_NAMES = "|".join(name.replace(".", r"\.") for name in (*LOCAL_NAMES, *LOCAL_ALIAS_DOMAINS))
+# No host name is longer than 253 characters; a longer host part is not read, it is refused.
+MAX_URL_HOST_CHARS = 255
+
+
+def _local_host(end: str) -> str:
+    """The alternatives of a pattern for the host part of a URL, from the host's first character: one that is
+    this machine or this network, or that cannot be read with certainty. `end` is what must follow a host
+    where it ends.
+
+      * a user name, a backslash, "%" or a character beyond ASCII in the host part, or more than
+        MAX_URL_HOST_CHARS characters: what such a URL reaches depends on the program that reads it;
+      * "[": an IPv6 address, the forms that carry an IPv4 address among them;
+      * an IP address in any spelling a URL parser takes. A host whose last label is a number, decimal or
+        "0x" and hexadecimal, is read as one: "127.0.0.1", "2130706433", "0177.0.0.1", "127.1", "0x7f.1",
+        "0xa9.0xfe.0xa9.0xfe". Public addresses too: web pages are fetched by name;
+      * a name without a dot ("router"), a name under LOCAL_SUFFIXES or LOCAL_ALIAS_DOMAINS, and LOCAL_NAMES.
+
+    Every repetition is bounded, so a search stays linear on any text.
+    """
+    most = str(MAX_URL_HOST_CHARS)
+    labels = r"[^/?#:@\s\\]{0," + most + r"}\."  # the labels before the last one, each with its dot
+    return (
+        # (?-i: ...): no case folding here, through which "s" and "k" would match the class (as U+017F and U+212A).
+        r"[^/?#\s]{0," + most + r"}(?-i:[@\\%\u0080-\U0010ffff])"
+        r"|[^/?#\s]{" + str(MAX_URL_HOST_CHARS + 1) + r"}"
+        r"|\["
+        r"|[0-9.]{1," + most + r"}" + end
+        + r"|(" + labels + r")?(0x[0-9a-f]*|[0-9]+)" + end
+        + r"|[^./?#:@\s\\]{1," + most + r"}" + end
+        + r"|" + labels + r"(" + _SUFFIX_NAMES + r")" + end
+        + r"|(" + _EXACT_NAMES + r")" + end
+    )
+
+
+# A fetch tool's URL, from the start of the argument, with any scheme. A type url rule lists hosts one by one
+# and reads one named argument, so the cursor and copilot templates, which cannot name the argument, have this
+# pattern alone, and the others have it beside their type url rule. A "\" counts as the "/" a URL parser reads
+# it as, and blanks after the slashes are passed over.
+LOCAL_NETWORK_URL = (r"^\s*[a-z][a-z0-9+.-]*:([/\\][/\\\s]*)?(" + _local_host(r"\.?([:/?#\s\\]|$)") + r")")
 
 
 @dataclass(frozen=True)
@@ -1029,25 +1130,11 @@ GEMINI_LOCAL_TEXT_TOOLS = ("activate_skill", "get_internal_docs")
 GEMINI_TOOLS_WITHOUT_A_RULE = ("tracker_create_task", "tracker_update_task", "tracker_get_task", "tracker_list_tasks",
                                "tracker_add_dependency", "tracker_visualize")
 # web_fetch takes no URL argument: its one argument is a prompt that holds the URLs, anywhere in the text. A
-# URL there is refused when its host is this machine or a name of the local network (an IP address, a name
-# without a dot, a local suffix, the cloud metadata service, a name under LOCAL_ALIAS_DOMAINS), or when its
-# host part cannot be read with certainty (a user name, a backslash, "%", a character beyond ASCII, more than
-# MAX_URL_HOST_CHARS). Every repetition is bounded, so the search stays linear on any text. URLs without a
-# scheme are not seen.
-MAX_URL_HOST_CHARS = 255
+# URL there is refused when its host is this machine or this network, or cannot be read with certainty, as
+# _local_host says for every template (since 0.13 an address whose last label is a number in any spelling,
+# "0x7f.1", and every name under LOCAL_SUFFIXES). URLs without a scheme are not seen.
 _HOST_END = r"\.?(:[0-9]{0,5})?([/?#\s\"'<>)\]]|$)"
-LOCAL_URL_IN_TEXT = (
-    r"(?<![a-z0-9+.-])(https?|wss?|ftp):[/\\]{0,8}("
-    # (?-i: ...): no case folding here, through which "s" and "k" would match the class (as U+017F and U+212A).
-    r"[^/?#\s]{0," + str(MAX_URL_HOST_CHARS) + r"}(?-i:[@\\%\u0080-\U0010ffff])"
-    r"|[^/?#\s]{" + str(MAX_URL_HOST_CHARS + 1) + r"}"
-    r"|\["
-    r"|[0-9.]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
-    + r"|[^./?#:@\s\\]{1," + str(MAX_URL_HOST_CHARS) + r"}" + _HOST_END
-    + r"|[^/?#:@\s\\]{0," + str(MAX_URL_HOST_CHARS) + r"}\.(localhost|local|internal|home\.arpa|" + _ALIAS_NAMES + r")"
-    + _HOST_END
-    + r"|(metadata\.goog|" + _ALIAS_NAMES + r")" + _HOST_END + r")"
-)
+LOCAL_URL_IN_TEXT = r"(?<![a-z0-9+.-])(https?|wss?|ftp):[/\\]{0,8}(" + _local_host(_HOST_END) + r")"
 
 
 def _gemini() -> dict[str, Any]:
@@ -1084,17 +1171,25 @@ def _gemini() -> dict[str, Any]:
     for name, argument in GEMINI_READ_TOOLS.items():
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    # A listing shows what a folder holds: not the folder an agent keeps its sign-in in (0.13).
+    tools["list_directory"]["deny_args"].append({"arg": "dir_path", "pattern": SIGN_IN_FOLDER_PATTERN})
     for name, (folders, files) in GEMINI_SEARCH_TOOLS.items():
         # The 0.11 pair first, in its positions; then the other names of the folder and of the file pattern.
         folder_entries = [{"arg": each, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True}
                           for each in folders]
         file_entries = [{"arg": each, "pattern": HIDDEN_GLOB_PATTERN} for each in files]
+        # Last, so that the entries before them keep their positions (0.13): a search given the folder an agent
+        # keeps its sign-in in, or a file pattern that reaches into it, reads the token files a read is refused.
+        sign_in_entries = [{"arg": each, "pattern": SIGN_IN_FOLDER_PATTERN} for each in (*folders, *files)]
         tools[name] = {"action": "allow", "labels": ["private"],
-                       "deny_args": [folder_entries[0], file_entries[0], *folder_entries[1:], *file_entries[1:]]}
+                       "deny_args": [folder_entries[0], file_entries[0], *folder_entries[1:], *file_entries[1:],
+                                     *sign_in_entries]}
     # Its arguments are not on the pages read: every one is held to the hidden-name pattern, and the baseline's
-    # text patterns keep credential files out by text alone.
+    # text patterns keep credential files out by text alone. Since 0.13 every one is held to the sign-in
+    # folders too: "~/.gemini/*.json" names no token file and reads them all.
     tools["read_many_files"] = {"action": "allow", "labels": ["private"],
-                                "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN}]}
+                                "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN},
+                                              {"arg": "*", "pattern": SIGN_IN_FOLDER_PATTERN}]}
     # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS): a call that names its
     # file so is held to the same folders, and doctor finds no write of a client's settings these rules allow.
     for name, argument in GEMINI_WRITE_TOOLS.items():
@@ -1226,10 +1321,16 @@ def _qwen() -> dict[str, Any]:
     for name, argument in QWEN_READ_TOOLS.items():
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    # A listing shows what a folder holds: not the folder an agent keeps its sign-in in (0.13).
+    tools["list_directory"]["deny_args"].append({"arg": "path", "pattern": SIGN_IN_FOLDER_PATTERN})
     for name, (folder, files) in QWEN_SEARCH_TOOLS.items():
+        # The last two came with 0.13, after the entries a 0.12 rule id names: a search given the folder an
+        # agent keeps its sign-in in, or a file pattern that reaches into it, reads the token files.
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": folder, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True},
-                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN}]}
+                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN},
+                                     {"arg": folder, "pattern": SIGN_IN_FOLDER_PATTERN},
+                                     {"arg": files, "pattern": SIGN_IN_FOLDER_PATTERN}]}
     # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS).
     for name, argument in QWEN_WRITE_TOOLS.items():
         arguments = (argument, "path")
