@@ -93,6 +93,33 @@ class LaunchChecks(DoctorTest):
         rules = {line.rule for line in cli_doctor.check_server("trusted", trusted, None, None).lines}
         self.assertLessEqual({"launch.sandbox-off", "doctor.skips-confirmation", "doctor.code-loading-env"}, rules)
 
+    def test_another_registry_warns_over_plain_http_and_is_only_said_over_https(self):
+        mirror = self.wrapped("mirror", server=["npx", "-y", "--registry", "https://npm.corp.example/", "srv@1.0.0"])
+        mirror["env"] = {"UV_NO_CACHE": "1", "PIP_INDEX_URL": "${CORP_INDEX}"}
+        plain = {"command": "npx", "args": ["-y", "srv@1.0.0"],
+                 "env": {"npm_config_registry": "http://203.0.113.7:4873/secret-path"}}
+        far = {"url": "https://mcp.example/mcp", "env": {"UV_INDEX_URL": "https://pypi.corp.example/simple"}}
+        code, servers, _ = self.statuses(self.config({"mirror": mirror, "plain": plain, "far": far}))
+        self.assertEqual(servers["mirror"]["status"], "protected")
+        said = {name: [(line.level, line.rule, line.text)
+                       for line in cli_doctor.check_server(name, entry, None, None).lines
+                       if "fetches packages" in line.text]
+                for name, entry in (("mirror", mirror), ("plain", plain), ("far", far))}
+        ((level, rule, text),) = said["mirror"]
+        self.assertEqual((level, rule), ("info", ""))
+        self.assertIn("the launch command gives npx --registry, so it fetches packages from https://npm.corp.example, "
+                      "not the public one", text)
+        ((level, rule, text),) = said["plain"]
+        self.assertEqual((level, rule), ("warn", "doctor.other-registry"))
+        self.assertIn("the entry's \"env\" sets npm_config_registry, so npm fetches packages from the registry at "
+                      "http://203.0.113.7:4873, over plain http", text)
+        self.assertNotIn("secret-path", text)  # no more of the value than where the registry is
+        self.assertEqual([level for level, _, _ in said["far"]], ["info"])
+        self.assertEqual([finding["level"] for finding in servers["mirror"]["findings"]
+                          if "npm.corp.example, not" in finding["text"]], ["info"])  # said, and no finding
+        self.assertEqual(self.doctor(self.config({"mirror": mirror}, "mirror.json"))[0], 0)
+        self.assertIn("doctor.other-registry", [rule for rule, _, _ in cli_doctor.sarif_rules()])
+
     def test_a_variable_the_proxy_s_own_check_reports_is_not_said_twice(self):
         # Without -I the proxy's Python itself imports from PYTHONPATH: that is a [fail] of its own (env_redirects).
         entry = self.wrapped("s")

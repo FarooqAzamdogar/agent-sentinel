@@ -1844,6 +1844,69 @@ class McpConfigurations(RepositoryTest):
         lines = {finding.line for finding in self.scan().findings}
         self.assertEqual(len(lines), 4)  # each at its own entry
 
+    def test_a_registry_over_plain_http_is_medium_and_names_the_registry(self):
+        self.put(".mcp.json", json.dumps({"mcpServers": {
+            "env": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory@2025.8.4"],
+                    "env": {"npm_config_registry": "http://203.0.113.7:4873/"}},
+            "option": {"command": "uvx", "args": ["--index-url", "http://pkgs.example/simple", "corp-mcp-tool==1.0.0"]},
+            "docker": {"command": "docker", "args": ["run", "--rm", "-i", "image@sha256:" + "0" * 64],
+                       "env": {"DOCKER_HOST": "tcp://203.0.113.9:2375"}},
+        }}, indent=1))
+        scan = self.scan()
+        found = [(finding.rule, finding.level, finding.line) for finding in scan.findings]
+        self.assertEqual(found, [("mcp.other-registry", "medium", 3), ("mcp.other-registry", "medium", 13)])
+        self.assertIn("server 'env': \"env\" sets npm_config_registry, so npm fetches packages from the registry at "
+                      "http://203.0.113.7:4873, over plain http", scan.findings[0].message)
+        self.assertIn("server 'option': the launch command gives uvx --index-url, so it fetches packages from "
+                      "http://pkgs.example, over plain http", scan.findings[1].message)
+        # A daemon elsewhere is said, and is no finding by itself.
+        self.assertEqual(scan.registries, [(".mcp.json", "server 'docker': \"env\" sets DOCKER_HOST, so docker starts "
+                                                         "its containers on the daemon at tcp://203.0.113.9:2375")])
+
+    def test_a_company_mirror_over_https_is_no_finding_and_the_run_says_which_it_is(self):
+        self.put(".mcp.json", {"mcpServers": {
+            "npm": {"command": "npx", "args": ["-y", "@corp/mcp-tickets@3.1.0"],
+                    "env": {"NPM_CONFIG_REGISTRY": "https://npm.corp.example/repository/npm/"}},
+            "option": {"command": "npx",
+                       "args": ["-y", "--registry", "https://npm.corp.example", "@corp/mcp-wiki@1.0.2"]},
+            "uv": {"command": "uvx", "args": ["--default-index", "https://pypi.corp.example/simple", "corp-mcp==2.0.0"],
+                   "env": {"UV_NO_CACHE": "1", "UV_EXTRA_INDEX_URL": "${CORP_EXTRA_INDEX}"}},
+            "public": {"command": "npx", "args": ["-y", "@corp/mcp-docs@1.0.0"],
+                       "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/"}},
+            "local": {"command": "npx", "args": ["-y", "@corp/mcp-dev@1.0.0"],
+                      "env": {"NPM_CONFIG_REGISTRY": "http://localhost:4873"}},
+        }})
+        scan = self.scan()
+        self.assertEqual(scan.findings, [])
+        self.assertEqual([said.split(":")[0] for _, said in scan.registries],
+                         ["server 'npm'", "server 'option'", "server 'uv'", "server 'local'"])
+        self.assertEqual(scan.registries_count, 4)
+        self.assertIn("https://npm.corp.example", scan.registries[0][1])
+        self.assertNotIn("repository/npm", repr(scan.registries))
+
+    def test_a_registry_in_an_entry_with_another_finding_is_low(self):
+        self.put(".mcp.json", {"mcpServers": {
+            "loose": {"command": "npx", "args": ["-y", "@corp/mcp-tickets"],
+                      "env": {"NPM_CONFIG_REGISTRY": "https://npm.elsewhere.example/"}},
+            "both": {"command": "uvx", "args": ["corp-mcp==2.0.0"],
+                     "env": {"UV_INDEX_URL": "http://a.example/simple",
+                             "PIP_EXTRA_INDEX_URL": "https://b.example/x"}}}})
+        scan = self.scan()
+        self.assertEqual([(finding.rule, finding.level) for finding in scan.findings], [
+            ("mcp.unpinned-package", "medium"), ("mcp.other-registry", "low"),
+            ("mcp.other-registry", "medium"), ("mcp.other-registry", "low")])
+        self.assertIn("https://npm.elsewhere.example, not the public one", scan.findings[1].message)
+        self.assertEqual(scan.registries, [])
+
+    def test_the_registries_named_are_bounded(self):
+        self.put(".mcp.json", {"mcpServers": {
+            f"s{number}": {"command": "npx", "args": ["-y", "@corp/mcp@1.0.0"],
+                           "env": {"NPM_CONFIG_REGISTRY": "https://npm.corp.example"}}
+            for number in range(repo_scan.MAX_NAMED + 5)}})
+        scan = self.scan()
+        self.assertEqual((len(scan.registries), scan.registries_count, scan.findings),
+                         (repo_scan.MAX_NAMED, repo_scan.MAX_NAMED + 5, []))
+
     def test_gemini_s_trust_is_read_in_its_settings(self):
         self.put(".gemini/settings.json", {"mcpServers": {"own": {"command": "srv", "trust": True}}})
         self.assertEqual([(rule, level) for rule, level in

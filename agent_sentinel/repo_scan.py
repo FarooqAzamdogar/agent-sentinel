@@ -82,6 +82,11 @@ What is reported (RULES, one table of rule ids)
   nothing about any. Also what an entry switches off (launch.sandbox_off,
   skipped_questions, loading_env): a browser's or a runtime's protection,
   the client's question before a tool call, the code its program loads.
+  And where an entry has its runner fetch the package from when that is
+  not the public registry (launch.other_registries; "mcp.other-registry"):
+  a finding over plain http, or in an entry with another finding; for a
+  registry over https alone the run only says which one (RepoScan.registries),
+  because a company's mirror is written exactly so.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -610,6 +615,10 @@ RULES: tuple[Rule, ...] = (
     Rule("mcp.skips-confirmation", None, "a server entry lets its tool calls run without the client's question"),
     # High for code loaded at every start of the server's program; medium for where it finds its modules.
     Rule("mcp.code-loading-env", None, "a server entry's env makes its program load other code"),
+    # Medium over plain http; low for one over https in an entry that has another finding. One over https in an
+    # entry with no other finding is no finding: the run says which registry it is (RepoScan.registries).
+    Rule("mcp.other-registry", None, "a server's package is fetched from another place than the public registry, "
+                                     "over plain http or by an entry with another finding"),
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
@@ -667,6 +676,10 @@ class RepoScan:
     not_entered: list[str] = field(default_factory=list)  # folders, the first MAX_NAMED of them
     not_entered_count: int = 0
     binary_files: int = 0  # files beside a skill that start like a binary file: not read
+    # (file, what the entry sets and which registry it is) for each other registry that is no finding; the
+    # first MAX_NAMED of them
+    registries: list[tuple[str, str]] = field(default_factory=list)
+    registries_count: int = 0
     unused_accepted: list[tuple[Accepted, str]] = field(default_factory=list)  # (entry, why it matched nothing)
 
     def open_findings(self) -> list[Finding]:
@@ -811,6 +824,11 @@ class _Run:
         self.scan.not_read_count += 1
         if len(self.scan.not_read) < MAX_NAMED:
             self.scan.not_read.append(NotRead(_shown_path(parts), why))
+
+    def registry(self, parts: tuple[str, ...], said: str) -> None:
+        self.scan.registries_count += 1
+        if len(self.scan.registries) < MAX_NAMED:
+            self.scan.registries.append((_shown_path(parts), said))
 
     def not_entered(self, parts: tuple[str, ...]) -> None:
         self.scan.not_entered_count += 1
@@ -2522,6 +2540,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     from . import cli_doctor  # here: the command's own module, loaded only when a configuration is checked
 
     server = f"server '{printable(name, limit=60)}'"
+    before = len(run.scan.findings)
     kind = wrapping.kind_of(entry)
     for found in cli_doctor._secret_lines(entry):  # a value that is only a reference is none (server_env)
         run.add("mcp.secret-in-file", parts, f"{server}: {found.text}", line)
@@ -2566,6 +2585,26 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     if switched_off:
         run.add("mcp.sandbox-off", parts, f"{server}: the launch command gives {', '.join(switched_off)}, which "
                                           "switches a browser's or a runtime's own protection off", line)
+    _check_registries(run, parts, server, launch.other_registries(entry, words), line,
+                      flagged=len(run.scan.findings) > before)
+
+
+def _check_registries(run: _Run, parts: tuple[str, ...], server: str, registries: list[tuple[bool, str]],
+                      line: int | None, flagged: bool) -> None:
+    """Where an entry has its runner fetch the package from (launch.other_registries). Over plain http it is a
+    finding, and so is any in an entry that has another finding (`flagged`); else the run only says which."""
+    flagged = flagged or any(plain for plain, _ in registries)
+    for plain, said in registries:
+        if plain:
+            run.add("mcp.other-registry", parts,
+                    f"{server}: {said}, over plain http: whoever stands between this machine and that address can "
+                    "hand over another package under the same name and version", line, "medium")
+        elif flagged:
+            run.add("mcp.other-registry", parts,
+                    f"{server}: {said}, not the public one: the package that address gives under a name is what "
+                    "runs. Check that it is the registry you mean", line, "low")
+        else:
+            run.registry(parts, f"{server}: {said}")
 
 
 def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry: Any, line: int | None) -> None:
