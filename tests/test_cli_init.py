@@ -383,9 +383,9 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     # MCP clients' own configuration, which no tool description names.
     ONLY_IN_THE_PRESET = frozenset({
         "azure", "pgpass", "gcloud", "github-copilot", "vscode", "code", "user",
-        "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth", "gem",
-        # Gemini CLI's sign-in and token files (0.12.0). The detector does not name them yet.
-        "gemini", "oauth_creds", "mcp-oauth-tokens", "a2a-oauth-tokens", "gemini-credentials",
+        "claude_desktop_config", "git-cr", "id_ed2", "gem",
+        # The agents' sign-in file: the detector writes the name for views in which "_" is a space.
+        "oauth_creds",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
@@ -393,6 +393,9 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     ONLY_IN_THE_DETECTOR = frozenset({
         "desktop", "etc", "passwd", "shadow", "self",
         "pub", "known", "hosts", "authorized", "keys2",
+        # "oauth_creds", as the detector writes it; and Qwen Code's folder, whose sign-in files the detector
+        # names since 0.13.0.
+        "oauth", "creds", "qwen",
     })
 
     @classmethod
@@ -411,7 +414,10 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         preset = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
         detected = re.compile(detector._CREDENTIAL_FILE)
         for name in ("~/.ssh", ".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", ".gnupg",
-                     "id_rsa", "id_ed25519", "/proc/self/environ", ".config/gh", "claude_desktop_config.json"):
+                     "id_rsa", "id_ed25519", "/proc/self/environ", ".config/gh", "claude_desktop_config.json",
+                     ".claude/.credentials.json", ".codex/auth.json", ".gemini/oauth_creds.json",
+                     ".gemini/mcp-oauth-tokens.json", ".gemini/a2a-oauth-tokens.json",
+                     ".gemini/gemini-credentials.json"):
             for pattern in (preset, detected):
                 with self.subTest(name=name, pattern=pattern.pattern[:24]):
                     self.assertTrue(pattern.search(name))
