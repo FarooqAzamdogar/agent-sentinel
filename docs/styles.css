@@ -12,7 +12,8 @@
             or the visitor picks it (data-theme on the html element): a warm
             off-white page, white cards, dark ink, the same accent. Screens
             (code, terminal, verdicts, the audit log) stay dark in both, so
-            they carry their own copies of the decision colors.
+            they carry their own copies of the decision colors. On paper
+            everything is day's ink on white, screens included.
 
    Color    Roles, not hues. Each role is a token below.
               bg, bg-2                  the page, and the bands across it
@@ -56,8 +57,12 @@
               - the attack timeline's line fills as it is read
               - the reading bar under the header, the nav's sliding marker
               - the hero lights drift slowly
+            Where one thing replaces another in the same place (the
+            checkpoint's verdict, question and outcome), the old one leaves
+            before the new one arrives. The menu fades in and goes at once.
             "Pause animations" (in the header and on the checkpoint) stops
-            it all for the visit, and so does prefers-reduced-motion.
+            it all for the visit, and so does prefers-reduced-motion, which
+            takes the Pause buttons away: there is nothing left to pause.
 
    Promise  Nothing is hidden behind the script. A thing that will rise in
             is hidden only under html.motion, which site.js sets when motion
@@ -549,16 +554,19 @@ pre {
 }
 
 .btn--primary {
+  isolation: isolate;
   background: var(--grad);
   color: var(--accent-ink);
   box-shadow: var(--glow);
 }
 
-/* The hover's extra light: a white veil that fades in over the gradient. */
+/* The hover's extra light: a white veil that fades in over the gradient, and
+   under the label, which keeps its ink. */
 .btn--primary::before {
   content: "";
   position: absolute;
   inset: -1px;
+  z-index: -1;
   border-radius: inherit;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.08));
   opacity: 0;
@@ -1296,7 +1304,9 @@ html:not(.js) .motion-toggle {
   color: var(--text);
 }
 
-/* The menu: a full-screen sheet below 70em, a row in the bar from there. */
+/* The menu: a full-screen sheet below 70em, a row in the bar from there. It
+   fades in and goes at once: a sheet that fades out is read through the page
+   under it, and would show for a moment when the window is made narrower. */
 .site-nav {
   position: fixed;
   inset: var(--header-h) 0 0;
@@ -1311,14 +1321,13 @@ html:not(.js) .motion-toggle {
   visibility: hidden;
   opacity: 0;
   transform: translateY(-0.5rem);
-  transition: opacity var(--t2) var(--ease), transform var(--t2) var(--ease), visibility 0s linear var(--t2);
 }
 
 .site-nav.is-open {
   visibility: visible;
   opacity: 1;
   transform: none;
-  transition-delay: 0s;
+  transition: opacity var(--t1) var(--ease), transform var(--t2) var(--ease);
 }
 
 .menu-open {
@@ -1526,6 +1535,11 @@ html:not(.js) .site-nav a {
     opacity: 0;
     transform: translateY(-0.375rem) scale(0.98);
     transform-origin: 100% 0;
+  }
+
+  /* Without the script it opens under the pointer, and waits a moment before
+     it goes so that the pointer can cross the gap to it. */
+  html:not(.js) .site-nav__sub {
     transition: opacity var(--t2) var(--ease), transform var(--t2) var(--ease), visibility 0s linear var(--t2);
   }
 
@@ -1535,7 +1549,7 @@ html:not(.js) .site-nav a {
     visibility: visible;
     opacity: 1;
     transform: none;
-    transition-delay: 0s;
+    transition: opacity var(--t2) var(--ease), transform var(--t2) var(--ease);
   }
 
   .site-nav__sub a,
@@ -2097,6 +2111,31 @@ html:not(.js) .hero {
   transform: none;
 }
 
+/* The gate's verdict changes as a scenario plays. The old word leaves before
+   the new one arrives, so the two are never read through each other. */
+.cp__node--gate .cp__tags > * {
+  transition-duration: var(--t1);
+}
+
+.cp__node--gate .cp__tags > .is-on {
+  transition-duration: var(--t2);
+  transition-delay: var(--t1);
+}
+
+/* On the upright scene what travels passes behind the verdict, which is
+   opaque for that. */
+.cp__tags > .status--ok {
+  background: linear-gradient(var(--ok-bg), var(--ok-bg)), var(--bg-2);
+}
+
+.cp__tags > .status--ask {
+  background: linear-gradient(var(--ask-bg), var(--ask-bg)), var(--bg-2);
+}
+
+.cp__tags > .status--bad {
+  background: linear-gradient(var(--bad-bg), var(--bad-bg)), var(--bg-2);
+}
+
 .cp__tag {
   color: var(--faint);
   font-size: 0.75rem;
@@ -2218,9 +2257,17 @@ html:not(.js) .hero {
   min-height: 2.75rem;
 }
 
+/* The call and the question share one place: whichever leaves is gone before
+   the other arrives. */
 .cp__bar > * {
   grid-area: 1 / 1;
-  transition: opacity var(--t2) var(--ease), transform var(--t2) var(--ease);
+  transition: opacity var(--t2) var(--ease) var(--t1), transform var(--t2) var(--ease) var(--t1);
+}
+
+.cp__prompt:not(.is-on),
+.cp__prompt.is-on + .cp__now {
+  transition-duration: var(--t1);
+  transition-delay: 0s;
 }
 
 .cp__now {
@@ -2323,20 +2370,22 @@ html:not(.js) .hero {
   line-height: 1.5;
 }
 
-/* With the script, one outcome shows at a time, in the room of the longest. */
+/* With the script, one outcome shows at a time, in the room of the longest.
+   The one that was showing leaves before the next arrives. */
 .js .cp__step {
   grid-area: 1 / 1;
   visibility: hidden;
   opacity: 0;
   transform: translateY(0.375rem);
-  transition: opacity var(--t2) var(--ease), transform var(--t2) var(--ease), visibility 0s linear var(--t2);
+  transition: opacity var(--t1) var(--ease), transform var(--t1) var(--ease), visibility 0s linear var(--t1);
 }
 
 .js .cp__step.is-current {
   visibility: visible;
   opacity: 1;
   transform: none;
-  transition-delay: 0s;
+  transition-duration: var(--t2), var(--t2), 0s;
+  transition-delay: var(--t1);
 }
 
 .cp__log {
@@ -2436,6 +2485,16 @@ html:not(.js) .hero {
 
 .cp__pause {
   margin-left: auto;
+}
+
+/* Shown in place of the Pause button to a visitor who asked their device for
+   reduced motion: nothing here moves for them, and there is nothing to pause. */
+.cp__still {
+  display: none;
+  margin: 0 0 0 auto;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.4;
 }
 
 /* Without the script nothing plays: all four outcomes are listed. */
@@ -4501,6 +4560,24 @@ html.motion [data-reveal].is-in {
   transform: none;
 }
 
+/* A step of the attack keeps its number where it is, whole, so that the rail
+   never shows through it: only its card rises in. */
+html.motion .story__step[data-reveal] {
+  opacity: 1;
+  transform: none;
+}
+
+html.motion .story__step[data-reveal] .story__body {
+  opacity: 0;
+  transform: translateY(1rem);
+  transition: opacity var(--t4) var(--ease) var(--d, 0ms), transform var(--t4) var(--ease) var(--d, 0ms);
+}
+
+html.motion .story__step[data-reveal].is-in .story__body {
+  opacity: 1;
+  transform: none;
+}
+
 /* The demo's six lines arrive one after another. */
 html.motion .terminal[data-reveal] .tline {
   opacity: 0;
@@ -4617,6 +4694,16 @@ html.motion .story__step[data-reveal].is-in .mock__hidden {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+
+  /* Nothing moves, so a button that pauses has nothing to do: it goes, and
+     the checkpoint says why its picture is still. */
+  .motion-toggle {
+    display: none;
+  }
+
+  .js .cp__still {
+    display: block;
+  }
 }
 
 /* ---------- Forced colors, and print ---------- */
@@ -4676,16 +4763,91 @@ html.motion .story__step[data-reveal].is-in .mock__hidden {
     display: none;
   }
 
+  /* Lines and marks that are drawn with a background, which forced colors
+     take away: each gets a system color to be drawn in. */
+  .cp__lane,
+  .story__rail,
+  .limits__list li::before,
+  .live__dot {
+    background: CanvasText;
+  }
+
+  /* The place kept for a line of the audit log not yet written: an outline. */
+  .js .cp__line::before {
+    border: 1px solid CanvasText;
+  }
+
+  .cp__tags > .status {
+    background: Canvas;
+  }
+
   :focus-visible {
     outline-color: Highlight;
   }
 }
 
 @media print {
+  /* Paper is white whatever the theme: day's inks everywhere, and the screens
+     (code, the terminal, the audit log) as paper too, in dark ink. */
+  :root,
+  :root[data-theme],
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-2: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #f6f4ef;
+    --surface-3: #ebe8e1;
+    --line: rgba(27, 22, 50, 0.16);
+    --line-2: rgba(27, 22, 50, 0.3);
+    --edge: #827f98;
+    --text: #15141f;
+    --muted: #474659;
+    --faint: #626176;
+    --link: #5539cf;
+    --accent: #6a52e6;
+    --accent-2: #0c9086;
+    --accent-soft: rgba(106, 82, 230, 0.1);
+    --accent-line: rgba(106, 82, 230, 0.4);
+    --grad-text: linear-gradient(100deg, #6d4ff2 0%, #5539cf 42%, #0a8a80 100%);
+    --screen: #ffffff;
+    --screen-2: #f6f4ef;
+    --screen-line: rgba(27, 22, 50, 0.16);
+    --screen-line-2: rgba(27, 22, 50, 0.3);
+    --screen-text: #15141f;
+    --screen-muted: #474659;
+    --t-comment: #626176;
+    --t-key: #5539cf;
+    --t-string: #0a6b63;
+  }
+
+  :root,
+  :root[data-theme],
+  :root:not([data-theme="dark"]),
+  .code,
+  .terminal,
+  .verdict,
+  .cp__log {
+    --ok: #06744f;
+    --ok-bg: rgba(6, 116, 79, 0.09);
+    --ok-line: rgba(6, 116, 79, 0.32);
+    --ask: #8f4c06;
+    --ask-bg: rgba(180, 100, 10, 0.1);
+    --ask-line: rgba(143, 76, 6, 0.34);
+    --bad: #bd1a41;
+    --bad-bg: rgba(189, 26, 65, 0.08);
+    --bad-line: rgba(189, 26, 65, 0.32);
+  }
+
+  /* What is there to be pressed, to stay in place as the page scrolls, or to
+     move. The checkpoint's picture is one of them: its four outcomes print. */
+  .skip-link,
   .site-header,
   .to-top,
   .hero__lights,
+  .cta__art,
   .cp__picker,
+  .cp__stage,
   .cp__controls,
   .tools__controls,
   .live,
@@ -4698,19 +4860,77 @@ html.motion .story__step[data-reveal].is-in .mock__hidden {
     padding-top: 1rem;
   }
 
-  /* On paper nothing waits to be scrolled to. */
+  /* Without its background the main button is only its words: an outline
+     keeps it a button. */
+  .btn--primary {
+    border-color: var(--line-2);
+  }
+
+  /* A shadow prints as a grey smudge. */
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  /* Ink that is a gradient cut to the letters does not print without
+     backgrounds, which printing leaves out unless it is asked for them. */
+  .grad,
+  .notfound__art {
+    background: none;
+    color: var(--link);
+    -webkit-text-fill-color: currentColor;
+  }
+
+  /* On paper nothing waits to be scrolled to, picked or opened. */
   html.motion [data-reveal],
   html.motion .terminal[data-reveal] .tline,
-  html.motion .story__step[data-reveal] .mock__hidden {
+  html.motion .story__step[data-reveal] .story__body,
+  html.motion .story__step[data-reveal] .mock__hidden,
+  .js .cp__step,
+  .js .cp__line > * {
+    visibility: visible !important;
     opacity: 1 !important;
     transform: none !important;
+  }
+
+  .js .cp__step {
+    grid-area: auto;
+  }
+
+  .js .cp__step + .cp__step {
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .js .cp__line::before {
+    content: none;
+  }
+
+  .faq__item::details-content,
+  .more::details-content {
+    content-visibility: visible;
+  }
+
+  /* A line of code too long for the paper wraps, where a screen scrolls. */
+  pre {
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    break-after: avoid;
   }
 
   .card,
   .tool,
   .story__body,
   .qs__step {
-    box-shadow: none;
     break-inside: avoid;
   }
 }
