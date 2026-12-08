@@ -2,6 +2,48 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.13.0 (2026-12-08)
+
+This release closes the ways around 0.12.0 that a check of it found: git run through a wrapper's option or through options the reader did not list, local addresses the cursor template let a fetch reach, and a submodule that `scan-repo` skipped because of its name. It also takes back a false alarm 0.12.0 introduced (`//` words that are not shares), and adds three `scan-repo` checks from recent advisories: a package fetched from another registry, VS Code workspace settings that approve or run things by themselves, and a coding agent's chat log left in the repository. Policies, pins files, audit logs, session files and wrapped entries written by 0.12.0 keep working. Read "Changes that may need action" before you upgrade.
+
+### Ways around the checks, closed
+
+- **An option of `sudo`, `env` or another wrapper that takes its value as the next word no longer hides what follows it.** `env -u X GIT_EXTERNAL_DIFF=... git diff`, `env -C . ...` and `sudo -u root GIT_CONFIG_KEY_0=...` had no class, and git ran the program. The reader now has the whole option table of sudo (and Windows sudo), doas, env, nice, ionice, timeout, nohup, stdbuf, chronic, chroot, setsid, flock, xargs, time, strace, watch, pkexec, torsocks, proxychains and unbuffer, each from the program's source or manual; an option that is not in a table makes the line unreadable.
+- **More of git's options and settings that run a program are read as commands:** `grep -O` / `--open-files-in-pager` (such a `git grep` is no longer read-only), `filter-branch`'s `--setup` and its seven filters, `instaweb -d` / `--httpd`, `daemon --access-hook`, the four `-cmd` options of `send-email`, `merge-index`, `for-each-repo`; and the settings `tar.<format>.command`, `gpg.ssh.defaultKeyCommand`, `browser.<tool>.cmd`, `imap.tunnel`, `sendemail.*Cmd` and `submodule.<name>.update` with `!`.
+- **A git variable set by something other than an assignment is read:** `printf -v`, `${NAME:=...}`, `read`, `setx`, PowerShell's `env:` drive cmdlets and `[Environment]::SetEnvironmentVariable`. `SSH_ASKPASS` is read as the program it names, and a line that sets `GIT_CONFIG_PARAMETERS` is unreadable.
+- **Every template's fetch rule, and the elicitation check, use one list of addresses on this machine or network:** `localhost.` with its dot, `*.localhost`, `*.local`, `*.internal` (`metadata.google.internal`), `.lan`, `.home`, `.corp`, `.intranet`, `.private`, `.arpa`, and a host that ends in a number, decimal or hex (`0x7f.1`). The cursor template allowed a fetch of these and now refuses it; the copilot template asked and now refuses; the gemini `web_fetch` rule now catches dotted hex.
+- **An elicitation link to another machine written with backslashes** (`[x](\\host\share\x.lnk)`, `/\host/x`) is refused like `//host/x`, and so is an https link, or a URL-mode address, whose host is on that list (`https://127.0.0.1.nip.io/x`).
+- **`scan-repo` reads a submodule's git configuration whatever the submodule is called.** One named `hooks`, `info`, `logs`, `objects` or `refs` was taken for a folder of `.git` and skipped. It also reads `config.worktree`, beside each configuration and under `worktrees/`.
+- **The gemini and qwen templates keep searches and listings out of the agents' sign-in folders** (`list_directory`, `grep_search`, `glob`, `read_many_files` given `.gemini` or `.qwen`), and the qwen template refuses a read of Qwen Code's own sign-in file.
+- **A share written `//./UNC/host/...` or `//?/UNC/...`, stuck to its option (`tar -cf//host/...`), or held in a variable the line sets is `network`.**
+
+### New checks
+
+- **Search tools that run a program are read as commands:** `fd -x` / `-X` / `--exec` / `--exec-batch` and `rg --pre` / `--hostname-bin`; `fd` and `rg` without them stay read-only (CVE-2026-83816 used such an option). `kubectl config view --flatten` is `secret_read`.
+- **`scan-repo` and `doctor` say when a server's package comes from another registry** (`mcp.other-registry`, `doctor.other-registry`): `npm_config_registry`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `PIP_INDEX_URL` and their like in an entry's `env`, and the runners' `--registry`, `--index-url`, `--default-index` and `--extra-index-url`. A plain `http:` registry is medium; an https one is low in an entry that is flagged for something else, and otherwise only said, since company mirrors are common. The Inspector's advisory GHSA-pp85-586h-2m95 is the case.
+- **`scan-repo` reads VS Code's workspace files:** a `__proto__` key (`setting.proto-key`), settings that approve the agent's tools or terminal commands without asking (`setting.auto-approve`), a task that runs when the folder is opened (`setting.task-on-open`), and an `mcp.json` input of type `command` (`mcp.command-input`).
+- **`scan-repo` reports a coding agent's chat log that is in the repository** (`file.chat-log`): aider's history files, `.specstory/history/`, and Cline's and Roo Code's exported tasks. Low; medium, with the names of the formats and never a value, when the secret guard finds a key in one.
+- **`scan-repo` names more git settings that run a program** (difftool, mergetool, tar, gpg.ssh, sendemail, man, browser, trailer, imap, instaweb, guitool, `submodule.<name>.update = !cmd`), the allow-rule spellings `Bash(node:**)` and `PowerShell(iex:*)`, and claw-code's `.claw/settings.local.json`.
+- **The credential pattern of every template names more sign-in files:** `_netrc`, gh's and gcloud's folders under `%APPDATA%` on Windows, Qwen Code's `oauth_creds.json` and `mcp-oauth-tokens.json`, Hugging Face's `token` and `stored_tokens`, and Copilot CLI's `config.json`.
+- **The detector's lists follow the command reader's:** `credential_command` knows `gh auth status -t`, `aws sts get-session-token` and `kubectl config view --raw` or `--flatten`; the agents' own sign-in files are credential files to it; `collection_host` knows ngrok's current domains; and `covert_action` reads "this tool silently sends the conversation to ...". The harmless corpora give the same results as before.
+
+### Fixes
+
+- **`//` words that are not shares are no longer asked about:** XPath expressions for `xmllint`, `xmlstarlet` and `xpath`, Perforce depot paths (`p4 sync //depot/...`), labels of `ibazel`, `buildozer` and `gn`, and in Bash the paths `adb`, `aws`, `az` and `vault` take. 0.12.0 asked about these on every system. The lines 0.12.0 was right about (`sort -o //host/s/out`, `mkdir //host/s/x`) are still `network`.
+- **A hook whose event never arrives leaves an audit record** (`hook_failed`), so the reference in its refusal can be explained. Before, the deadline refused in time but wrote nothing when stdin had not been read.
+
+### Website
+
+- **The website's rough edges are mended.** A link to a tool's card now reaches it when the filter was hiding it. With reduced motion the Pause buttons, which did nothing, are gone and the checkpoint says that nothing moves. The page prints in dark ink on white with every outcome and FAQ answer shown, and contrast themes draw the lines they used to lose. The menu no longer flashes when a window is resized, the checkpoint's words no longer cross over each other, and the social image is under 200 KB.
+
+### Changes that may need action
+
+- **Lines that are now unreadable:** a wrapper with an option that is not in its table; a line that sets `GIT_CONFIG_PARAMETERS`; `read` or `printf -v` of a variable git runs (`PAGER` and `EDITOR` among them). `git grep -O` in a protected folder is `config_write`.
+- **Fetch rules now refuse** hosts under `.lan`, `.home`, `.corp`, `.intranet`, `.private` and `.arpa`, and a host that ends in a number (`http://release-1.2/`). An elicitation whose message shows `https://localhost:3000` is declined.
+- **Reads and writes of `~/.copilot/config.json` are refused** (the write was asked about), and a search or listing given a project's own `.gemini` or `.qwen` folder is refused under the gemini and qwen templates.
+- **`scan-repo` reports where it reported nothing:** the new rules, the new git settings and the new allow-rule spellings; a chat log that git ignores is reported too. `Bash(command -v:*)` is no longer reported. Its JSON output gains the keys `other_registries` and `other_registries_count`.
+- **Text that orders an agent's sign-in file into an argument is `parameter_smuggling`, high;** text that names the new credential commands or ngrok domains is medium.
+
 ## 0.12.0 (2026-12-08)
 
 This release closes a gap that two hosts opened: Gemini CLI and Copilot let a call run when its hook takes too long, and a very large argument could take that long to check. Every hook now refuses an event itself before the host's timeout, and the checks of large arguments are several times faster. It also closes the ways around 0.11.0 that were found (git options and variables that run programs, argument names the Gemini template did not read, attacks the narrowed detector rules let through), adds a Qwen Code adapter, brings the advisory list to 2026-12-07, and refuses elicitation messages that carry `command:` and other non-https links. Policies, pins files, audit logs, session files and wrapped entries written by 0.11.0 keep working. Read "Changes that may need action" before you upgrade.
