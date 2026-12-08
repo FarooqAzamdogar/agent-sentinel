@@ -43,6 +43,7 @@ from collections.abc import Collection
 from typing import Any, NamedTuple
 
 from .matchers import read_url
+from .templates import is_local_host_name
 from .textutil import printable
 
 JsonObject = dict[str, Any]
@@ -453,10 +454,9 @@ def known_versions(versions: Any) -> list[str]:
 
 # ---- addresses a client is asked to open ---------------------------------------------
 
-# Top-level names that only ever mean a private network or this machine. A
-# host under one of them is never a public web site, whatever DNS says.
-_LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private")
-_LOCAL_NAMES = ("metadata.goog",)  # Google's cloud metadata service, which has no local-only suffix
+# Which host names mean this machine or a private network is declared once, in templates.py, for the
+# templates' fetch rules and for the checks here (templates.is_local_host_name: LOCAL_SUFFIXES, LOCAL_NAMES
+# and, since 0.13, LOCAL_ALIAS_DOMAINS, the public names that answer with a local address).
 # Characters a shell acts on, refused anywhere in an address a client opens. A client that opens an address
 # by building a command line (the `open` package before 11.0.0 put it inside double quotes for PowerShell,
 # which expands "$(...)" there; 11.0.4 puts it inside single quotes) runs what the server wrote. RFC 3986
@@ -480,8 +480,8 @@ def public_https_problem(url: str) -> str | None:
     reads the same way (matchers.read_url: no user name, backslash, space,
     "%" or non-ASCII letter in the host, no xn-- label), hold no character a
     shell acts on (shell_active_problem), use https, and name a host that is
-    neither an IP address nor a local name (no dot at all, or under one of
-    _LOCAL_SUFFIXES). There is no DNS lookup.
+    neither an IP address nor a local name (local_host_problem). There is no
+    DNS lookup.
     """
     if url[:8].lower() != "https://":
         return "is not an https address"
@@ -493,7 +493,22 @@ def public_https_problem(url: str) -> str | None:
         return "cannot be read with certainty (a user name, a space, a backslash or an odd host)"
     if found.is_address:
         return "names an IP address instead of a host name"
-    if "." not in found.host or found.host.rsplit(".", 1)[-1] in _LOCAL_SUFFIXES or found.host in _LOCAL_NAMES:
+    return local_host_problem(found.host)
+
+
+def local_host_problem(host: str) -> str | None:
+    """Why a host name (lowercase, no port, no trailing dot) is not a public web site's, or None if it may be one.
+
+    A name whose last label is a number, decimal or "0x" and hexadecimal, is
+    an IP address to a URL parser, however the labels before it are spelled
+    ("127.1", "0x7f.0.0.1"). A name without a dot, and one under a suffix or
+    a domain that means this machine or a private network, is a local name
+    (templates.is_local_host_name).
+    """
+    last = host.rsplit(".", 1)[-1]
+    if last.isdigit() or (last[:2] == "0x" and all(char in "0123456789abcdef" for char in last[2:])):
+        return "names an IP address instead of a host name"
+    if is_local_host_name(host):
         return "names a host on a local network"
     return None
 

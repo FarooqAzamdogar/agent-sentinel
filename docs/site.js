@@ -1154,7 +1154,8 @@
 
   // Without this script every card shows. With it, a chip shows one group
   // and the box keeps the cards whose name, purpose or example holds every
-  // word typed. A link to a card (#tool-...) opens its output.
+  // word typed. A link to a card (#tool-...) shows the card, whatever the
+  // filter was hiding, opens its output and goes to it.
   function initTools() {
     var controls = document.querySelector('[data-tools-controls]');
     var input = controls ? controls.querySelector('[data-tools-find]') : null;
@@ -1218,24 +1219,34 @@
       choose('all');
     }
 
-    // The card a link names is never left hidden by the filter, and its
-    // output is open when the visitor arrives.
-    function openLinked() {
+    // The tool card that a fragment (#tool-...) names, or null.
+    function linked(fragment) {
       var target = null;
       try {
-        target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+        target = document.getElementById(decodeURIComponent(fragment.slice(1)));
       } catch (err) {
         target = null;
       }
-      if (!target || !target.classList.contains('tool')) {
+      return target && target.classList.contains('tool') ? target : null;
+    }
+
+    // The card a link names is never left hidden by the filter, and its
+    // output is open when the visitor arrives. A browser does not scroll to
+    // a hidden card, so one that had to be shown is scrolled to here.
+    function openLinked(target) {
+      if (!target) {
         return;
       }
-      if (target.hidden) {
+      var wasHidden = target.hidden;
+      if (wasHidden) {
         showAll();
       }
       var output = target.querySelector('details');
       if (output) {
         output.open = true;
+      }
+      if (wasHidden) {
+        target.scrollIntoView();
       }
     }
 
@@ -1251,9 +1262,22 @@
         input.focus();
       });
     }
-    window.addEventListener('hashchange', openLinked);
+    // A click on a link to a card is answered here, before the browser
+    // follows it: when the address already names the card no hashchange
+    // comes, and the card may be hidden all the same. A click that opens the
+    // link somewhere else (another tab, a new window) leaves this page alone.
+    document.addEventListener('click', function (event) {
+      var link = event.target && event.target.closest ? event.target.closest('a[href^="#tool-"]') : null;
+      var elsewhere = event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+      if (link && !elsewhere) {
+        openLinked(linked(link.getAttribute('href')));
+      }
+    });
+    window.addEventListener('hashchange', function () {
+      openLinked(linked(window.location.hash));
+    });
     apply();
-    openLinked();
+    openLinked(linked(window.location.hash));
   }
 
   // ---------- Motion: what rises in, and the checkpoint ----------
@@ -1620,8 +1644,13 @@
     // Called at the start and whenever motion is paused, resumed or the tab
     // comes back: not moving, a scenario in flight jumps to its end, and the
     // first one shows its end state so that the picture says something.
+    // "Play again" has nothing to play then, and says so by being disabled.
     return function update() {
-      if (!canMove || !motionAllowed()) {
+      var still = !canMove || !motionAllowed();
+      if (replay) {
+        replay.disabled = still;
+      }
+      if (still) {
         if (playing || !lines[current].classList.contains('is-written')) {
           play(current);
         }

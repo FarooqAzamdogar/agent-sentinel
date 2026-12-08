@@ -1156,6 +1156,112 @@ class PublicNamesOfLocalAddresses(unittest.TestCase):
                     self.assertLess(time.perf_counter() - start, 5.0)
 
 
+class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
+    """What counts as this machine or this network is declared once (templates.LOCAL_SUFFIXES, LOCAL_NAMES,
+    LOCAL_ALIAS_DOMAINS, and every spelling of an IP address), and every template that has a fetch tool is held
+    to one list here. The cursor and copilot templates, whose rule is a pattern alone, let the local names and a
+    dotted hexadecimal address through until 0.13, and the gemini template the dotted hexadecimal address."""
+
+    FETCHES = PublicNamesOfLocalAddresses.FETCHES
+    NAMES = ("http://localhost/admin", "http://localhost./admin", "http://LOCALHOST:8080/",
+             "http://app.localhost:3000/admin", "http://printer.local/", "http://printer.local./x",
+             "http://db.internal:5432/", "http://metadata.google.internal/computeMetadata/v1/",
+             "http://router.home.arpa/", "http://nas.lan/", "http://nas.LAN:8080/x", "http://wiki.corp/",
+             "http://tv.home/", "http://files.intranet/", "http://db.private/", "http://metadata.goog/",
+             "http://router/", "https://app.localhost/", "https://printer.local/status")
+    ADDRESSES = ("http://127.0.0.1:8080/admin", "http://2130706433/admin", "http://0x7f000001/admin",
+                 "http://0177.0.0.1/admin", "http://127.1/admin", "http://0x7f.1/admin", "http://0x7f.0.0.1/admin",
+                 "http://0x7f.0x0.0x0.0x1/admin", "http://0X7F.1/", "http://127.0.0.1./admin", "http://0/admin",
+                 "http://[::1]/", "http://[::ffff:127.0.0.1]/admin", "http://[::ffff:7f00:1]/admin",
+                 "http://[0:0:0:0:0:0:0:1]/admin", "http://169.254.169.254/latest/meta-data/",
+                 "http://0xa9.0xfe.0xa9.0xfe/latest/meta-data/", "http://0xa9fe.43518/latest/meta-data/",
+                 "http://169.254.43518/latest/meta-data/", "http://[fd00:ec2::254]/latest/meta-data/",
+                 "http://192.168.1.1/", "http://192.168.257/", "http://10.1/", "https://10.0.0.5:8443/x",
+                 "http://0x7f.1", "http://0x7f.1?x=1", "http://0x7f.1:8080/")
+    # A host part that cannot be read with certainty reaches whatever its last reader makes of it.
+    UNREADABLE = ("http://user@127.0.0.1/", "http://example.com@127.0.0.1/", "http:\\\\127.0.0.1\\admin",
+                  "http://127.0.0.1%2e/", "http://１２７.0.0.1/", "http://example.com\\@127.0.0.1/")
+    # Public names that only hold "local", "internal", a local suffix as a word of their own, or digits.
+    PUBLIC = ("https://example.com/page", "https://internal.example.com/", "https://local.example.com/x",
+              "https://localhost.example.com/", "https://my-internal.dev/", "https://thelocal.se/",
+              "https://blog.localhost.run/", "https://lan.example.org/", "https://home.example.com/",
+              "https://corp.example.com/", "https://private.example.org/", "https://intranet.example.com/",
+              "https://arpa.example.net/", "https://new.homes/", "https://open.land/", "https://internal.io/",
+              "https://3m.com/", "https://1password.com/", "https://web3.example.com/",
+              "https://127-0-0-1.example.com/", "https://1.1.1.1.example.com/", "https://0x.org/",
+              "https://0x7f.example.com/", "https://example.com/127.0.0.1", "https://example.com/?host=localhost",
+              "https://docs.python.org/3.13/library/re.html", "https://example.com:8443/x", "https://192.com/",
+              "https://example.com/0x7f.1", "https://example.com./x", "HTTPS://Example.COM/Page")
+
+    def arguments(self, template, url):
+        tool, argument = self.FETCHES[template]
+        return tool, {argument: f"Summarize {url} please" if argument == "prompt" else url}
+
+    def test_every_template_with_a_fetch_tool_is_held_to_the_list(self):
+        fetch_tools = {tool for tool, _ in self.FETCHES.values()}
+        for name in templates.TEMPLATES:
+            if fetch_tools & set(templates.template(name)["tools"]):
+                self.assertIn(name, self.FETCHES)
+
+    def test_each_fetch_rule_refuses_every_local_name_and_every_spelling_of_a_local_address(self):
+        for template in self.FETCHES:
+            policy = Policy.from_dict(templates.template(template))
+            for url in (*self.NAMES, *self.ADDRESSES, *self.UNREADABLE):
+                with self.subTest(template=template, url=url):
+                    self.assertEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
+
+    def test_no_fetch_rule_refuses_a_public_name_that_only_looks_local(self):
+        for template in self.FETCHES:
+            policy = Policy.from_dict(templates.template(template))
+            for url in self.PUBLIC:
+                with self.subTest(template=template, url=url):
+                    self.assertNotEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
+
+    def test_the_names_are_declared_once_and_every_rule_is_made_from_them(self):
+        for suffix in ("localhost", "local", "internal", "arpa", "lan"):
+            self.assertIn(suffix, templates.LOCAL_SUFFIXES)
+        hosts = templates.fetch_denies()[0]["hosts"]
+        self.assertIn("localhost", hosts)
+        for suffix in templates.LOCAL_SUFFIXES:
+            self.assertIn("." + suffix, hosts)
+            for pattern in (templates.LOCAL_NETWORK_URL, templates.LOCAL_URL_IN_TEXT):
+                self.assertRegex(pattern, r"[(|]" + re.escape(suffix) + r"[|)]")
+            self.assertTrue(templates.is_local_host_name("printer." + suffix))
+            self.assertFalse(templates.is_local_host_name(suffix + ".example.com"))
+        for name in templates.LOCAL_NAMES:
+            self.assertIn(name, hosts)
+            self.assertTrue(templates.is_local_host_name(name))
+        for domain in templates.LOCAL_ALIAS_DOMAINS:
+            self.assertTrue(templates.is_local_host_name(domain))
+            self.assertTrue(templates.is_local_host_name("10.0.0.1." + domain))
+            self.assertFalse(templates.is_local_host_name("my" + domain))
+        self.assertTrue(templates.is_local_host_name("router"))
+        for name in ("example.com", "internal.example.com", "new.homes", "open.land", "localhost.run"):
+            self.assertFalse(templates.is_local_host_name(name), name)
+        # A policy written by 0.12.0 keeps loading and keeps refusing what it refused.
+        old = Policy.from_dict({"tools": {"fetch": {"action": "allow", "deny_args": [
+            {"arg": "url", "type": "url", "hosts": ["localhost", ".localhost", ".local", ".internal", ".home.arpa",
+                                                    "metadata.goog", "nip.io", ".nip.io"]},
+            {"arg": "url", "pattern": r"^\s*[a-z][a-z0-9+.-]*:/*(\[|[0-9.]+([:/?#]|$)|[^./?#:@]+([:/?#]|$))"}]}}})
+        self.assertEqual(old.evaluate("fetch", {"url": "http://printer.local/"}).action, "block")
+        self.assertEqual(old.evaluate("fetch", {"url": "https://example.com/"}).action, "allow")
+
+    def test_long_hostile_addresses_stay_quick(self):
+        patterns = [re.compile(templates.LOCAL_NETWORK_URL, re.IGNORECASE),
+                    re.compile(templates.LOCAL_URL_IN_TEXT, re.IGNORECASE)]
+        hostile = (("http://" + "0x1." * 60 + "g ") * 4_000, "http://" + "a.local" * 140_000 + "x",
+                   ("http://" + "9" * 250 + "x ") * 4_000, "http://" + "%" * 1_000_000,
+                   ("http://" + "a.lan." * 40 + "x ") * 4_000, "http://" + "0x" * 500_000,
+                   ("http://" + "1" * 254 + ". ") * 4_000, "http:" + "\\" * 1_000_000,
+                   ("http:// " * 125_000), "http://" + ".internal" * 110_000 + "x")
+        for text in hostile:
+            for pattern in patterns:
+                with self.subTest(text=text[:20], pattern=pattern.pattern[:20]):
+                    start = time.perf_counter()
+                    pattern.search(text)
+                    self.assertLess(time.perf_counter() - start, 5.0)
+
+
 # ---- POL-4: the README's hook policy -----------------------------------------------------------------------
 
 class ReadmeHookPolicy(IsolatedHomeTest):

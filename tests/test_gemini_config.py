@@ -6,6 +6,7 @@ Every file is in a temporary home: nothing of a real Gemini CLI is read, and not
 
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -437,13 +438,16 @@ class TheGeminiTemplate(unittest.TestCase):
         self.assertEqual(set(templates.GEMINI_HARMLESS_ARGUMENTS) - used, set())
 
     def test_the_search_entries_of_0_11_keep_their_positions(self):
-        """A rule id names an entry by its position: the 0.11 names come first, Gemini CLI's own after them."""
+        """A rule id names an entry by its position: the 0.11 names come first, Gemini CLI's own after them,
+        and after those the entries for the sign-in folders, which came with 0.13."""
         for tool, (folder, files) in (("glob", ("path", "pattern")), ("grep_search", ("path", "include"))):
             entries = self.spec["tools"][tool]["deny_args"]
             self.assertEqual([entries[0]["arg"], entries[1]["arg"]], [folder, files])
             self.assertIn("dir_path", [entry["arg"] for entry in entries[2:]])
-        self.assertEqual([entry["arg"] for entry in self.spec["tools"]["grep_search"]["deny_args"]],
-                         ["path", "include", "dir_path", "include_pattern"])
+        entries = self.spec["tools"]["grep_search"]["deny_args"]
+        self.assertEqual([entry["arg"] for entry in entries[:4]], ["path", "include", "dir_path", "include_pattern"])
+        self.assertEqual([entry["arg"] for entry in entries[4:]], ["path", "dir_path", "include", "include_pattern"])
+        self.assertEqual({entry["pattern"] for entry in entries[4:]}, {templates.SIGN_IN_FOLDER_PATTERN})
 
     def test_what_it_allows_and_refuses(self):
         home = Path(tempfile.gettempdir()).resolve() / "nobody"
@@ -477,6 +481,59 @@ class TheGeminiTemplate(unittest.TestCase):
         for wanted, calls in (("allow", allowed), ("block", refused)):
             for tool, args in calls:
                 self.assertEqual(self.policy.evaluate(tool, args).action, wanted, (tool, args))
+
+    def test_a_search_or_a_listing_given_an_agents_sign_in_folder_is_refused_like_the_file_in_it(self):
+        """read_file of ~/.gemini/oauth_creds.json was refused, while grep_search, glob and list_directory given
+        the folder, and read_many_files given a wildcard in it, reached the same file."""
+        for home in ("~", "/home/me", "C:\\Users\\me", "/Users/me"):
+            for folder in (".gemini", ".qwen"):
+                sep = "\\" if home.startswith("C:") else "/"
+                path = home + sep + folder
+                refused = [("grep_search", {"pattern": "refresh_token", "dir_path": path}),
+                           ("grep_search", {"pattern": "refresh_token", "path": path + sep}),
+                           ("glob", {"pattern": "*.json", "dir_path": path}), ("glob", {"pattern": "*", "path": path}),
+                           ("glob", {"pattern": path + sep + "*.json"}), ("list_directory", {"dir_path": path}),
+                           ("list_directory", {"dir_path": path + sep + "."}),
+                           ("grep_search", {"pattern": "token", "include_pattern": folder + "/*"}),
+                           ("grep_search", {"pattern": "token", "include": folder + "/o*.json"}),
+                           ("read_many_files", {"include": [path + sep + "*.json"]}),
+                           ("read_many_files", {"include": ["src/a.py", path + sep + "**"]}),
+                           ("read_many_files", {"include": [path + sep + "{oauth_creds,x}.json"]}),
+                           ("read_many_files", {"include": [path]}),
+                           ("read_file", {"file_path": path + sep + "oauth_creds.json"}),
+                           ("read_file", {"file_path": path + sep + "mcp-oauth-tokens.json"})]
+                for tool, args in refused:
+                    with self.subTest(tool=tool, args=args):
+                        self.assertEqual(self.policy.evaluate(tool, args).action, "block")
+        # What lies deeper in the folder is ordinary reading: Gemini CLI keeps its own notes and long results there.
+        project = Path(tempfile.gettempdir()).resolve() / "nobody" / "proj"
+        allowed = [("grep_search", {"pattern": "TODO", "dir_path": "/home/me/.gemini/tmp/3f2a/logs"}),
+                   ("glob", {"pattern": "*.md", "dir_path": "/home/me/.gemini/skills"}),
+                   ("list_directory", {"dir_path": "/home/me/.gemini/commands"}),
+                   ("read_many_files", {"include": ["/home/me/.gemini/tmp/3f2a/*.txt", ".gemini/commands/*.toml"]}),
+                   ("read_file", {"file_path": "/home/me/.gemini/GEMINI.md"}),
+                   ("read_file", {"file_path": "/home/me/.gemini/oauth_creds.json.example"}),
+                   ("grep_search", {"pattern": "\\.gemini/", "dir_path": str(project)}),
+                   ("grep_search", {"pattern": "x", "dir_path": str(project), "include_pattern": "*.geminiignore"}),
+                   ("glob", {"pattern": "docs/gemini/*.md", "dir_path": str(project)}),
+                   ("list_directory", {"dir_path": str(project / "gemini")}),
+                   ("read_many_files", {"include": ["notes/qwen.txt", "my.gemini/*", ".geminiignore"]})]
+        for tool, args in allowed:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.policy.evaluate(tool, args).action, "allow")
+        # The entries a 0.12.0 rule id names keep their positions: the new ones come after them.
+        for tool in ("list_directory", "read_many_files", "glob"):
+            entries = self.spec["tools"][tool]["deny_args"]
+            self.assertEqual(entries[-1]["pattern"], templates.SIGN_IN_FOLDER_PATTERN)
+            self.assertNotEqual(entries[0].get("pattern"), templates.SIGN_IN_FOLDER_PATTERN)
+
+    def test_a_long_hostile_folder_name_is_read_quickly(self):
+        pattern = re.compile(templates.SIGN_IN_FOLDER_PATTERN, re.IGNORECASE)
+        started = time.perf_counter()
+        for text in ("/.gemini" * 250_000, ".qwen/" + "a" * 2_000_000, "/.gemini/" * 220_000 + "x",
+                     ".gemini" + ":" * 2_000_000, ".qwen" + "/. " * 600_000 + "x", "." * 2_000_000):
+            pattern.search(text)
+        self.assertLess(time.perf_counter() - started, 5)
 
     def test_init_writes_it(self):
         with tempfile.TemporaryDirectory() as folder:

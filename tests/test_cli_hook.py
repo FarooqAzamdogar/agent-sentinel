@@ -5,6 +5,7 @@ temporary folder (IsolatedHomeTest): the real ~/.claude/settings.json of the
 person running the tests is never read or changed.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -873,13 +874,8 @@ class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
         self.policy = self.write("policy.json", {"default": "allow"})
         self.audit = self.folder / "audit.jsonl"
 
-    def run_late(self, host, event, slow="sleep", words=()):
-        """Answer one event of `host` with a check that is slow on purpose; return (exit code, stdout, seconds)."""
-        import subprocess
-        import time
-
-        from support import ROOT
-
+    def late_command(self, host, slow="sleep", words=(), audit=True):
+        """The words that start `hook host` in a new Python, with the short deadline and the slow stand-in check."""
         code = ("import sys, time\n"
                 "from agent_sentinel import cli_hook, firewall, hosts\n"
                 f"cli_hook.DEADLINE_SECONDS = {self.SECONDS}\n"
@@ -889,14 +885,46 @@ class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
                 "firewall.Firewall.check_result = slow\n"
                 "from agent_sentinel.__main__ import main\n"
                 "sys.exit(main(sys.argv[1:]))\n")
-        command = [sys.executable, "-c", code, "hook", host, "--policy", str(self.policy), "--audit", str(self.audit),
-                   "--state-dir", str(self.folder / "state"), *words]
+        return [sys.executable, "-c", code, "hook", host, "--policy", str(self.policy),
+                *(("--audit", str(self.audit)) if audit else ()), "--state-dir", str(self.folder / "state"), *words]
+
+    def run_late(self, host, event, slow="sleep", words=()):
+        """Answer one event of `host` with a check that is slow on purpose; return (exit code, stdout, seconds)."""
+        import subprocess
+        import time
+
+        from support import ROOT
+
         started = time.monotonic()
-        done = subprocess.run(command, input=json.dumps(event).encode("utf-8"), capture_output=True, timeout=120,
-                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        done = subprocess.run(self.late_command(host, slow, words), input=json.dumps(event).encode("utf-8"),
+                              capture_output=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)})
         seconds = time.monotonic() - started
         self.assertLess(seconds, self.WITHIN_SECONDS)
         return done.returncode, done.stdout.decode("utf-8"), seconds
+
+    def run_with_an_open_stdin(self, command, sent=b"", environment=None):
+        """Start a hook with a stdin that is given `sent` and then never closed: (exit code, stdout, stderr)."""
+        import subprocess
+
+        from support import ROOT
+
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env={**os.environ, "PYTHONPATH": str(ROOT), **(environment or {})})
+        try:
+            if sent:
+                process.stdin.write(sent)
+                process.stdin.flush()
+            try:
+                process.wait(self.WITHIN_SECONDS)
+            except subprocess.TimeoutExpired:
+                self.fail(f"the hook was still waiting for its event after {self.WITHIN_SECONDS} seconds")
+            return process.returncode, process.stdout.read().decode("utf-8"), process.stderr.read().decode("utf-8")
+        finally:
+            process.kill()
+            process.wait()
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                with contextlib.suppress(OSError):
+                    pipe.close()
 
     def late_record(self, ref):
         """The one audit record of the refusal: it names the deadline as the reason, and carries the ref given."""
@@ -992,6 +1020,75 @@ class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
                 self.assertNotIn("the page", out)
                 self.assertIn("what the tool returned could not be checked", out)
                 self.late_record(self.ref_in(out))
+                self.audit.unlink()
+
+    def test_an_event_that_never_arrives_is_refused_with_an_audit_record_that_explain_finds(self):
+        # A host that starts the hook and never closes its stdin: the deadline passes before any event was read.
+        # The ref the host is given must name a record all the same, since Claude Code is told to look at the log.
+        from support import audit_records
+
+        cut_short = json.dumps(self.CLAUDE_CODE_CALL).encode("utf-8")[:-1]
+        cases = (("claude-code", b"", ()), ("claude-code", cut_short, ()), ("gemini", b"", ()), ("codex", b"", ()),
+                 ("copilot", b"", ("--event", "preToolUse")), ("cursor", b"", ()), ("qwen", b"", ()))
+        for host, sent, words in cases:
+            with self.subTest(host=host, sent=len(sent)):
+                status, out, err = self.run_with_an_open_stdin(self.late_command(host, words=words), sent)
+                self.assertEqual(status, 2, out + err)  # no event name is known, so only exit code 2 blocks the call
+                ref = self.ref_in(err)
+                if out:
+                    self.assertEqual(self.ref_in(out), ref)
+                record = self.late_record(ref)
+                # Nothing of an event that was never read, or not to its end: no tool, no arguments, no session of it.
+                self.assertEqual((record["event"], record["tool"], record["server"]), ("call", "?", host))
+                self.assertNotIn("args", record)
+                self.assertNotEqual(record.get("session"), self.CLAUDE_CODE_CALL["session_id"])
+                self.assertNotEqual(record.get("call_id"), self.CLAUDE_CODE_CALL["tool_use_id"])
+                self.assertEqual(len(audit_records(self.audit)), 1)
+                code, explained, _ = run_cli("explain", self.audit, "--ref", ref)
+                self.assertEqual(code, 0, explained)
+                self.assertIn("hook_failed", explained)
+                self.assertIn(cli_hook.LATE_REASON, explained)
+                self.audit.unlink()
+
+    def test_an_event_that_never_arrives_is_refused_without_a_record_when_the_hook_has_no_audit_log(self):
+        status, out, err = self.run_with_an_open_stdin(self.late_command("claude-code", audit=False))
+        self.assertEqual(status, 2, out + err)
+        self.assertIs(json.loads(out)["continue"], False)
+        self.ref_in(out)
+        self.assertFalse(self.audit.exists())
+
+    # A home folder that cannot be worked out, for a hook that is given no --state-dir (home.home_folder).
+    NO_HOME = {"AGENT_SENTINEL_HOME": "not-a-full-path"}
+
+    def without_a_state_folder(self, command):
+        at = command.index("--state-dir")
+        return command[:at] + command[at + 2:]
+
+    def test_a_hook_whose_options_cannot_be_used_still_refuses_and_records_why(self):
+        from support import audit_records
+
+        event = json.dumps(self.CLAUDE_CODE_CALL).encode("utf-8")
+        for host, denies in (("claude-code", lambda answer: answer["hookSpecificOutput"]["permissionDecision"]),
+                             ("gemini", lambda answer: answer["decision"])):
+            with self.subTest(host=host), mock.patch.dict(os.environ, self.NO_HOME):
+                code, out, _ = run_cli("hook", host, "--policy", self.policy, "--audit", self.audit, stdin=event)
+                self.assertEqual(code, 2)
+                self.assertEqual(denies(json.loads(out)), "deny")
+                record, = audit_records(self.audit)
+                self.assertEqual((record["rule"], record["ref"], record["server"]),
+                                 ("hook_failed", self.ref_in(out), host))
+                self.assertIn("the hook could not start: AGENT_SENTINEL_HOME must be a full path", record["reason"])
+                self.audit.unlink()
+
+    def test_an_event_that_never_arrives_at_a_hook_whose_options_cannot_be_used_is_recorded_with_both_reasons(self):
+        for host in ("claude-code", "gemini"):
+            with self.subTest(host=host):
+                command = self.without_a_state_folder(self.late_command(host))
+                status, out, err = self.run_with_an_open_stdin(command, environment=self.NO_HOME)
+                self.assertEqual(status, 2, out + err)
+                record = self.late_record(self.ref_in(out))
+                self.assertEqual(record["server"], host)
+                self.assertIn("(the hook could not start: AGENT_SENTINEL_HOME must be a full path", record["reason"])
                 self.audit.unlink()
 
     def test_a_call_checked_in_time_is_answered_as_before_and_leaves_no_watchdog(self):
