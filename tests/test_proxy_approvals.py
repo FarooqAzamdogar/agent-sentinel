@@ -13,6 +13,7 @@ import json
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -435,6 +436,29 @@ class WhileACallWaits(ApprovalTest):
         gate.set()
         to_server, _ = self.settled(h)
         self.assertEqual(len(to_server), mcp_proxy.MAX_WAITING_APPROVALS)
+
+    def test_a_cancelled_call_that_has_not_gone_yet_keeps_no_place_from_the_next_call(self):
+        """The thread of a cancelled call may take a moment to end; a client that sends and cancels quickly
+        filled every place with such calls on a slow machine, and its next call was refused for lack of room."""
+        gate = self.gate()
+        h = self.proxy(FakeApprover(gate=gate), policy=Policy.from_dict({"tools": {"send_*": "ask"}}))
+        gone = types.SimpleNamespace(cancelled=True, message={"id": "gone"})  # a cancelled call, its thread not ended
+        with h.proxy._state:
+            for n in range(mcp_proxy.MAX_WAITING_APPROVALS):
+                h.proxy._waiting[f"gone-{n}"] = gone
+        h.from_client(call(1, "send_email", EMAIL))
+        self.assertEqual(h.sent_to_client(), [])  # held, not refused
+        with h.proxy._state:  # and the number of such calls is bounded all the same
+            for n in range(mcp_proxy.MAX_WAITING_APPROVALS, mcp_proxy.MAX_HELD_APPROVALS - 1):
+                h.proxy._waiting[f"gone-{n}"] = gone
+        h.from_client(call(2, "send_email", EMAIL))
+        self.assertEqual([m["id"] for m in h.sent_to_client()], [2])
+        with h.proxy._state:
+            for n in range(mcp_proxy.MAX_HELD_APPROVALS - 1):
+                del h.proxy._waiting[f"gone-{n}"]
+        gate.set()
+        to_server, _ = self.settled(h)
+        self.assertEqual([m["id"] for m in to_server], [1])
 
     def test_one_question_is_asked_at_a_time(self):
         approver = FakeApprover(gate=self.gate())

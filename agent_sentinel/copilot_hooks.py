@@ -125,6 +125,9 @@ OTHER_PAYLOAD_FIELDS = ("hook_event_name", "session_id", "tool_name", "tool_inpu
 # other event. Another code denies a preToolUse call too (CLI 1.0.57 and later) and is ignored elsewhere.
 EXIT_OK = 0
 EXIT_BLOCK = 2
+# How long the hook may take over one event before it refuses it (hosts.Adapter.deadline_seconds). Copilot lets the
+# call run when its hook runs past the 120 seconds `hook install copilot` writes (copilot_config.HOOK_TIMEOUT_SECONDS).
+DEADLINE_SECONDS = 100.0
 
 # Copilot's shell tools as a hook's input names them, and the shell that reads each one's command.
 SHELL_TOOLS = {"bash": "bash", "powershell": "powershell"}
@@ -383,6 +386,7 @@ ADAPTER = hosts.Adapter(
     policy_changed=_policy_changed,
     exit_block=EXIT_BLOCK,
     new_session_sources=NEW_SESSION_SOURCES,
+    deadline_seconds=DEADLINE_SECONDS,
 )
 
 

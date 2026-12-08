@@ -995,8 +995,9 @@ COVERAGE = (
     Coverage("elicitation/create", "server", "2025-06-18 to 2025-11-25", (CHECKED, SCANNED),
              "server_requests, then what it asks: a URL must be a public https address (and on the "
              "--elicitation-host list, if given); a form may not ask for a password, key or card number, and one "
-             "whose requestedSchema refers outside itself is reported or refused (schema_checks.remote_refs). "
-             "Scanned."),
+             "whose requestedSchema refers outside itself is reported or refused (schema_checks.remote_refs); its "
+             "message and the labels of its fields may hold no link that is not https (command:, vscode:, file:, "
+             "javascript:, http:...). Scanned."),
     Coverage("roots/list", "server", LEGACY_ONLY, (CHECKED, SCANNED),
              "server_requests decides; scanned. The client's answer passes the secret guard."),
     Coverage("ping", "server", LEGACY_ONLY, (CHECKED, SCANNED),

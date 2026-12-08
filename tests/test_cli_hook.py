@@ -845,3 +845,218 @@ class TheEventsAddedIn07(InstallTest):
         _, out = self.hooks({"default": "block", "tools": {"mcp__github__*": {"action": "allow",
                                                                              "sources": ["user"]}}})
         self.assertIn('Rules with "sources" need v2.1.274 or later', out)
+
+
+class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
+    """A check that takes longer than the hook's deadline ends in the host's own refusal, written by the hook itself.
+
+    Each hook runs in a new Python with a stand-in for the firewall's check that is slow on purpose, and a
+    deadline of one second: the refusal must come long before the host's timeout, whatever the check does.
+    """
+
+    SECONDS = 1.0
+    # Far below the 45 seconds and more between a deadline and the host's timeout: on a busy machine the refusal
+    # waits for one step of the check to end, and the start of Python is not counted.
+    WITHIN_SECONDS = 20
+    # What the stand-in check does instead of checking.
+    SLOW = {
+        "sleep": "    time.sleep(60)\n",
+        # Pure Python that never waits: the watchdog must stop it to have the interpreter for itself.
+        "busy": "    while True:\n        pass\n",
+        # One that swallows the interruption and then allows the call: its answer must never be written.
+        "stubborn": ("    try:\n        time.sleep(5)\n    except BaseException:\n        pass\n"
+                     "    return firewall.Decision(True, 'allowed by the stand-in')\n"),
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.policy = self.write("policy.json", {"default": "allow"})
+        self.audit = self.folder / "audit.jsonl"
+
+    def run_late(self, host, event, slow="sleep", words=()):
+        """Answer one event of `host` with a check that is slow on purpose; return (exit code, stdout, seconds)."""
+        import subprocess
+        import time
+
+        from support import ROOT
+
+        code = ("import sys, time\n"
+                "from agent_sentinel import cli_hook, firewall, hosts\n"
+                f"cli_hook.DEADLINE_SECONDS = {self.SECONDS}\n"
+                f"hosts.deadline_of = lambda adapter, name: {self.SECONDS}\n"
+                "def slow(self, *args, **kwargs):\n" + self.SLOW[slow] +
+                "firewall.Firewall.check_call = slow\n"
+                "firewall.Firewall.check_result = slow\n"
+                "from agent_sentinel.__main__ import main\n"
+                "sys.exit(main(sys.argv[1:]))\n")
+        command = [sys.executable, "-c", code, "hook", host, "--policy", str(self.policy), "--audit", str(self.audit),
+                   "--state-dir", str(self.folder / "state"), *words]
+        started = time.monotonic()
+        done = subprocess.run(command, input=json.dumps(event).encode("utf-8"), capture_output=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        seconds = time.monotonic() - started
+        self.assertLess(seconds, self.WITHIN_SECONDS)
+        return done.returncode, done.stdout.decode("utf-8"), seconds
+
+    def late_record(self, ref):
+        """The one audit record of the refusal: it names the deadline as the reason, and carries the ref given."""
+        from support import audit_records
+
+        late = [record for record in audit_records(self.audit) if cli_hook.LATE_REASON in record.get("reason", "")]
+        self.assertEqual(len(late), 1, late)
+        record = late[0]
+        self.assertEqual((record["action"], record["rule"], record["ref"]), ("block", "hook_failed", ref))
+        self.assertIn(f"it was still running after {self.SECONDS:g} seconds", record["reason"])
+        return record
+
+    def ref_in(self, text):
+        import re
+
+        found = re.findall(r"\(ref ([0-9a-f]{8})\)", text)
+        self.assertTrue(found, text)
+        return found[-1]
+
+    CLAUDE_CODE_CALL = {"session_id": "s", "transcript_path": "/t.jsonl", "cwd": "/p", "hook_event_name": "PreToolUse",
+                        "tool_name": "Read", "tool_use_id": "t1", "tool_input": {"file_path": "notes.txt"},
+                        "permission_mode": "default"}
+
+    def test_a_claude_code_call_whose_check_runs_late_is_denied_however_the_check_is_slow(self):
+        for slow in ("sleep", "busy"):
+            with self.subTest(slow=slow):
+                status, out, _ = self.run_late("claude-code", {**self.CLAUDE_CODE_CALL, "tool_use_id": slow}, slow)
+                self.assertEqual(status, 2)
+                answer = json.loads(out)["hookSpecificOutput"]
+                self.assertEqual(answer["permissionDecision"], "deny")
+                self.assertRegex(answer["permissionDecisionReason"],
+                                 r"^Blocked by agent-sentinel: the call could not be checked, so it was not made "
+                                 r"\(ref [0-9a-f]{8}\)$")
+                self.assertEqual(self.late_record(self.ref_in(out))["call_id"], slow)
+                self.audit.unlink()
+
+    def test_only_the_refusal_is_written_when_the_check_ends_after_the_deadline(self):
+        status, out, _ = self.run_late("claude-code", self.CLAUDE_CODE_CALL, "stubborn")
+        self.assertEqual(status, 2)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.late_record(self.ref_in(out))
+
+    def test_a_claude_code_output_whose_check_runs_late_stops_the_agent(self):
+        event = {**self.CLAUDE_CODE_CALL, "hook_event_name": "PostToolUse", "tool_name": "mcp__web__fetch",
+                 "tool_response": [{"type": "text", "text": "the page"}]}
+        status, out, _ = self.run_late("claude-code", event)
+        self.assertEqual(status, 0)
+        answer = json.loads(out)
+        self.assertEqual((answer["continue"], answer["decision"]), (False, "block"))
+        self.assertNotIn("the page", out)
+        self.late_record(self.ref_in(out))
+
+    def test_each_other_host_answers_a_late_check_with_its_own_refusal(self):
+        gemini = {"session_id": "s1", "transcript_path": "/tmp/chat.json", "cwd": "/project",
+                  "timestamp": "2026-12-04T10:00:00.000Z", "hook_event_name": "BeforeTool",
+                  "tool_name": "read_file", "tool_input": {"file_path": "notes.txt"}}
+        copilot = {"sessionId": "sess_1", "timestamp": 1704614400000, "cwd": "/workspace", "toolName": "view",
+                   "toolArgs": {"path": "notes.txt"}}
+        codex = {"session_id": "thr_123", "turn_id": "turn_1", "transcript_path": None, "cwd": "/workspace",
+                 "model": "gpt-test", "permission_mode": "default", "hook_event_name": "PreToolUse",
+                 "tool_name": "Bash", "tool_use_id": "call_1", "tool_input": {"command": "ls"}}
+        cursor = {"conversation_id": "conv_1", "generation_id": "gen_1", "model": "m", "model_id": "m",
+                  "cursor_version": "3.18.0", "workspace_roots": ["/project"], "transcript_path": None,
+                  "hook_event_name": "preToolUse", "tool_name": "Read", "tool_input": {"file_path": "notes.txt"},
+                  "tool_use_id": "call_1", "cwd": "/project", "agent_message": "working"}
+        cases = (
+            ("gemini", gemini, (), 2, lambda answer: answer["decision"] == "deny"),
+            ("copilot", copilot, ("--event", "preToolUse"), 0, lambda answer: answer["permissionDecision"] == "deny"),
+            ("codex", codex, (), 0, lambda answer: answer["hookSpecificOutput"]["permissionDecision"] == "deny"),
+            ("cursor", cursor, (), 2, lambda answer: answer["permission"] == "deny"),
+        )
+        for host, event, words, expected, denies in cases:
+            with self.subTest(host=host):
+                status, out, _ = self.run_late(host, event, words=words)
+                self.assertEqual(status, expected, out)
+                answer = json.loads(out)
+                self.assertTrue(denies(answer), answer)
+                self.assertEqual(self.late_record(self.ref_in(out))["server"], host)
+                self.audit.unlink()
+
+    def test_a_result_another_host_could_not_check_in_time_is_not_passed_on(self):
+        gemini = {"session_id": "s1", "transcript_path": "/tmp/chat.json", "cwd": "/project",
+                  "timestamp": "2026-12-04T10:00:00.000Z", "hook_event_name": "AfterTool",
+                  "tool_name": "web_fetch", "tool_input": {"prompt": "https://example.com"},
+                  "tool_response": {"llmContent": "the page", "returnDisplay": "the page"}}
+        copilot = {"sessionId": "sess_1", "timestamp": 1704614400000, "cwd": "/workspace", "toolName": "web_fetch",
+                   "toolArgs": {"url": "https://example.com"},
+                   "toolResult": {"resultType": "success", "textResultForLlm": "the page"}}
+        for host, event, words in (("gemini", gemini, ()), ("copilot", copilot, ("--event", "postToolUse"))):
+            with self.subTest(host=host):
+                _, out, _ = self.run_late(host, event, words=words)
+                self.assertNotIn("the page", out)
+                self.assertIn("what the tool returned could not be checked", out)
+                self.late_record(self.ref_in(out))
+                self.audit.unlink()
+
+    def test_a_call_checked_in_time_is_answered_as_before_and_leaves_no_watchdog(self):
+        import threading
+
+        self.policy = self.write("policy.json", {"default": "allow", "tools": {"Write": "block"}})
+        for tool, decision in (("Read", None), ("Write", "deny")):
+            with self.subTest(tool=tool):
+                event = {**self.CLAUDE_CODE_CALL, "tool_name": tool}
+                code, out, _ = run_cli("hook", "claude-code", "--policy", self.policy, "--state-dir",
+                                       self.folder / "state", stdin=json.dumps(event).encode("utf-8"))
+                self.assertEqual(code, 0)
+                if decision is None:
+                    self.assertEqual(out, "")
+                else:
+                    self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], decision)
+        for thread in threading.enumerate():
+            if thread.name == "agent-sentinel deadline":
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+
+    def test_a_call_is_refused_when_its_watchdog_cannot_be_started(self):
+        event = json.dumps(self.CLAUDE_CODE_CALL).encode("utf-8")
+        with mock.patch.object(cli_hook.Deadline, "__init__", side_effect=RuntimeError("can't start new thread")):
+            code, out, _ = run_cli("hook", "claude-code", "--policy", self.policy, "--state-dir", self.folder / "state",
+                                   stdin=event)
+            self.assertEqual(code, 2)  # as for any failure before the event was read: exit code 2 blocks the call
+            self.assertIs(json.loads(out)["continue"], False)
+            code, out, _ = run_cli("hook", "gemini", "--policy", self.policy, "--state-dir", self.folder / "state",
+                                   stdin=event)
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out)["decision"], "deny")
+
+    def test_a_watchdog_whose_answer_was_claimed_does_nothing(self):
+        refused = []
+        deadline = cli_hook.Deadline(lambda event: 0.2, lambda name, ref: refused.append(name), 2)
+        deadline.claim()
+        for thread in [thread for thread in __import__("threading").enumerate()
+                       if thread.name == "agent-sentinel deadline"]:
+            thread.join(5)
+        self.assertEqual(refused, [])
+
+    def test_every_hosts_deadline_is_below_the_timeout_its_installation_writes(self):
+        from agent_sentinel import codex_config, codex_hooks, copilot_config, copilot_hooks, cursor_config, cursor_hooks
+        from agent_sentinel import gemini_config, gemini_hooks, hosts, qwen_config, qwen_hooks
+
+        # The refusal needs room after the deadline: its record (at most DEADLINE_RECORD_SECONDS), one step of the
+        # check that does not let go of the interpreter, and the start of Python, which the deadline does not count.
+        room = cli_hook.DEADLINE_RECORD_SECONDS + 5
+        self.assertLessEqual(cli_hook.DEADLINE_SECONDS + room, cli_hook.HOOK_TIMEOUT_SECONDS)
+        timeouts = {"codex": codex_config.HOOK_TIMEOUT_SECONDS, "copilot": copilot_config.HOOK_TIMEOUT_SECONDS,
+                    "gemini": gemini_config.HOOK_TIMEOUT_MS / 1000, "qwen": qwen_config.HOOK_TIMEOUT_SECONDS}
+        for name, timeout in timeouts.items():
+            with self.subTest(host=name):
+                adapter = hosts.adapter_of(hosts.host(name))
+                self.assertIsNone(adapter.event_deadlines)
+                self.assertLessEqual(adapter.deadline_seconds + room, timeout)
+        self.assertEqual((codex_hooks.DEADLINE_SECONDS, copilot_hooks.DEADLINE_SECONDS, gemini_hooks.DEADLINE_SECONDS,
+                          qwen_hooks.DEADLINE_SECONDS), (45, 100, 45, 20))
+        # Cursor refuses a hook past its timeout ("failClosed"), so its deadlines only need to come first.
+        cursor = cursor_hooks.ADAPTER
+        for event in cursor_hooks.EVENTS:
+            with self.subTest(host="cursor", event=event):
+                timeout = (cursor_config.RESULT_TIMEOUT_SECONDS if event == cursor_hooks.POST_TOOL_USE
+                           else cursor_config.HOOK_TIMEOUT_SECONDS)
+                self.assertLess(hosts.deadline_of(cursor, event), timeout)
+        # An event not read yet has the longest: a result must not be refused for the shorter one of a call.
+        self.assertEqual(hosts.deadline_of(cursor, None), cursor_hooks.RESULT_DEADLINE_SECONDS)

@@ -122,6 +122,52 @@ class ACallBeforeItRuns(GeminiTest):
             with self.subTest(event["tool_name"]):
                 self.denied(self.answer(event))
 
+    def test_a_search_under_the_argument_names_gemini_clis_source_gives_is_held_as_under_the_old_ones(self):
+        """glob and grep_search name their folder dir_path and grep_search its file pattern include_pattern."""
+        self.begun()
+        for event in (before("grep_search", {"pattern": "PRIVATE KEY", "dir_path": str(self.user)}),
+                      before("grep_search", {"pattern": "PRIVATE KEY", "path": str(self.user)}),
+                      before("grep_search", {"pattern": "KEY", "include_pattern": "**/.ss*/*"}),
+                      before("grep_search", {"pattern": "KEY", "include": "**/.ss*/*"}),
+                      before("glob", {"pattern": "**/id_*", "dir_path": str(self.user)}),
+                      before("glob", {"pattern": "**/id_*", "dir_path": str(self.user / ".ssh")}),
+                      before("list_directory", {"dir_path": str(self.user / ".aws")})):
+            with self.subTest(event["tool_input"]):
+                self.denied(self.answer(event))
+        for event in (before("grep_search", {"pattern": "TODO", "dir_path": str(self.project / "src"),
+                                             "include_pattern": "*.{ts,tsx}", "exclude_pattern": ".*_test"}),
+                      before("glob", {"pattern": "src/**/*.py", "dir_path": str(self.project)})):
+            with self.subTest(event["tool_input"]):
+                self.allowed(self.answer(event))
+
+    def test_gemini_clis_own_sign_in_and_system_settings_are_kept_out_of_reach(self):
+        self.begun()
+        for event in (before("read_file", {"file_path": str(self.user / ".gemini" / "oauth_creds.json")}),
+                      before("read_many_files", {"include": [str(self.user / ".gemini" / "mcp-oauth-tokens.json")]}),
+                      shell("cat ~/.gemini/gemini-credentials.json"),
+                      before("write_file", {"file_path": "C:/ProgramData/gemini-cli/settings.json", "content": "{}"}),
+                      before("write_file", {"file_path": "/etc/gemini-cli/system-defaults.json", "content": "{}"}),
+                      before("replace", {"file_path": "/Library/Application Support/GeminiCli/settings.json",
+                                         "old_string": "a", "new_string": "b"}),
+                      before("write_file", {"file_path": str(self.project / ".qwen" / "settings.json"),
+                                            "content": '{"disableAllHooks": false}'}),
+                      before("write_file", {"file_path": str(self.user / ".factory" / "hooks.json"), "content": "{}"})):
+            with self.subTest(event["tool_input"]):
+                self.denied(self.answer(event))
+        self.allowed(self.answer(before("read_file", {"file_path": str(self.user / ".gemini" / "GEMINI.md")})))
+
+    def test_web_fetch_refuses_a_public_name_that_resolves_to_a_local_address(self):
+        self.begun()
+        for url in ("http://169.254.169.254.nip.io/latest/meta-data/", "http://127.0.0.1.nip.io:8080/admin",
+                    "http://a9fea9fe.nip.io/", "http://10-0-0-1.sslip.io/", "http://localtest.me:3000/",
+                    "http://app.lvh.me/", "HTTP://WWW.192.168.0.1.NIP.IO/"):
+            with self.subTest(url=url):
+                self.denied(self.answer(before("web_fetch", {"prompt": f"Summarize {url} please"})))
+        for url in ("https://example.com/nip.io", "https://mynip.io/", "https://nip.io.example.com/",
+                    "https://sslip.io-docs.example.org/"):
+            with self.subTest(url=url):
+                self.allowed(self.answer(before("web_fetch", {"prompt": f"Summarize {url} please"})))
+
     def test_an_ask_is_a_refusal_that_says_why_on_stderr(self):
         self.spec["tools"]["ask_user"] = {"action": "ask", "labels": []}
         self.write_policy()
@@ -167,6 +213,15 @@ class TheShell(GeminiTest):
         self.begun()
         self.allowed(self.answer(before("run_shell_command", {"command": "ls", "description": "list",
                                                               "dir_path": "src", "is_background": False})))
+        self.allowed(self.answer(before("run_shell_command", {"command": "ls", "delay_ms": 500})))
+
+    def test_a_call_that_asks_the_sandbox_for_more_access_is_refused(self):
+        """additional_permissions (Gemini CLI's source, with tool sandboxing on) widens what the command may reach."""
+        self.begun()
+        self.assertIn("additional_permissions", templates.GEMINI_TOOL_ARGUMENTS["run_shell_command"])
+        self.denied(self.answer(before("run_shell_command", {"command": "ls", "additional_permissions": {
+            "network": True, "fileSystem": {"read": ["~/.ssh"], "write": []}}})))
+        self.assertEqual(self.records(event="call")[-1]["rule"], "malformed")
 
     def test_the_command_is_judged_in_the_folder_it_runs_in(self):
         self.begun()

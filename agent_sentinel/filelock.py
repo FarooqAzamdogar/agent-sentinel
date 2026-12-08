@@ -32,6 +32,10 @@ from typing import BinaryIO, Iterator
 
 # How long to wait for a lock on Windows before giving up with OSError.
 LOCK_TIMEOUT_SECONDS = 10.0
+# A waiter looks again for a lock after a pause that doubles from a millisecond up to this. Whoever takes the
+# lock again and again leaves it free for longer than this between two turns, or a waiter may never see it free
+# (pins.LOCK_TURN_SECONDS).
+MAX_LOCK_PAUSE_SECONDS = 0.05
 # os.replace can fail on Windows for a moment while another program (a virus
 # scanner, a file indexer, a reader of the file) has the file open.
 REPLACE_ATTEMPTS = 5
@@ -92,7 +96,7 @@ if sys.platform == "win32":
                 if time.monotonic() >= deadline:
                     raise
             time.sleep(pause)
-            pause = min(pause * 2, 0.05)
+            pause = min(pause * 2, MAX_LOCK_PAUSE_SECONDS)
 
     def unlock_file(handle: BinaryIO) -> None:
         handle.seek(0)
@@ -119,7 +123,7 @@ else:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"the lock was not free within {timeout:g} seconds") from None
             time.sleep(pause)
-            pause = min(pause * 2, 0.05)
+            pause = min(pause * 2, MAX_LOCK_PAUSE_SECONDS)
 
     def unlock_file(handle: BinaryIO) -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

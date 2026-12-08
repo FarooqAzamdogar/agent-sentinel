@@ -593,13 +593,16 @@ _HOST = LazyPattern(r"((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|[0-9]{1,3}(?:\.[0-9]{1,
                     re.DOTALL)
 _ACCOUNT = LazyPattern(r"(?=[^0-9]{0,127}[0-9])[a-z0-9][a-z0-9._:+/-]{5,127}")
 _MIN_ACCOUNT_CHARS = 6  # as _ACCOUNT says; a joined value is at most MAX_GROUPS_IN_A_VALUE * MAX_GROUP_CHARS long
-# A run of groups (MAX_GROUP_CHARS letters and digits each) separated by one space or "-", whose first group
-# holds a digit: "de89 3704 0044 0532 0130 00", "4111-1111-1111-1111", "49 30 1234 5678".
+# What separates the groups of a grouped value: one space, "-", ".", "/" or "_" (0.12 added the last three, so
+# that "de89.3704.0044 ..." and "4111_1111_1111_1111" are the same values as written with spaces).
+GROUP_SEPARATORS = " -./_"
+# A run of groups (MAX_GROUP_CHARS letters and digits each) separated by one GROUP_SEPARATORS character, whose
+# first group holds a digit: "de89 3704 0044 0532 0130 00", "4111-1111-1111-1111", "49.30.1234.5678".
 _GROUP_RUN = LazyPattern(
-    r"(?<![a-z0-9])(?=[a-z]{0,%d}[0-9])[a-z0-9]{1,%d}(?:[ -][a-z0-9]{1,%d}(?![a-z0-9]))+"
-    % (MAX_GROUP_CHARS - 1, MAX_GROUP_CHARS, MAX_GROUP_CHARS)
+    r"(?<![a-z0-9])(?=[a-z]{0,%d}[0-9])[a-z0-9]{1,%d}(?:[%s][a-z0-9]{1,%d}(?![a-z0-9]))+"
+    % (MAX_GROUP_CHARS - 1, MAX_GROUP_CHARS, re.escape(GROUP_SEPARATORS), MAX_GROUP_CHARS)
 )
-_GROUP_SEPARATOR = LazyPattern(r"[ -]")
+_GROUP_SEPARATOR = LazyPattern("[%s]" % re.escape(GROUP_SEPARATORS))
 
 
 def content_values(texts: Iterable[str]) -> frozenset[str] | None:
@@ -679,7 +682,7 @@ def _add_text_values(view: str, found: set[str], every_stretch: bool) -> bool:
                 return False
     groups_read = 0
     for run in set(_GROUP_RUN.findall(view)):
-        groups_read += run.count(" ") + run.count("-") + 1
+        groups_read += sum(run.count(separator) for separator in GROUP_SEPARATORS) + 1
         if groups_read > MAX_PROVENANCE_GROUPS:
             return False
         _add_grouped_values(_GROUP_SEPARATOR.split(run), found, every_stretch)

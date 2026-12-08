@@ -78,11 +78,14 @@ through when a hook fails. Supporting it is later work.
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import io
 import json
 import os
 import sys
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
@@ -136,9 +139,18 @@ The Antigravity CLI is not supported yet.
 # The hosts besides Claude Code that `hook NAME`, `hook install NAME` and `hook uninstall NAME` take. Each is a
 # row of hosts.HOSTS with an adapter (a test holds the two together); the names are written here so that
 # answering a Claude Code event does not load that table.
-OTHER_HOSTS = ("codex", "copilot", "cursor", "gemini")
+OTHER_HOSTS = ("codex", "copilot", "cursor", "gemini", "qwen")
 # How long Claude Code waits for one hook run, in seconds. A timeout blocks the call ("onFailure": "block").
 HOOK_TIMEOUT_SECONDS = 60
+# How long the hook may take over one event before it refuses it, whatever the check is doing (Deadline). Below
+# HOOK_TIMEOUT_SECONDS, with room for the refusal: a Claude Code older than v2.1.295 lets the call run when the
+# hook times out. Each other host's adapter names its own (hosts.Adapter.deadline_seconds).
+DEADLINE_SECONDS = 45.0
+# Once the deadline has passed, the audit record of the refusal may take this long (another process may hold the
+# log's lock), and at most a quarter of the deadline. The refusal then goes out without it, with a ref of its own.
+DEADLINE_RECORD_SECONDS = 5.0
+# The reason that record gives.
+LATE_REASON = "the check did not finish in time"
 # What the PostToolUse hooks scan by default: what comes from the web and from MCP servers, MCP resources
 # included (see claude_hooks.RESULTS_MATCHER). The PreToolUse hook sets the flow marks of the other tools itself.
 RESULTS_MATCHER = claude_hooks.RESULTS_MATCHER
@@ -166,7 +178,7 @@ OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="hook_command", required=True,
-                                     metavar="{claude-code,codex,copilot,cursor,gemini,install,uninstall}")
+                                     metavar="{claude-code,codex,copilot,cursor,gemini,qwen,install,uninstall}")
     run_parser = commands.add_parser(
         "claude-code", help="answer one Claude Code hook event (what Claude Code runs; the event comes on stdin)",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
@@ -178,16 +190,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             description="Answer one hook event of this host, read as JSON on stdin, in the host's own form.",
         ))
     install = commands.add_parser(
-        "install", help="print the hooks to add for Claude Code, Codex, Copilot, Cursor or Gemini CLI; with --settings FILE "
+        "install", help="print the hooks to add for Claude Code, Codex, Copilot, Cursor, Gemini CLI or Qwen Code; with "
+                        "--settings FILE "
                         "--apply, add them",
         description=(
-            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex, GitHub Copilot, Cursor or Gemini CLI. "
+            "Print the hooks that run agent-sentinel inside Claude Code, or inside Codex, GitHub Copilot, Cursor, "
+            "Gemini CLI or Qwen Code. "
             "With --settings FILE, show the change to that file; with --apply too, make it, after a backup."
         ),
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     install.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
-                         help="the host: claude-code, codex, copilot, cursor or gemini")
+                         help="the host: claude-code, codex, copilot, cursor, gemini or qwen")
     _add_paths(install)
     install.add_argument("--settings", metavar="FILE",
                          help="the file to change: a Claude Code settings file, e.g. ~/.claude/settings.json, or "
@@ -195,7 +209,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                               "printed); for copilot a hooks file, by default agent-sentinel's own in the user's "
                               "hooks folder (~/.copilot/hooks/agent-sentinel.json); for cursor a hooks.json, by "
                               "default ~/.cursor/hooks.json; for gemini a settings.json, by default "
-                              "~/.gemini/settings.json")
+                              "~/.gemini/settings.json; for qwen a settings.json, by default "
+                              "~/.qwen/settings.json")
     results = install.add_mutually_exclusive_group()
     results.add_argument("--scan-all-results", action="store_true",
                          help="scan what every tool returns, not only WebFetch, WebSearch, MCP tools and MCP "
@@ -215,13 +230,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "uninstall", help="take agent-sentinel's hooks out of a host's file again; with --apply, write the change",
         description=(
             "Show the change that takes agent-sentinel's own hook entries out of a Claude Code settings file or a "
-            "Codex, Copilot, Cursor or Gemini CLI hooks file; with --apply, make it, after a backup. Every other entry "
+            "Codex, Copilot, Cursor, Gemini CLI or Qwen Code hooks file; with --apply, make it, after a backup. Every "
+            "other entry "
             "stays as it "
             "is."
         ),
     )
     uninstall.add_argument("client", choices=("claude-code", *OTHER_HOSTS),
-                           help="the host: claude-code, codex, copilot, cursor or gemini")
+                           help="the host: claude-code, codex, copilot, cursor, gemini or qwen")
     uninstall.add_argument("--settings", metavar="FILE", required=True, help="the file to take the hooks out of")
     uninstall.add_argument("--apply", action="store_true", help="write the change (after a backup)")
 
@@ -352,10 +368,13 @@ def run_host(args: argparse.Namespace, name: str) -> int:
     stdout = sys.stdout
     held = io.StringIO()
     adapter = None
+    deadline = None
     try:
         adapter = hosts.adapter_of(hosts.host(name))
+        deadline = Deadline(lambda event: hosts.deadline_of(adapter, event and event["hook_event_name"]),
+                            adapter.failed, adapter.exit_block)
         with contextlib.redirect_stdout(held), contextlib.redirect_stderr(held):
-            answer, line = _host_answer(args, adapter)
+            answer, line = _host_answer(args, adapter, deadline)
     except BaseException:  # even Ctrl+C must not end with an exit code that lets the call through
         if adapter is None:
             stderr_lines.write("agent-sentinel: the hook could not start, so the call was not checked and was not made")
@@ -363,6 +382,8 @@ def run_host(args: argparse.Namespace, name: str) -> int:
         answer = adapter.failed(None, new_ref())
         line = _line(answer)
     try:
+        if deadline is not None:
+            deadline.claim()
         _send(answer, line, held.getvalue(), stdout)
     except BaseException:  # the answer could not be written (a closed pipe): nothing was said, so block
         stderr_lines.write("agent-sentinel: the answer could not be written, so the call was not made")
@@ -370,7 +391,7 @@ def run_host(args: argparse.Namespace, name: str) -> int:
     return answer.exit_code
 
 
-def _host_answer(args: argparse.Namespace, adapter: Any) -> tuple[HookAnswer, str | None]:
+def _host_answer(args: argparse.Namespace, adapter: Any, deadline: Deadline) -> tuple[HookAnswer, str | None]:
     """The answer of a host's adapter to the event on stdin, and the line that goes to stdout for it."""
     from . import hosts
 
@@ -384,7 +405,9 @@ def _host_answer(args: argparse.Namespace, adapter: Any) -> tuple[HookAnswer, st
         ref = hosts.log_failure(unset, None, f"the hook could not start: {exc}", hosts.RULE_HOOK_FAILED)
         answer = adapter.failed(None, ref)
         return answer, _line(answer)
-    answer = hosts.answer_event(adapter, data, settings, args.event)
+    host_settings = hosts.settings_for(adapter.host, settings)
+    deadline.record_with(lambda event, reason: hosts.log_failure(host_settings, event, reason, hosts.RULE_HOOK_FAILED))
+    answer = hosts.answer_event(adapter, data, settings, args.event, seen=deadline.seen)
     return answer, _line(answer)
 
 
@@ -403,20 +426,24 @@ def run_claude_code(args: argparse.Namespace) -> int:
     """
     stdout = sys.stdout
     held = io.StringIO()
+    deadline = None
     try:
+        deadline = Deadline(lambda event: DEADLINE_SECONDS, claude_hooks.late_answer, claude_hooks.EXIT_BLOCK)
         with contextlib.redirect_stdout(held), contextlib.redirect_stderr(held):
-            answer, line = _answer(args)
+            answer, line = _answer(args, deadline)
     except BaseException:  # even Ctrl+C must not end with an exit code that lets the call through
         answer = claude_hooks.failed_answer(None, new_ref())
         line = _line(answer)
     try:
+        if deadline is not None:
+            deadline.claim()
         _send(answer, line, held.getvalue(), stdout)
     except BaseException:  # the answer could not be written (a closed pipe): nothing was said, so block
         return claude_hooks.EXIT_BLOCK
     return answer.exit_code
 
 
-def _answer(args: argparse.Namespace) -> tuple[HookAnswer, str | None]:
+def _answer(args: argparse.Namespace, deadline: Deadline) -> tuple[HookAnswer, str | None]:
     """The answer to the event on stdin, and the line that goes to stdout for it (None: nothing)."""
     data = sys.stdin.buffer.read(claude_hooks.MAX_EVENT_BYTES + 1)
     try:
@@ -425,7 +452,8 @@ def _answer(args: argparse.Namespace) -> tuple[HookAnswer, str | None]:
         audit = Path(os.path.abspath(args.audit)) if args.audit else None
         answer = claude_hooks.refusal_without_settings(data, audit, f"the hook could not start: {exc}")
         return answer, _line(answer)
-    answer = claude_hooks.answer_event(data, settings)
+    deadline.record_with(lambda event, reason: claude_hooks.log_late(settings, event, reason))
+    answer = claude_hooks.answer_event(data, settings, seen=deadline.seen)
     try:
         return answer, _line(answer)
     except (RecursionError, ValueError, TypeError) as exc:
@@ -435,6 +463,145 @@ def _answer(args: argparse.Namespace) -> tuple[HookAnswer, str | None]:
         answer = claude_hooks.refusal_without_settings(
             data, settings.audit, f"the answer could not be written: {type(exc).__name__}", settings)
         return answer, _line(answer)
+
+
+# ---- the deadline ----------------------------------------------------------------------------------
+
+class Deadline:
+    """Refuse the event, whatever the check is doing, once checking it has taken too long. Started when made.
+
+    A host waits a fixed time for its hook. Gemini CLI and GitHub Copilot let
+    the call run when the hook runs past it; Claude Code, Codex and Cursor,
+    as `hook install` writes their entries, block it, saying only that the
+    hook failed. A large argument or result can take longer than that to
+    check on a busy machine. So a daemon thread watches the clock: once
+    `seconds_for(the event or None)` have passed since the Deadline was
+    made, it writes the audit record of the refusal (LATE_REASON; at most
+    DEADLINE_RECORD_SECONDS, see record_with), writes the host's refusal
+    of the event (`refusal(the event's name or None, the record's ref)`) to
+    stdout and its message to stderr, and ends the process with the
+    refusal's exit code (os._exit), while the check goes on in the main
+    thread. Whatever goes wrong on that way ends the process with
+    `exit_block`.
+
+    Exactly one answer is ever written: the check's answer is written only
+    after claim(), and the watchdog's only after it has taken the same lock,
+    and neither lets go of it. Whichever comes second writes nothing: a
+    claim() that comes second waits for the watchdog to end the process, and
+    a watchdog that comes second does nothing.
+
+    The watchdog needs the interpreter's lock to run, and the check, which
+    goes on, would give it a moment between two of its steps, each of which
+    may hold the lock for a second over a long text (one regular-expression
+    search). So the watchdog first stops the check (_stop_the_check); the
+    step the check is in still ends first, and the refusal can come that
+    much later. The deadlines leave room for it (SECURITY.md).
+    """
+
+    def __init__(self, seconds_for: Callable[[dict[str, Any] | None], float],
+                 refusal: Callable[[str | None, str], HookAnswer], exit_block: int) -> None:
+        self._seconds_for = seconds_for
+        self._refusal = refusal
+        self._exit_block = exit_block
+        self._stdout, self._stderr = sys.stdout, sys.stderr  # the real ones: the check redirects both
+        self._checking = threading.get_ident()  # the thread that runs the check
+        self._started = time.monotonic()
+        self._ends = self._started + seconds_for(None)
+        self._event: dict[str, Any] | None = None
+        self._record: Callable[[dict[str, Any] | None, str], str] | None = None
+        self._answered = threading.Lock()  # taken by whoever writes the answer, and never given back
+        self._changed = threading.Condition()
+        self._claimed = False
+        threading.Thread(target=self._watch, name="agent-sentinel deadline", daemon=True).start()
+
+    def record_with(self, record: Callable[[dict[str, Any] | None, str], str]) -> None:
+        """How to write the audit record of a refusal: (the event or None, the reason) -> its ref; never raises."""
+        self._record = record
+
+    def seen(self, event: dict[str, Any]) -> None:
+        """The event has been read: its deadline may be another (hosts.Adapter.event_deadlines)."""
+        with self._changed:
+            self._event = event
+            self._ends = self._started + self._seconds_for(event)
+            self._changed.notify_all()
+
+    def claim(self) -> None:
+        """Take the right to write the check's answer. When the watchdog has it, wait for the process to end."""
+        self._answered.acquire()
+        with self._changed:
+            self._claimed = True
+            self._changed.notify_all()
+
+    def _watch(self) -> None:
+        with self._changed:
+            while not self._claimed:
+                left = self._ends - time.monotonic()
+                if left <= 0:
+                    break
+                self._changed.wait(left)
+            if self._claimed:
+                return
+        if self._answered.acquire(blocking=False):
+            self._refuse()
+
+    def _refuse(self) -> None:
+        """Record the refusal, write it, and end the process. Never returns."""
+        code = self._exit_block
+        try:
+            self._stop_the_check()
+            event = self._event
+            seconds = self._seconds_for(event)
+            ref = self._recorded(event, f"{LATE_REASON}: it was still running after {seconds:g} seconds, so the "
+                                        "event was refused")
+            answer = self._refusal(event["hook_event_name"] if event is not None else None, ref)
+            sys.stdout, sys.stderr = self._stdout, self._stderr  # the check's held-back output is not sent
+            _send(answer, _line(answer), "", self._stdout)
+            code = answer.exit_code
+        except BaseException:  # nothing that goes wrong here may end in an exit code that lets the call run
+            code = self._exit_block
+        finally:
+            os._exit(code)
+
+    def _stop_the_check(self) -> None:
+        """Make the check stop and wait, so that the watchdog has the interpreter to itself.
+
+        The check runs in the main thread, which is interrupted as by Ctrl+C
+        (_thread.interrupt_main): KeyboardInterrupt is raised there at its
+        next step, and no handler of the check catches it. It then waits in
+        claim() for good, or, should it reach the end of the program, in an
+        exit handler (_wait_for_the_end) until the watchdog ends the process;
+        no traceback is printed. When Python does not handle Ctrl+C (the hook
+        was started with it ignored) the check goes on beside the watchdog,
+        which is then slower.
+        """
+        sys.excepthook = _ignored
+        sys.unraisablehook = _ignored
+        atexit.register(_wait_for_the_end)
+        if self._checking == threading.main_thread().ident:
+            import _thread
+
+            _thread.interrupt_main()
+
+    def _recorded(self, event: dict[str, Any] | None, reason: str) -> str:
+        """The ref of the refusal's audit record, written within its time; a ref of its own when it was not."""
+        record = self._record
+        if record is None:  # the hook's settings were not read yet: there is no log to write to
+            return new_ref()
+        refs: list[str] = []
+        writer = threading.Thread(target=lambda: refs.append(record(event, reason)), name="agent-sentinel record",
+                                  daemon=True)
+        writer.start()
+        writer.join(min(DEADLINE_RECORD_SECONDS, self._seconds_for(event) / 4))
+        return refs[0] if refs else new_ref()
+
+
+def _ignored(*args: Any) -> None:
+    """What happens to an exception nobody catches once the watchdog answers: nothing is printed."""
+
+
+def _wait_for_the_end() -> None:
+    """At the end of the program, once the watchdog answers: wait for it to end the process (it calls os._exit)."""
+    threading.Event().wait()
 
 
 def _line(answer: HookAnswer) -> str | None:

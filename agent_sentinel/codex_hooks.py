@@ -112,6 +112,9 @@ CALL_EVENTS = (PRE_TOOL_USE, PERMISSION_REQUEST)
 # 2 with nothing on stderr, is a failed hook.
 EXIT_OK = 0
 EXIT_BLOCK = 2
+# How long the hook may take over one event before it refuses it (hosts.Adapter.deadline_seconds): the rule for a
+# hook given 60 seconds (codex_config.HOOK_TIMEOUT_SECONDS), as Claude Code's is.
+DEADLINE_SECONDS = 45.0
 
 # Codex's names for its own tools in a hook's input (hooks guide, "Tool coverage").
 SHELL_TOOL = "Bash"
@@ -546,6 +549,7 @@ ADAPTER = hosts.Adapter(
     policy_changed=_policy_changed,
     exit_block=EXIT_BLOCK,
     shell_readers=shell_readers,
+    deadline_seconds=DEADLINE_SECONDS,
 )
 
 

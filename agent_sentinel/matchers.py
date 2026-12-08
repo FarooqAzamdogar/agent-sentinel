@@ -35,6 +35,7 @@ its long name once (_long_home_name).
 from __future__ import annotations
 
 import dataclasses
+import functools
 import ipaddress
 import ntpath
 import os
@@ -141,6 +142,8 @@ class PatternMatcher(Matcher):
     key = "pattern"
 
     def found_in(self, text: str) -> bool:
+        if len(text) >= LONG_TEXT_CHARS:
+            return _searched_in_parts(self.pattern, text)
         return bool(self.pattern.search(text))
 
     def accepts(self, text: str) -> bool:
@@ -236,6 +239,257 @@ class NoOptionsMatcher(Matcher):
 
     def describe(self) -> str:
         return "no value that starts with '-'"
+
+
+# ---- searching a long text --------------------------------------------------------
+
+# A deny pattern looks for a match at every position of a text, and tries each of its alternatives there. Over a
+# few megabytes that takes seconds for a pattern such as the templates' credential pattern, whose alternatives
+# begin with "(^|[...])" and so give the engine nothing to skip ahead by. A text this long or longer is searched
+# one alternative at a time instead, and an alternative only when the text holds one of the pieces that every
+# match of it holds (_plan_of): the same answer, found sooner. A shorter text is searched with the whole pattern.
+LONG_TEXT_CHARS = 64 * 1024
+# The plans kept, and the bounds of one: the alternatives a pattern is cut into, and the pieces one is known by
+# (at most so many, of at most so many characters). Past them a pattern, or an alternative, is searched whole.
+_PLANS_KEPT = 256
+_MAX_ALTERNATIVES = 256
+_MAX_PIECES = 64
+_MAX_PIECE_CHARS = 64
+# A set of characters ("[\\/]") is read as the texts it matches when it has at most this many.
+_MAX_SET_CHARS = 8
+# The characters other than its two cases that Python's case-insensitive matching takes for an ASCII letter (a
+# test reads every character for them): a piece is looked for in the text with these made that letter, lowercased.
+_ASCII_LOOKALIKES = {0x0130: "i", 0x0131: "i", 0x017F: "s", 0x212A: "k"}
+# A group in verbose mode ("(?x:", "(?ix:"), whose comments the cutting cannot see.
+_VERBOSE_GROUP = LazyPattern(r"\(\?[a-zA-Z-]*x")
+
+
+@dataclass(frozen=True)
+class _Alternative:
+    """A top-level alternative of a deny pattern, compiled on its own, and the pieces of text (lowercase ASCII)
+    one of which every match of it holds: None when nothing can be said, and it is always searched."""
+
+    pattern: re.Pattern[str]
+    pieces: frozenset[str] | None
+
+
+def _searched_in_parts(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether the pattern has a match in a long text, as bool(pattern.search(text)) says: alternative by
+    alternative, each only when the text holds one of its pieces. The whole pattern when it has no plan."""
+    plan = _plan_of(pattern)
+    if plan is None:
+        return bool(pattern.search(text))
+    folded = _folded(text)
+    return any(part.pattern.search(text) for part in plan
+               if part.pieces is None or any(piece in folded for piece in part.pieces))
+
+
+def _folded(text: str) -> str:
+    """The text the pieces are looked for in: the look-alikes made their ASCII letter, then lowercased.
+
+    Whatever a pattern matches as one of its ASCII pieces, in any case, is that piece in this text: a piece
+    that is not in it is not in the original either.
+    """
+    if any(chr(code) in text for code in _ASCII_LOOKALIKES):
+        text = text.translate(_ASCII_LOOKALIKES)
+    return text.lower()
+
+
+@functools.lru_cache(maxsize=_PLANS_KEPT)
+def _plan_of(pattern: re.Pattern[str]) -> tuple[_Alternative, ...] | None:
+    """A pattern cut at its top-level "|" into patterns of their own, each with its pieces; None when that cannot
+    be done with certainty, and the pattern is then searched whole.
+
+    It is cut only where Python's own parser of regular expressions finds the same number of alternatives at the
+    top, and only a pattern that refers back to no group (\\1, (?P=name), (?(1)...)) and has no comment or
+    verbose mode. Each part must compile on its own with the pattern's flags, and the parts must hold the
+    pattern's groups between them. A match of the pattern is then a match of one of its parts at the same
+    place, and the other way round.
+    """
+    parser = _regex_parser()
+    whole = pattern.pattern
+    if parser is None or pattern.flags & re.VERBOSE or "(?#" in whole or _VERBOSE_GROUP.search(whole):
+        return None
+    try:
+        top = list(parser.parse(whole, pattern.flags))
+        if _refers_back(parser, top):
+            return None
+        count = len(top[0][1][1]) if len(top) == 1 and top[0][0] == parser.BRANCH else 1
+        sources = _top_level_alternatives(whole)
+        if sources is None or len(sources) != count or count > _MAX_ALTERNATIVES:
+            return None
+        parts = tuple(_Alternative(re.compile(source, pattern.flags),
+                                   _pieces(parser, list(parser.parse(source, pattern.flags))))
+                      for source in sources)
+    except (re.error, RecursionError, TypeError, ValueError, IndexError, AttributeError):
+        return None
+    return parts if sum(part.pattern.groups for part in parts) == pattern.groups else None
+
+
+def _regex_parser() -> ModuleType | None:
+    """The standard library's parser of regular expressions (re._parser; sre_parse before 3.11), or None."""
+    try:
+        from re import _parser as parser  # type: ignore[attr-defined]
+    except ImportError:
+        try:
+            import sre_parse as parser
+        except ImportError:
+            return None
+    return parser
+
+
+def _top_level_alternatives(source: str) -> list[str] | None:
+    """The source of a pattern cut at each "|" outside a group and a set; None when it is not balanced.
+
+    An escaped character is skipped, and a "]" right after "[" or "[^" is in the set, as Python reads them.
+    """
+    parts: list[str] = []
+    depth, start, index, in_set = 0, 0, 0, False
+    while index < len(source):
+        char = source[index]
+        if char == "\\":
+            index += 2
+            continue
+        if in_set:
+            in_set = char != "]"
+        elif char == "[":
+            in_set = True
+            index += 2 if source[index + 1:index + 2] == "^" else 1
+            if source[index:index + 1] == "]":
+                index += 1
+            continue
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == "|" and depth == 0:
+            parts.append(source[start:index])
+            start = index + 1
+        index += 1
+    if depth or in_set:
+        return None
+    return [*parts, source[start:]]
+
+
+def _inside(parser: ModuleType, op: Any, value: Any) -> list[list[Any]]:
+    """The parsed sequences inside one parsed item: each branch, a group's, a repeat's, an assertion's."""
+    if op == parser.BRANCH:
+        return [list(branch) for branch in value[1]]
+    if op == parser.SUBPATTERN:
+        return [list(value[-1])]
+    if op in _repeats(parser):
+        return [list(value[2])]
+    if op == getattr(parser, "ATOMIC_GROUP", None):
+        return [list(value)]
+    if op in (parser.ASSERT, parser.ASSERT_NOT):
+        return [list(value[1])]
+    if op == parser.GROUPREF_EXISTS:
+        return [list(branch) for branch in value[1:] if branch is not None]
+    return []
+
+
+def _repeats(parser: ModuleType) -> tuple[Any, ...]:
+    """The parser's kinds of repeat: greedy, lazy and (Python 3.11 and later) possessive."""
+    possessive = getattr(parser, "POSSESSIVE_REPEAT", None)  # Python 3.11 and later
+    return (parser.MAX_REPEAT, parser.MIN_REPEAT) + ((possessive,) if possessive is not None else ())
+
+
+def _refers_back(parser: ModuleType, items: list[Any]) -> bool:
+    """Whether a parsed pattern refers back to a group anywhere, which a part cut from it could not."""
+    return any(op in (parser.GROUPREF, parser.GROUPREF_EXISTS)
+               or any(_refers_back(parser, inner) for inner in _inside(parser, op, value)) for op, value in items)
+
+
+def _pieces(parser: ModuleType, items: list[Any]) -> frozenset[str] | None:
+    """Pieces of text (lowercase ASCII) one of which every match of a parsed sequence holds; None if unknown.
+
+    What its items say, the best of it (_better): each run of items that one after the other match one of a
+    few known texts ("\\.", "(ssh|aws)": ".ssh" or ".aws"), and each item that holds such pieces in turn (a
+    group, a repeat of at least one, a lookahead or lookbehind that must match, an alternative whose every
+    branch has pieces).
+    """
+    best: frozenset[str] | None = None
+    run: frozenset[str] | None = frozenset({""})
+    for op, value in items:
+        texts = _texts(parser, op, value)
+        if texts is not None and run is not None and len(run) * len(texts) <= _MAX_PIECES:
+            joined = frozenset(before + after for before in run for after in texts)
+            if max(map(len, joined)) <= _MAX_PIECE_CHARS:
+                run = joined
+                continue
+        best = _better(best, run)
+        run = texts
+        if texts is None:
+            best = _better(best, _held(parser, op, value))
+            run = frozenset({""})
+    return _better(best, run)
+
+
+def _held(parser: ModuleType, op: Any, value: Any) -> frozenset[str] | None:
+    """The pieces an item that matches no known text holds: those of what it is made of, when that must match."""
+    if op in _repeats(parser) and value[0] < 1:
+        return None
+    if op == parser.ASSERT_NOT or op == parser.GROUPREF_EXISTS:
+        return None
+    inner = _inside(parser, op, value)
+    if not inner:
+        return None
+    if op != parser.BRANCH:
+        return _pieces(parser, inner[0])
+    pieces: set[str] = set()
+    for branch in inner:
+        found = _pieces(parser, branch)
+        if found is None:
+            return None
+        pieces |= found
+    return frozenset(pieces) if len(pieces) <= _MAX_PIECES else None
+
+
+def _texts(parser: ModuleType, op: Any, value: Any) -> frozenset[str] | None:
+    """The texts (lowercase ASCII) an item matches when it matches one of a few known ones; None otherwise."""
+    if op == parser.LITERAL:
+        char = chr(value)
+        return frozenset({char.lower()}) if char.isascii() else None
+    if op == parser.IN:
+        chars = [chr(member) for kind, member in value if kind == parser.LITERAL]
+        if not chars or len(chars) != len(value) or len(chars) > _MAX_SET_CHARS or not all(map(str.isascii, chars)):
+            return None
+        return frozenset(char.lower() for char in chars)
+    if op == parser.SUBPATTERN:
+        return _texts_of(parser, list(value[-1]))
+    if op == parser.BRANCH:
+        texts: set[str] = set()
+        for branch in value[1]:
+            found = _texts_of(parser, list(branch))
+            if found is None:
+                return None
+            texts |= found
+        return frozenset(texts) if len(texts) <= _MAX_PIECES else None
+    return None
+
+
+def _texts_of(parser: ModuleType, items: list[Any]) -> frozenset[str] | None:
+    """The texts a parsed sequence matches when each of its items matches one of a few known ones; else None."""
+    texts = frozenset({""})
+    for op, value in items:
+        found = _texts(parser, op, value)
+        if found is None or len(texts) * len(found) > _MAX_PIECES:
+            return None
+        texts = frozenset(before + after for before in texts for after in found)
+        if max(map(len, texts)) > _MAX_PIECE_CHARS:
+            return None
+    return texts
+
+
+def _better(one: frozenset[str] | None, other: frozenset[str] | None) -> frozenset[str] | None:
+    """Of two sets of pieces, the one whose shortest piece is longer (then the smaller); a set that holds the
+    empty text says nothing."""
+    candidates = [pieces for pieces in (one, other) if pieces and "" not in pieces]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda pieces: (min(map(len, pieces)), -len(pieces)))
 
 
 # ---- paths ----------------------------------------------------------------------

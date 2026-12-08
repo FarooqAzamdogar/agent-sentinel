@@ -19,6 +19,13 @@ what it asks the person to do, so two things are checked here:
   ...) are reported to the operator, not refused: pin_message and token_count
   are ordinary fields.
   The form itself must have the flat shape the specification defines.
+* Links in what is shown (0.12): a client that renders an elicitation's
+  text as Markdown turns a link in it into something the user can click,
+  and some links do more than open a web page (VS Code before 1.145.3 ran
+  a "command:" link in an elicitation's message, CVE-2026-120779). The
+  message of any mode, of the elicitations in a URLElicitationRequiredError,
+  and a form field's title and description may hold no link that is not
+  https (link_refusal).
 
 The functions are pure: they return a Review, or raise ShapeError for a
 request whose shape cannot be checked, and the proxy acts on it.
@@ -80,6 +87,44 @@ _UNCLEAR_WORD = re.compile(r"\b(?:" + "|".join(UNCLEAR_WORDS) + r")\b")
 _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _NOT_A_WORD = re.compile(r"[^a-z0-9]+")
 
+# Links in an elicitation's text (link_refusal). The only scheme a link may have is https. In these
+# places any other scheme is refused: a Markdown link's destination "[text](scheme:...)" (and one with no
+# scheme that starts "//", which takes the scheme of the page it is shown in), a reference "[text]: scheme:x",
+# an autolink "<scheme:x>", an HTML attribute href, src, action or formaction, and a bare "scheme://...".
+LINK_SCHEME = "https"
+# Schemes refused also written bare, as "scheme:x" in running text: a client that finds links in plain
+# text may make one of them, and each opens an editor command, a local file or a script, not a web page.
+BARE_LINK_SCHEMES = (
+    "command", "vscode", "vscode-insiders", "vscodium", "cursor", "windsurf", "file", "javascript", "vbscript", "data",
+)
+# What a link target holds before its first ":" (no "/", "?" or "#" before it): a scheme, or text that a reader
+# may decode to one ("%63ommand"), which is refused as well when it is not "https" itself. Read as one run
+# (the lookahead and the reference to it do not give characters back), and no run reaches past the start of
+# another target ("]", "="), so that each character is read once.
+_TARGET_SCHEME = r"(?=([^\s:/?#\"'<>()\[\]=]+))\%d:"  # given the number of its group
+_AUTOLINK_SCHEME = r"([a-z][a-z0-9+.-]+):"  # a scheme of two characters or more; one letter is a drive ("c:")
+# Where a link's target begins, then its scheme (or "//"). Each optional space is followed by a character that
+# no space is, so that a long run of spaces is read once.
+_LINK_TARGET = re.compile(
+    r"\]\(\s*(?:<\s*)?(?:" + _TARGET_SCHEME % 1 + r"|(//))"
+    r"|\b(?:href|src|action|formaction)\s*=\s*(?:[\"']\s*)?(?:" + _TARGET_SCHEME % 3 + r"|(//))"
+)
+# A target that needs a character after its colon, as an autolink and a reference do: "<note: this>" and
+# "[1]: see below" are prose.
+_LINK_TARGET_WITHOUT_SPACE = re.compile(r"(?:<|\]:\s*(?:<\s*)?)" + _AUTOLINK_SCHEME + r"(?=\S)")
+_BARE_LINK = re.compile(
+    r"(?<![a-z0-9+.-])(" + "|".join(re.escape(scheme) for scheme in BARE_LINK_SCHEMES) + r"):(?=\S)"
+)
+# A bare address "scheme://": the scheme is the run of scheme characters before "://", read back from it for at
+# most MAX_SCHEME_CHARS (a longer one is not https either).
+_ADDRESS_START = re.compile("://")
+_SCHEME_BEFORE = re.compile(r"[a-z0-9+.-]+\Z")
+MAX_SCHEME_CHARS = 64
+# A backslash before ASCII punctuation, which CommonMark drops: "command\:x" is "command:x" in a link.
+_MARKDOWN_ESCAPE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")
+# Control characters, which fold_lookalikes deletes, read as spaces: a line break still ends a word.
+_BREAKS_AS_SPACES = {code: " " for code in (*range(0x20), 0x7F, 0x85)}
+
 
 @dataclass(frozen=True)
 class Review:
@@ -120,6 +165,9 @@ def review_request(params: Any, hosts: Matcher | None) -> Review:
     mode = params.get("mode", "form")
     if mode not in FORM_MODES:
         raise ShapeError(f"unknown elicitation mode '{printable(mode, limit=40)}'")
+    refusal = _message_link_refusal(params.get("message"))
+    if refusal:
+        return Review(refusal, RULE_URL)
     if mode == "url":
         url = params.get("url")
         if not isinstance(url, str):
@@ -156,7 +204,7 @@ def review_url_required_error(error: Any, hosts: Matcher | None) -> Review:
         url = entry.get("url") if isinstance(entry, dict) else None
         if not isinstance(url, str):
             raise ShapeError("each elicitation in a URLElicitationRequiredError must have a text url")
-        refusal = url_refusal(url, hosts)
+        refusal = _message_link_refusal(entry.get("message")) or url_refusal(url, hosts)
         if refusal:
             return Review(refusal, RULE_URL)
     return Review()
@@ -184,6 +232,60 @@ def url_refusal(url: str, hosts: Matcher | None) -> str | None:
     return None if problem is None else f"the elicitation's address {problem}: {shown}"
 
 
+def _message_link_refusal(message: Any) -> str | None:
+    """link_refusal for an elicitation's message; None for one that is not text (the scanner still reads it).
+
+    Raises ShapeError for one longer than MAX_MESSAGE_CHARS: it is refused rather than read in part.
+    """
+    if not isinstance(message, str):
+        return None
+    if len(message) > MAX_MESSAGE_CHARS:
+        raise ShapeError(f"the elicitation's message is longer than {MAX_MESSAGE_CHARS} characters")
+    return link_refusal(message, "the elicitation's message")
+
+
+def link_refusal(text: str, where: str) -> str | None:
+    """Why `text`, shown to the user as `where` ("the elicitation's message", ...), may not be shown, or None.
+
+    It may hold no link whose scheme is not https (_LINK_TARGET,
+    _LINK_TARGET_WITHOUT_SPACE, _BARE_LINK). The text is read as a renderer
+    reads it: HTML character references decoded ("&#99;ommand:"), Markdown's
+    backslash escapes dropped, look-alike and full-width letters folded and
+    case ignored. A URL parser removes tabs and line breaks from an address,
+    so link targets are also read with them removed ("java<TAB>script:").
+    """
+    # Loaded here: only an elicitation's text needs it.
+    from html import unescape
+
+    decoded = _normalised(unescape(text))
+    if ":" not in decoded and "/" not in decoded:
+        return None  # every link this looks for has one of the two, also once folded
+    decoded = _MARKDOWN_ESCAPE.sub("", decoded)
+    # fold_lookalikes deletes control characters, line breaks among them: read once with them as spaces.
+    with_spaces = decoded.translate(_BREAKS_AS_SPACES)
+    spaced = fold_lookalikes(with_spaces)
+    views = (spaced,) if with_spaces == decoded else (spaced, fold_lookalikes(decoded))
+    for view in views:
+        for pattern in (_LINK_TARGET, _LINK_TARGET_WITHOUT_SPACE):
+            for match in pattern.finditer(view):
+                found = next(group for group in match.groups() if group is not None)
+                if found != LINK_SCHEME:
+                    return _link_reason(where, found)
+    match = _BARE_LINK.search(spaced)
+    if match is not None:
+        return _link_reason(where, match.group(1))
+    for match in _ADDRESS_START.finditer(spaced):
+        before = _SCHEME_BEFORE.search(spaced, max(0, match.start() - MAX_SCHEME_CHARS), match.start())
+        if before is not None and before.group() != LINK_SCHEME:
+            return _link_reason(where, before.group())
+    return None
+
+
+def _link_reason(where: str, scheme: str) -> str:
+    shown = "a link with no scheme ('//')" if scheme == "//" else f"a '{printable(scheme, limit=40)}:' link"
+    return f"{where} holds {shown}, which opens something other than an https address"
+
+
 def _review_form(schema: Any) -> Review:
     """Check a form's requestedSchema: its shape, then what each field asks for."""
     if not isinstance(schema, dict):
@@ -198,6 +300,10 @@ def _review_form(schema: Any) -> Review:
     unclear: list[str] = []
     for name, field in fields.items():
         texts = _field_texts(name, field)
+        where = f"the form field '{printable(name, limit=80)}'"
+        refusal = next((found for found in (link_refusal(text, where) for text in texts) if found), None)
+        if refusal:
+            return Review(refusal, RULE_URL)
         words = [_as_words(text) for text in texts]
         if any(_SECRET_PHRASE.search(text) for text in words):
             reason = f"the form asks for a secret in the field '{printable(name, limit=80)}'"
@@ -249,6 +355,15 @@ def _field_texts(name: str, field: Any) -> list[str]:
     return texts
 
 
+def _normalised(text: str) -> str:
+    """`text` normalised (NFKC). Raises ShapeError for text that this makes much longer
+    (MAX_NORMALISED_GROWTH): reading it would cost far more than its length suggests."""
+    normalised = unicodedata.normalize("NFKC", text)
+    if len(normalised) > MAX_NORMALISED_GROWTH * max(len(text), 64):
+        raise ShapeError("a text of the elicitation grows too much when its characters are normalised")
+    return normalised
+
+
 def _as_words(text: str) -> str:
     """Text as lowercase words separated by single spaces: "API_Key", "apiKey" and "api-key" all read "api key".
 
@@ -257,9 +372,6 @@ def _as_words(text: str) -> str:
     Raises ShapeError for text that normalisation makes much longer
     (MAX_NORMALISED_GROWTH): reading it would cost far more than its length suggests.
     """
-    normalised = unicodedata.normalize("NFKC", text)
-    if len(normalised) > MAX_NORMALISED_GROWTH * max(len(text), 64):
-        raise ShapeError("a form field's label grows too much when its characters are normalised")
-    text = normalised
+    text = _normalised(text)
     text = _CAMEL_CASE.sub(" ", text)
     return " ".join(_NOT_A_WORD.sub(" ", fold_lookalikes(text)).split())

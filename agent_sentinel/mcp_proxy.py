@@ -449,6 +449,9 @@ MAX_REPORTED = 10_000  # things recorded and reported once, not at every listing
 MAX_LABEL_CHARS = 200
 MAX_NAME_CHARS = 256  # tool names and request ids the proxy has to remember
 MAX_WAITING_APPROVALS = 16  # calls held for a person's answer; more are refused at once
+# Held calls in all, with those the client cancelled whose refusal is still being recorded: a cancelled call gives
+# its place to the next one at once, and this bounds the threads a client that sends and cancels can leave.
+MAX_HELD_APPROVALS = 4 * MAX_WAITING_APPROVALS
 MAX_WEBSITE_URL_CHARS = 2048  # a serverInfo websiteUrl longer than this is dropped unread
 MAX_QUARANTINED_TEMPLATES = 1_000  # the uriTemplates of quarantined resource templates; past it, no read is let through
 
@@ -2538,7 +2541,9 @@ class Proxy:
             deadline=time.monotonic() + self._approval_timeout,
         )
         with self._state:
-            room = len(self._waiting) < MAX_WAITING_APPROVALS
+            # A call the client cancelled waits for nothing: its thread only has its refusal left to record.
+            live = sum(1 for held in self._waiting.values() if not held.cancelled)
+            room = live < MAX_WAITING_APPROVALS and len(self._waiting) < MAX_HELD_APPROVALS
             if room:
                 self._waiting[pending.call_id or ""] = waiting
         if not room:

@@ -364,6 +364,10 @@ NAMES_SYS_STDERR = {
     ("__main__.py", "for stream in (sys.stdout, sys.stderr):"),
     ("mcp_proxy.py", 'if hasattr(sys.stderr, "reconfigure"):  # warnings must never crash on an odd character'),
     ("mcp_proxy.py", 'sys.stderr.reconfigure(errors="backslashreplace")'),
+    # The hook's deadline keeps the real streams and puts them back before it writes its refusal (with stderr_lines),
+    # since the check it stops had them redirected; it writes nothing to them itself.
+    ("cli_hook.py", "self._stdout, self._stderr = sys.stdout, sys.stderr  # the real ones: the check redirects both"),
+    ("cli_hook.py", "sys.stdout, sys.stderr = self._stdout, self._stderr  # the check's held-back output is not sent"),
 }
 
 

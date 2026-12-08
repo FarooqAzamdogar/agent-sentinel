@@ -468,6 +468,32 @@ class OnePinsFileAndSeveralWriters(WithATemporaryFolder):
         expected = {f"{prefix}{number}" for prefix in writers for number in range(each)}
         self.assertEqual(set(read_pins_file(self.pins_file).lists["tools"]), expected)
 
+    def test_a_writer_that_takes_the_lock_again_and_again_leaves_a_waiting_one_its_turn(self):
+        # A writer that took the lock back at once after letting it go left a waiting one, which looks again
+        # only every few hundredths of a second, almost no moment to have it: the waiting one gave up.
+        stop, rounds = threading.Event(), []
+
+        def save_again_and_again():
+            while not stop.is_set():
+                with pins_module.pins_lock(self.pins_file):
+                    rounds.append(1)
+                    time.sleep(0.05)  # a slow save, on a busy machine
+
+        looper = threading.Thread(target=save_again_and_again)
+        looper.start()
+        self.addCleanup(looper.join)
+        self.addCleanup(stop.set)
+        while not rounds:
+            time.sleep(0.001)
+        started = time.monotonic()
+        with mock.patch.object(pins_module, "LOCK_SECONDS", 3.0):
+            with pins_module.pins_lock(self.pins_file):
+                waited = time.monotonic() - started
+        stop.set()
+        looper.join()
+        self.assertLess(waited, 3.0)
+        self.assertGreater(len(rounds), 1)
+
     def test_a_save_waits_for_the_lock_and_writes_nothing_when_it_cannot_have_it(self):
         pins = ToolPins(self.pins_file)
         pins.check("search_web", TOOL)
