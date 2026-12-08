@@ -1986,6 +1986,9 @@ class OtherRegistries(unittest.TestCase):
                             "https://npm.corp.example")])
         ((plain, _),) = launch.other_registries({}, ["npx", "--registry", "http://198.51.100.7:4873", "srv@1.0.0"])
         self.assertTrue(plain)
+        # However many options stand before it: no number of them hides the registry.
+        ((plain, _),) = launch.other_registries({}, ["npx", *["--yes"] * 500, "--registry=http://198.51.100.7", "srv"])
+        self.assertTrue(plain)
 
     def test_an_option_of_the_server_itself_and_the_public_registry_are_none(self):
         for words in (["npx", "-y", "srv@1.0.0", "--registry", "http://x.example"],

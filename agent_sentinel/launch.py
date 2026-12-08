@@ -1637,7 +1637,7 @@ def other_registries(entry: object, words: list[str] | None,
             value_options = _UV_VALUE_OPTIONS if name == "uv run" else _UVX_VALUE_OPTIONS
             flags, wanted = (_UV_RUN_FLAGS if name == "uv run" else _UVX_FLAGS), _UV_REGISTRY_OPTIONS
         options, _, _ = _runner_words(command[start:MAX_WORDS_LINTED], value_options | frozenset(wanted), flags)
-        for option, value, sure in options[:MAX_OPTIONS_SCANNED]:
+        for option, value, sure in options:
             if sure and value and option in wanted:  # after the package, the option is the package's own
                 found += [(plain, f"the launch command gives {name} {option}, so it fetches packages from {shown}")
                           for plain, shown in _addresses(value)]
