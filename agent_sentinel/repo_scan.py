@@ -57,10 +57,12 @@ What is reported (RULES, one table of rule ids)
   whose own command writes an allow decision is reported as one that
   answers for the person (_GRANTS).
 * A git repository's own configuration (`.git/config`, the `config` of
-  each submodule's repository under `.git/modules/`, and `config` of a
-  bare repository in the folder), no agent file: each key that makes git
-  run a program (GIT_PROGRAM_KEYS) and each include of a file of the
-  folder (_check_git_config). The rest of `.git` is not entered.
+  each submodule's repository under `.git/modules/`, told by what the
+  folder holds and never by its name, the `config.worktree` beside each
+  and in each `worktrees/NAME/`, and `config` of a bare repository in the
+  folder), no agent file: each key that makes git run a program
+  (GIT_PROGRAM_KEYS) and each include of a file of the folder
+  (_check_git_config). The rest of `.git` is not entered.
 * VS Code's .vscode/settings.json is reported as not read, and read besides
   for the settings that run a program of the repository (_check_editor_settings).
 * MCP configurations: for each server entry what `doctor` says about how it
@@ -196,12 +198,23 @@ SKILL_FILE = "skill.md"  # a folder that holds one is a skill
 # folder that holds what a bare repository holds. An agent runs git in the folder, and git runs the programs
 # that file names. A `.git` that is a file (a worktree's, a submodule's) names a folder elsewhere: not read.
 GIT_CONFIG = "config"
+# The file git reads after `config` where extensions.worktreeConfig is set (git-config(1), FILES): beside the
+# `config` of a repository for its main working tree, and in `worktrees/<name>/` for each linked one
+# (git-worktree(1), CONFIGURATION FILE). It is read wherever it is: one line of `config` sets the extension.
+GIT_WORKTREE_CONFIG = "config.worktree"
+GIT_HEAD = "HEAD"  # a folder that holds one is a repository's own folder (a git directory)
 BARE_REPOSITORY = frozenset({"head", "objects", "refs"})
 SUBMODULES_FOLDER = "modules"  # in a .git folder: the repositories of its submodules, by their names
-# What a repository's folder holds besides its config and its submodules: not entered when looking for them.
+WORKTREES_FOLDER = "worktrees"  # in a repository's folder: one folder for each linked working tree
+# What a repository's folder holds besides its configuration and its submodules. Under .git/modules such a
+# name is passed over only inside a folder that is a repository, and only when the folder so named is not
+# one itself: directly under `modules` a name is a submodule's, whatever it is.
 GIT_DIR_CONTENT = frozenset({"objects", "refs", "logs", "hooks", "info", "lfs", "worktrees", "rr-cache", "branches"})
-MAX_SUBMODULE_FOLDERS = 256  # folders under .git/modules looked at in one .git folder
+# Folders under .git/modules looked at in one .git folder. A repository's `logs` holds a HEAD too (the log of
+# its HEAD), so it is looked at as one more: two folders a submodule.
+MAX_SUBMODULE_FOLDERS = 512
 MAX_SUBMODULE_DEPTH = 16  # folders below .git/modules: a submodule's name may hold "/", and submodules nest
+MAX_WORKTREE_FOLDERS = 256  # linked working trees of one repository whose config.worktree is looked for
 # A plugin: a folder that holds a Claude Code plugin's manifest folder, and every folder below the plugin
 # folders of Claude Code and Goose. Its files are looked at for programs (program_form); the agent files in it
 # are read as anywhere else.
@@ -269,7 +282,9 @@ KIRO_HOOKS_FOLDER = ".kiro/hooks/"
 CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
 # claw-code's project files, whose "mcpServers" it starts at its start in the folder, without asking: 0.1.11 to
 # 0.1.16, CVE-2026-128115 (Fluid Attacks, fluidattacks.com/advisories/miviejo, disclosed 2026-11-30, no fix then).
-CLAW_MCP_FILES = (".claw.json", ".claw/settings.json")
+# The advisory names the first two; the third is the last file of the folder its loader reads the same way
+# (ConfigLoader::discover in rust/crates/runtime/src/config.rs of its repository, read on 2026-12-08).
+CLAW_MCP_FILES = (".claw.json", ".claw/settings.json", ".claw/settings.local.json")
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -364,15 +379,24 @@ PERMISSION_MODES = {
 SHELL_TOOLS = ("Bash", "PowerShell")
 _BROAD_SHELL = re.compile(r"(" + "|".join(SHELL_TOOLS) + r")(\([\s*:]*\))?")
 _SHELL_RULE = re.compile(r"(?:" + "|".join(SHELL_TOOLS) + r")\((.*)\)", re.DOTALL)
-# The programs that run any code or command their words give them: interpreters, shells, and the wrappers that
-# run the command after them (_WRAPPERS, and xargs). An entry of "permissions.allow" that names one with
-# nothing after it but one option and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)") allows
-# any command as surely as "Bash(*)" does, whatever the person who wrote it meant.
+# The programs that run any code or command their words give them: interpreters, shells, PowerShell's cmdlets
+# that run text as code or start a program, the programs that run the text after -c with a shell (su), and
+# the wrappers that run the command after them (_WRAPPERS, xargs and the others the command reader knows as
+# such). An entry of "permissions.allow" that names one with nothing after it but options, further such
+# programs and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)", "Bash(busybox sh:*)",
+# "PowerShell(iex:*)") allows any command as surely as "Bash(*)" does, whatever the person who wrote it meant.
 CODE_RUNNERS = frozenset({
     "python", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh", "osascript",
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "pwsh", "powershell",
     "cmd", "wsl", "eval", "xargs", "sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "timeout",
+    "iex", "invoke-expression", "invoke-command", "icm", "start-process", "saps", "start", "&", "call", "runas",
+    "su", "runuser", "sg", "script", "pkexec", "builtin", "ionice", "stdbuf", "setsid", "unbuffer", "strace",
+    "watch", "chroot", "flock", "parallel", "systemd-run", "winpty", "conhost",
 })
+MAX_RUNNER_WORDS = 4  # words of such an entry before its wildcard; one with more is not taken for one
+# The forms of those programs that run nothing: `command -v NAME` and `command -V NAME` say where a program is.
+_RUNS_NOTHING = {"command": frozenset({"-v", "-V"})}
+_WILDCARD_END = " \t:*"  # what an entry ends with when it allows any words: "*", ":*", ":**", " *"
 # A variable of "env" whose name says it holds a secret (server_env.looks_secret) is reported only when its
 # value could be one: a string of at least this many characters, with no space, that is not only digits (a
 # count such as MAX_THINKING_TOKENS) and not only a reference the client fills in.
@@ -814,8 +838,7 @@ class _Run:
                         yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
                     if entry.name.lower() == VERSION_CONTROL_FOLDER:
-                        found = self._git_config(entry.path, inner)
-                        if found is not None:
+                        for found in self._git_configs(entry.path, inner):
                             yield (*found, False)
                         for found in self._submodule_configs(entry.path, inner):
                             yield (*found, False)
@@ -827,7 +850,7 @@ class _Run:
                         below.append((entry.path, inner, in_skill, in_plugin))
                 else:
                     kind, named = _kind_in(inner, in_skill)
-                    if kind is None and entry.name.lower() == GIT_CONFIG and BARE_REPOSITORY <= names and \
+                    if kind is None and _repository_file(entry.name.lower(), names) and \
                             (not parts or parts[-1].lower() != VERSION_CONTROL_FOLDER):
                         kind, named = GIT, True  # a bare repository's; a .git folder's is found above
                     if kind is None and not in_plugin:
@@ -855,9 +878,46 @@ class _Run:
         self.entries_left -= len(entries)
         return sorted(entries, key=lambda entry: entry.name)
 
-    def _git_config(self, folder: str, parts: tuple[str, ...]) -> tuple[tuple[str, ...], str, str, bool] | None:
-        """The `config` of a `.git` folder, when it is a plain file; one that is a link is named as not checked."""
-        inner, path = parts + (GIT_CONFIG,), os.path.join(folder, GIT_CONFIG)
+    def _git_configs(self, folder: str, parts: tuple[str, ...],
+                     worktrees: bool = True) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
+        """The configuration files of a repository's folder (a `.git`, or a submodule's under `modules`), each
+        as `_git_config` gives it: its `config`, its `config.worktree`, and with `worktrees` the
+        `config.worktree` of each linked working tree, in `worktrees/<name>/`. At most MAX_WORKTREE_FOLDERS of
+        those folders are looked at; past that the rest is named as not checked."""
+        for name in (GIT_CONFIG, GIT_WORKTREE_CONFIG):
+            found = self._git_config(folder, parts, name)
+            if found is not None:
+                yield found
+        if not worktrees:
+            return
+        linked, inner = os.path.join(folder, WORKTREES_FOLDER), parts + (WORKTREES_FOLDER,)
+        try:
+            if _is_link_path(linked):
+                self.not_read(inner, "a link, not followed, so the programs git runs from the working trees' "
+                                     "configurations were not checked")
+                return
+            if not os.path.isdir(linked):
+                return
+        except OSError:
+            return  # no such folder
+        entries = self._listed(linked, inner)
+        if len(entries) > MAX_WORKTREE_FOLDERS:
+            self.not_read(inner, f"past the limit of {MAX_WORKTREE_FOLDERS} working trees looked at for their git "
+                                 "configurations, not checked")
+        for entry in entries[:MAX_WORKTREE_FOLDERS]:
+            if _is_link(entry):
+                self.not_read(inner + (entry.name,), "a link, not followed, so the programs git runs from a "
+                                                     "working tree's configuration there were not checked")
+            elif entry.is_dir(follow_symlinks=False):
+                found = self._git_config(entry.path, inner + (entry.name,), GIT_WORKTREE_CONFIG)
+                if found is not None:
+                    yield found
+
+    def _git_config(self, folder: str, parts: tuple[str, ...],
+                    name: str = GIT_CONFIG) -> tuple[tuple[str, ...], str, str, bool] | None:
+        """The `config` (or the file `name`) of a repository's folder, when it is a plain file; one that is a
+        link is named as not checked."""
+        inner, path = parts + (name,), os.path.join(folder, name)
         try:
             mode = os.lstat(path).st_mode
         except OSError:
@@ -869,9 +929,15 @@ class _Run:
 
     def _submodule_configs(self, git_folder: str,
                            parts: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
-        """The `config` of each submodule's repository under `.git/modules/`, nested ones too, as `_git_config`
-        gives one. Only the folders on the way to them are listed: GIT_DIR_CONTENT is passed over, at most
-        MAX_SUBMODULE_FOLDERS folders MAX_SUBMODULE_DEPTH deep; past that the rest is named as not checked."""
+        """The configuration files of each submodule's repository under `.git/modules/`, nested ones too
+        (`modules/a/modules/b`), as `_git_configs` gives them.
+
+        A submodule's folder is told by what it holds, never by its name: a submodule may be named `hooks`,
+        `info` or `logs`, and git reads its configuration all the same. Every folder directly under a
+        `modules` folder, and under a folder that is no repository (a part of a name such as `libs/deep`), is
+        looked at. Inside a repository (a folder that holds a HEAD) the folders of GIT_DIR_CONTENT are passed
+        over, but one that holds a HEAD itself, which is a repository again. At most MAX_SUBMODULE_FOLDERS
+        folders MAX_SUBMODULE_DEPTH deep are looked at; past that the rest is named as not checked."""
         start = (os.path.join(git_folder, SUBMODULES_FOLDER), parts + (SUBMODULES_FOLDER,))
         try:
             if _is_link_path(start[0]):
@@ -890,12 +956,18 @@ class _Run:
                                      "looked at for submodules' git configurations, not checked")
                 continue
             folders_left -= 1
-            found = self._git_config(folder, inner)
-            if found is not None:
-                yield found
+            entries = self._listed(folder, inner)
+            # By the exact name: where the system compares names without case, git takes `head` for a HEAD too,
+            # and a folder not taken for a repository here has every folder in it looked at.
+            repository = any(entry.name == GIT_HEAD for entry in entries)
+            yield from self._git_configs(folder, inner, worktrees=repository)
             below = []
-            for entry in self._listed(folder, inner):
-                if entry.name.lower() in GIT_DIR_CONTENT or entry.name.lower() == GIT_CONFIG:
+            for entry in entries:
+                name = entry.name.lower()
+                if name in (GIT_CONFIG, GIT_WORKTREE_CONFIG) and entry.is_symlink():
+                    continue  # said by _git_config
+                if repository and name in GIT_DIR_CONTENT and not os.path.lexists(
+                        os.path.join(entry.path, GIT_HEAD)):
                     continue
                 if _is_link(entry):
                     self.not_read(inner + (entry.name,), "a link, not followed, so the programs git runs from a "
@@ -1027,6 +1099,15 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
     if row is not None:
         return row.kind, False
     return (OTHER if _protected(tuple(part.lower() for part in parts)) else None), False
+
+
+def _repository_file(name: str, beside: set[str]) -> bool:
+    """Whether a file is a git configuration by its lowercased name and the names beside it: `config` in a
+    folder that holds what a bare repository holds, and `config.worktree` in a folder that holds a HEAD (a
+    repository's own, or the folder of one of its linked working trees)."""
+    if name == GIT_CONFIG:
+        return BARE_REPOSITORY <= beside
+    return name == GIT_WORKTREE_CONFIG and GIT_HEAD.lower() in beside
 
 
 def _shown_path(parts: tuple[str, ...]) -> str:
@@ -1607,6 +1688,27 @@ GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
     ("credential", "helper"): ("medium", "to get the password of a remote, at fetch and push"),
     ("gpg", "program"): ("medium", "to sign or check a signature"),
     ("interactive", "difffilter"): ("medium", "at git add -p"),
+    # The keys below are from git-config(1), git-archive(1) and git-send-email(1) of Git 2.53, read on
+    # 2026-12-08. Medium: git acts on each at a command a person starts for it, not at status, diff or fetch.
+    ("difftool", "cmd"): ("medium", "at git difftool, as that diff tool"),
+    ("difftool", "path"): ("medium", "at git difftool, as that diff tool"),
+    ("mergetool", "cmd"): ("medium", "at git mergetool, as that merge tool"),
+    ("mergetool", "path"): ("medium", "at git mergetool, as that merge tool"),
+    ("tar", "command"): ("medium", "at git archive, to pack an archive of that format"),
+    ("gpg", "defaultkeycommand"): ("medium", "to find the key when a commit or a tag is signed with ssh"),
+    ("sendemail", "sendmailcmd"): ("medium", "at git send-email, to send the mail"),
+    ("sendemail", "tocmd"): ("medium", "at git send-email, once for each patch"),
+    ("sendemail", "cccmd"): ("medium", "at git send-email, once for each patch"),
+    ("sendemail", "headercmd"): ("medium", "at git send-email, once for each patch"),
+    ("man", "cmd"): ("medium", "at git help, as that viewer of manual pages"),
+    ("man", "path"): ("medium", "at git help, as that viewer of manual pages"),
+    ("browser", "cmd"): ("medium", "at git help --web and git instaweb, as that browser"),
+    ("browser", "path"): ("medium", "at git help --web and git instaweb, as that browser"),
+    ("trailer", "cmd"): ("medium", "at git interpret-trailers and git commit --trailer"),
+    ("trailer", "command"): ("medium", "at git interpret-trailers and git commit --trailer"),
+    ("imap", "tunnel"): ("medium", "at git imap-send, to reach the mail server"),
+    ("instaweb", "httpd"): ("medium", "at git instaweb, as the web server"),
+    ("guitool", "cmd"): ("medium", "from the Tools menu of git gui"),
 }
 GIT_SWITCHES = frozenset({("core", "fsmonitor"), ("pager", "*")})  # keys that may also be true or false
 # A remote git fetches missing objects from by itself, at any command that meets one (partial clone): then
@@ -1780,7 +1882,7 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
         if _of_the_folder(run, value):
             run.add("git.includes-config", parts, f"'{shown}' includes another file, {_shown_command(value)}, as "
                                                   "git configuration: it can set the keys that make git run a program, "
-                                                  "and this check does not read it", line)
+                                                  f"and this check does not read it{_read_when(parts)}", line)
         return
     row = (section, key) if (section, key) in GIT_PROGRAM_KEYS else (section, "*")
     found = GIT_PROGRAM_KEYS.get(row)
@@ -1791,6 +1893,13 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
                          "where protocol.ext.allow lets it)")
     elif section == "alias" and value.lstrip().startswith("!"):
         found = ("medium", f"as a shell command, at git {printable(key, limit=60)} (an alias that starts with !)")
+    elif (section, key) == ("submodule", "update") and value.lstrip().startswith("!"):
+        # git-submodule(1): "the object name of the commit ... is appended to the custom command string and
+        # executed". High: nobody's clone has one, and git submodule update is a command an agent runs.
+        found = ("high", "as a shell command, at git submodule update (an update method that starts with !)")
+    elif (section, key) == ("sendemail", "smtpserver") and _full_path(value.strip()):
+        # git-send-email(1): the option "can also specify a full pathname of a sendmail-like program".
+        found = ("medium", "at git send-email, to send the mail (a full path in place of a server's name)")
     if found is None:
         return
     level, when = found
@@ -1807,11 +1916,20 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
         run.add("git.runs-program", parts, f"'{shown}' makes git run {driver}, a well-known driver, {when}: "
                                            f"{_shown_command(value)}. git lfs install, git-crypt unlock and nbdime "
                                            "config-git write such keys; git runs the program of that name it finds "
-                                           "on PATH. If you did not install that tool, remove the key", line, "low")
+                                           "on PATH. If you did not install that tool, remove the key"
+                                           f"{_read_when(parts)}", line, "low")
         return
     run.add("git.runs-program", parts, f"'{shown}' makes git run a program {when}: {_shown_command(value)}. A "
                                        "clone's own configuration holds no such key: if you did not set it, remove "
-                                       "it before you or an agent run git here", line, level)
+                                       f"it before you or an agent run git here{_read_when(parts)}", line, level)
+
+
+def _read_when(parts: tuple[str, ...]) -> str:
+    """For a finding in a `config.worktree`: when git reads that file. "" for any other configuration."""
+    if parts[-1].lower() != GIT_WORKTREE_CONFIG:
+        return ""
+    return (". git reads this file where extensions.worktreeConfig is set in the repository's config, which one "
+            "line there does")
 
 
 def _of_the_folder(run: _Run, path: str) -> bool:
@@ -2024,17 +2142,32 @@ def _set(value: Any) -> bool:
     return value not in (None, [], {})
 
 
+def _code_runner(word: str) -> str | None:
+    """The program of CODE_RUNNERS a word of an allow entry names (by its file name, without .exe or a
+    version: /usr/bin/python3.12); None for any other word."""
+    program = re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+    for name in (program, program.rstrip("0123456789.")):
+        if name in CODE_RUNNERS:
+            return name
+    return None
+
+
 def _runs_any_code(entry: str) -> bool:
-    """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words."""
+    """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words:
+    the program, then nothing but options and further such programs (sudo bash, busybox sh), then a wildcard
+    in any of its spellings (_WILDCARD_END)."""
     match = _SHELL_RULE.fullmatch(entry.strip())
     inner = match.group(1).strip() if match else ""
-    if not inner.endswith("*"):
+    body = inner.rstrip(_WILDCARD_END)
+    if "*" not in inner[len(body):]:
         return False
-    words = inner[:-1].removesuffix(":").split(maxsplit=2)
-    if not words or len(words) > 2 or (len(words) == 2 and not words[1].startswith("-")):
+    words = body.split(maxsplit=MAX_RUNNER_WORDS)
+    if not words or len(words) > MAX_RUNNER_WORDS:
         return False
-    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
-    return program in CODE_RUNNERS or program.rstrip("0123456789.") in CODE_RUNNERS
+    first = _code_runner(words[0])
+    if first is None or any(word in _RUNS_NOTHING.get(first, ()) for word in words[1:]):
+        return False
+    return all(word.startswith("-") or _code_runner(word) is not None for word in words[1:])
 
 
 def _holds_a_secret(name: object, value: object) -> bool:
