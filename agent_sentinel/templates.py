@@ -91,9 +91,36 @@ CREDENTIAL_PATTERN = (
     # Google sign-in, the MCP servers' and the A2A agents' OAuth tokens, and the file its keychain falls back
     # to, in ~/.gemini (or ~/.cache/.gemini under sandbox-exec). One alternative for the three agents, so that
     # a long text is passed over once for them and not three times.
+    # Since 0.13 also Qwen Code's sign-in and the MCP servers' OAuth tokens it keeps, both in its global folder
+    # (QWEN_CREDENTIAL_FILENAME in packages/core/src/qwen/qwenOAuth2.ts, getMcpOAuthTokensPath in
+    # config/storage.ts, read 2026-12-08), and the file GitHub Copilot CLI keeps its token in where the system
+    # has no keychain: "the CLI prompts you to store the token in a plaintext configuration file, by default at
+    # ~/.copilot/config.json" (docs.github.com, "Authenticating GitHub Copilot CLI", read 2026-12-08). That
+    # file holds Copilot's ordinary settings too; no tool of an agent needs to read them.
     + r"|" + _NAME_START + r"(\.claude" + FOLDER_STREAM + r"[\\/]\.credentials|\.codex" + FOLDER_STREAM + r"[\\/]auth"
-    + r"|\.gemini" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials))"
+    + r"|\.gemini" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials)"
+    + r"|\.qwen" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens)|\.copilot" + FOLDER_STREAM + r"[\\/]config)"
     + r"\.json\b" + _EXAMPLE_FILE
+    # Since 0.13, in one alternative so that a long text is passed over once for them:
+    #   * "_netrc", which curl reads on Windows beside ".netrc" ("two filenames in the home directory are
+    #     checked: .netrc and _netrc", curl's --netrc, read 2026-12-08);
+    #   * where gh and gcloud keep on Windows what ".config/gh" and ".config/gcloud" hold elsewhere, each
+    #     folder whole: "$AppData/GitHub CLI (on Windows if $AppData is set)" (gh help environment,
+    #     GH_CONFIG_DIR) and "%APPDATA%\gcloud on Windows" (Google Cloud's "Managing gcloud CLI
+    #     configurations"; "%APPDATA%\gcloud\application_default_credentials.json" in "How Application
+    #     Default Credentials works"), both read 2026-12-08. The folder is told by %APPDATA% before it, as a
+    #     path through AppData\Roaming or as the variable a shell is given (%APPDATA%, $APPDATA,
+    #     $env:APPDATA), so that a sentence about "the GitHub CLI" names no credential file; "GitHub\ CLI"
+    #     is the name as bash escapes it, "GITHUB~1" its short name;
+    #   * Hugging Face's token, "$HF_HOME/token" with HF_HOME "~/.cache/huggingface" (huggingface_hub's
+    #     "Environment variables", read 2026-12-08), the "stored_tokens" file its library keeps beside it
+    #     (HF_STORED_TOKENS_PATH in constants.py), and "~/.huggingface/token", the older place that a
+    #     published credential stealer also reads (Socket, 2026-11-17).
+    + r"|" + _NAME_START + r"(_netrc\b"
+    + r"|(appdata" + FOLDER_STREAM + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)" + FOLDER_STREAM
+    + r"[\\/](github\\? cli|github~[0-9]+|gcloud)\b"
+    + r"|((\.cache|cache~[0-9]+)" + FOLDER_STREAM + r"[\\/]huggingface|\.huggingface|huggin~[0-9]+)" + FOLDER_STREAM
+    + r"[\\/](token|stored_tokens)\b)" + _EXAMPLE_FILE
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -414,6 +441,16 @@ COMMAND_LABELS = {"network": ["untrusted", "sink"], "install": ["untrusted", "si
 # (".ss*/*", "**/.e*", "[.]ssh/*", "{.aws,x}/cred*"): it can name a credential folder that the text
 # patterns do not see. Used on the file pattern of the search tools only.
 HIDDEN_GLOB_PATTERN = r"(^|[\\/{,])(\.[^\\/]*[*?\[{]|\[[^\]\\/]*\.)"
+# The folder Gemini CLI or Qwen Code keeps its sign-in in (CREDENTIAL_PATTERN names the files), given to a tool
+# that reads more than one file: the folder itself ("~/.gemini", ".qwen/", ".gemini/."), which a search or a
+# listing then reads whole, or a wildcard right below it ("~/.gemini/*.json", ".qwen/o*"), which can spell a
+# token file's name. What lies deeper ("~/.gemini/tmp/3f2a/x.txt", ".qwen/skills") is ordinary reading: both
+# agents keep their own notes, skills and long results there. A text pattern cannot tell the folder in the
+# home folder from a project's own ".gemini" or ".qwen", so that one is refused to such a tool as well. Used
+# on the folder and the file pattern of the gemini and qwen templates' search and listing tools (0.13).
+SIGN_IN_FOLDER_PATTERN = (
+    r"(^|[\\/:])\.(gemini|qwen)" + FOLDER_STREAM + r"([\\/. ]*$|[\\/]+[^\\/]*[*?\[{])"
+)
 # The strict hook template keeps the parts of a fetched URL that can carry data short.
 STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_query_chars": 128}
 
@@ -1134,17 +1171,25 @@ def _gemini() -> dict[str, Any]:
     for name, argument in GEMINI_READ_TOOLS.items():
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    # A listing shows what a folder holds: not the folder an agent keeps its sign-in in (0.13).
+    tools["list_directory"]["deny_args"].append({"arg": "dir_path", "pattern": SIGN_IN_FOLDER_PATTERN})
     for name, (folders, files) in GEMINI_SEARCH_TOOLS.items():
         # The 0.11 pair first, in its positions; then the other names of the folder and of the file pattern.
         folder_entries = [{"arg": each, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True}
                           for each in folders]
         file_entries = [{"arg": each, "pattern": HIDDEN_GLOB_PATTERN} for each in files]
+        # Last, so that the entries before them keep their positions (0.13): a search given the folder an agent
+        # keeps its sign-in in, or a file pattern that reaches into it, reads the token files a read is refused.
+        sign_in_entries = [{"arg": each, "pattern": SIGN_IN_FOLDER_PATTERN} for each in (*folders, *files)]
         tools[name] = {"action": "allow", "labels": ["private"],
-                       "deny_args": [folder_entries[0], file_entries[0], *folder_entries[1:], *file_entries[1:]]}
+                       "deny_args": [folder_entries[0], file_entries[0], *folder_entries[1:], *file_entries[1:],
+                                     *sign_in_entries]}
     # Its arguments are not on the pages read: every one is held to the hidden-name pattern, and the baseline's
-    # text patterns keep credential files out by text alone.
+    # text patterns keep credential files out by text alone. Since 0.13 every one is held to the sign-in
+    # folders too: "~/.gemini/*.json" names no token file and reads them all.
     tools["read_many_files"] = {"action": "allow", "labels": ["private"],
-                                "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN}]}
+                                "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN},
+                                              {"arg": "*", "pattern": SIGN_IN_FOLDER_PATTERN}]}
     # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS): a call that names its
     # file so is held to the same folders, and doctor finds no write of a client's settings these rules allow.
     for name, argument in GEMINI_WRITE_TOOLS.items():
@@ -1276,10 +1321,16 @@ def _qwen() -> dict[str, Any]:
     for name, argument in QWEN_READ_TOOLS.items():
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": argument, "type": "path", "roots": list(SECRET_ROOTS)}]}
+    # A listing shows what a folder holds: not the folder an agent keeps its sign-in in (0.13).
+    tools["list_directory"]["deny_args"].append({"arg": "path", "pattern": SIGN_IN_FOLDER_PATTERN})
     for name, (folder, files) in QWEN_SEARCH_TOOLS.items():
+        # The last two came with 0.13, after the entries a 0.12 rule id names: a search given the folder an
+        # agent keeps its sign-in in, or a file pattern that reaches into it, reads the token files.
         tools[name] = {"action": "allow", "labels": ["private"],
                        "deny_args": [{"arg": folder, "type": "path", "roots": list(SECRET_ROOTS), "or_above": True},
-                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN}]}
+                                     {"arg": files, "pattern": HIDDEN_GLOB_PATTERN},
+                                     {"arg": folder, "pattern": SIGN_IN_FOLDER_PATTERN},
+                                     {"arg": files, "pattern": SIGN_IN_FOLDER_PATTERN}]}
     # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS).
     for name, argument in QWEN_WRITE_TOOLS.items():
         arguments = (argument, "path")

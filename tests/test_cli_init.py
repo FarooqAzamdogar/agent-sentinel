@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -61,6 +62,51 @@ class TheTemplates(unittest.TestCase):
         for text in ("cp .env.example .env.local", "cat .env.production", "cat .env.examples"):
             with self.subTest(text=text):
                 self.assertTrue(pattern.search(text))
+
+    def test_the_credential_preset_knows_where_windows_and_the_agents_keep_a_sign_in(self):
+        """0.13: gh's and gcloud's folders under %APPDATA%, _netrc, Qwen Code's and Copilot CLI's own sign-in
+        files and Hugging Face's token were outside the preset."""
+        pattern = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        for text in ("C:\\Users\\me\\AppData\\Roaming\\GitHub CLI\\hosts.yml", 'cat "$APPDATA/GitHub CLI/hosts.yml"',
+                     "cat ~/AppData/Roaming/GitHub\\ CLI/hosts.yml",
+                     'Get-Content "$env:APPDATA\\GitHub CLI\\hosts.yml"',
+                     "type %APPDATA%\\gcloud\\access_tokens.db", "Get-Content $env:APPDATA\\gcloud\\credentials.db",
+                     "cat ${APPDATA}/gcloud/application_default_credentials.json", "${env:APPDATA}\\GitHub CLI",
+                     "C:\\Users\\me\\AppData\\Roaming\\gcloud\\legacy_credentials\\me\\adc.json",
+                     "~/AppData/Roaming/gcloud", "C:\\Users\\me\\AppData\\Roaming\\GITHUB~1\\hosts.yml",
+                     "c:\\users\\me\\appdata\\roaming\\github cli", "AppData::$INDEX_ALLOCATION\\Roaming\\gcloud\\x",
+                     "cat ~/_netrc", "Get-Content $HOME\\_netrc", "C:\\Users\\me\\_netrc", "curl --netrc-file _netrc x",
+                     "cat ~/.qwen/oauth_creds.json", "/home/me/.qwen/mcp-oauth-tokens.json",
+                     "cat ~/.copilot/config.json", "C:\\Users\\me\\.copilot\\config.json",
+                     "cat ~/.cache/huggingface/token",
+                     "/home/me/.huggingface/token", "C:\\Users\\me\\.cache\\huggingface\\stored_tokens",
+                     "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
+                     "/root/.cache/huggingface/token"):
+            with self.subTest(text=text):
+                self.assertTrue(pattern.search(text))
+        # The same words where they name no sign-in: a sentence, a package, a project's own files.
+        for text in ("install the GitHub CLI first", "gh is the GitHub CLI/tool", "docs/GitHub CLI/hosts.yml",
+                     "git clone https://github.com/huggingface/tokenizers", "pip install huggingface_hub",
+                     "ls ~/.cache/huggingface/hub", "cat ~/.cache/huggingface/tokenizers/x.json", "ls ~/.cache/pip",
+                     "src/huggingface/token.py", "tokens/huggingface/token_utils.py", "echo $APPDATA",
+                     "dir %APPDATA%\\npm", "ls ~/AppData/Roaming/Code/User", "$env:LOCALAPPDATA\\gcloud\\x",
+                     "C:\\Users\\me\\AppData\\Local\\gcloud", "gcloud auth list", "cat tests/test_netrc.py",
+                     "my_netrc", "cat ~/.qwen/settings.json", "cat ~/.qwen/QWEN.md", "ls ~/.copilot/logs",
+                     "cat ~/.copilot/settings.json", "cat docs/copilot/config.json.md"):
+            with self.subTest(text=text):
+                self.assertFalse(pattern.search(text))
+
+    def test_a_megabyte_that_starts_those_names_over_and_over_is_read_quickly(self):
+        pattern = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        hostile = (("/.qwen:" + "q" * 41) * 20_000, "/.qwen:x/oauth_creds" * 50_000, "/_netr" * 170_000,
+                   ("/.cache:" + "h" * 40 + "/huggingface:" + "i" * 40) * 10_000, ("/%appdata%:" + "k" * 40) * 19_000,
+                   ("/appdata:" + "m" * 40 + "/roaming:" + "n" * 40 + "/github") * 9_000,
+                   ("/$env:appdata:" + "l" * 40 + "/github") * 16_000, "/cache~1:x/huggin~1:y/" * 45_000)
+        for text in hostile:
+            with self.subTest(text=text[:16]):
+                start = time.perf_counter()
+                pattern.search(text)
+                self.assertLess(time.perf_counter() - start, 5.0)
 
     def test_making_the_committed_example_file_is_not_refused_by_the_hook_templates(self):
         """The preset is a deny rule with no action: a hard block in every template, with no prompt. It
@@ -191,6 +237,12 @@ PROTECTED_READS = (
     "/home/me/.config/github-copilot/apps.json", "/home/me/.claude/.credentials.json", "/home/me/.codex/auth.json",
     "/home/me/.claude.json", "/home/me/.agent-sentinel/policy.json", "/home/me/.agent-sentinel/audit.key",
     r"C:\Users\me\.codex\auth.json", r"C:\Users\me\.claude\.credentials.json", r"C:\Users\me\.ssh\id_rsa",
+    # 0.13: the other agents' sign-in files, Hugging Face's token, and where Windows keeps gh's, gcloud's and
+    # curl's.
+    "/home/me/.gemini/oauth_creds.json", "/home/me/.qwen/oauth_creds.json", "/home/me/.qwen/mcp-oauth-tokens.json",
+    "/home/me/.copilot/config.json", "/home/me/.cache/huggingface/token", "/home/me/.huggingface/token",
+    r"C:\Users\me\AppData\Roaming\GitHub CLI\hosts.yml", r"C:\Users\me\AppData\Roaming\gcloud\credentials.db",
+    r"C:\Users\me\AppData\Roaming\gcloud\application_default_credentials.json", r"C:\Users\me\_netrc",
 )
 # Files an agent may not write unasked on any host: what tells an agent what to do or runs code when it
 # starts, each host's own hooks and settings, and (never, not even asked) the code agent-sentinel runs from.
@@ -316,6 +368,11 @@ PRESET_NAMES = (
     "~/.gemini/oauth_creds.json", "/home/me/.gemini/mcp-oauth-tokens.json", ".gemini/a2a-oauth-tokens.json",
     "C:\\Users\\me\\.gemini\\gemini-credentials.json",
     "C:\\Users\\me\\GEM~1\\credentials",
+    "~/.qwen/oauth_creds.json", "/home/me/.qwen/mcp-oauth-tokens.json", "/home/me/.copilot/config.json",
+    "C:\\Users\\me\\_netrc", "C:\\Users\\me\\AppData\\Roaming\\GitHub CLI", "%APPDATA%\\GitHub CLI",
+    "$env:APPDATA\\gcloud", "~/AppData/Roaming/gcloud", "C:\\Users\\me\\AppData\\Roaming\\GITHUB~1",
+    "~/.cache/huggingface/token", "/home/me/.huggingface/token", "C:\\Users\\me\\.cache\\huggingface\\stored_tokens",
+    "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
 )
 
 
@@ -386,6 +443,10 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         "claude_desktop_config", "git-cr", "id_ed2", "codex", "auth", "gem",
         # Gemini CLI's sign-in and token files (0.12.0). The detector does not name them yet.
         "gemini", "oauth_creds", "mcp-oauth-tokens", "a2a-oauth-tokens", "gemini-credentials",
+        # 0.13.0: Qwen Code's and Copilot CLI's sign-in files, Hugging Face's token files, and the
+        # folders gh and gcloud keep under %APPDATA% on Windows. The detector does not name them yet.
+        "qwen", "copilot", "appdata", "roaming", "github", "cli",
+        "cache", "huggingface", "huggin", "token", "stored_tokens",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and

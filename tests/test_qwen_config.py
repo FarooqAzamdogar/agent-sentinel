@@ -445,6 +445,43 @@ class TheQwenTemplate(unittest.TestCase):
             for tool, args in calls:
                 self.assertEqual(self.policy.evaluate(tool, args).action, wanted, (tool, args))
 
+    def test_qwen_codes_own_sign_in_is_out_of_reach_by_its_file_and_by_its_folder(self):
+        """~/.qwen/oauth_creds.json was readable, and a search or a listing given ~/.qwen (or ~/.gemini) reached
+        the token files that a read of the file itself was refused for."""
+        for home in ("~", "/home/me", "C:\\Users\\me"):
+            sep = "\\" if home.startswith("C:") else "/"
+            for folder in (".qwen", ".gemini"):
+                path = home + sep + folder
+                refused = [("read_file", {"file_path": path + sep + "oauth_creds.json"}),
+                           ("read_file", {"file_path": path + sep + "mcp-oauth-tokens.json"}),
+                           ("grep_search", {"pattern": "refresh_token", "path": path}),
+                           ("grep_search", {"pattern": "refresh_token", "path": path + sep}),
+                           ("grep_search", {"pattern": "token", "glob": folder + "/*.json"}),
+                           ("glob", {"pattern": "*.json", "path": path}), ("glob", {"pattern": path + sep + "o*"}),
+                           ("list_directory", {"path": path})]
+                for tool, args in refused:
+                    with self.subTest(tool=tool, args=args):
+                        self.assertEqual(self.policy.evaluate(tool, args).action, "block")
+        self.assertEqual(self.policy.evaluate("run_shell_command", {"command": "cat ~/.qwen/oauth_creds.json"}).action,
+                         "block")
+        project = Path(tempfile.gettempdir()).resolve() / "nobody" / "proj"
+        allowed = [("read_file", {"file_path": "/home/me/.qwen/oauth_creds.json.example"}),
+                   ("read_file", {"file_path": "/home/me/.qwen/QWEN.md"}),
+                   ("grep_search", {"pattern": "TODO", "path": "/home/me/.qwen/skills"}),
+                   ("glob", {"pattern": "*.md", "path": "/home/me/.qwen/commands"}),
+                   ("list_directory", {"path": "/home/me/.qwen/tmp/3f2a"}),
+                   ("grep_search", {"pattern": "\\.qwen/", "path": str(project)}),
+                   ("glob", {"pattern": "docs/qwen/*.md", "path": str(project)}),
+                   ("list_directory", {"path": str(project / "qwen")}),
+                   ("grep_search", {"pattern": "x", "path": str(project), "glob": "*.qwenignore"})]
+        for tool, args in allowed:
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.policy.evaluate(tool, args).action, "allow")
+        for tool in ("list_directory", "glob", "grep_search"):
+            entries = self.spec["tools"][tool]["deny_args"]
+            self.assertEqual(entries[0]["type"], "path")
+            self.assertEqual(entries[-1]["pattern"], templates.SIGN_IN_FOLDER_PATTERN)
+
     def test_init_writes_it(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "policy.json"
