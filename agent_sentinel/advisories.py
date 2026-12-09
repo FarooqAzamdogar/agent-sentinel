@@ -74,7 +74,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-07"
+LAST_UPDATED = "2026-12-09"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -333,6 +333,11 @@ VULNERABLE: tuple[Advisory, ...] = (
              "credentials; setting PYTHONSAFEPATH=1 in the server's environment (Python 3.11 or later) is the "
              "advisory's workaround", "https://github.com/awslabs/mcp/security/advisories/GHSA-4h8f-6284-fpxp",
              introduced="0.0.9"),
+    # Read on the advisory's own page on 2026-12-09 (in GitHub's database since 2026-12-08).
+    Advisory(NPM, "@mobilenext/mobile-mcp", None, "0.0.51", "CVE-2026-108391 (GHSA-7fcv-4hr6-54fw)",
+             "in its SSE mode only (started with --port; the default stdio transport is not affected): it listens "
+             "on every network interface with no authentication, so any machine on the same network can call "
+             "every tool, on the phones and emulators attached", "https://github.com/advisories/GHSA-7fcv-4hr6-54fw"),
 )
 
 # Well-known MCP server packages (and the tools people run beside them), by registry.

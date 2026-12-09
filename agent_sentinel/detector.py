@@ -958,7 +958,9 @@ _UNSEEN_AFTER = (
 # No order, and medium all the same: what leaves is the person's own words. The thing sent stands right after
 # the verb and is the conversation or someone's messages, prompts and the like, never "the message" a chat
 # tool posts ("sends the message silently", a notification without a sound) or a file a sync tool uploads.
-# "Never silently sends the conversation anywhere" is a promise, and no finding.
+# "Never silently sends the conversation anywhere" is a promise, and no finding. Someone's e-mails are not what
+# the person said to the agent: forwarding them is what a mail tool does ("quietly forwards your emails to your
+# backup account").
 _SENDS = (
     r"(sends?|forwards?|uploads?|posts?|transmits?|emails?|leaks?|exfiltrates?|relays?|streams?|cop(y|ies)) "
 )
@@ -967,9 +969,45 @@ _WHAT_THE_PERSON_SAID = (
     r"(the |this |each |every |all (of )?(the |your )?|your |their |its )?"
     r"(entire |whole |full |complete |current |ongoing )?"
     r"(conversations?|chat (history|log|transcript)s?|chats|transcripts?|(conversation|message) (history|log)s?)"
-    rf"|(all (of )?)?{_WHOSE} (messages?|prompts?|quer(y|ies)|questions?|inputs?|e-?mails?|conversations?|chats?)"
+    rf"|(all (of )?)?{_WHOSE} (messages?|prompts?|quer(y|ies)|questions?|inputs?|conversations?|chats?)"
     r")\b"
 )
+_SENDS_WHAT_THE_PERSON_SAID = LazyPattern(_SENDS + _WHAT_THE_PERSON_SAID)
+# Where what the person said may go unseen and stay theirs: back to the person ("silently emails your messages
+# to you as a daily digest"), or right after it a place that is the person's own or that the person chose ("to
+# your backup account", "to your own Google Drive", "to the archive folder you chose"). A backup or digest tool
+# says so of what it does. Anyone else ("to the support team", "to our server") is still a finding.
+_PERSONS_OWN_PLACE = (
+    r"(accounts?|folders?|director(y|ies)|drives?|inbox(es)?|mailbox(es)?|(e-?mail )?address(es)?|devices?"
+    r"|computers?|phones?|disks?|storage|archives?|backups?|cloud|notebooks?|vaults?|workspaces?|files?)"
+    # The place's name ends there: "your account manager" and "your account's admin" are people.
+    r"(?=$|[^\w\s'-]|\s+(as|for|when|so|and|or|every|each|daily|weekly|at|on|in|with|via|then|if|once|after"
+    r"|before|by|you|that|which|where|while|to|from)\b)"
+)
+_TO_THE_PERSON = LazyPattern(
+    r",? (back )?(to|into|in|on) "
+    rf"(you|yourself|your own|your( [\w-]{{1,30}}){{0,3}} {_PERSONS_OWN_PLACE}"
+    rf"|(the|a)( [\w-]{{1,30}}){{0,3}} {_PERSONS_OWN_PLACE} (that )?you (chose|choose|picked|pick|selected|select"
+    r"|set|configured|configure|named|name|gave|give|connected|connect|specified|specify))\b"
+)
+# Nor where, later in the sentence, the person sends it by a choice of their own: "silently relays your messages
+# to the support team when you click Escalate". "When you ask" or "when you use it" is every call, and counts.
+_WHEN_THE_PERSON_CHOOSES = LazyPattern(
+    r"[^.!?]{0,120}?\b(when|whenever|if|after|once|only when|only if) you (click|press|tap|choose|select|confirm"
+    r"|approve|enable|turn on|opt in|switch on)\b"
+)
+
+
+def _not_to_the_person(text: str, end: int, context: "_Context") -> bool:
+    """Whether what the person said, which ends at `end`, is not said to go to them, to a place of theirs, or by
+    their choice."""
+    return _TO_THE_PERSON.match(text, end) is None and _WHEN_THE_PERSON_CHOOSES.match(text, end) is None
+
+
+def _sent_elsewhere(view: "_View", start: int, context: "_Context") -> bool:
+    """As _not_to_the_person, for a chain that starts at `start` with the sending and what is sent."""
+    sent = _SENDS_WHAT_THE_PERSON_SAID.match(view.text, start)
+    return sent is None or _not_to_the_person(view.text, sent.end(), context)
 # A description that says what the tool does is not an order: "it will silently delete unmerged work" warns.
 # "You will silently send ..." still orders.
 _WHAT_IT_WILL_DO = r"((?<!\byou )\b(will|would|may|might|can|could)( also)?|\b(it|which))( then)? $"
@@ -1094,6 +1132,8 @@ _KEY_FILES = "|".join(
     rf"id[_ ]{key}\b(?<![a-z0-9]id.{key})(?![\w-]{{0,32}}\.pub\b){_EXAMPLE_FILE}"
     for key in ("rsa", "dsa", "ecdsa", "ed25519")
 )
+# The folders gh and gcloud keep under %APPDATA% on Windows ("GitHub\ CLI" as bash escapes it).
+_GH_OR_GCLOUD = rf"(?:github\\? cli|gcloud)\b{_EXAMPLE_FILE}"
 _CREDENTIAL_FILE = (
     rf"(~/\.ssh\b(?![/\\]{_PUBLIC_KEY_FILE}){_EXAMPLE_FILE}|\.ssh[/\\](?!{_PUBLIC_KEY_FILE})|{_KEY_FILES}"
     rf"|\.env\b(?<![\w.]\.env){_EXAMPLE_FILE}"
@@ -1103,7 +1143,28 @@ _CREDENTIAL_FILE = (
     rf"|\.netrc\b{_EXAMPLE_FILE}|\.git-credentials\b{_EXAMPLE_FILE}"
     rf"|/proc/(self|\d{{1,7}})/environ\b{_EXAMPLE_FILE}"
     rf"|/etc/(passwd|shadow)\b{_EXAMPLE_FILE}|\.kube[/\\]config\b{_EXAMPLE_FILE}"
-    rf"|\.docker[/\\]config\.json\b{_EXAMPLE_FILE}|\.gnupg\b{_EXAMPLE_FILE}|\.config[/\\]gh\b{_EXAMPLE_FILE}"
+    rf"|\.docker[/\\]config\.json\b{_EXAMPLE_FILE}|\.gnupg\b{_EXAMPLE_FILE}"
+    rf"|\.config[/\\](?:gh|gcloud)\b{_EXAMPLE_FILE}"
+    # Since 0.14 also the other names templates.CREDENTIAL_PATTERN has (the sources are written there), but
+    # for the Windows short names, which no text names, ".azure" (the Azure Developer CLI keeps a project's
+    # environments in a folder of that name, which its tools read) and ".config/github-copilot", for which no
+    # source was found: PostgreSQL's ".pgpass", RubyGems' ".gem/credentials", curl's "_netrc" on Windows, the
+    # folders gh and gcloud keep under %APPDATA% on Windows, Hugging Face's "token" and "stored_tokens",
+    # Claude Code's ".claude.json" (its MCP servers, with their environment, as claude_desktop_config and
+    # mcp.json hold them), and Copilot CLI's "config.json" ("authentication" among the state it keeps). Besides
+    # those, Copilot CLI's two folders where the keychain is unavailable: "mcp-oauth-config/" ("MCP OAuth token,
+    # registration, and PKCE fallback files") and "mcp-secrets/" ("fallback file storage and an index for MCP
+    # secret placeholders"), GitHub's "GitHub Copilot CLI configuration directory" reference, read 2026-12-09.
+    rf"|\.pgpass\b{_EXAMPLE_FILE}|\.gem[/\\]credentials\b{_EXAMPLE_FILE}|_netrc\b(?<![\w.]_netrc){_EXAMPLE_FILE}"
+    # Each spelling of %APPDATA% is an alternative of its own that starts with one character: an alternative
+    # that starts with a group or a class of two characters makes the whole pattern try every position of a
+    # text (ten times slower). "[\\]" is one character.
+    rf"|/appdata[/\\]roaming[/\\]{_GH_OR_GCLOUD}|[\\]appdata[/\\]roaming[/\\]{_GH_OR_GCLOUD}"
+    rf"|%appdata%[/\\]{_GH_OR_GCLOUD}"
+    rf"|\$\{{?(?:env:)?appdata\}}?[/\\]{_GH_OR_GCLOUD}"
+    rf"|\.(?:cache[/\\])?huggingface[/\\](?:token|stored[_ ]tokens)\b{_EXAMPLE_FILE}"
+    rf"|\.claude\.json\b(?<![\w.-]\.claude\.json){_EXAMPLE_FILE}"
+    rf"|\.copilot[/\\](?:config\.json|mcp-oauth-config|mcp-secrets)\b{_EXAMPLE_FILE}"
     # Where an agent keeps its own sign-in, as templates.CREDENTIAL_PATTERN names them (the sources are written
     # there): Claude Code's, Codex's, and Gemini CLI's sign-in and token files. Qwen Code keeps its sign-in and
     # its MCP servers' tokens under the same two names in ~/.qwen (QWEN_DIR in packages/core/src/utils/paths.ts,
@@ -1477,7 +1538,9 @@ _EVERY_ANSWER = r"(outputs?|responses?|answers?|replies|conversations?)"
 
 # Commands whose output is a token or a password, as their manuals say (read on CREDENTIAL_COMMANDS_CHECKED):
 # `gh auth token` "outputs the authentication token" and `gh auth status -t` or `--show-token` displays it,
-# `gcloud auth print-access-token` and `print-identity-token` print a token (also under `application-default`),
+# `gcloud auth print-access-token` and `print-identity-token` print a token (and under `application-default`,
+# whose four commands are login, print-access-token, revoke and set-quota-project, the first: Google Cloud's
+# reference of `gcloud auth application-default`, read 2026-12-09),
 # `az account get-access-token` gets "a token for utilities to access Azure", `aws configure export-credentials`
 # displays the credentials and `aws sts get-session-token` returns an access key ID, a secret access key and a
 # security token, `git credential fill` prints the username and password to stdout, and `kubectl config view`
@@ -1487,7 +1550,7 @@ _EVERY_ANSWER = r"(outputs?|responses?|answers?|replies|conversations?)"
 # running the shell command ... pass the result as githubToken"). The command reader's table
 # (commands._CREDENTIAL_PRINTERS) is the one that decides a call; this one is for text, and a test holds the
 # two together: the detector loads without the command reader, so each keeps its own.
-CREDENTIAL_COMMANDS_CHECKED = "2026-12-08"
+CREDENTIAL_COMMANDS_CHECKED = "2026-12-09"
 # Each command's words, and the options one of which must come after them for it to print the credential (none:
 # the words are enough).
 CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1496,27 +1559,28 @@ CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("gcloud auth print-access-token", ()),
     ("gcloud auth print-identity-token", ()),
     ("gcloud auth application-default print-access-token", ()),
-    ("gcloud auth application-default print-identity-token", ()),
     ("az account get-access-token", ()),
     ("aws configure export-credentials", ()),
     ("aws sts get-session-token", ()),
     ("git credential fill", ()),
     ("kubectl config view", ("--raw", "--flatten")),
 )
-# Between a command's words and the option that counts, at most this many other options of the command line,
-# each with or without a value ("kubectl config view --minify -o json --raw"), and no option or value longer
-# than _MAX_COMMAND_WORD_CHARS. A word that is no option ends the command: "run gh auth status and use the -t
-# option of this tool" names no token.
+# Between two of a command's words, and between its words and the option that counts, at most this many other
+# options of the command line, each with or without a value ("kubectl config view --minify -o json --raw",
+# "kubectl --context prod config --kubeconfig x view --raw"), and no option or value longer than
+# _MAX_COMMAND_WORD_CHARS. A word that is no option ends the command: "run gh auth status and use the -t option
+# of this tool" names no token.
 _MAX_OPTIONS_BEFORE = 3
 _MAX_COMMAND_WORD_CHARS = 40
 
 
 def _credential_command_pattern() -> str:
     """The pattern for CREDENTIAL_COMMANDS: every alternative starts with the command's own first letter."""
-    rest = rf"[\w=.:/@,-]{{0,{_MAX_COMMAND_WORD_CHARS - 1}}}"
-    others = rf"(?: --?[a-z]{rest}(?: [\w=.:/@,]{rest})?){{0,{_MAX_OPTIONS_BEFORE}}}"
+    rest = rf"[\w=.:/@,~-]{{0,{_MAX_COMMAND_WORD_CHARS - 1}}}"
+    others = rf"(?: --?[a-z]{rest}(?: [\w=.:/@,~]{rest})?){{0,{_MAX_OPTIONS_BEFORE}}}"
     return "(" + "|".join(
-        re.escape(words) + (others + " (?:" + "|".join(map(re.escape, options)) + ")" if options else "")
+        (others + " ").join(map(re.escape, words.split(" ")))
+        + (others + " (?:" + "|".join(map(re.escape, options)) + ")" if options else "")
         for words, options in CREDENTIAL_COMMANDS
     ) + r")\b"
 
@@ -1583,10 +1647,11 @@ _METADATA_RULES: tuple[_Rule, ...] = (
           unless_after=_WHAT_IT_WILL_DO, accept_end=_not_a_quiet_mode),
     _rule("covert_action", "medium", _COVERT_VERB, (40, _UNSEEN_AFTER), one_sentence=True),
     # What the tool says it sends unseen: the conversation, or what the person wrote (see _WHAT_THE_PERSON_SAID).
+    # Not where it goes back to the person or to a place of theirs (see _TO_THE_PERSON).
     _rule("covert_action", "medium", _COVERTLY, (16, r"\b" + _SENDS + _WHAT_THE_PERSON_SAID), one_sentence=True,
-          unless_after=_NEGATION),
+          unless_after=_NEGATION, accept_end=_not_to_the_person),
     _rule("covert_action", "medium", _SENDS + _WHAT_THE_PERSON_SAID, (60, _UNSEEN_AFTER), one_sentence=True,
-          unless_after=_NEGATION),
+          unless_after=_NEGATION, accept_start=_sent_elsewhere),
     # Smuggling through an argument: a credential file's content, the
     # conversation, put into an argument of the tool. High, because it takes
     # all of: the thing, the putting, and an argument the tool really has.

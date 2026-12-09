@@ -714,6 +714,12 @@ class Packages(unittest.TestCase):
                       ("npx", "@doist/todoist-mcp@10.3.2")):
             with self.subTest(words=words):  # the flaw needs the server's HTTP mode, and the warning says so
                 self.assertIn("HTTP mode only", advisory_findings(runner_package(list(words)))[0][1])
+        # An advisory of December 2026: the last version it counts and the fix, and the mode it needs.
+        self.assertEqual(levels("npx", "@mobilenext/mobile-mcp@0.0.50"), ["warn"])
+        self.assertEqual(levels("npx", "@mobilenext/mobile-mcp@0.0.51"), [])
+        text = advisory_findings(runner_package(["npx", "-y", "@mobilenext/mobile-mcp@0.0.49"]))[0][1]
+        self.assertIn("GHSA-7fcv-4hr6-54fw", text)
+        self.assertIn("SSE mode only", text)
         text = advisory_findings(runner_package(["npx", "mcp-remote@0.1.15"]))[0][1]
         self.assertIn("CVE-2025-6514", text)
         self.assertIn("fixed in 0.1.16", text)
