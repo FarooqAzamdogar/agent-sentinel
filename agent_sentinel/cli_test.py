@@ -43,6 +43,9 @@ tested. At most MAX_HISTORY_STEPS steps in all the cases of one file.
 The file is read as strictly as a policy: an unknown key, a repeated key, a
 wrong type or a missing "expect" is an error (exit code 2), and nothing runs.
 Exit code 1 when any case fails, 0 when all pass.
+
+--format json prints one JSON document: every case (also with --quiet), with
+what it expected and what it got, and the counts.
 """
 
 from __future__ import annotations
@@ -70,7 +73,9 @@ from .cli_common import (
     EXIT_OK,
     MAX_INPUT_BYTES,
     CommandError,
+    add_format_option,
     decode_utf8,
+    json_document,
     load_policy,
     read_input,
     shown_args,
@@ -150,6 +155,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("policy", help="the policy JSON file")
     parser.add_argument("cases", help="the case file (JSON)")
     parser.add_argument("--quiet", "-q", action="store_true", help="print only the cases that fail, and the summary")
+    add_format_option(parser)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -158,14 +164,39 @@ def run(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     cases = load_cases(args.cases)
     failed = 0
+    results = []
     for case in cases:
         outcome = run_case(policy, case)
         failed += not outcome.passed
-        if not (args.quiet and outcome.passed):
+        if args.format == "json":
+            results.append(_case_json(case, outcome))
+        elif not (args.quiet and outcome.passed):
             _print_outcome(case, outcome)
     passed = len(cases) - failed
-    print(f"\n{len(cases)} case(s): {passed} passed, {failed} failed.")
+    if args.format == "json":
+        print(json_document({
+            "policy": printable(args.policy, limit=500), "cases_file": printable(args.cases, limit=500),
+            "cases": results, "summary": {"cases": len(cases), "passed": passed, "failed": failed},
+        }))
+    else:
+        print(f"\n{len(cases)} case(s): {passed} passed, {failed} failed.")
     return EXIT_FAIL if failed else EXIT_OK
+
+
+def _case_json(case: Case, outcome: Outcome) -> dict[str, Any]:
+    """One case and its outcome, as JSON; every text printable."""
+    return {
+        "where": case.where,
+        "name": printable(case.name, limit=MAX_NAME_CHARS) if case.name else None,
+        "kind": "call" if case.tool is not None else "scan",
+        "what": _what(case),
+        "expect": case.expect,
+        "expect_rule": printable(case.expect_rule, limit=200) if case.expect_rule is not None else None,
+        "got": outcome.got,
+        "rule": printable(outcome.rule, limit=200) if outcome.rule else None,
+        "passed": outcome.passed,
+        "reason": printable(outcome.reason, limit=500),
+    }
 
 
 # ---- loading the case file ---------------------------------------------------------------

@@ -1,5 +1,6 @@
 """`agent-sentinel test POLICY CASES.json`: a policy's test cases (agent_sentinel/cli_test.py)."""
 
+import json
 import os
 import unittest
 from unittest import mock
@@ -125,6 +126,39 @@ class RunningCases(TempFolderTest):
         code, out, _ = self.run_cases(cases, policy=policy)
         self.assertEqual(code, 0, out)
         self.assertIn("send() [server web] -> block (flows[0])", out)
+
+
+class JsonOutput(TempFolderTest):
+    def run_cases(self, cases, *options):
+        return run_cli("test", EXAMPLE, self.write("cases.json", {"cases": cases}), "--format", "json", *options)
+
+    def test_every_case_is_in_the_document_with_what_it_got(self):
+        code, out, err = self.run_cases(GOOD_CASES)
+        self.assertEqual(code, 0, out + err)
+        data = json.loads(out)
+        self.assertEqual(data["format_version"], 1)
+        self.assertEqual(data["summary"], {"cases": len(GOOD_CASES), "passed": len(GOOD_CASES), "failed": 0})
+        self.assertEqual(len(data["cases"]), len(GOOD_CASES))
+        named = data["cases"][1]
+        self.assertEqual((named["where"], named["name"], named["kind"], named["expect"], named["got"], named["rule"],
+                          named["passed"]), ("cases[1]", "keys stay private", "call", "block", "block", "deny_args[0]",
+                                             True))
+        self.assertEqual(data["cases"][5]["kind"], "scan")
+
+    def test_a_failing_case_exits_1_and_quiet_still_lists_every_case(self):
+        cases = [GOOD_CASES[0], {"tool": "send_email", "args": {"to": "eve@evil.example"}, "expect": "allow"}]
+        code, out, _ = self.run_cases(cases, "--quiet")
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        self.assertEqual(data["summary"], {"cases": 2, "passed": 1, "failed": 1})
+        failed = data["cases"][1]
+        self.assertEqual((failed["passed"], failed["got"]), (False, "block"))
+        self.assertIn("does not permit", failed["reason"])
+
+    def test_a_case_file_with_a_mistake_prints_no_document(self):
+        code, out, err = run_cli("test", EXAMPLE, self.write("cases.json", {"cases": []}), "--format", "json")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("cases is empty", err)
 
 
 class StrictLoading(TempFolderTest):

@@ -12,7 +12,11 @@ same parts, which __main__.py puts together:
 
 Exit codes are shared too: 0 for "allowed / nothing found / all passed", 1 for
 "blocked / found / a test failed", 2 for an error in the input, and, for
-`check`, 3 for "a person would be asked".
+`check`, 3 for "a person would be asked". The README's table "Exit codes"
+gives every command's.
+
+A command with `--format json` prints one JSON document (json_document),
+which starts with "format_version": JSON_FORMAT_VERSION.
 
 Everything a command prints that it did not write itself (the text of a file,
 a tool name from an audit log, a value from a policy or the command line)
@@ -23,13 +27,15 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import contextlib
+import io
 import json
 import os
 import re
 import sys
 import textwrap
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from . import stderr_lines
 from .jsonutil import MAX_INT_DIGITS, bounded_int, strict_loads  # noqa: F401  (MAX_INT_DIGITS, bounded_int: shared)
@@ -42,6 +48,10 @@ EXIT_OK = 0
 EXIT_FAIL = 1  # blocked, found, or a test failed
 EXIT_ERROR = 2
 EXIT_ASK = 3
+
+# The version of the JSON documents the commands print with --format json, in each as "format_version". Within one
+# version fields are only added; a field that is removed, renamed or comes to mean something else makes a new one.
+JSON_FORMAT_VERSION = 1
 
 # The largest file a command reads whole (a file to scan, a case file, a result).
 # The proxy drops messages larger than this by default, so nothing larger reaches an agent through it.
@@ -86,15 +96,21 @@ def load_policy(path: str) -> Policy | None:
     The same words as `validate`: "Invalid policy: ..." then, for a JSON
     error, the line of the file with a caret under the mistake.
     """
-    try:
-        return Policy.from_file(path)
-    except (OSError, PolicyError) as exc:
-        message = file_error_message(path, exc) if isinstance(exc, OSError) else str(exc)
-        lines = message.splitlines() or [""]
+    policy, message = policy_or_error(path)
+    if policy is None:
+        lines = (message or "").splitlines() or [""]
         stderr_lines.say(f"Invalid policy: {printable(lines[0], limit=1000)}")
         for line in lines[1:]:
             stderr_lines.say(printable(line, limit=1000))
-        return None
+    return policy
+
+
+def policy_or_error(path: str) -> tuple[Policy | None, str | None]:
+    """(the policy, None), or (None, why it cannot be loaded): the message load_policy prints, not yet printable."""
+    try:
+        return Policy.from_file(path), None
+    except (OSError, PolicyError) as exc:
+        return None, file_error_message(path, exc) if isinstance(exc, OSError) else str(exc)
 
 
 # ---- reading input -------------------------------------------------------------------
@@ -176,6 +192,25 @@ def decode_utf8(data: bytes, label: str) -> str:
 
 
 # ---- showing things --------------------------------------------------------------------
+
+def add_format_option(parser: argparse.ArgumentParser, choices: tuple[str, ...] = ("text", "json")) -> None:
+    """The --format option of a command that prints text or a JSON document (json_document)."""
+    parser.add_argument("--format", choices=choices, default="text",
+                        help="output format (default text); json: one JSON document, with format_version")
+
+
+def json_document(fields: dict[str, Any], indent: int | None = 2) -> str:
+    """A command's JSON output: "format_version" first, then `fields`. ASCII only, so that no character of a
+    value can reach the terminal as a control; a caller still makes untrusted text printable."""
+    return json.dumps({"format_version": JSON_FORMAT_VERSION, **fields}, ensure_ascii=True, indent=indent)
+
+
+def captured_lines(show: Callable[[], Any]) -> list[str]:
+    """The lines `show` prints, for a JSON document that carries what the text output says, line by line."""
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        show()
+    return [line.strip() for line in buffer.getvalue().splitlines() if line.strip()]
 
 def shown_path(path: str | Path) -> str:
     """A path as a person would type it on a command line: printable, and in double quotes if it has a space."""

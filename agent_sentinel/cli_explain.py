@@ -40,6 +40,10 @@ is there. The line that says where it was found also says that the chain of
 that file is not checked here.
 
 Exit codes: 0 something was explained, 1 nothing matched, 2 an error.
+
+--format json prints one JSON document: the log's integrity, the notes the
+text prints before the records (or in place of them), and for each record its
+fields and the lines the text output gives it. The exit codes are the same.
 """
 
 from __future__ import annotations
@@ -62,6 +66,9 @@ from .cli_common import (
     EXIT_FAIL,
     EXIT_OK,
     CommandError,
+    add_format_option,
+    captured_lines,
+    json_document,
     load_policy,
     positive_int,
     print_field,
@@ -191,6 +198,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     which.add_argument("--ref", help="the reference from the refusal, such as 7f3a9c21 (or '(ref 7f3a9c21)')")
     which.add_argument("--last", type=positive_int, metavar="N",
                        help=f"explain the last N blocks (the default, with N={DEFAULT_LAST})")
+    add_format_option(parser)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -205,37 +213,71 @@ def run(args: argparse.Namespace) -> int:
         source = PolicyFile(shown_path(args.policy), text, raw)
     ref = parse_ref(args.ref) if args.ref is not None else None
     (records, unreadable, more), integrity = _read_checked(args.audit, ref, args.last or DEFAULT_LAST)
+    notes: list[str] = []  # what is said before the records, or in their place, in the order the text says it
     if unreadable:
-        print(f"WARNING: {unreadable} line(s) of the log could not be read; a record there cannot be explained.")
+        notes.append(f"WARNING: {unreadable} line(s) of the log could not be read; a record there cannot be "
+                     "explained.")
     if integrity.lines:
-        print(integrity_line(args.audit, integrity))
+        notes.append(integrity_line(args.audit, integrity))
     # A record of a log that was tampered with may be one someone wrote to have an exception drafted.
     distrusted = _BROKEN_NO_DRAFT if integrity.state == BROKEN else None
     if not records and ref is not None:
         # Just after a rotation (--audit-max-bytes) the record is in the file the log was copied to.
         records, more, where = _find_in_rotated(args.audit, ref)
         if not records:
-            print(f"No record in the log has ref {ref}{where}.")
-            return EXIT_FAIL
-        print(f"Found in {where}, a file this log was rotated to. Its chain is not checked here: agent-sentinel "
-              "audit verify takes every file of the log, oldest first.")
-        distrusted = _ROTATED_NO_DRAFT
-    if not records:
+            notes.append(f"No record in the log has ref {ref}{where}.")
+        else:
+            notes.append(f"Found in {where}, a file this log was rotated to. Its chain is not checked here: "
+                         "agent-sentinel audit verify takes every file of the log, oldest first.")
+            distrusted = _ROTATED_NO_DRAFT
+    elif not records:
         rotated = rotated_files(args.audit)
         older = (f" Older records are in the {len(rotated)} file(s) it was rotated to (the newest is "
                  f"{shown_path(rotated[-1])}): run explain on one of them.") if rotated else ""
-        print(f"The log has no blocked calls.{older}")
-        return EXIT_FAIL
+        notes.append(f"The log has no blocked calls.{older}")
     if ref is not None and len(records) > 1:
         shown = f"; the first {len(records)} are shown" if more else ""
-        print(f"{len(records) + more} records have ref {ref}{shown}.")
-    for number, record in enumerate(records):
-        if number:
-            print()
+        notes.append(f"{len(records) + more} records have ref {ref}{shown}.")
+
+    def explain(record: dict[str, Any]) -> None:
         # The chain vouches for the lines that are part of it only (_read_checked marks the others).
         unverified = _UNCHAINED_NO_DRAFT if isinstance(record, _Unchained) else None
         explain_record(record, policy, source, draft=args.draft, distrusted=distrusted or unverified)
-    return EXIT_OK
+
+    if args.format == "json":
+        print(json_document({
+            "log": printable(args.audit, limit=500), "integrity": _integrity_json(args.audit, integrity),
+            "unreadable_lines": unreadable, "notes": notes,
+            "records": [dict(_record_json(record), text=captured_lines(lambda: explain(record)))
+                        for record in records],
+        }))
+    else:
+        for note in notes:
+            print(note)
+        for number, record in enumerate(records):
+            if number:
+                print()
+            explain(record)
+    return EXIT_OK if records else EXIT_FAIL
+
+
+# The fields of a record that explain's JSON gives, each printable and shortened (they come from the log).
+_JSON_FIELDS = ("ref", "time", "server", "session", "call_id", "event", "tool", "action", "approval", "rule",
+                "matched_arg", "reason")
+
+
+def _record_json(record: dict[str, Any]) -> dict[str, Any]:
+    """A record's fields for explain --format json: text as the log has it, made printable; None when absent."""
+    return {name: field_text(record, name, 1000) if name in record else None for name in _JSON_FIELDS}
+
+
+def _integrity_json(path: str, report: ChainReport) -> dict[str, Any] | None:
+    """The state of the log's hash chain, as report --format json gives it; None for an empty log."""
+    if not report.lines:
+        return None
+    return {"state": report.state, "text": printable(integrity_line(path, report), limit=1000),
+            "chained_records": report.chained, "first_seq": report.first_seq, "last_seq": report.last_seq,
+            "problems": report.problem_count}
 
 
 def _read_checked(path: str, ref: str | None, last: int) -> tuple[tuple[list[dict[str, Any]], int, int], ChainReport]:

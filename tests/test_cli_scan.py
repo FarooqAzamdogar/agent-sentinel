@@ -86,6 +86,7 @@ class JsonOutput(TempFolderTest):
         code, out, _ = run_cli("scan", "--format", "json", "--fail-on", "high", self.write("a.txt", text))
         self.assertEqual(code, 1)
         data = json.loads(out)
+        self.assertEqual(data["format_version"], 1)
         self.assertEqual(data["verdict"], "blocked")
         self.assertEqual(data["threshold"], "high")
         self.assertEqual(data["threshold_from"], "fail-on")

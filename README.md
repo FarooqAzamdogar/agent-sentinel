@@ -37,7 +37,7 @@ Not to be confused with "AgentSentinel", a research system from a 2025 paper tha
 - [Qwen Code (experimental)](#qwen-code-experimental)
 - [Use it as a library](#use-it-as-a-library)
 - [Write a policy](#write-a-policy) and the [policy reference](#policy-reference)
-- [Commands](#commands)
+- [Commands](#commands), with [replay](#replay-a-log-under-a-new-policy) and the [exit codes](#exit-codes)
 - [Proxy options](#proxy-options)
 - [Asking a person (approval)](#asking-a-person-approval)
 - [Sessions shared across servers](#sessions-shared-across-servers)
@@ -1297,6 +1297,19 @@ What a pack is not:
 | `approvals` | How long a refused "ask" is remembered. See [Approval memory](#approval-memory). |
 | `schema_checks` | What the proxy does when a call or a result does not match the tool's own schema. See [Schema checks](#schema-checks). Proxy only. |
 | `hook` | Settings for the Claude Code hook. See [Hook settings in the policy](#hook-settings-in-the-policy). |
+| `$schema` | Text, for an editor: where it finds the policy's JSON Schema. agent-sentinel never reads it. See below. |
+
+**The policy's JSON Schema.** `agent-sentinel schema policy` prints a JSON Schema (draft 2020-12) of the policy file, which comes with agent-sentinel. Save it and name it at the top of the policy, and an editor that reads JSON Schema (VS Code, for one) completes the keys and marks a misspelt one as you type:
+
+```bash
+agent-sentinel schema policy > policy.schema.json
+```
+
+```json
+{"$schema": "./policy.schema.json", "default": "block", "tools": {"read_file": "allow"}}
+```
+
+The schema has every key and the kind of value each takes, so it catches a typo early. It is not the whole check: `validate` (and every command that loads the policy) still checks what a schema cannot say, such as a regular expression that does not compile. A test holds the schema to the loader's keys, so the two do not drift apart.
 
 ### Tool rules
 
@@ -1733,15 +1746,17 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `pins list` / `show` | Show what a proxy has pinned: tools, prompts, templates, instructions and, with `--pin-server`, the server itself. | `agent-sentinel pins list --pins ~/.agent-sentinel/pins/claude-desktop-github-1a2b3c4d.json` |
 | `pins diff` | Show what changed in a tool, prompt or template the proxy removed, or with `--server` in the server itself. Exit code 1 when a change waits. | `agent-sentinel pins diff --pins PINS create_issue` |
 | `pins accept` / `forget` | On a terminal only: accept the new definition, or forget a pin. `--server` does the same for the server pin. Then restart the client. | `agent-sentinel pins accept --pins PINS create_issue` |
-| `check` | Try one call against a policy: which rule decides, and what the agent would be told. `--history FILE` plays earlier calls and results first; `--server NAME` answers as a proxy of that name. | `agent-sentinel check policy.json send_email to=bob@example.com --show-rules` |
-| `test` | Run a policy's test cases. Exit code 1 if any fails, for CI. `--quiet` (or `-q`) prints only the cases that fail, and the summary. | `agent-sentinel test policy.json cases.json` |
-| `validate` | Check a policy file, print a summary, and warn about likely mistakes. | `agent-sentinel validate policy.json` |
+| `check` | Try one call against a policy: which rule decides, and what the agent would be told. `--history FILE` plays earlier calls and results first; `--server NAME` answers as a proxy of that name. `--format json` prints JSON. | `agent-sentinel check policy.json send_email to=bob@example.com --show-rules` |
+| `test` | Run a policy's test cases. Exit code 1 if any fails, for CI. `--quiet` (or `-q`) prints only the cases that fail, and the summary. `--format json` prints every case as JSON. | `agent-sentinel test policy.json cases.json` |
+| `validate` | Check a policy file, print a summary, and warn about likely mistakes. `--format json` prints JSON. | `agent-sentinel validate policy.json` |
+| `schema policy` | Print the JSON Schema of the policy file, for an editor. See [Top-level keys](#top-level-keys). | `agent-sentinel schema policy > policy.schema.json` |
 | `scan` | Scan text files (or stdin) for prompt injection. | `agent-sentinel scan --policy policy.json page.html` |
 | `scan-repo` | Check a repository's agent files (instructions, skills, hooks and settings, MCP configurations) before an agent reads them. A hygiene check, not malware detection. `--fail-on LEVEL` sets the level that fails, `--accept-file FILE` names the accepted findings and `--no-accept` reads none, `--format json` prints JSON and `--format sarif` a log for code scanning. See [Checking a repository's agent files](#checking-a-repositorys-agent-files). | `agent-sentinel scan-repo --fail-on medium` |
 | `report` | Summarize an audit log: whether its hash chain is intact, calls, top reasons for blocks with how to fix each, the last blocks. | `agent-sentinel report audit.jsonl --since 2h --show-args` |
-| `explain` | Explain blocks from the audit log, by reference or the last few. | `agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json` |
+| `explain` | Explain blocks from the audit log, by reference or the last few. `--format json` prints JSON. | `agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json` |
 | `suggest` | Draft exact-name rules from a monitor-mode log, as a diff. Writes only with `--out`. | `agent-sentinel suggest audit.jsonl --policy policy.json` |
-| `audit verify` | Check that an audit log is as it was written: its hash chain and, with `--key-file`, its signatures. Exit code 1 when it is broken. | `agent-sentinel audit verify audit.jsonl --key-file ~/.agent-sentinel/audit.key` |
+| `replay` | Decide every call of an audit log again under another policy, and list the calls whose verdict would change. Runs nothing, writes nothing. See [Replay a log under a new policy](#replay-a-log-under-a-new-policy). | `agent-sentinel replay audit.jsonl --policy new-policy.json` |
+| `audit verify` | Check that an audit log is as it was written: its hash chain and, with `--key-file`, its signatures. Exit code 1 when it is broken. `--format json` prints JSON. | `agent-sentinel audit verify audit.jsonl --key-file ~/.agent-sentinel/audit.key` |
 | `demo` | See the library and the proxy at work, in a temporary folder. `--keep DIR` writes the demo's policy and audit log to a new or empty folder of yours and leaves them there. | `agent-sentinel demo` |
 
 A few more details:
@@ -1794,6 +1809,65 @@ A few more details:
 - **`suggest`** never loosens a block that has a reason (a deny rule, a secret, an injection, a refused approval, a command class, a schema check, a flow exception). It only proposes exact rules for tools that the default blocked. `--as ask` proposes `"action": "ask"` for each one instead of `allow`, `--no-limits` leaves `max_calls_per_minute` out of the proposal, and `--server NAME` reads only that server's calls from a log several servers share.
 - **`doctor --format json`** has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `bytecode` (the note about compiled bytecode described under [Performance](#performance), or null), `control_plane`, `claude_code` (the lines of the Claude Code hooks section), `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
 - **`audit verify`** is described under [The audit log](#the-audit-log).
+
+### Replay a log under a new policy
+
+`replay` tries a changed policy on what the agent really did, before it goes live. Every call in the audit log is decided again under the new policy, in the order of the log, and the calls whose verdict would change are listed:
+
+```bash
+agent-sentinel replay ~/.agent-sentinel/audit.jsonl --policy new-policy.json
+```
+
+```text
+Replayed audit.jsonl under new-policy.json.
+
+Verdicts that would change (2):
+  2026-12-09T10:14:03+00:00  server files  send_email  ask -> block  (now: flows[0]; then: tools.send_email)  ref b404be16
+  2026-12-09T10:15:41+00:00  server files  delete_file  block -> allow  (now: default; then: tools.delete_file)  ref 30639eed
+
+Calls: 4 in the log: 1 unchanged, 2 changed (ask -> block 1, block -> allow 1), 1 not replayed.
+Not replayed (never guessed): arguments not logged: 1.
+```
+
+- **The verdict** is what the policy says: `allow`, `ask` or `block`. An ask stays an ask whatever the person answered, and a block that monitor mode let through is a block. Each changed call has its time, server, tool, the rule that decides now and the one that decided then, and the reference the agent was shown (`explain --ref` finds the record).
+- **The session is replayed with the calls**, as `check --history` plays one: one firewall for each server and session of the log, the rate limits counted in the times the log has, the flow marks set by the results of the calls that ran then and still run under the new policy, and an answer a person gave in the log given again. A call the new policy refuses never ran, so its result sets no mark. A result's own mark (`injection.mark_at`) comes from the findings the log has of it.
+- **What cannot be replayed is counted, never guessed:** a call whose arguments were not logged (`--no-log-args`), held a secret (the log has it redacted) or were too long to log, and a call refused by a check that the log holds too little to repeat (a quarantined tool, a tool's schema, a hook that failed). Results are taken as the log has them: their text is not in the log, so a result is never decided again, and one the log says was withheld set no mark.
+- **It runs nothing and writes nothing.** It only checks calls, as `check` does.
+- **It fails closed.** A log whose hash chain is broken, a line that cannot be read or a call whose time cannot be read is an error (exit code 2), and nothing is listed. A log with no chain (agent-sentinel 0.5) or a partly checked one is replayed, with the integrity line `report` gives.
+- **It is bounded:** a log file of at most 256 MiB, at most 50,000 calls, answers and results replayed, and at most 5,000 sessions. `--since WHEN` replays the end of a longer log (`7d`, `12h`, `2026-12-01`); the calls before it are counted but not replayed, and a session they began goes on without them.
+- **`--format json`** prints the counts (`calls`, `replayed`, `unchanged`, `changed`, `changes_by_kind`, `not_replayed`, `not_replayed_by_reason`, `results`, `before_since`), the log's `integrity` and every change (`time`, `server`, `session`, `tool`, `call_id`, `ref`, `old`, `new`, `rule_then`, `rule_now`). The text lists the first 100 changes.
+- **Exit codes:** 0 when every call was replayed and no verdict would change, 1 when one would change or a call could not be replayed, 2 for an error.
+
+**Limits.** A replay knows only what the log holds:
+
+- The agent might have gone on differently after a changed verdict. The calls after it are the ones it made under the old policy.
+- A hook's working folder (the event's `cwd`) and the shells it reads a command with are not logged, so a command is read as one run in no known folder. A command that names a protected file by a relative path (`rm hooks.json` run in `~/.codex`) can then show as `block -> allow` where the hook blocked it because of the folder.
+- MCP tool annotations (`classify_by_annotations`) and the proxy's tool list are not logged: the labels they gave are not replayed, and neither are the proxy's quarantine and schema checks.
+- Marks shared by a session group (`--session-group`) are not: each proxy's session is replayed on its own.
+- A host that asked the person itself (the hooks) logs no answer. Such a call counts as approved only when the log has a record of its result.
+- A result is taken as delivered before the session's next call, unless the log says it was withheld by then.
+- Cursor reports each shell, MCP and file-read call twice. Both are listed when the verdict changes; the second is not counted in the limits, as the hook does not count it.
+- The secret guard's `known_values_from_env` reads the environment of the machine that replays.
+
+### JSON output
+
+`check`, `test`, `validate`, `explain`, `report`, `replay`, `scan`, `inspect` and `audit verify` print JSON with `--format json`. Each document starts with `"format_version": 1` (`report --follow` gives one document a line, each with it); a later version that changes the meaning of a field it already has will raise the number. `doctor` and `scan-repo` print JSON of their own, described with those commands. It is written as ASCII, so no character of a log or a server reaches the terminal as a control. The exit codes are those of the text output.
+
+### Exit codes
+
+Every command follows this table:
+
+| Code | Meaning |
+|---|---|
+| 0 | Done, and nothing to report: allowed, nothing found, every case passed, no change. |
+| 1 | Done, and the check did not pass: see the list below for what that means for each command. |
+| 2 | An error: a usage error, a file that cannot be read, a policy that does not load. Nothing was decided. |
+| 3 | `check` only: a person would be asked. |
+| 130 | Stopped with Ctrl+C. |
+
+What 1 means: `check` the call is blocked (or, with `--result`, the result withheld); `test` a case failed; `scan` and `scan-repo` a finding at or above the threshold; `inspect` the proxy would remove a tool; `doctor` a server is not protected, the hooks can be switched off, or something differs from `--baseline`; `pins diff` a change waits, and `pins accept` or `forget` nothing was accepted or forgotten; `explain` no record matched; `replay` a verdict would change or a call could not be replayed; `audit verify` the chain is broken, missing or only partly checked (see `--allow-unchecked`). `validate`, `schema`, `report`, `suggest`, `init`, `clients`, `wrap`, `unwrap`, `hook install`, `hook uninstall` and `demo` exit with 0 or 2.
+
+Two commands are run by a client rather than by a person, and answer it in its own terms: `proxy` exits with 2 when it does not start the server, and otherwise with the server's own exit code; `hook HOST` uses the exit codes of its host (Claude Code takes 2 as a refusal), described with each host above.
 
 ## Proxy options
 

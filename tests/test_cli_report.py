@@ -183,6 +183,7 @@ class WhatIsShown(TempFolderTest):
                 self.assertIn("real_tool", out)
         code, out, _ = run_cli("report", audit, "--format", "json")
         data = json.loads(out)
+        self.assertEqual(data["format_version"], 1)
         self.assertEqual(data["records"], len(odd) + 1)  # none of them is taken for a chain or session record
         self.assertEqual(data["integrity"]["chain_and_session_records"], 0)
 
@@ -282,6 +283,7 @@ class Follow(TempFolderTest):
         out = self.follow_while_writing([self.line(tool="t1")], output="json")
         printed = [json.loads(line) for line in out.splitlines()[1:]]
         self.assertEqual(printed[0]["tool"], "t1")
+        self.assertEqual(printed[0]["format_version"], 1)
 
 
 if __name__ == "__main__":

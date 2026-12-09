@@ -333,6 +333,20 @@ class TopLevelKeys(unittest.TestCase):
         self.assertIn("did you mean 'client_requests'?", load_error({"client_request": {}}))
         self.assertIn("did you mean 'flows'?", load_error({"flow": []}))
 
+    def test_a_schema_named_at_the_top_is_taken_and_changes_nothing(self):
+        # Editors read "$schema" (agent-sentinel schema policy); the loader takes it as text and never reads it.
+        for name in ("https://json-schema.org/draft/2020-12/schema", "./policy.schema.json", ""):
+            with self.subTest(name=name):
+                policy = Policy.from_dict({"$schema": name, "tools": {"read_file": "allow"}})
+                self.assertEqual(policy, Policy.from_dict({"tools": {"read_file": "allow"}}))
+                self.assertEqual(policy.warnings(), [])
+
+    def test_a_schema_that_is_not_text_is_an_error(self):
+        for value in (5, None, ["a"], {"$ref": "x"}):
+            with self.subTest(value=value):
+                self.assertIn("$schema must be text", load_error({"$schema": value}))
+        self.assertIn("did you mean '$schema'?", load_error({"schema": "./policy.schema.json"}))
+
 
 # ---- validate shows the new settings ----------------------------------------------------
 

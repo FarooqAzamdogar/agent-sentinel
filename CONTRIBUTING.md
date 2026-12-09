@@ -85,8 +85,8 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | File | What it does |
 |---|---|
 | `__main__.py` | The `agent-sentinel` command: builds the parser and hands each command to its module. `proxy` goes straight to `mcp_proxy.main`. |
-| `cli_<command>.py` | One module per command: `cli_init`, `cli_inspect`, `cli_clients`, `cli_wrap`, `cli_unwrap`, `cli_doctor`, `cli_hook`, `cli_pins`, `cli_check`, `cli_test`, `cli_validate`, `cli_scan`, `cli_scan_repo`, `cli_report`, `cli_explain`, `cli_suggest`, `cli_audit`, `cli_demo`. |
-| `cli_common.py` | What the commands share: exit codes, loading a policy, reading input, strict JSON, printing a command line. |
+| `cli_<command>.py` | One module per command: `cli_init`, `cli_inspect`, `cli_clients`, `cli_wrap`, `cli_unwrap`, `cli_doctor`, `cli_hook`, `cli_pins`, `cli_check`, `cli_test`, `cli_validate`, `cli_scan`, `cli_scan_repo`, `cli_report`, `cli_explain`, `cli_suggest`, `cli_replay`, `cli_audit`, `cli_schema`, `cli_demo`. |
+| `cli_common.py` | What the commands share: exit codes (the README's table "Exit codes"), loading a policy, reading input, strict JSON, `--format json` and its `format_version` (`json_document`), printing a command line. |
 | `shortened_options.py` | The shortened options that 0.5.0 read as one option and a newer option made ambiguous (`hook claude-code --au`, `wrap --con`, `check --s`): the table and the function that registers them on a parser. |
 | `auditlog.py` | Reading audit logs with bounded lines; times and filters; which records describe the log and the session and not a call (`META_EVENTS`). |
 | `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. Where a rule is written in the policy file, and the exception `explain --draft` drafts for one blocked call, or the reason it drafts none. |
@@ -306,6 +306,7 @@ A matcher is one way of judging an argument's value (`"pattern"`, `"one_of"`, `"
 3. Print it in `cli_validate.py`: every setting that decides something must be named there, and `tests/test_policy_sections.py` holds that rule. Say the value that is worth saying — for a setting whose default is the strict value, that is the value which turns a check off. Add a warning to `Policy.warnings()` for a value that loads but is probably a mistake.
 4. Decide what each template gets (`templates.py`). Every template must still load without a warning.
 5. Test wrong values and unknown keys in `tests/test_policy_sections.py`, and add the key to the README's policy reference.
+6. Add it to the policy's JSON Schema, `agent_sentinel/policy.schema.json`, with the kind of value it takes. `tests/test_cli_schema.py` fails while the schema and the loader's key lists differ, and checks that every shipped policy is valid under the schema.
 
 ## How to add a rule id
 

@@ -366,5 +366,70 @@ class Validate(TempFolderTest):
         self.assertNotIn("Next:", out)
 
 
+class JsonOutput(TempFolderTest):
+    """check --format json and validate --format json: one JSON document, with format_version, and the same exit
+    code as the text."""
+
+    def document(self, *args, expect_code):
+        code, out, err = run_cli(*args, "--format", "json")
+        self.assertEqual(code, expect_code, out + err)
+        data = json.loads(out)
+        self.assertEqual(data["format_version"], 1)
+        return data
+
+    def test_each_verdict_is_a_document_with_its_rule(self):
+        allowed = self.document("check", EXAMPLE, "read_file", "path=notes/todo.txt", expect_code=0)
+        self.assertEqual((allowed["verdict"], allowed["rule"]), ("allow", "tools.read_file"))
+        self.assertEqual(allowed["call"], 'read_file(path="notes/todo.txt")')
+        blocked = self.document("check", EXAMPLE, "send_email", "to=eve@evil.example", expect_code=1)
+        self.assertEqual((blocked["verdict"], blocked["rule"], blocked["matched_arg"]),
+                         ("block", "tools.send_email.allow_args[0]", "to"))
+        self.assertEqual(blocked["agent_sees"], "Blocked by agent-sentinel: argument 'to' has a value the policy does "
+                                                "not permit (ref <random>)")
+        self.assertIn("WHOLE value", blocked["to_allow"])
+        asked = self.document("check", EXAMPLE, "send_email", "to=bob@example.com", expect_code=3)
+        self.assertEqual(asked["verdict"], "ask")
+        self.assertIsNone(asked["agent_sees"])
+        self.assertIsNone(asked["result"])
+
+    def test_the_history_the_result_the_notes_and_the_rules_are_in_it(self):
+        history = self.write("history.json", [{"result": "fetch_page", "content": "a page"}])
+        result = self.write("page.txt", INJECTION)
+        data = self.document("check", self.write("flows.json", FLOW_POLICY), "send_email", "to=a@b.example",
+                             "--history", history, "--result", result, "--show-rules", expect_code=1)
+        self.assertEqual(data["verdict"], "block")
+        self.assertEqual(data["rule"], "flows[0]")
+        self.assertEqual(len(data["history"]), 1)
+        self.assertIn("result of fetch_page -> delivered", data["history"][0])
+        self.assertEqual(data["result"]["verdict"], "block")
+        self.assertTrue(data["result"]["findings"])
+        self.assertTrue(any("flows[0]" in line for line in data["rules"]))
+        self.assertIsInstance(data["notes"], list)
+
+    def test_the_text_is_unchanged_and_hostile_text_is_escaped(self):
+        code, out, _ = check(EXAMPLE, "read_file", "path=notes/todo.txt")
+        self.assertIn("verdict:     ALLOW", out)
+        _, out, _ = run_cli("check", EXAMPLE, "read\x1b[31m_file", "--format", "json")
+        self.assertNotIn("\x1b", out)
+        json.loads(out)
+
+    def test_validate_gives_the_summary_and_the_warnings_or_the_error(self):
+        data = self.document("validate", EXAMPLE, expect_code=0)
+        self.assertIs(data["valid"], True)
+        self.assertEqual(data["default"], "block")
+        self.assertIsNone(data["error"])
+        self.assertIn({"name": "read_file", "action": "allow"}, data["tools"])
+        self.assertTrue(data["summary"][0].startswith("Policy is valid."))
+        warned = self.write("warned.json", {"tools": {"fetch": "allow"}, "flows": [
+            {"after": ["untrusted"], "then": "sink", "action": "block"}]})
+        self.assertTrue(self.document("validate", warned, expect_code=0)["warnings"])
+        code, out, err = run_cli("validate", self.write("bad.json", '{"defualt": "block"}'), "--format", "json")
+        self.assertEqual(code, 2)
+        data = json.loads(out)
+        self.assertEqual((data["format_version"], data["valid"]), (1, False))
+        self.assertIn("did you mean 'default'?", data["error"])
+        self.assertEqual(err, "")
+
+
 if __name__ == "__main__":
     unittest.main()
