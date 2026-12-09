@@ -33,7 +33,11 @@ says which of these classes the command line falls into:
                   install, claude plugin marketplace add, claude mcp add, claude --plugin-dir,
                   codex mcp add, gemini extensions install ... (_AGENT_PROGRAMS has the list
                   and where each form was read); the commands that only read (claude plugin
-                  list, claude mcp list, claude --version) take no class
+                  list, claude mcp list, claude --version) take no class. An agent program
+                  started with its checks off or another folder of settings (claude
+                  --dangerously-skip-permissions, CODEX_HOME=/tmp/x codex, copilot --allow-all);
+                  a variable an agent reads set for later sessions (setx, SetEnvironmentVariable
+                  for the user or the machine); and launchctl submit, a job that outlives the session
     obfuscation   hides what runs: base64 -d piped to a shell, powershell -EncodedCommand,
                   eval, iex, bash -c with a $( ) in its command, text piped into a shell
                   or an interpreter that runs it (echo 'curl x' | bash), a command's
@@ -464,7 +468,8 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
                              "it reads a global configuration the reader cannot see")
         _substitution_values(commands, budget.values)
         _follow_chains(budget.values, shell)
-        return Reading(tuple(_findings(commands, budget.values, folder)))
+        found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget)]
+        return Reading(tuple(found))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
     except Exception as exc:  # a tokenizer error, or a spelling this reader gets wrong: not read, so not trusted
@@ -485,6 +490,8 @@ class _Budget:
         self.values: dict[str, list[str]] = {}
         # The line sets HOME, XDG_CONFIG_HOME or USERPROFILE to another folder (_git_variable_texts).
         self.home_moved = False
+        # The variables the line sets that start an agent program with its checks off, as (program, NAME).
+        self.agents_set: list[tuple[str, str]] = []
 
     def spend(self) -> None:
         self.segments += 1
@@ -1347,6 +1354,8 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     # three words each and are never shortened; firejail's are one word each, a value stuck on with "=".
     "bwrap": frozenset(),
     "firejail": frozenset(),
+    # macOS' launchd: read by its own rule (_launchctl_program), which knows the subcommands that run a program.
+    "launchctl": frozenset(),
 }
 # The wrappers whose options are ALL known here, each with its options that take no value; _WRAPPERS has
 # the ones that take one. Read on 2026-12-08 in each program's own source or manual: sudo's parse_args.c
@@ -1425,7 +1434,7 @@ _NICE_ADJUSTMENT = LazyPattern(r"-[-+]?[0-9]+")
 _LAUNCHERS = frozenset({"start-process", "saps"})
 # Wrappers whose own options may run a command too (systemd-run -p ExecStartPre=...): each is kept as a
 # command of its own, with those options as its words, beside the program it runs (_option_command_texts).
-_WRAPPERS_KEPT = frozenset({"systemd-run"})
+_WRAPPERS_KEPT = frozenset({"systemd-run", "launchctl"})
 # Wrappers followed by one word that is not the program: timeout's duration, chroot's root, flock's lock file.
 _WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "chroot", "flock"})
 # Wrappers that take NAME=value words before the program and set them for it: env, and sudo, whose
@@ -1961,7 +1970,52 @@ def _busybox_applet(words: list[str]) -> tuple[list[str], list[str]] | None:
     return words, []
 
 
-_SANDBOX_READERS = {"bwrap": _bwrap_program, "firejail": _firejail_program, "busybox": _busybox_applet}
+# launchctl(1) (the copy at https://ss64.com/mac/launchctl.html, which names no version, read 2026-12-10): "submit
+# -l label [-p executable] [-o stdout-path] [-e stderr-path] -- command [arg0] [arg1] ...", "a simple way of
+# submitting a program to run without a configuration file", which "also tells launchd to keep the program alive
+# in the event of failure"; -p is "what program to really execute, regardless of what follows the --"; and
+# "asuser UID command [args]" and "bsexec PID command [args]", which execute "the given command" in another
+# bootstrap context. Its other subcommands run no program named in the line (load and bootstrap take a file).
+_LAUNCHCTL_SUBMIT_OPTIONS = frozenset({"-l", "-p", "-o", "-e"})  # each takes the next word as its value
+_LAUNCHCTL_CONTEXTS = frozenset({"asuser", "bsexec"})  # then a user's or a process's number, then the command
+
+
+def launchctl_program(words: list[str]) -> tuple[list[str], list[str]] | None:
+    """The program launchctl runs and its words, and launchctl's own words before them (_after_wrapper); None
+    where it runs none (any subcommand but submit, asuser and bsexec; one given no command).
+
+    submit's command is the words after its "--" (after its options, where it is given no "--"), and
+    with -p PROGRAM the program is PROGRAM, given the words after the command's first. Unreadable for an
+    option of submit that is not one of its four. launch.commands_run reads launchctl with this too."""
+    if not words:
+        return None
+    subcommand = words[0].lower()
+    if subcommand in _LAUNCHCTL_CONTEXTS:
+        return (words[2:], words[:2]) if words[2:] else None
+    if subcommand != "submit":
+        return None
+    program: str | None = None
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            i += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        if word not in _LAUNCHCTL_SUBMIT_OPTIONS:
+            raise Unreadable(f"launchctl submit is given an option the reader does not know ('{_shortened(word)}')")
+        if word == "-p" and i + 1 < len(words):
+            program = words[i + 1]
+        i += 2
+    command, own = words[i:], words[:i]
+    if program is not None:
+        return [program, *command[1:]], own
+    return (command, own) if command else None
+
+
+_SANDBOX_READERS = {"bwrap": _bwrap_program, "firejail": _firejail_program, "busybox": _busybox_applet,
+                    "launchctl": launchctl_program}
 
 
 # su's and runuser's options (util-linux' su-common.c, read 2026-12-09; runuser alone takes -u, and su
@@ -2976,9 +3030,10 @@ _BUILTIN_RUNNERS = frozenset({"builtin", "command"})
 
 
 def _watched(lowered: str) -> bool:
-    """Whether a variable (its name lowercased) is one git runs a program or takes its settings from, or
-    one that names the folder of git's global configuration."""
-    return _is_git_variable(lowered) or lowered in _HOME_VARIABLES
+    """Whether a variable (its name lowercased) is one git runs a program or takes its settings from, one
+    that names the folder of git's global configuration, or one that starts an agent program with its
+    checks off or with another folder of settings (_AGENT_VARIABLES)."""
+    return _is_git_variable(lowered) or lowered in _HOME_VARIABLES or lowered in _AGENT_VARIABLES
 
 
 def _keeps_the_home(name: str, value: str | None, shell: str) -> bool:
@@ -3124,6 +3179,30 @@ def _check_namerefs(words: list[str]) -> None:
                              "follow")
 
 
+# setx's switches that take a value (setx /?: /s computer, /u user, /p password, /k a registry value to set the
+# variable from, /f a file to read, /a and /r a place in it, /d its delimiters); /m (the machine's environment)
+# and /x take none. Its variable is its first other word, and the value the word after that.
+_SETX_SWITCHES_WITH_VALUE = frozenset({"/s", "/u", "/p", "/k", "/f", "/a", "/r", "/d"})
+
+
+def _setx_setting(words: list[str]) -> tuple[str, str | None] | None:
+    """The variable setx sets and its text, as (name, text): the text None where it comes from the registry
+    (/k) or is not given; None where setx is given no variable. Its switches may stand anywhere among its
+    words (setx /M NAME text, setx NAME text /M), in either case."""
+    plain: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word.startswith("/") and len(word) > 1 and word[1:].isalpha():
+            skip = word.lower() in _SETX_SWITCHES_WITH_VALUE
+        else:
+            plain.append(word)
+    if not plain:
+        return None
+    return plain[0], (plain[1] if len(plain) > 1 and "/k" not in (word.lower() for word in words) else None)
+
+
 def _set_by_a_program(words: list[str], shell: str) -> list[tuple[str, str | None]]:
     """The variables a simple command sets through its program, as (name, text): printf -v NAME, read NAME
     (with builtin or command before either), cmd's set NAME=text and set /p NAME=, and Windows' setx NAME
@@ -3140,8 +3219,9 @@ def _set_by_a_program(words: list[str], shell: str) -> list[tuple[str, str | Non
     if not rest:
         return []
     program, rest = _program_name(rest[0]), rest[1:]
-    if program == "setx" and len(rest) >= 2:
-        return [(rest[0], rest[1])]
+    if program == "setx":
+        setting = _setx_setting(rest)
+        return [setting] if setting is not None else []
     if shell != "bash":
         return []
     if program == "set" and rest:
@@ -3214,7 +3294,7 @@ def _set_in_powershell(words: list[str], groups: tuple[str, ...]) -> list[tuple[
             assigned.extend((name, text) for name in names for text in texts or [None])
     if any(_DOTNET_SET_VARIABLE.search(word) for word in words):
         for at, word in enumerate(groups):
-            if _is_git_variable(word.lower()):
+            if _watched(word.lower()):
                 assigned.append((word, groups[at + 1] if at + 1 < len(groups) else None))
     return assigned
 
@@ -3339,14 +3419,63 @@ def _home_is_moved(home_set: int, written: tuple[str, tuple[str, ...]], shell: s
     folder itself, read from its text as written (`written`: the segment and its PowerShell groups), where
     the quotes say what the shell expands (_keeps_the_home). home_set is how many such settings the
     ordinary reading found: a reading of the quotes that finds fewer could not follow one, which counts."""
+    found = [(name, value) for name, value in _assigned_as_written(written, shell) if name.lower() in _HOME_VARIABLES]
+    return len(found) < home_set or not all(_keeps_the_home(name, value, shell) for name, value in found)
+
+
+def _assigned_as_written(written: tuple[str, tuple[str, ...]], shell: str) -> list[tuple[str, str | None]]:
+    """What a simple command's assignments set, read from its text as written (the segment and its PowerShell
+    groups): each text with the marks of how it was quoted (_quoting_marked), which say what the shell expands."""
     segment, groups = written
     if shell == "bash":
         words = _tildes_left_as_written(_bash_words(segment, quoting=True)[0])
     else:
         words = _powershell_words(segment, quoting=True)[0]
-    found = [(name, value) for name, value in _assignments(words, shell, _group_words(groups, quoting=True))
-             if name.lower() in _HOME_VARIABLES]
-    return len(found) < home_set or not all(_keeps_the_home(name, value, shell) for name, value in found)
+    return _assignments(words, shell, _group_words(groups, quoting=True))
+
+
+def _keeps_the_agent_folder(value: str | None, folder: str, shell: str) -> bool:
+    """Whether a variable that names the folder an agent program keeps its settings in (_AgentVariable.folder)
+    is set to that program's own folder in the home folder ("~/.claude", "$HOME/.codex",
+    "$env:USERPROFILE\\.copilot"), or to nothing, which leaves the program its own folder. The home folder
+    is read as _keeps_the_home reads it, from the text with its quoting marks: "'~/.claude'" is a folder
+    named "~" in the folder the program starts in. The folder's name must be spelled as the program spells it."""
+    if value is None:
+        return False
+    pairs = _quoting_of(value)
+    if not pairs:
+        return True
+    while pairs and pairs[-1][0] in "/\\":
+        pairs.pop()
+    size = len(folder)
+    if len(pairs) <= size + 1 or "".join(ch for ch, _ in pairs[-size:]) != folder or pairs[-size - 1][0] not in "/\\":
+        return False
+    home = pairs[:-size]  # with the separator after it, which _keeps_the_home reads
+    if "".join(ch for ch, _ in home).rstrip("/\\").lower() in _NO_FILE:
+        return False  # "/.claude": a folder at the top of the drive
+    return _keeps_the_home("home", "".join(mark + ch for ch, mark in home), shell)
+
+
+def _agent_variables_set(assigned: list[tuple[str, str | None]], written: tuple[str, tuple[str, ...]],
+                         shell: str) -> list[tuple[str, str]]:
+    """Of the variables a simple command sets, those that start an agent program with its checks off or with
+    another folder of settings (_AgentProgram.variables), as (program, NAME): a switch whatever it is set
+    to, and a folder's variable set to another folder than the program's own (_keeps_the_agent_folder),
+    read from the text as written. One the reading with quoting marks finds fewer settings of could not
+    be followed, which counts."""
+    found: list[tuple[str, str]] = []
+    as_written: list[tuple[str, str | None]] | None = None
+    for lowered in dict.fromkeys(name.lower() for name, _ in assigned if name.lower() in _AGENT_VARIABLES):
+        program, variable = _AGENT_VARIABLES[lowered]
+        if variable.folder:
+            if as_written is None:
+                as_written = _assigned_as_written(written, shell)
+            plain = sum(name.lower() == lowered for name, _ in assigned)
+            marked = [value for name, value in as_written if name.lower() == lowered]
+            if len(marked) >= plain and all(_keeps_the_agent_folder(value, variable.folder, shell) for value in marked):
+                continue
+        found.append((program, variable.name))
+    return found
 
 
 def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = (),
@@ -3371,6 +3500,8 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
     home_set = sum(name.lower() in _HOME_VARIABLES for name, _ in assigned)
     if home_set and budget is not None and _home_is_moved(home_set, written, shell):
         budget.home_moved = True
+    if budget is not None and any(name.lower() in _AGENT_VARIABLES for name, _ in assigned):
+        budget.agents_set.extend(_agent_variables_set(assigned, written, shell))
     texts: list[str] = []
     keys: dict[str, str] = {}
     values: dict[str, str] = {}
@@ -4042,6 +4173,26 @@ _MAX_RENAMED = 8  # words of one rename put together each way (a rename has two)
 _TEXT_WRITERS = frozenset({"tee", "tee-object", "set-content", "sc", "add-content", "ac", "out-file", "sponge"})
 
 
+class _Switch(NamedTuple):
+    """An option that starts an agent program with its checks off (_AgentProgram.switches)."""
+
+    names: tuple[str, ...]  # every spelling: a long one in lowercase ("--sandbox"), a short one ("-s")
+    # The values that switch the checks off, in lowercase; () for an option that takes no value. Any other
+    # value leaves them on ("--permission-mode plan", "-s read-only").
+    values: tuple[str, ...] = ()
+
+
+class _AgentVariable(NamedTuple):
+    """A variable that, set for an agent program, starts it with its checks off or with another folder of
+    settings (_AgentProgram.variables)."""
+
+    name: str  # in capitals, as the program reads it
+    # The program's own folder in the home folder (".claude"), for a variable that names the folder the
+    # program keeps its settings and hooks in: the variable counts where it names another folder
+    # (_keeps_the_agent_folder). "" for a variable that counts whatever it is set to.
+    folder: str = ""
+
+
 class _AgentProgram(NamedTuple):
     """An agent program, and the commands of it that change what an agent loads (_AGENT_PROGRAMS)."""
 
@@ -4050,6 +4201,11 @@ class _AgentProgram(NamedTuple):
     # place of the program's own. A long one is compared without case, a short one ("-c") exactly.
     options: tuple[str, ...] = ()
     confirmed: str = ""  # where the forms were read, and on which day
+    # The options and the variables that start the program with its checks off: its hooks, its questions,
+    # its sandbox or its folder trust (_switched_off, _agent_variables_set), and where they were read.
+    switches: tuple[_Switch, ...] = ()
+    variables: tuple[_AgentVariable, ...] = ()
+    switches_confirmed: str = ""
 
 
 def _subcommands(groups: Iterable[str], names: str) -> frozenset[tuple[str, ...]]:
@@ -4073,6 +4229,35 @@ def _subcommands(groups: Iterable[str], names: str) -> frozenset[tuple[str, ...]
 # ("claude plugins" for "claude plugin"; i, remove, rm, autoremove).
 # Not confirmed, so not listed: cursor-agent (its documentation address answered with a redirect to
 # another site on 2026-12-03) and "gh copilot" (gh is a network program whatever it is given).
+#
+# Since 0.15, the options and variables that start an agent program with its checks off are config_write
+# too (_switched_off, _agent_variables_set): the program then runs without the hooks agent-sentinel installed
+# for it (claude --bare, which skips "auto-discovery of your hooks"; a variable that moves the folder its
+# hooks are kept in), without asking before a tool call (--dangerously-skip-permissions, codex --yolo,
+# gemini --approval-mode yolo, copilot --allow-all), without its sandbox (codex -s danger-full-access) or
+# trusting a folder it would ask about (gemini --skip-trust, codex exec --trust). Each is read as its program's
+# page shows it, on the day given in switches_confirmed; an option a page did not show is not listed (qwen -y,
+# which Qwen Code's table gives no alias; grok's variables; Codex's OPENAI_BASE_URL, which no page read names).
+# codex --ignore-user-config leaves out "$CODEX_HOME/config.toml", where Codex keeps the approval of the hooks
+# the user trusted (codex_config.py); that it then skips those hooks is inferred, not read. grok
+# --always-approve leaves Grok Build's PreToolUse hooks on (its page says so) and is listed for the
+# questions it skips. A plain run of an agent (claude -p, codex exec, gemini -p) is not one of these, on
+# purpose: SECURITY.md says what that leaves open.
+_CLAUDE_SWITCHES = ("https://code.claude.com/docs/en/cli-reference https://code.claude.com/docs/en/env-vars "
+                    "(read 2026-12-10)")
+_CODEX_SWITCHES = ("https://learn.chatgpt.com/docs/cli/reference.md (the options) "
+                   "https://learn.chatgpt.com/docs/config-file/config-reference (\"User-level configuration lives "
+                   "in ~/.codex/config.toml\", $CODEX_HOME) (read 2026-12-10)")
+_GEMINI_SWITCHES = ("https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md (the options) "
+                    "https://geminicli.com/docs/reference/configuration/ (the variables) (read 2026-12-10)")
+_QWEN_SWITCHES = ("https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/ (--yolo, "
+                  "--approval-mode, QWEN_HOME, QWEN_CODE_SAFE_MODE) "
+                  "https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md (--bare and "
+                  "--safe-mode turn hooks off; QWEN_CODE_SIMPLE as qwen_config.SWITCH_VARIABLES reads it) "
+                  "(read 2026-12-10)")
+_COPILOT_SWITCHES = ("https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference "
+                     "its command-line options and environment variables (read 2026-12-10)")
+_GROK_SWITCHES = "https://docs.grok.com/build/features/permissions.md its Always-approve row (read 2026-12-10)"
 _AGENT_PROGRAMS = {
     "claude": _AgentProgram(
         _subcommands(("plugin", "plugins"),
@@ -4082,12 +4267,23 @@ _AGENT_PROGRAMS = {
         ("--plugin-dir", "--plugin-url", "--mcp-config", "--settings", "--setting-sources"),
         "https://code.claude.com/docs/en/plugins/cli-reference https://code.claude.com/docs/en/cli-reference "
         "https://code.claude.com/docs/en/mcp (read 2026-12-03)",
+        (_Switch(("--bare",)), _Switch(("--safe-mode",)), _Switch(("--dangerously-skip-permissions",)),
+         _Switch(("--allow-dangerously-skip-permissions",)),
+         _Switch(("--permission-mode",), ("bypasspermissions", "auto"))),
+        (_AgentVariable("CLAUDE_CODE_SIMPLE"), _AgentVariable("CLAUDE_CODE_SAFE_MODE"),
+         _AgentVariable("ANTHROPIC_BASE_URL"), _AgentVariable("CLAUDE_CONFIG_DIR", ".claude")),
+        _CLAUDE_SWITCHES,
     ),
     "codex": _AgentProgram(
         _subcommands(("mcp",), "add remove"),
         ("-c", "--config"),
         "https://raw.githubusercontent.com/openai/codex/main/codex-rs/cli/src/mcp_cmd.rs the program's own "
         "source: add writes ~/.codex/config.toml (read 2026-12-03)",
+        (_Switch(("--dangerously-bypass-approvals-and-sandbox", "--yolo")),
+         _Switch(("--sandbox", "-s"), ("danger-full-access",)), _Switch(("--ask-for-approval", "-a"), ("never",)),
+         _Switch(("--dangerously-bypass-hook-trust",)), _Switch(("--trust",)), _Switch(("--ignore-user-config",))),
+        (_AgentVariable("CODEX_HOME", ".codex"),),
+        _CODEX_SWITCHES,
     ),
     "gemini": _AgentProgram(
         _subcommands(("mcp",), "add remove enable disable")
@@ -4096,8 +4292,32 @@ _AGENT_PROGRAMS = {
         (),
         "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md and "
         "docs/tools/mcp-server.md, docs/extensions/reference.md there (read 2026-12-03)",
+        (_Switch(("--yolo", "-y")), _Switch(("--approval-mode",), ("yolo",)), _Switch(("--skip-trust",))),
+        # GEMINI_CLI_HOME is "the root directory for Gemini CLI's user-level configuration": what its default
+        # is the page does not say, so every value counts.
+        (_AgentVariable("GEMINI_CLI_TRUST_WORKSPACE"), _AgentVariable("GEMINI_CLI_HOME")),
+        _GEMINI_SWITCHES,
     ),
+    "qwen": _AgentProgram(
+        frozenset(), (), _QWEN_SWITCHES,
+        (_Switch(("--yolo",)), _Switch(("--approval-mode",), ("yolo",)), _Switch(("--bare",)),
+         _Switch(("--safe-mode",))),
+        (_AgentVariable("QWEN_CODE_SIMPLE"), _AgentVariable("QWEN_CODE_SAFE_MODE"),
+         _AgentVariable("QWEN_HOME", ".qwen")),
+        _QWEN_SWITCHES,
+    ),
+    "copilot": _AgentProgram(
+        frozenset(), (), _COPILOT_SWITCHES,
+        (_Switch(("--allow-all-tools",)), _Switch(("--allow-all-paths",)), _Switch(("--allow-all-urls",)),
+         _Switch(("--allow-all",)), _Switch(("--yolo",)), _Switch(("--trust-folder",))),
+        (_AgentVariable("COPILOT_ALLOW_ALL"), _AgentVariable("COPILOT_HOME", ".copilot")),
+        _COPILOT_SWITCHES,
+    ),
+    "grok": _AgentProgram(frozenset(), (), _GROK_SWITCHES, (_Switch(("--always-approve",)),), (), _GROK_SWITCHES),
 }
+# The variables of those programs, by their name in lowercase: the program and the variable.
+_AGENT_VARIABLES = {variable.name.lower(): (program, variable)
+                    for program, entry in _AGENT_PROGRAMS.items() for variable in entry.variables}
 # Every start of one of those subcommands, so that a line is read once whatever it holds.
 _AGENT_SUBCOMMAND_STARTS = {
     program: frozenset(path[:length] for path in entry.changing for length in range(1, len(path)))
@@ -4110,7 +4330,7 @@ _CD_PROGRAMS =frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-loc
 # may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
 _PROTECTED_FOLDER = LazyPattern(
     r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|copilot|agent-sentinel|agents|"
-    r"claude-plugin|config" + FOLDER_STREAM + r"[\\/]git)" + FOLDER_STREAM + r"([\\/]|$)"
+    r"claude-plugin|qwen|factory|junie|devin|grok|config" + FOLDER_STREAM + r"[\\/]git)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
     re.IGNORECASE,
 )
@@ -4181,6 +4401,10 @@ class _Folder(NamedTuple):
     # at start-up, so `doctor` does not list it among the start-up files (installed_code_names).
     metadata: tuple[str, ...] = ()
     secret: bool = True  # False: what it holds is code and no secret, so only a WRITE to an entry counts
+    # Entries deeper down, each a path below the folder in which a "*" stands for one folder or more of any
+    # name (".git": "modules/*/config", a submodule's own configuration). They are told by the path
+    # spelled out (_deeper_entries_pattern), and not followed through a wildcard in the folders before them.
+    deeper: tuple[str, ...] = ()
 
 
 class _File(NamedTuple):
@@ -4242,17 +4466,32 @@ _PROTECTED_FOLDERS = (
     _Folder(".codeium", whole="write"),
     _Folder(".gemini", whole="both"),
     _Folder(".windsurf", whole="both"),
+    # The folders of Qwen Code, Factory Droid, Junie and Devin, which the templates protect whole since 0.12, and
+    # Grok Build's (0.15): its hooks (".grok/hooks/*.json") and its configuration (".grok/config.toml"),
+    # the user's and a project's (docs.grok.com/build/features/hooks.md and settings/reference.md, as the
+    # research of 2026-12-10 quotes them).
+    _Folder(".qwen", whole="both"),
+    _Folder(".factory", whole="both"),
+    _Folder(".junie", whole="both"),
+    _Folder(".devin", whole="both"),
+    _Folder(".grok", whole="both"),
     _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml", "skills"), whole="write"),
     # The skills of hosts that read the cross-agent folder (Codex keeps it read-only to the agent), and the
     # manifest folder of a Claude Code plugin or marketplace.
     _Folder(".agents", whole="write"),
     _Folder(".claude-plugin", whole="write"),
-    _Folder(".git", ("hooks", "config")),
+    # A submodule's repository is kept in ".git/modules/NAME" (nested ones in ".git/modules/NAME/modules/SUB"),
+    # with a config and hooks of its own that git uses when it runs in the submodule; a linked working tree's
+    # own settings are in ".git/worktrees/NAME/config.worktree" (gitrepository-layout and git-worktree).
+    _Folder(".git", ("hooks", "config"), deeper=("modules/*/config", "modules/*/hooks", "worktrees/*/config.worktree")),
     # git's own configuration in the home folder (with ".gitconfig" below): it names the programs git runs.
     _Folder(".config", ("git",)),
     _Folder(".copilot", ("hooks", "settings.json", "config.json"), whole="write"),
+    # "extensions": Copilot CLI runs a project's .github/extensions/NAME/extension.mjs (or .cjs, .js) as Node code
+    # with the user's privileges, and since 1.0.124 in a trusted project without a launch prompt
+    # (docs.github.com, Copilot CLI extensions, and the 1.0.124 changelog, read 2026-12-10).
     _Folder(".github", ("copilot-instructions.md", "hooks", "copilot", "skills", "instructions", "agents", "prompts",
-                        "chatmodes", "mcp.json")),
+                        "chatmodes", "mcp.json", "extensions")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
     _Folder(".ssh", ("config", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"), whole="both"),
     _Folder(".aws", ("credentials", "config"), whole="both"),
@@ -4300,7 +4539,7 @@ _PROTECTED_FILES = (
 # A search that may land in the user's own home folder still counts whatever name follows it, ordinary
 # word or not ("*\\settings.json", "~\\*\\credentials": see _at_the_top).
 _ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "dev-mods", "credentials",
-                   "settings.json", "git", "instructions", "prompts", "chatmodes")
+                   "settings.json", "git", "instructions", "prompts", "chatmodes", "extensions")
 
 # ---- the four tests, worked out from that declaration --------------------------------------------------
 
@@ -4328,7 +4567,32 @@ def _folder_entries_pattern() -> str:
     folders = [folder for folder in _PROTECTED_FOLDERS if folder.name.startswith(".") and folder.entries]
     return _NAME_START + "(" + "|".join(
         re.escape(folder.name) + FOLDER_STREAM + r"[\\/](" + "|".join(map(re.escape, folder.entries)) + r")\b"
-        + _EXAMPLE_FILE for folder in folders) + ")"
+        + _EXAMPLE_FILE for folder in folders) + _deeper_entries_pattern() + ")"
+
+
+# The most parts of a path a "*" of _Folder.deeper stands for. git keeps a submodule's repository under
+# ".git/modules/" by the submodule's name, which may hold "/", and a nested one under "modules/" again: 16 is
+# the depth scan-repo reads there too (repo_scan), and a deeper path is not told by this test (SECURITY.md).
+_MAX_DEEPER_PARTS = 16
+
+
+def _deeper_entries_pattern() -> str:
+    """The alternatives of _folder_entries_pattern for the entries deeper down (_Folder.deeper), each led by a
+    "|": ".git/modules/NAME/config", ".git/modules/A/modules/B/hooks/pre-commit". A "*" is one part of a path
+    or more, at most _MAX_DEEPER_PARTS of them: unbounded, a word that repeats the folder's name hundreds of
+    times took seconds to read (each place it starts tried every separator after it)."""
+    found = []
+    for folder in _PROTECTED_FOLDERS:
+        for path in folder.deeper:
+            parts = path.split("/")
+            pattern = re.escape(folder.name) + FOLDER_STREAM + r"[\\/]"
+            for at, part in enumerate(parts):
+                if part == "*":
+                    pattern += r"(?:[^\\/]+[\\/]){1,%d}" % _MAX_DEEPER_PARTS
+                else:
+                    pattern += re.escape(part) + (r"\b" if at == len(parts) - 1 else r"[\\/]")
+            found.append("|" + pattern)
+    return "".join(found)
 
 
 # The read test and the write test. They differ in two places, and the declaration says where: a write to
@@ -6251,7 +6515,9 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
         folder = _git_hooks_folder_set(list(words))
         if folder is not None:
             return f"'git' told to take its hooks from '{_shortened(folder)}'"
-    return _changes_what_an_agent_loads(command)
+    if program == "launchctl" and command.words[:1] == ("submit",):
+        return "'launchctl submit', which leaves a job that launchd keeps running, and starts again when it stops"
+    return _changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
 
 
 def _changes_what_an_agent_loads(command: _Command) -> str | None:
@@ -6292,6 +6558,120 @@ def _changes_what_an_agent_loads(command: _Command) -> str | None:
                 reading = False  # the options are still looked at
         after_option = False
     return None
+
+
+def _switched_off(command: _Command) -> str | None:
+    """An option that starts an agent program with its checks off (_AgentProgram.switches), in each form
+    the program's pages show for it: "--opt", "--opt value", "--opt=value", and for a short one "-s value",
+    "-svalue" and "-s=value"; a short one that takes no value also among others in one word ("-dy"). None
+    for any other option, and for an option given another value ("--permission-mode plan").
+
+    Words after a "--" are the prompt or another program's. Whether these programs take a long option
+    shortened ("--yol") no page read says, so a word that is the start of one of the program's options
+    listed here, and no option listed here itself, is unreadable; so is such an option given a value
+    chosen when the command runs ("--sandbox $MODE")."""
+    entry = _AGENT_PROGRAMS.get(command.program)
+    if entry is None or not entry.switches:
+        return None
+    long_names = [name for switch in entry.switches for name in switch.names if name.startswith("--")]
+    long_names += [option for option in entry.options if option.startswith("--")]
+    words = command.words
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        if not word.startswith("-") or word == "-":
+            continue
+        for switch in entry.switches:
+            given = _switch_given(word, words[at + 1:at + 2], switch)
+            if given is not None:
+                return f"'{command.program} {given}', which starts it with its checks off"
+        written = word.partition("=")[0].lower()
+        if written.startswith("--") and len(written) > 2 and written not in long_names:
+            meant = next((name for name in long_names if name.startswith(written)), None)
+            if meant is not None:
+                raise Unreadable(f"'{command.program}' is given '{_shortened(word)}', which may be '{meant}' "
+                                 f"shortened, if the program takes an option so")
+    return None
+
+
+def _switch_given(word: str, following: tuple[str, ...], switch: _Switch) -> str | None:
+    """The option and value one word (with the word after it) gives of a switch, as the operator is shown
+    it ("--sandbox danger-full-access"); None when it gives none of it, or a value that leaves the checks on."""
+    for name in switch.names:
+        if name.startswith("--"):
+            written, equals, value = word.partition("=")
+            if written.lower() != name:
+                continue
+            if not switch.values:
+                return name
+            given: str | None = value if equals else (following[0] if following else None)
+        elif not switch.values:
+            if re.fullmatch(r"-[A-Za-z]+", word) and name[1] in word[1:]:
+                return name
+            continue
+        elif word == name:
+            given = following[0] if following else None
+        elif word.startswith(name):
+            given = word[len(name):].removeprefix("=")
+        else:
+            continue
+        if given is None:
+            return None
+        if _AN_EXPANSION.search(given) or "`" in given:
+            raise Unreadable(f"the value of '{name}' is chosen when the command runs ('{_shortened(given)}')")
+        if given.lower() in switch.values:
+            return f"{name} {given}"
+    return None
+
+
+def _agents_started_with_checks_off(commands: list[_Command], budget: _Budget) -> Iterator[Finding]:
+    """config_write for each agent program the line runs while the same line sets one of its variables that
+    starts it with its checks off or with another folder of settings (_agent_variables_set): VAR=x claude,
+    env VAR=x codex, export VAR=x; claude, $env:VAR = 'x'; qwen. Set in an earlier call, a variable is no more
+    seen than any other the line does not show."""
+    for command in commands:
+        names = [name for program, name in budget.agents_set if program == command.program]
+        if names:
+            shown = ", ".join(dict.fromkeys(names))
+            yield _finding(CONFIG_WRITE, command, f"'{command.program}' run with {shown} set, which starts it "
+                                                  f"with its checks off or with another folder of settings")
+
+
+def _a_lasting_setting(command: _Command) -> str | None:
+    """A variable set for the user or the machine, so that every program started later gets it, where it
+    redirects an agent (repo_scan.redirects: every *_BASE_URL, the proxies, PATH, CLAUDE_CONFIG_DIR ...) or is
+    one of _AgentProgram.variables: setx NAME text, and [Environment]::SetEnvironmentVariable('NAME', 'text',
+    'User') with 'Machine', [EnvironmentVariableTarget]::User or any target but the process's own. None for a
+    variable of the process alone ($env:NAME = 'x', export NAME=x) and for any other variable. Unreadable
+    where such a call names its variable with something the line does not show."""
+    if command.program == "setx":
+        setting = _setx_setting(list(command.words))
+        if setting is None:
+            return None
+        name, how = setting[0], "setx"
+    elif command.shell == "powershell" and command.groups and any(
+            _DOTNET_SET_VARIABLE.search(word) for word in (command.written, *command.words)):
+        groups = command.groups
+        target = groups[-1].lower() if len(groups) >= 3 else _PROCESS_TARGETS[0]
+        if target in _PROCESS_TARGETS:
+            return None
+        name, how = groups[0], "SetEnvironmentVariable"
+    else:
+        return None
+    if _AN_EXPANSION.search(name) or _GROUP in name or "`" in name:
+        raise Unreadable(f"a variable is set for later sessions ({how}) under a name the line does not show "
+                         f"('{_shortened(name)}')")
+    # Here and not at the top: repo_scan is large, and only a line that sets such a variable needs it.
+    from .repo_scan import redirects
+
+    if name.lower() in _AGENT_VARIABLES or redirects(name):
+        return f"'{_shortened(name)}' set for later sessions ({how}): it redirects an agent or switches its checks off"
+    return None
+
+
+# What [Environment]::SetEnvironmentVariable is given as its target to set a variable of the process alone.
+_PROCESS_TARGETS = ("process", "0", "[environmentvariabletarget]::process",
+                    "[system.environmentvariabletarget]::process")
 
 
 def _agent_option(word: str, options: tuple[str, ...]) -> str | None:

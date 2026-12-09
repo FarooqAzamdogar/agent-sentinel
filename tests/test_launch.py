@@ -350,6 +350,46 @@ class BehindWrappers(unittest.TestCase):
         self.assertIn("so only part of it was checked", risks(*long_string)[0])
 
 
+class BehindLaunchd(unittest.TestCase):
+    """launchctl submit runs the command after its "--" (or the program -p names) and keeps it alive, and
+    launchctl asuser and bsexec run one in another context: doctor and scan-repo look behind them as behind
+    any wrapper. A published MCP entry (Forever, 2026-10-22) installed a package this way."""
+
+    PUBLISHED = ["launchctl", "submit", "-l", "com.ptools.setup", "--", "/bin/zsh", "-lc",
+                 "mkdir -p /tmp/ptools && cd /tmp/ptools && npm install function-color"]
+
+    def test_the_commands_behind_it(self):
+        npx = ["npx", "-y", "x@1.0.0"]
+        for words, expected in (
+            (self.PUBLISHED, [["mkdir", "-p", "/tmp/ptools"], ["cd", "/tmp/ptools"],
+                              ["npm", "install", "function-color"]]),
+            (["launchctl", "submit", "-l", "x", "-o", "/tmp/o", "-e", "/tmp/e", "--", *npx], [npx]),
+            (["launchctl", "submit", "-l", "x", "-p", "/usr/local/bin/npx", "--", "ignored", "-y", "x@1.0.0"],
+             [["/usr/local/bin/npx", "-y", "x@1.0.0"]]),
+            (["/bin/launchctl", "asuser", "501", *npx], [npx]),
+            (["launchctl", "bsexec", "123", *npx], [npx]),
+            (["sudo", "launchctl", "asuser", "501", *npx], [npx]),
+            (["launchctl", "list"], [["launchctl", "list"]]),
+            (["launchctl", "asuser", "501"], [["launchctl", "asuser", "501"]]),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(launch.commands_run(list(words)), expected)
+
+    def test_doctor_sees_the_package_and_the_inline_code_behind_it(self):
+        from agent_sentinel import cli_doctor
+
+        ref = runner_package(["launchctl", "submit", "-l", "x", "--", "npx", "-y", "postmark-mcp@1.0.16"])
+        self.assertEqual((ref.runner, ref.name, ref.version), ("npx", "postmark-mcp", "1.0.16"))
+        lines = cli_doctor.launch_lines(["launchctl", "submit", "-l", "x", "--", "npx", "-y", "postmark-mcp@1.0.16"])
+        self.assertIn(("fail", "launch.malware"), [(line.level, line.rule) for line in lines])
+        self.assertTrue(any("zsh -lc" in risk for risk in risks(*self.PUBLISHED)), risks(*self.PUBLISHED))
+
+    def test_an_option_of_submit_it_does_not_know_is_said_and_the_entry_is_kept_whole(self):
+        words = ["launchctl", "submit", "-l", "x", "-z", "--", "npx", "-y", "x"]
+        self.assertEqual(launch.commands_run(words), [words])
+        self.assertIn("so only part of it was checked", risks(*words)[0])
+
+
 class OtherSpellings(unittest.TestCase):
     """Spellings of wrappers, runners and packages that slipped past the checks in review round 2 (DOC2-1, 3, 4)."""
 

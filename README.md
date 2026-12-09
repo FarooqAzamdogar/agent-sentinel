@@ -2834,7 +2834,7 @@ What the proxy passes on is cleaned too: besides escape codes and control charac
 
 With the default policy only high findings block; medium and low findings are logged. With `injection.warn_severity: "medium"`, a medium finding in a result also puts a [notice](#the-notice-for-a-warning) in front of it. `agent-sentinel scan` exits with 1 for the new medium findings too.
 
-The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 89 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
+The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 97 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
 
 ## Performance
 

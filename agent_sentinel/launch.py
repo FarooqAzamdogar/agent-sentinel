@@ -3,7 +3,8 @@
     commands_run       the commands a launch runs, looked at behind wrappers: cmd /c X
                        (also cmd /d/s/c X, and cmd's start), env NAME=VALUE X, sh -c
                        "X && Y", powershell -Command X (or -EncodedCommand, iex), sudo X,
-                       wsl X, exec X, timeout N X, nice X, corepack X
+                       wsl X, exec X, timeout N X, nice X, corepack X, launchctl submit -l L -- X
+                       (or -p X), launchctl asuser UID X
     runner_packages    the packages runners (npx, bunx, pnpm dlx, yarn dlx, npm exec, uvx,
                        uv tool run, pipx run, deno run npm:, deno x) fetch and run, behind
                        such wrappers too: every npx -p, and the requirements of uvx --with
@@ -237,7 +238,7 @@ def commands_run(words: list[str]) -> list[list[str]]:
 def _is_wrapper(word: str) -> bool:
     """Whether a word names a program that _behind looks behind."""
     program = program_name(word)
-    return (program in ("cmd", "env", "wsl", "exec", "start", "iex", "invoke-expression")
+    return (program in ("cmd", "env", "wsl", "exec", "start", "iex", "invoke-expression", "launchctl")
             or (program in _SHELLS and program != "busybox") or program in _POWERSHELL or program in _ELEVATE
             or program in _SIMPLE_WRAPPERS)
 
@@ -273,6 +274,8 @@ def _behind(words: list[str]) -> list[list[str]] | None:
         return [args[index:]] if index < len(args) else []
     if program == "start":
         return _behind_start(args)
+    if program == "launchctl":
+        return _behind_launchctl(args)
     if program in ("iex", "invoke-expression"):  # PowerShell's own `sh -c`
         return _split_text(_joined(args[1:] if args[:1] and args[0].startswith("-") else args))
     if program in _SIMPLE_WRAPPERS:
@@ -284,6 +287,19 @@ def _behind(words: list[str]) -> list[list[str]] | None:
             return [[args[index].split("@", 1)[0], *args[index + 1:]]]
         return [args[index:]]
     return None
+
+
+def _behind_launchctl(args: list[str]) -> list[list[str]] | None:
+    """What launchctl submit, asuser or bsexec runs, read as the command reader reads it
+    (commands.launchctl_program); None for its other subcommands, which run no program the entry names. An
+    option of submit the reader does not know leaves the entry looked at as it is, and says that only part
+    was checked."""
+    try:
+        found = commands.launchctl_program(args)
+    except commands.Unreadable:
+        _cut_short()
+        return None
+    return [found[0]] if found is not None else None
 
 
 def _behind_cmd(args: list[str]) -> list[list[str]] | None:
