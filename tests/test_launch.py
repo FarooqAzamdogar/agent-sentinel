@@ -328,8 +328,8 @@ class BehindWrappers(unittest.TestCase):
                 self.assertTrue(advisory_findings(ref) or ref.name != "postmark-mcp")
         found = launch.runner_packages(["bash", "-c", "npx -y a-server@1.0.0 && npx -y mcp-remote@0.1.15"])
         self.assertEqual([ref.written for ref in found], ["npx a-server@1.0.0", "npx mcp-remote@0.1.15"])
-        self.assertEqual(launch.unpinned_package(["cmd", "/c", "npx", "-y", "some-mcp"]),
-                         ("some-mcp", "some-mcp@1.2.3"))
+        self.assertEqual([launch.unpinned_spec(ref) for ref in runner_packages(["cmd", "/c", "npx", "-y", "some-mcp"])],
+                         [("some-mcp", "some-mcp@1.2.3")])
         for words in (("npm", "start"), ("pnpm", "exec", "x"), ("yarn", "x"), ("cmd", "/c", "node", "s.js")):
             with self.subTest(words=words):
                 self.assertIsNone(runner_package(list(words)))
@@ -415,7 +415,8 @@ class OtherSpellings(unittest.TestCase):
                       ["pipx", "install", "x"], ["npm", "Exec", "x"]):
             with self.subTest(words=words):
                 self.assertIsNone(runner_package(words))
-        self.assertEqual(launch.unpinned_package(["npm", "--yes", "exec", "some-mcp"]), ("some-mcp", "some-mcp@1.2.3"))
+        self.assertEqual([launch.unpinned_spec(ref) for ref in runner_packages(["npm", "--yes", "exec", "some-mcp"])],
+                         [("some-mcp", "some-mcp@1.2.3")])
 
     def test_every_package_a_runner_is_given(self):
         words = ["npx", "-y", "-p", "left-pad@1.3.0", "--package=postmark-mcp@1.0.16", "-p", "b-c-d", "postmark-mcp"]
