@@ -55,6 +55,13 @@ through its connect_to_jupyter tool, and its /mcp route answers any web page;
 it counts the versions "<= commit fe0a1d4f0592" and gives no patched version,
 so no released version can be named as the fix.
 
+Nor, from the advisories of 2026-12-09: CVE-2026-147531, about the
+electron-mcp-server of github.com/amafjarkasi, whose name on npm belongs to
+another project (github.com/halilural/electron-mcp-server): an entry would warn
+the users of an unrelated package. Nor typesense-mcp-server, ast-mcp-server,
+Pixelorama-MCP and web3-research-mcp, released continuously: their advisories
+count versions "up to" a commit and name no released version as the fix.
+
 Versions are compared as dotted numbers (1.0.16, 2025.7.1), so 2.4.0 comes
 before 2025.1.14 whichever of them was released first; a pre-release
 (1.0.16-beta.1, 2025.12.18rc1) comes before its release. Each registry's own
@@ -74,7 +81,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-09"
+LAST_UPDATED = "2026-12-10"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -250,15 +257,24 @@ VULNERABLE: tuple[Advisory, ...] = (
              "server chooses (GHSA-cj55-7cfm-qvf5); before 4.1.2 a caller who knows a tool's name can call a tool a "
              "transform hid, without its authorization check (GHSA-7xgj-8392-5q4r from 3.0.0, fixed in 3.4.10 for "
              "3.x), and before 3.2.0 its OpenAPI provider lets a path parameter reach other endpoints of the backend "
-             "with the provider's credentials", "https://github.com/PrefectHQ/fastmcp/security/advisories"),
+             "with the provider's credentials; before 4.2.1 its OAuthProxy's remembered consent also ignores a change "
+             "of the scopes asked for (GHSA-39hv-x76v-j25m, from 2.13.0) and its JWTVerifier accepts a token before "
+             "its nbf time (GHSA-p3jh-m45x-q6fj, from 2.6.0), both of low severity",
+             "https://github.com/PrefectHQ/fastmcp/security/advisories"),
     # Servers with advisories of October and November 2026, read on the advisories' own pages on 2026-12-04, with
     # the newest release read from the registry. Their repositories hold older advisories too, which the summaries
     # do not name one by one; none of them counts a version from `fixed` on as far as the pages read show.
-    Advisory(PYPI, "mcp-atlassian", None, "0.24.8", "GHSA-68x4-2r5j-m2jr",
-             "its Confluence comment tools store text as raw storage format, which allows stored cross-site scripting "
-             "and server-side macro injection; 0.24.7 also has GHSA-rw8f-cvm7-4j63 and 0.24.5 to 0.24.7 "
-             "GHSA-v49j-6r3q-mm6w (only with PAC/WPAD proxy support enabled), and the versions before have many "
-             "more, several of them in its HTTP mode only",
+    # Its repository's three advisories of 2026-12-09 count "<= 0.24.8" (read 2026-12-10); GitHub's database holds
+    # the first as the unreviewed GHSA-m2p2-rqh6-2xpx (CVE-2026-149066, "before 0.24.9").
+    Advisory(PYPI, "mcp-atlassian", None, "0.24.9",
+             "GHSA-v86x-v63q-987r (CVE-2026-149066, GHSA-m2p2-rqh6-2xpx), GHSA-7cp7-gqfv-hg7x, GHSA-pxv4-r367-pv88",
+             "a path injection lets a caller reach other authenticated REST endpoints of Confluence, POST requests "
+             "included, also with READ_ONLY_MODE=true, a nested fields key moves a Jira issue out of "
+             "JIRA_PROJECTS_FILTER, and two Markdown conversions still take quadratic time; before 0.24.8 "
+             "(GHSA-68x4-2r5j-m2jr) its Confluence comment tools store text as raw storage format, which allows "
+             "stored cross-site scripting and server-side macro injection, 0.24.7 also has GHSA-rw8f-cvm7-4j63 and "
+             "0.24.5 to 0.24.7 GHSA-v49j-6r3q-mm6w (only with PAC/WPAD proxy support enabled), and the versions "
+             "before have many more, several of them in its HTTP mode only",
              "https://github.com/sooperset/mcp-atlassian/security/advisories"),
     Advisory(NPM, "@zereight/mcp-gitlab", None, "3.1.2", "GHSA-3fwh-c74v-78v3",
              "it forwards the Private-Token and JOB-TOKEN headers to the target of a cross-origin redirect, so the "
@@ -328,7 +344,9 @@ VULNERABLE: tuple[Advisory, ...] = (
              "metadata IPv4 addresses (its later checks still refuse them), and its anonymous telemetry can keep "
              "parts of some API keys; older versions have many more advisories, several of them in its HTTP mode "
              "only", "https://github.com/czlonkowski/n8n-mcp/security/advisories"),
-    Advisory(PYPI, "awslabs.aws-healthomics-mcp-server", None, "0.1.10", "CVE-2026-142134 (GHSA-4h8f-6284-fpxp)",
+    # GHSA-vwq6-4j3w-7rgx (2026-12-02, unreviewed, no package named) is the database's copy of the same CVE.
+    Advisory(PYPI, "awslabs.aws-healthomics-mcp-server", None, "0.1.10",
+             "CVE-2026-142134 (GHSA-4h8f-6284-fpxp, GHSA-vwq6-4j3w-7rgx)",
              "a crafted workflow bundle can run code as the user who runs the server, with that user's files and AWS "
              "credentials; setting PYTHONSAFEPATH=1 in the server's environment (Python 3.11 or later) is the "
              "advisory's workaround", "https://github.com/awslabs/mcp/security/advisories/GHSA-4h8f-6284-fpxp",
@@ -338,6 +356,35 @@ VULNERABLE: tuple[Advisory, ...] = (
              "in its SSE mode only (started with --port; the default stdio transport is not affected): it listens "
              "on every network interface with no authentication, so any machine on the same network can call "
              "every tool, on the phones and emulators attached", "https://github.com/advisories/GHSA-7fcv-4hr6-54fw"),
+    # Read on the advisories' own pages on 2026-12-10. The first three are in GitHub's database (reviewed, 2026-12-09);
+    # GHSA-4pxc-9x5p-39fc and GHSA-xv5j-cwgj-22r4 are the repository's own advisories, which the database did not
+    # hold on 2026-12-10 (its pages for them answered 404). Between them the five count every version up to 0.19.1.
+    # The fix of 0.16.1 changes the HTTP mode only ("stdio is unchanged"), so the summary does not call stdio safe.
+    Advisory(NPM, "@circleci/mcp-server-circleci", None, "0.19.2",
+             "CVE-2026-95856 (GHSA-m9x7-h9px-p447) before 0.16.1, CVE-2026-95855 (GHSA-jwj7-74jh-p5c4) before "
+             "0.17.0, CVE-2026-95854 (GHSA-8xjg-jpfh-5257) before 0.18.0, CVE-2026-95857 (GHSA-4pxc-9x5p-39fc) "
+             "before 0.19.1, CVE-2026-95858 (GHSA-xv5j-cwgj-22r4) from 0.16.1 to 0.19.1",
+             "before 0.19.1 the outputDir of two of its tools lets a caller create folders and write files anywhere "
+             "the server's user can, under stdio too; its remote HTTP mode answered without authentication in its "
+             "shared-token mode and to DNS rebinding (to 0.19.1 by a Host: localhost with no Origin, listening on "
+             "0.0.0.0 by default); before 0.16.1 run_evaluation_tests puts a file name into the shell commands of "
+             "the pipeline it generates, and the fix of 0.16.1 covers the HTTP mode only, so under stdio, later "
+             "versions too, whoever steers the agent can still reach that; before 0.18.0 three tools that start "
+             "pipelines were not marked destructive. The package is deprecated: CircleCI points to its hosted MCP "
+             "server or the CircleCI CLI MCP",
+             "https://github.com/CircleCI-Public/mcp-server-circleci/security/advisories"),
+    # Both advisories are unreviewed in GitHub's database (2026-12-09), name no package and give "Unknown" versions;
+    # their text says "before 2.0.0" and both name the v2.0.0 release of github.com/mksglu/context-mode, the
+    # repository of the npm package of that name (its newest release 2.2.11 on 2026-12-10).
+    Advisory(NPM, "context-mode", None, "2.0.0",
+             "CVE-2026-147799 (GHSA-pwgv-w335-7m86), CVE-2026-147795 (GHSA-h64w-fwc4-h8x6)",
+             "its ctx_execute tool skips the deny rules of the project's .claude/settings.json and "
+             "settings.local.json when CLAUDE_PROJECT_DIR is unset (under another host, or run directly), so "
+             "commands those rules deny run; and its PreToolUse hook imports, unchecked, the module that "
+             "CONTEXT_MODE_SECURITY_BUNDLE_PATH names, so whoever sets that variable runs code and switches its "
+             "deny rules off",
+             "https://www.vulncheck.com/advisories/"
+             "context-mode-before-2.0.0-command-deny-policy-bypass-via-unset-claude-project-dir"),
 )
 
 # Well-known MCP server packages (and the tools people run beside them), by registry.
