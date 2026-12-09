@@ -144,12 +144,14 @@ class TheMethodTable(unittest.TestCase):
         self.assertFalse([name for name in every if name.startswith(("tasks/", "skills/", "events/", "ui/"))])
 
     def test_every_revision_the_proxy_speaks_has_a_table(self):
-        for version in mcp_protocol.SUPPORTED_VERSIONS:
-            with self.subTest(version=version):
-                era = mcp_protocol.era_of(version)
+        self.assertEqual(mcp_protocol.SUPPORTED_VERSIONS, mcp_protocol.LEGACY_VERSIONS + mcp_protocol.MODERN_VERSIONS)
+        for era, versions in ((mcp_protocol.LEGACY, mcp_protocol.LEGACY_VERSIONS),
+                              (mcp_protocol.MODERN, mcp_protocol.MODERN_VERSIONS)):
+            with self.subTest(era=era):
+                self.assertTrue(versions)
                 self.assertIn(era, mcp_protocol.ERAS)
                 self.assertEqual({row.name for row in mcp_protocol.METHODS if era in row.eras}, names(era))
-        self.assertIsNone(mcp_protocol.era_of("2099-01-01"))
+        self.assertEqual(set(mcp_protocol.LEGACY_VERSIONS) & set(mcp_protocol.MODERN_VERSIONS), set())
 
     def test_no_row_is_there_twice_and_each_is_complete(self):
         keys = [(row.name, row.sender, row.kind) for row in mcp_protocol.METHODS]

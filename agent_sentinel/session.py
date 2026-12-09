@@ -588,7 +588,6 @@ _CANDIDATE_CHARACTERS = frozenset(".@:/%0123456789")  # a word with none of thes
 # The shapes of candidate values, in folded text (lower case). Each pattern is used whole (fullmatch), on
 # one word, except _URL, which only reads the scheme and the authority at the start.
 _URL = LazyPattern(r"[a-z][a-z0-9+.-]{0,30}://([^/?#]*)")
-_EMAIL = LazyPattern(r"[a-z0-9!#$%&*+/?^_{}~.-]{1,64}@(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}")
 _HOST = LazyPattern(r"((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|[0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]{1,5})?(?:[/?#].*)?",
                     re.DOTALL)
 _ACCOUNT = LazyPattern(r"(?=[^0-9]{0,127}[0-9])[a-z0-9][a-z0-9._:+/-]{5,127}")

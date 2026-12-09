@@ -840,6 +840,196 @@ class TheWorkflows(unittest.TestCase):
                 self.assertIn("        run: python -I tests/action_check.py\n", job)
                 self.assertIn("          ACTION_OUTCOME: ${{ steps.action.outcome }}\n", job)
 
+    def test_no_workflow_runs_on_a_schedule(self):
+        # Dependabot's own weekly check is the only schedule (.github/dependabot.yml).
+        for workflow in self.WORKFLOWS.glob("*.yml"):
+            with self.subTest(workflow=workflow.name):
+                self.assertNotRegex(workflow.read_text(encoding="utf-8"), r"(?m)^\s*schedule:")
+
+
+MAX_YAML_LINES = 400  # lines of one of the small YAML files read below
+
+
+def plain_yaml(text: str):
+    """Read the small subset of YAML that the files in .github other than the workflows are kept to.
+
+    The standard library reads no YAML, so this reads only what those files
+    use, and raises ValueError for anything else: mappings and lists by
+    indentation (a list's items deeper than their key), `key: |` text blocks,
+    double-quoted text without a quote or backslash inside, a list of such
+    texts in brackets, whole numbers, true and false, and plain words that
+    YAML could not read as anything but text. A comment is a whole line.
+    """
+    if not text.isascii() or "\t" in text:
+        raise ValueError("not ASCII, or a tab")
+    raw = text.splitlines()[:MAX_YAML_LINES + 1]
+    if len(raw) > MAX_YAML_LINES:
+        raise ValueError("too long")
+    lines, number = [], 0  # (indent, text, block of text or None)
+    while number < len(raw):
+        line = raw[number].rstrip()
+        number += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if not line.endswith(": |"):
+            lines.append((indent, line.strip(), None))
+            continue
+        block = []
+        while number < len(raw) and (not raw[number].strip()
+                                     or len(raw[number]) - len(raw[number].lstrip()) > indent):
+            block.append(raw[number].rstrip())
+            number += 1
+        while block and not block[-1]:
+            block.pop()
+        depth = min(len(part) - len(part.lstrip()) for part in block if part)
+        lines.append((indent, line.strip()[:-1].rstrip(), "\n".join(part[depth:] for part in block) + "\n"))
+
+    def scalar(word: str):
+        if word.startswith('"'):
+            if len(word) < 2 or not word.endswith('"') or '"' in word[1:-1] or "\\" in word:
+                raise ValueError(f"quoted text: {word}")
+            return word[1:-1]
+        if word.startswith("["):
+            if not word.endswith("]"):
+                raise ValueError(f"list: {word}")
+            return [scalar(part.strip()) for part in word[1:-1].split(",")] if word[1:-1].strip() else []
+        if re.fullmatch(r"[0-9]+", word):
+            return int(word)
+        if word in ("true", "false"):
+            return word == "true"
+        if not re.fullmatch(r"[A-Za-z/][A-Za-z0-9 _./()-]*", word) or word.lower() in ("yes", "no", "on", "off", "null"):
+            raise ValueError(f"plain text YAML may read otherwise: {word}")
+        return word
+
+    def node(start: int, indent: int):
+        """The mapping or list whose lines begin at `start` with this indent, and the number of its last line + 1."""
+        at = start
+        if lines[at][1].startswith("- "):
+            items = []
+            while at < len(lines) and lines[at][0] == indent and lines[at][1].startswith("- "):
+                rest = lines[at][1][2:]
+                if re.match(r"[a-z][\w-]*:( |$)", rest):
+                    lines[at] = (indent + 2, rest, lines[at][2])  # a mapping that starts on the item's line
+                    value, at = node(at, indent + 2)
+                else:
+                    value, at = scalar(rest), at + 1
+                items.append(value)
+            return items, at
+        mapping = {}
+        while at < len(lines) and lines[at][0] == indent and not lines[at][1].startswith("- "):
+            key, colon, rest = lines[at][1].partition(":")
+            if not colon or not re.fullmatch(r"[a-z][\w-]*", key) or key in mapping:
+                raise ValueError(f"key: {lines[at][1]}")
+            if lines[at][2] is not None:
+                mapping[key], at = lines[at][2], at + 1
+            elif rest.strip():
+                if not rest.startswith(" "):
+                    raise ValueError(f"no space after the colon: {lines[at][1]}")
+                mapping[key], at = scalar(rest.strip()), at + 1
+            else:
+                if at + 1 >= len(lines) or lines[at + 1][0] <= indent:
+                    raise ValueError(f"nothing under {key}")
+                mapping[key], at = node(at + 1, lines[at + 1][0])
+        return mapping, at
+
+    if not lines or lines[0][0] != 0:
+        raise ValueError("empty, or indented at the top")
+    document, end = node(0, 0)
+    if end != len(lines):
+        raise ValueError(f"cannot read: {lines[end][1]}")
+    return document
+
+
+class TheFilesGitHubReads(unittest.TestCase):
+    """Dependabot's settings, the issue forms and the pull request template: the files in .github that no
+    workflow is. None of them runs anything; GitHub reads them."""
+
+    GITHUB = ROOT / ".github"
+    # GitHub's private vulnerability reporting, the channel SECURITY.md sends security problems to.
+    PRIVATE_REPORT = "https://github.com/FarooqAzamdogar/agent-sentinel/security/advisories/new"
+    FORM_ELEMENTS = ("markdown", "input", "textarea", "dropdown", "checkboxes")
+
+    def read(self, *parts):
+        return plain_yaml((self.GITHUB.joinpath(*parts)).read_text(encoding="utf-8"))
+
+    def test_the_reader_of_these_files_refuses_what_it_does_not_know(self):
+        self.assertEqual(plain_yaml('a:\n  b: "x: y"\n  c:\n    - 1\n    - d: true\n      e: [ "f" ]\n  g: |\n'
+                                    "    one\n\n    two\n"),
+                         {"a": {"b": "x: y", "c": [1, {"d": True, "e": ["f"]}], "g": "one\n\ntwo\n"}})
+        for text in ("a: b: c", "a: no", "a: 'b'", 'a: "b\\"', "a: `b`", "a: b #c", "a:\nb: 1\na: 2", "a:\n- b",
+                     "a: {b}", "a:\tb", "a: é", "a: &b c", "a:", " a: 1", "a: 1\n  b: 2", "A: 1", "a:b"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    plain_yaml(text)
+
+    def test_dependabot_moves_every_action_pin_in_one_pull_request_and_only_a_week_after_its_release(self):
+        # "/" is the workflows and the action.yml at the top: every file that pins an action but the README's
+        # examples, which CONTRIBUTING.md says to move by hand in the same pull request. One group, so that
+        # every pin moves at once; seven days, so that a release that is bad or hijacked has time to be noticed.
+        self.assertEqual(self.read("dependabot.yml"), {"version": 2, "updates": [{
+            "package-ecosystem": "github-actions", "directory": "/", "schedule": {"interval": "weekly"},
+            "cooldown": {"default-days": 7}, "groups": {"actions": {"patterns": ["*"]}}}]})
+        contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertIn("**A pull request from Dependabot.**", contributing)
+
+    def test_a_security_problem_is_sent_to_the_private_channel_security_md_names(self):
+        config = self.read("ISSUE_TEMPLATE", "config.yml")
+        self.assertEqual(set(config), {"blank_issues_enabled", "contact_links"})
+        (link,) = config["contact_links"]
+        self.assertEqual(link["url"], self.PRIVATE_REPORT)
+        self.assertIn("SECURITY.md", link["about"])
+        security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        reporting = security.split("## Reporting a vulnerability\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("choose **Report a vulnerability**", reporting)
+
+    def test_each_issue_form_warns_against_secrets_and_sends_security_problems_elsewhere(self):
+        forms = sorted(path.name for path in (self.GITHUB / "ISSUE_TEMPLATE").iterdir())
+        self.assertEqual(forms, ["bug_report.yml", "config.yml", "false_alarm_or_missed_attack.yml"])
+        for name in ("bug_report.yml", "false_alarm_or_missed_attack.yml"):
+            with self.subTest(form=name):
+                form = self.read("ISSUE_TEMPLATE", name)
+                self.assertLessEqual(set(form), {"name", "description", "labels", "body"})
+                self.assertTrue(form["name"] and form["description"])
+                body = form["body"]
+                self.assertEqual(body[0]["type"], "markdown")
+                self.assertIn("**Do not paste secrets.**", body[0]["attributes"]["value"])
+                self.assertIn("SECURITY.md", body[0]["attributes"]["value"])
+                ids = [element["id"] for element in body if element["type"] != "markdown"]
+                self.assertEqual(len(ids), len(set(ids)))
+                for element in body:
+                    self.assertIn(element["type"], self.FORM_ELEMENTS)
+                    self.assertLessEqual(set(element), {"type", "id", "attributes", "validations"})
+                    if element["type"] != "markdown":
+                        self.assertRegex(element["id"], r"\A[a-z_]+\Z")
+                        self.assertTrue(element["attributes"]["label"])
+                # The last element: boxes that must be ticked, the first of them about secrets.
+                boxes = body[-1]["attributes"]["options"]
+                self.assertEqual(body[-1]["type"], "checkboxes")
+                self.assertIn("secret", boxes[0]["label"])
+                self.assertTrue(all(box["required"] is True for box in boxes))
+
+    def test_the_form_for_a_false_alarm_or_a_missed_attack_asks_for_the_rule_the_ref_and_a_redacted_line(self):
+        body = self.read("ISSUE_TEMPLATE", "false_alarm_or_missed_attack.yml")["body"]
+        elements = {element.get("id"): element for element in body}
+        self.assertLessEqual({"rule", "ref", "line"}, set(elements))
+        self.assertIn("(ref xxxxxxxx)", elements["ref"]["attributes"]["description"])
+        self.assertIn("explain", elements["rule"]["attributes"]["description"])
+        self.assertIn("redact", elements["line"]["attributes"]["label"].lower())
+        self.assertIs(elements["line"]["validations"]["required"], True)
+
+    def test_the_pull_request_template_asks_what_contributing_asks(self):
+        contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        section = contributing.split("\n## Pull requests\n", 1)[1].split("\n## ", 1)[0]
+        asked = [line[2:] for line in section.splitlines()
+                 if line.startswith("- ") and not line.startswith("- For a security problem")]
+        template = (self.GITHUB / "pull_request_template.md").read_text(encoding="utf-8")
+        boxes = [line[len("- [ ] "):] for line in template.splitlines() if line.startswith("- [")]
+        self.assertGreaterEqual(len(asked), 5)  # the search works
+        self.assertEqual(boxes, asked)
+        self.assertIn("SECURITY.md", template)
+        self.assertIn("secret", template)
+
 
 if __name__ == "__main__":
     unittest.main()
