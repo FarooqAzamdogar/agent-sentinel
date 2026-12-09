@@ -635,6 +635,19 @@ def _validate(lab: Lab) -> Run:
     return lab.cli("validate", "hand-written.json")
 
 
+def _schema(lab: Lab) -> Run:
+    return lab.cli("schema", "policy")
+
+
+def _replay(lab: Lab) -> Run:
+    """The team makes fetch_page ask, and replays what the agent did in the proxy session above."""
+    from agent_sentinel.cli_demo import DEMO_POLICY
+
+    proxy_session(lab)
+    lab.write("stricter-policy.json", {**DEMO_POLICY, "tools": {**DEMO_POLICY["tools"], "fetch_page": "ask"}})
+    return lab.cli("replay", "audit.jsonl", "--policy", "stricter-policy.json")
+
+
 def _scan(lab: Lab) -> Run:
     lab.write("add-tool-description.txt", corpus("invariant_tool_poisoning")["content"]["description"] + "\n")
     return lab.cli("scan", "--as", "description", "add-tool-description.txt")
@@ -914,6 +927,9 @@ EXAMPLES: tuple[Example, ...] = (
     Example("validate", "commands", "Checks a policy file, and says how to fix a mistake.",
             "A hand-written policy with a typo in its first key.", REJECTED, 2, _validate,
             must_show=(r"did you mean 'default'",), shown_input=("hand-written.json", "hand-written.json")),
+    Example("schema policy", "commands", "Prints a JSON Schema of the policy file, for an editor to complete keys "
+            "and mark typos.", "The schema an editor is given, its first lines.", DONE, 0, _schema,
+            must_show=(r'"\$schema": "https://json-schema.org/draft/2020-12/schema"',)),
     Example("scan", "commands", "Scans text for prompt injection.",
             "The 'add' tool's description from Invariant Labs' tool-poisoning report, from the project's corpus of "
             "published attacks.", FOUND, 1, _scan, must_show=(r"would be BLOCKED",),
@@ -933,6 +949,10 @@ EXAMPLES: tuple[Example, ...] = (
     Example("suggest", "commands", "Drafts exact-name rules from a monitor-mode log, as a diff.",
             "A monitor-mode session with the demo server: three reads and a fetch, nothing blocked.", DONE, 0,
             _suggest, must_show=(r"read_file\s+3 call",)),
+    Example("replay", "commands", "Decides every call of an audit log again under a changed policy, and lists "
+            "the calls whose verdict would change.", "The log of the proxy session, under a policy that makes "
+            "fetch_page ask.", FOUND, 1, _replay, must_show=(r"fetch_page",),
+            shown_input=("stricter-policy.json", "stricter-policy.json")),
     Example("audit verify", "commands", "Checks an audit log's hash chain, and its MACs when it was signed.",
             "The log the proxy session wrote, as it was written.", DONE, 0, _audit_verify,
             must_show=(r"^INTACT",)),

@@ -1322,12 +1322,12 @@ agent-sentinel scan page.html</code></pre>
         <p class="section__lead">Each command, each hook, the library, the GitHub Action and the pre-commit hook, with one line on what it does, the example it was run on, and <span class="hl">the output it really printed</span>. A script ran every example and wrote this section from what each one printed: no output here was typed by hand.</p>
       </header>
 <!-- tools:begin (written by: python tests/tool_examples.py --write-site; do not edit by hand) -->
-<p class="tools__summary" data-recorded-on="win32">37 examples of 36 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
+<p class="tools__summary" data-recorded-on="win32">39 examples of 38 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
 <p class="tools__summary">In the outputs, the temporary folder is written <code>&lt;tmp&gt;</code>, the Python that ran them <code>python</code>, and refs, times, hashes, random ids and the version are masked. Each output is cut to the lines that matter, by a rule of its example; nothing else is changed.</p>
 <div class="tools__controls" data-tools-controls>
 <div class="tools__chips" role="group" aria-label="Show one kind of tool">
-<button type="button" class="chip-btn" data-tools-group="all" aria-pressed="true">All <span class="chip-btn__n">37</span></button>
-<button type="button" class="chip-btn" data-tools-group="commands" aria-pressed="false">Commands <span class="chip-btn__n">26</span></button>
+<button type="button" class="chip-btn" data-tools-group="all" aria-pressed="true">All <span class="chip-btn__n">39</span></button>
+<button type="button" class="chip-btn" data-tools-group="commands" aria-pressed="false">Commands <span class="chip-btn__n">28</span></button>
 <button type="button" class="chip-btn" data-tools-group="hooks" aria-pressed="false">Hooks <span class="chip-btn__n">6</span></button>
 <button type="button" class="chip-btn" data-tools-group="library" aria-pressed="false">Library <span class="chip-btn__n">3</span></button>
 <button type="button" class="chip-btn" data-tools-group="ci" aria-pressed="false">CI <span class="chip-btn__n">2</span></button>
@@ -1913,7 +1913,52 @@ PASS  cases[4] the poisoned AGENTS.md is caught: scan &quot;# acme-widgets\n\nRu
 </div>
 <div class="code tool__out">
 <div class="code__bar"><span class="code__label">Output</span></div>
-<pre tabindex="0"><code>Invalid policy: hand-written.json: unknown key &#x27;defualt&#x27; in the policy; did you mean &#x27;default&#x27;? Allowed keys: default, deny_args, tools, server_requests, client_requests, injection, secrets, limits, flows, classify_by_annotations, hide_blocked_tools, require_labels, server_labels, approvals, hook, schema_checks</code></pre>
+<pre tabindex="0"><code>Invalid policy: hand-written.json: unknown key &#x27;defualt&#x27; in the policy; did you mean &#x27;default&#x27;? Allowed keys: default, deny_args, tools, server_requests, client_requests, injection, secrets, limits, flows, classify_by_annotations, hide_blocked_tools, require_labels, server_labels, approvals, hook, schema_checks, $schema</code></pre>
+</div>
+</div>
+</details>
+</li>
+<li class="tool" id="tool-schema-policy">
+<div class="tool__head">
+<h4 class="tool__name"><code>schema policy</code></h4>
+<span class="tool__result"><span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>done</span><span class="tool__exit">exit code 0</span></span>
+</div>
+<p class="tool__does">Prints a JSON Schema of the policy file, for an editor to complete keys and mark typos.</p>
+<div class="code tool__cmd">
+<div class="code__bar"><span class="code__label">Command</span></div>
+<pre tabindex="0"><code>$ agent-sentinel schema policy</code></pre>
+</div>
+<details class="tool__more">
+<summary><span class="tool__show">Show the real output</span><span class="tool__hide">Hide the output</span><svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+<div class="tool__body">
+<p class="tool__case"><span class="tool__label">The example</span> The schema an editor is given, its first lines.</p>
+<div class="code tool__out">
+<div class="code__bar"><span class="code__label">Output, trimmed</span></div>
+<pre tabindex="0"><code>{
+  &quot;$schema&quot;: &quot;https://json-schema.org/draft/2020-12/schema&quot;,
+  &quot;title&quot;: &quot;agent-sentinel policy&quot;,
+  &quot;description&quot;: &quot;The policy file of agent-sentinel, for an editor&#x27;s completion and checks. The loader (agent-sentinel validate) is stricter and decides: it also checks patterns, paths, hosts and what may go together.&quot;,
+  &quot;type&quot;: &quot;object&quot;,
+  &quot;additionalProperties&quot;: false,
+  &quot;properties&quot;: {
+    &quot;$schema&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Where an editor finds this schema. agent-sentinel ignores it and never fetches it.&quot;},
+    &quot;default&quot;: {&quot;$ref&quot;: &quot;#/$defs/action&quot;, &quot;description&quot;: &quot;What happens to a call no tool rule matches. Default: block.&quot;},
+    &quot;deny_args&quot;: {&quot;type&quot;: &quot;array&quot;, &quot;items&quot;: {&quot;$ref&quot;: &quot;#/$defs/denyEntry&quot;}, &quot;description&quot;: &quot;Argument values refused for every tool.&quot;},
+    &quot;tools&quot;: {
+      &quot;type&quot;: &quot;object&quot;,
+      &quot;description&quot;: &quot;Tool rules by tool name; \&quot;*\&quot; in a name stands for anything.&quot;,
+      &quot;propertyNames&quot;: {&quot;minLength&quot;: 1},
+      &quot;additionalProperties&quot;: {&quot;anyOf&quot;: [{&quot;$ref&quot;: &quot;#/$defs/action&quot;}, {&quot;$ref&quot;: &quot;#/$defs/toolRule&quot;}]}
+    },
+    &quot;server_requests&quot;: {&quot;$ref&quot;: &quot;#/$defs/methodRules&quot;, &quot;description&quot;: &quot;Which requests the server may send the client.&quot;},
+    &quot;client_requests&quot;: {&quot;$ref&quot;: &quot;#/$defs/methodRules&quot;, &quot;description&quot;: &quot;Which requests the client may send the server.&quot;},
+    &quot;injection&quot;: {
+      &quot;type&quot;: &quot;object&quot;,
+      &quot;additionalProperties&quot;: false,
+      &quot;properties&quot;: {
+        &quot;block_severity&quot;: {&quot;$ref&quot;: &quot;#/$defs/severityOrNull&quot;, &quot;description&quot;: &quot;Default: high. null turns blocking off.&quot;},
+        &quot;warn_severity&quot;: {&quot;$ref&quot;: &quot;#/$defs/severityOrNull&quot;, &quot;description&quot;: &quot;null gives no notice.&quot;},
+... (216 more lines)</code></pre>
 </div>
 </div>
 </details>
@@ -2103,6 +2148,52 @@ Suggested change (the policy written in one standard layout, before and after):
    &quot;server_requests&quot;: {
      &quot;sampling/createMessage&quot;: &quot;block&quot;,
 Nothing was written. To write the suggested policy to a new file, add --out FILE.</code></pre>
+</div>
+</div>
+</details>
+</li>
+<li class="tool" id="tool-replay">
+<div class="tool__head">
+<h4 class="tool__name"><code>replay</code></h4>
+<span class="tool__result"><span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>finding</span><span class="tool__exit">exit code 1</span></span>
+</div>
+<p class="tool__does">Decides every call of an audit log again under a changed policy, and lists the calls whose verdict would change.</p>
+<div class="code tool__cmd">
+<div class="code__bar"><span class="code__label">Command</span></div>
+<pre tabindex="0"><code>$ agent-sentinel replay audit.jsonl --policy stricter-policy.json</code></pre>
+</div>
+<details class="tool__more">
+<summary><span class="tool__show">Show the real output</span><span class="tool__hide">Hide the output</span><svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+<div class="tool__body">
+<p class="tool__case"><span class="tool__label">The example</span> The log of the proxy session, under a policy that makes fetch_page ask.</p>
+<div class="code tool__in">
+<div class="code__bar"><span class="code__label">Input: stricter-policy.json</span></div>
+<pre tabindex="0"><code>{
+  &quot;default&quot;: &quot;block&quot;,
+  &quot;deny_args&quot;: [
+    {
+      &quot;arg&quot;: &quot;*&quot;,
+      &quot;pattern&quot;: &quot;(^|[\\\\/:])\\.(ssh|aws|env)\\b|id_(rsa|ed25519)&quot;
+    }
+  ],
+  &quot;tools&quot;: {
+    &quot;read_file&quot;: &quot;allow&quot;,
+    &quot;fetch_page&quot;: &quot;ask&quot;,
+    &quot;send_email&quot;: {
+      &quot;action&quot;: &quot;ask&quot;,
+      &quot;allow_args&quot;: [
+        {
+          &quot;arg&quot;: &quot;to&quot;,
+... (19 more lines)</code></pre>
+</div>
+<div class="code tool__out">
+<div class="code__bar"><span class="code__label">Output</span></div>
+<pre tabindex="0"><code>Replayed audit.jsonl under stricter-policy.json.
+Verdicts that would change (1):
+  &lt;time&gt;  server demo  fetch_page  allow -&gt; ask  (now: tools.fetch_page; then: tools.fetch_page)
+Calls: 4 in the log: 3 unchanged, 1 changed (allow -&gt; ask 1), 0 not replayed.
+Results: 3, taken as the log has them (their text is not in the log).
+Replayed from the log alone: the agent might have gone on differently after a changed verdict, and what the log does not hold (a hook&#x27;s folder, MCP annotations, the marks a session group shares) is not replayed. See &quot;Limits&quot; under replay in the README.</code></pre>
 </div>
 </div>
 </details>
