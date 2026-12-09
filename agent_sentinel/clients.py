@@ -13,6 +13,11 @@ Editable (plain JSON, so `wrap` can change them):
     claude-code     .mcp.json (project), "mcpServers"
     windsurf        ~/.config/devin/mcp_config.json (%APPDATA%\\devin\\ on Windows), "mcpServers";
                     ~/.codeium/windsurf/mcp_config.json is read only for discovery
+    copilot         $COPILOT_HOME/mcp-config.json (user; ~/.copilot/ when COPILOT_HOME is unset), the
+                    repository's .github/mcp.json (project), "mcpServers". The Copilot CLI and VS Code's
+                    Copilot harness read the user's file; a project file may instead hold its servers at the
+                    top level (the bare form), which is read (doctor, clients, scan-repo) but not changed.
+                    Copilot also reads a project's .mcp.json, which is listed as Claude Code's (same format)
 
 Snippet only (a format agent-sentinel does not edit, or app state): Claude
 Code's user scope (`claude mcp add`), Codex (TOML), Cline, Antigravity,
@@ -38,6 +43,7 @@ from typing import Any
 
 from . import home
 from .cli_common import CommandError, shell_line
+from .textutil import printable
 
 MAX_EXTENSIONS_LISTED = 100
 
@@ -65,6 +71,8 @@ class Client:
     # The client documents comments and trailing commas in its file (JSONC). Such a file is read with them
     # (config_file.read_config) and never written: an edit could lose a comment.
     comments: bool = False
+    # The client also reads a file without `servers_key` as servers at its top level (servers_in).
+    bare_form: bool = False
 
 
 CLIENTS: dict[str, Client] = {client.name: client for client in (
@@ -81,6 +89,9 @@ CLIENTS: dict[str, Client] = {client.name: client for client in (
            "Start a new Claude Code session in this project (approve the changed servers if asked); /mcp shows them."),
     Client("windsurf", "Windsurf", "mcpServers", True,
            "Refresh the MCP servers in Windsurf's settings, or restart Windsurf."),
+    Client("copilot", "GitHub Copilot", "mcpServers", True,
+           "Start a new Copilot CLI session (/mcp lists the servers; a repository's servers load once its folder "
+           "is trusted), or restart the servers in VS Code.", bare_form=True),
     Client("cline", "Cline", "mcpServers", False, "Cline restarts a server when its settings change.",
            "Open Cline's MCP settings (Configure MCP Servers) and put the entry under \"mcpServers\"."),
     Client("antigravity", "Antigravity", "mcpServers", False, "Restart the Antigravity CLI.",
@@ -91,6 +102,13 @@ CLIENTS: dict[str, Client] = {client.name: client for client in (
     Client("other", "another client", "mcpServers", False, "Restart the client.",
            "Give your client this command and these arguments, in the format it documents."),
 )}
+
+
+# GitHub Copilot's MCP files, from GitHub's "Adding MCP servers to GitHub Copilot CLI" page and the CLI's
+# configuration-folder reference, read on 2026-12-09: the user's, in the folder copilot_config.copilot_home
+# names, and a repository's "shared configuration that is committed to the repository".
+COPILOT_USER_FILE = "mcp-config.json"
+COPILOT_PROJECT_FILE = (".github", "mcp.json")
 
 
 @dataclass(frozen=True)
@@ -176,7 +194,20 @@ def all_locations(environ: Mapping[str, str] | None = None, cwd: str | Path | No
     found.append(Location("vscode", "project", project / ".vscode" / "mcp.json"))
     found.append(Location("claude-code", "project", project / ".mcp.json"))
     found.extend(windsurf_locations(environ, platform))
+    found.extend(copilot_locations(environ, project, platform))
     return _each_file_once(found)
+
+
+def copilot_locations(environ: Mapping[str, str], project: Path, platform: str) -> list[Location]:
+    """GitHub Copilot's user file (none when COPILOT_HOME is no full path) and the project's .github/mcp.json."""
+    from .copilot_config import copilot_home  # here: it loads the hook modules, which only Copilot's files need
+
+    found = []
+    folder = copilot_home(environ, platform)
+    if folder is not None:
+        found.append(Location("copilot", "user", folder / COPILOT_USER_FILE))
+    found.append(Location("copilot", "project", project.joinpath(*COPILOT_PROJECT_FILE)))
+    return found
 
 
 def _each_file_once(locations: list[Location]) -> list[Location]:
@@ -217,9 +248,13 @@ def target_for(client: str, project: bool, environ: Mapping[str, str] | None = N
     location = scoped[0]
     if not location.path.is_file():
         raise CommandError(f"there is no {info.label} configuration at {location.path}, so there is nothing to wrap"
-                           + ("" if project or client != "cursor"
-                              else " (for a project's .cursor/mcp.json, add --project)"))
+                           + ("" if project or client not in _PROJECT_HINTS else f" ({_PROJECT_HINTS[client]})"))
     return location
+
+
+# What --project chooses, for a client that has a user file and a project file.
+_PROJECT_HINTS = {"cursor": "for a project's .cursor/mcp.json, add --project",
+                  "copilot": "for a repository's .github/mcp.json, add --project"}
 
 
 def _desktop_target(locations: list[Location]) -> Location:
@@ -268,13 +303,41 @@ def client_for_file(path: Path) -> str | None:
         return "claude-code"
     if name == "mcp_config.json" and parent in ("devin", "windsurf"):
         return "windsurf"
+    if (parent, name) == COPILOT_PROJECT_FILE or (name == COPILOT_USER_FILE and parent == ".copilot"):
+        return "copilot"
     return None
 
 
+def servers_in(client: str, document: Mapping[str, Any]) -> tuple[str | None, Any]:
+    """Where a configuration of a known client keeps its servers, and what is there: (its key, the value), or
+    (None, the whole document) for a file in the bare form, whose every top-level key is a server.
+
+    GitHub's page says a Copilot project file "can use either the mcpServers
+    top-level object or the bare top-level format", so a Copilot file without
+    "mcpServers" is read in the bare form (the user's file too: a server
+    there that Copilot might start is checked rather than missed). A file
+    that has "mcpServers" and another member that is an object could be
+    either, and which servers Copilot starts then is not documented:
+    ValueError, so that nothing is said about servers that were guessed.
+    """
+    info = CLIENTS[client]
+    if not info.bare_form:
+        return info.servers_key, document.get(info.servers_key, {})
+    if info.servers_key not in document:
+        return None, document
+    others = [name for name, value in document.items() if name != info.servers_key and isinstance(value, dict)]
+    if others:
+        raise ValueError(f"it holds servers both under \"{info.servers_key}\" and at its top level "
+                         f"(\"{printable(others[0], limit=60)}\"), and which of them {info.label} starts is not "
+                         "documented")
+    return info.servers_key, document[info.servers_key]
+
+
 def scope_of(path: Path, environ: Mapping[str, str] | None = None, platform: str | None = None) -> str:
-    """"project" for a configuration of a project folder (.mcp.json, .vscode/, a project's .cursor/), else "user"."""
+    """"project" for a configuration of a project folder (.mcp.json, .vscode/, .github/, a project's .cursor/),
+    else "user"."""
     name, parent = path.name.lower(), path.parent.name.lower()
-    if name == ".mcp.json" or parent == ".vscode":
+    if name == ".mcp.json" or parent in (".vscode", ".github"):
         return "project"
     if parent == ".cursor":
         rules = path_rules(platform)
@@ -285,8 +348,9 @@ def scope_of(path: Path, environ: Mapping[str, str] | None = None, platform: str
 
 
 def project_folder(path: Path) -> Path:
-    """The project a project configuration belongs to: the folder that holds .mcp.json, .vscode/ or .cursor/."""
-    return path.parent.parent if path.parent.name.lower() in (".vscode", ".cursor") else path.parent
+    """The project a project configuration belongs to: the folder that holds .mcp.json, .vscode/, .cursor/ or
+    .github/."""
+    return path.parent.parent if path.parent.name.lower() in (".vscode", ".cursor", ".github") else path.parent
 
 
 def inside_folder(path: str | Path, folder: str | Path, rules: ModuleType | None = None) -> bool:

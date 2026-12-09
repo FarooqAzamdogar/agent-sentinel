@@ -2701,10 +2701,14 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if _ends_as(parts, EDITOR_MCP):
         _check_editor_mcp(run, parts, document, text)
     if client is not None:
-        key = clients.CLIENTS[client].servers_key
+        try:
+            key, servers = clients.servers_in(client, document)
+        except ValueError as exc:
+            run.add("mcp.unusable-entry", parts, f"{exc}, so no server of this file was checked")
+            return
     else:
         key = "servers" if "servers" in document and "mcpServers" not in document else "mcpServers"
-    servers = document.get(key, {})
+        servers = document.get(key, {})
     if not isinstance(servers, dict):
         run.add("mcp.unusable-entry", parts, f"\"{key}\" is not an object, so no server of this file was checked")
         return
@@ -2720,13 +2724,15 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     _check_servers(run, parts, servers, text, key)
 
 
-def _check_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str, key: str) -> None:
-    """Each server entry of a file's `key` member, as far as MAX_SERVERS allows."""
+def _check_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str, key: str | None) -> None:
+    """Each server entry of a file's `key` member (None: of its top level, clients.servers_in), as far as
+    MAX_SERVERS allows."""
     taken: dict[str, int] = {}
     for name, entry in itertools.islice(servers.items(), MAX_SERVERS):
         _check_server(run, parts, str(name), entry, _line_in(text, str(name), taken))
     if len(servers) > MAX_SERVERS:
-        run.not_read(parts, f"its \"{key}\" holds more than {MAX_SERVERS} servers, so only the first {MAX_SERVERS} "
+        where = "top level" if key is None else f"\"{key}\""
+        run.not_read(parts, f"its {where} holds more than {MAX_SERVERS} servers, so only the first {MAX_SERVERS} "
                             "were checked")
 
 

@@ -7,6 +7,7 @@ configurations of the person running the tests are never read or changed.
 
 import json
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -730,6 +731,108 @@ class ListingClients(WrapTest):
                    / "claude_desktop_config.json")
         _, out, _ = run_cli("clients")
         self.assertIn("Claude Desktop has more than one configuration file", out)
+
+
+class GitHubCopilot(WrapTest):
+    """GitHub Copilot's MCP files: ~/.copilot/mcp-config.json (or in COPILOT_HOME) and a repository's
+    .github/mcp.json, in the format of GitHub's "Adding MCP servers to GitHub Copilot CLI" page."""
+
+    # The page's example of the user's file, with the package pinned.
+    DOCUMENT = {"mcpServers": {
+        "playwright": {"type": "local", "command": "npx", "args": ["@playwright/mcp@0.0.40"], "env": {},
+                       "tools": ["*"]},
+        "context7": {"type": "http", "url": "https://mcp.context7.com/mcp", "headers": {"CONTEXT7_API_KEY": TOKEN},
+                     "tools": ["*"]},
+    }}
+
+    def test_the_users_file_is_wrapped_with_its_other_fields_kept_and_unwrapped_exactly(self):
+        config = self.write("user/.copilot/mcp-config.json", json.dumps(self.DOCUMENT, indent=2))
+        original = config.read_bytes()
+        code, out, err = run_cli("wrap", "--client", "copilot", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 server(s) wrapped", out)
+        self.assertIn("Start a new Copilot CLI session", out)
+        servers = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+        entry = servers["playwright"]
+        self.assertEqual(list(entry), ["type", "command", "args", "env", "tools"])
+        self.assertEqual((entry["type"], entry["tools"]), ("local", ["*"]))  # "local" is no remote type
+        self.assertEqual(entry["args"][entry["args"].index("--session-group") + 1], "copilot")
+        self.assertEqual(entry["args"][entry["args"].index("--") + 1:], ["npx", "@playwright/mcp@0.0.40"])
+        self.assertEqual(servers["context7"], self.DOCUMENT["mcpServers"]["context7"])
+        _, out, _ = run_cli("clients")
+        self.assertRegex(out, r"copilot\s+" + re.escape(shown_path(config)))
+        self.assertIn("2 server(s): 1 protected, 1 remote (NOT protected)", out)
+        code, _, err = run_cli("unwrap", "--client", "copilot", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(config.read_bytes(), original)
+
+    def test_copilot_home_moves_the_users_file(self):
+        moved = self.write("elsewhere/mcp-config.json", self.DOCUMENT)
+        unused = self.write("user/.copilot/mcp-config.json", self.DOCUMENT)
+        with mock.patch.dict(os.environ, {"COPILOT_HOME": str(moved.parent)}):
+            code, out, err = run_cli("wrap", "--client", "copilot", "--policy", self.policy, "--apply")
+            self.assertEqual(code, 0, err)
+            _, listed, _ = run_cli("clients")
+        self.assertIn("agent_sentinel", moved.read_text(encoding="utf-8"))
+        self.assertNotIn("agent_sentinel", unused.read_text(encoding="utf-8"))
+        self.assertIn(shown_path(moved), listed)
+        self.assertNotIn(shown_path(unused), listed)
+
+    def test_a_repositorys_file_is_wrapped_with_project(self):
+        config = self.write("project/.github/mcp.json", {"mcpServers": {"a": {"type": "local", "command": "npx",
+                                                                              "args": ["pkg@1.0.0"]}}})
+        code, _, err = run_cli("wrap", "--client", "copilot", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 2)
+        self.assertIn("for a repository's .github/mcp.json, add --project", err)
+        code, out, err = run_cli("wrap", "--client", "copilot", "--project", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn("agent_sentinel", config.read_text(encoding="utf-8"))
+        _, out, _ = run_cli("clients")
+        self.assertIn("copilot (project)", out)
+        self.assertIn("1 server(s): 1 protected", out)
+
+    def test_the_bare_form_is_listed_but_never_edited_and_the_refusal_says_what_to_do(self):
+        bare = {"playwright": {"type": "local", "command": "npx", "args": ["@playwright/mcp@0.0.40"]}}
+        config = self.write("project/.github/mcp.json", bare)
+        original = config.read_bytes()
+        for command in ("wrap", "unwrap"):
+            with self.subTest(command=command):
+                extra = ("--policy", str(self.policy)) if command == "wrap" else ()
+                code, out, err = run_cli(command, "--client", "copilot", "--project", *extra, "--apply")
+                self.assertEqual(code, 2, out)
+                self.assertIn("holds its servers at its top level", err)
+                self.assertIn("Move the entries under \"mcpServers\"", err)
+                self.assertIn("agent-sentinel wrap --client copilot --policy POLICY --name NAME -- <server command>",
+                              err)
+                self.assertEqual(config.read_bytes(), original)
+                self.assertEqual(self.backups(config), [])
+        _, out, _ = run_cli("clients")
+        self.assertIn("1 server(s): 1 NOT protected", out)
+        self.write("project/.github/mcp.json", {})  # no server in either form
+        code, _, err = run_cli("wrap", "--client", "copilot", "--project", "--policy", self.policy)
+        self.assertEqual(code, 2)
+        self.assertIn("has no \"mcpServers\" section, so there is nothing to change", err)
+
+    def test_servers_in_both_forms_are_neither_counted_nor_edited(self):
+        config = self.write("project/.github/mcp.json", {"mcpServers": {"a": {"command": "npx"}},
+                                                         "b": {"command": "npx"}})
+        original = config.read_bytes()
+        code, _, err = run_cli("wrap", "--client", "copilot", "--project", "--policy", self.policy, "--apply")
+        self.assertEqual(code, 2)
+        self.assertIn("holds servers both under \"mcpServers\" and at its top level (\"b\")", err)
+        self.assertEqual(config.read_bytes(), original)
+        _, out, _ = run_cli("clients")
+        self.assertIn("cannot be read: it holds servers both", out)
+
+    def test_an_entry_to_paste_has_the_fields_of_githubs_example(self):
+        code, out, err = run_cli("wrap", "--client", "copilot", "--policy", self.policy, "--name", "files", "--",
+                                 "npx")
+        self.assertEqual(code, 0, err)
+        block = json.loads(out[out.index("{"):out.index("\nIf the server")])
+        entry = block["mcpServers"]["files"]
+        self.assertEqual(list(entry), ["type", "command", "args", "tools"])
+        self.assertEqual((entry["type"], entry["tools"]), ("local", ["*"]))
+        self.assertEqual(entry["args"][-2:], ["--", "npx"])
 
 
 class SessionGroups(WrapTest):
