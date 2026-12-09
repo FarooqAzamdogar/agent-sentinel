@@ -218,6 +218,41 @@ class AnotherRegistry(CommandTest):
         self.assertEqual([result["ruleId"] for result in run["results"]], ["mcp.other-registry"])
 
 
+class IgnoredChatLogs(CommandTest):
+    """aider's history in the folder of a person who uses aider as aider means it: .gitignore keeps it out."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(".gitignore", ".aider*\nnode_modules/\n")
+        self.put(".aider.input.history", "\n# 2026-12-08 10:00:01\n+add a --verbose flag to app.py\n")
+        # Larger than a chat log is read: what git ignores is not read at all, and is never an error.
+        self.put(".aider.chat.history.md", "#### hello\n\nok, ghp_" + "a1B2" * 9 + "\n" * 1_600_000)
+
+    def test_the_run_passes_and_says_which_logs_git_ignores_in_every_output(self):
+        code, out, err = run_cli("scan-repo")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Chat logs git ignores (no finding: they stay out of the repository): .aider.chat.history.md, "
+                      ".aider.input.history\n", out)
+        self.assertIn("Result: passed", out)
+        code, output, _ = self.json()
+        self.assertEqual((code, output["findings"], output["not_checked"]), (0, [], []))
+        self.assertEqual((output["ignored_chat_logs"], output["ignored_chat_logs_count"]),
+                         ([".aider.chat.history.md", ".aider.input.history"], 2))
+        code, out, _ = run_cli("scan-repo", "--format", "sarif")
+        notes = [note["message"]["text"]
+                 for note in json.loads(out)["runs"][0]["invocations"][0]["toolExecutionNotifications"]]
+        self.assertIn("Chat logs git ignores (no finding: they stay out of the repository): 2: "
+                      ".aider.chat.history.md, .aider.input.history", notes)
+
+    def test_a_log_the_gitignore_does_not_name_fails_and_a_long_one_is_read_in_part_not_an_error(self):
+        self.put(".gitignore", "node_modules/\n")
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertIn("[MEDIUM] file.chat-log: a chat log of aider is in the folder", out)
+        self.assertIn(f"Only its first {repo_scan.MAX_CHAT_LOG_BYTES} bytes were read for secrets", out)
+        self.assertIn("0 file(s) not checked", out)
+
+
 class JsonOutput(CommandTest):
     def test_each_finding_is_a_plain_record_and_the_note_is_there(self):
         self.put("docs/AGENTS.md", "# Guide\n\n" + INJECTION + "\n")
@@ -226,10 +261,11 @@ class JsonOutput(CommandTest):
         self.assertEqual(code, 1)
         self.assertEqual(sorted(output), [
             "accept_file", "accept_file_in_folder", "accepted_by_own_file", "accepted_count",
-            "binary_files_not_read", "files", "findings", "folder", "not_checked",
-            "not_checked_count", "not_entered", "not_entered_count", "note", "other_registries",
+            "binary_files_not_read", "files", "findings", "folder", "ignored_chat_logs", "ignored_chat_logs_count",
+            "not_checked", "not_checked_count", "not_entered", "not_entered_count", "note", "other_registries",
             "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
         self.assertEqual((output["other_registries"], output["other_registries_count"]), ([], 0))
+        self.assertEqual((output["ignored_chat_logs"], output["ignored_chat_logs_count"]), ([], 0))
         self.assertEqual((output["verdict"], output["threshold"], output["threshold_from"]),
                          ("failed", None, "default"))
         self.assertEqual(output["note"], cli_scan_repo.NOTE)
@@ -374,6 +410,22 @@ class TheAcceptFile(CommandTest):
         _, output, _ = self.json()
         self.assertIn({"rule": "text.instruction_override", "file": "docs/AGENTS.md",
                        "why": "the file has changed since it was accepted"}, output["unused_accepted"])
+
+    def test_an_entry_past_its_expiry_date_accepts_nothing_and_says_so(self):
+        self.accept(*self.entries(expires="2000-01-01", reason="until the guide is rewritten"))
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertIn("accepts nothing (it expired on 2000-01-01, so the finding counts again): "
+                      "text.instruction_override in docs/AGENTS.md", out)
+        self.assertNotIn("[accepted", out)
+        _, output, _ = self.json()
+        self.assertIn({"rule": "text.instruction_override", "file": "docs/AGENTS.md",
+                       "why": "it expired on 2000-01-01, so the finding counts again"}, output["unused_accepted"])
+        code, out, _ = run_cli("scan-repo", "--format", "sarif")
+        self.assertTrue(all("suppressions" not in result for result in json.loads(out)["runs"][0]["results"]))
+        self.accept(*self.entries(expires="2999-12-31"))
+        self.assertEqual(run_cli("scan-repo")[0], 0)
+        self.assertIn('"expires": "YYYY-MM-DD"', run_cli("scan-repo", "--help")[1])
 
     def test_an_accept_file_with_a_mistake_is_an_error_and_accepts_nothing(self):
         self.put(repo_scan.ACCEPT_FILE, {"version": 1, "accepted": [{"rule": "text.*", "file": "docs/AGENTS.md"}]})

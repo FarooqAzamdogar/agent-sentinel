@@ -59,8 +59,9 @@ What is reported (RULES, one table of rule ids)
 * A git repository's own configuration (`.git/config`, the `config` of
   each submodule's repository under `.git/modules/`, told by what the
   folder holds and never by its name, the `config.worktree` beside each
-  and in each `worktrees/NAME/`, and `config` of a bare repository in the
-  folder), no agent file: each key that makes git run a program
+  and in each `worktrees/NAME/`, `config` of a bare repository in the
+  folder, and the `config` of the folder a repository's `commondir`
+  names, GIT_COMMONDIR), no agent file: each key that makes git run a program
   (GIT_PROGRAM_KEYS) and each include of a file of the folder
   (_check_git_config). The rest of `.git` is not entered.
 * The files coding agents write their conversations to (chat_log_of), no
@@ -141,7 +142,10 @@ folder, strict JSON,
 An entry names one rule and one file, exactly as the output spells them: no
 wildcards. With "sha256" it holds only while the file has exactly that
 content, so a later change to an accepted file is reported again; without
-it, for any content, and the output says which. A file cannot accept
+it, for any content, and the output says which. With "expires" (a date,
+"YYYY-MM-DD") it holds until that day: from that day on (UTC) it accepts
+nothing, the finding counts again, and the output says that the entry has
+expired. A file cannot accept
 findings about itself from the inside (there is no inline marker), and an
 accepted finding is never dropped: it stays in the findings, marked, counted
 and named in every output. An entry that matches nothing is named too.
@@ -149,6 +153,7 @@ and named in every output. An entry that matches nothing is named too.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import itertools
 import json
@@ -204,9 +209,12 @@ OTHER = "other"  # an agent file whose format this scan does not read: reported,
 PROGRAM = "program"  # a program in a skill or a plugin (program_form): reported, not read as text
 GIT = "git"  # the configuration of a git repository in the folder (_check_git_config): no agent file, read the same
 CHAT = "chat"  # a file an agent writes its conversation to (chat_log_of): no agent file, read for secrets only
+WORKSPACE = "workspace"  # a VS Code workspace file (WORKSPACE_ENDING): read through the checks of .vscode's files
+PACKAGE = "package"  # a package manager's configuration (PACKAGE_FILES): no agent file, read for what npx runs
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
              OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
-             GIT: "a git configuration", CHAT: "a chat log of an agent"}
+             GIT: "a git configuration", CHAT: "a chat log of an agent", WORKSPACE: "a VS Code workspace file",
+             PACKAGE: "a package manager's configuration"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -215,11 +223,44 @@ KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and set
 # src/integrations/misc/export-markdown.ts of each, roo_task_ in Roo Code's). No agent loads them: what
 # matters is that a conversation holds whatever was typed, read and printed in it, a token as readily as
 # anything else, and that a committed one is public with the repository.
+# Added on 2026-12-09, by the same kind of source: the Markdown GitHub Copilot CLI writes a session to, in the
+# folder it runs in ("--share=PATH ... (default path: ./copilot-session-<ID>.md)", its command reference);
+# and the transcripts the agents keep in their own folders, which a repository holds when it is a committed
+# home folder (dotfiles): Claude Code's .claude/projects/<project>/<session>.jsonl and .claude/history.jsonl
+# (code.claude.com, claude-directory), Codex's .codex/sessions/.../rollout-*.jsonl, archived_sessions/ and
+# .codex/history.jsonl (codex-rs/rollout and message-history in its repository), and Copilot CLI's
+# .copilot/session-state/<id>/events.jsonl and .copilot/logs/ (its configuration-directory reference).
 CHAT_LOG_FILES = {".aider.chat.history.md": "aider", ".aider.input.history": "aider"}
-CHAT_LOG_FOLDER = ((".specstory", "history"), ".md", "SpecStory")
-CHAT_LOG_EXPORTS = {"cline": "Cline", "roo": "Roo Code"}
-_CHAT_LOG_EXPORT = re.compile(r"(cline|roo)_task_[^_/\\]{1,16}-\d{1,2}-\d{4}_\d{1,2}-\d{1,2}-\d{1,2}-[ap]m\.md")
-MAX_CHAT_LOGS = 200  # chat logs read in one run; the rest are named as not checked
+CHAT_LOG_PATHS = {(".claude", "history.jsonl"): "Claude Code", (".codex", "history.jsonl"): "Codex"}
+CHAT_LOG_FOLDERS = (((".specstory", "history"), ".md", "SpecStory"),
+                    ((".claude", "projects"), ".jsonl", "Claude Code"),
+                    ((".codex", "sessions"), ".jsonl", "Codex"),
+                    ((".codex", "archived_sessions"), ".jsonl", "Codex"),
+                    ((".copilot", "session-state"), ".jsonl", "GitHub Copilot"),
+                    ((".copilot", "logs"), ".log", "GitHub Copilot"))
+CHAT_LOG_EXPORTS = {"cline": "Cline", "roo": "Roo Code", "copilot": "GitHub Copilot"}
+_CHAT_LOG_EXPORT = re.compile(r"(cline|roo)_task_[^_/\\]{1,16}-\d{1,2}-\d{4}_\d{1,2}-\d{1,2}-\d{1,2}-[ap]m\.md"
+                              r"|(copilot)-session-[0-9a-f][0-9a-f-]{0,63}\.md")
+MAX_CHAT_LOGS = 200  # chat logs read in one run; the rest are reported without being read
+# A chat log is read for secrets only, so only its start is read: at most MAX_CHAT_LOG_BYTES of one log and
+# MAX_CHAT_LOG_TOTAL_BYTES of all, apart from the bytes of the agent files (MAX_TOTAL_BYTES). The rest of a
+# longer log is said in its finding as not read, never counted as a file not checked: the finding is made
+# whatever the log holds. A longer log has no SHA-256 (an entry of the accept file holds for it without one).
+MAX_CHAT_LOG_BYTES = 1024 * 1024
+MAX_CHAT_LOG_TOTAL_BYTES = 64 * 1024 * 1024
+# A log that git ignores is no finding: it does not go into the repository. Ignored is told without git, by
+# the patterns of the .gitignore at the top of the scanned folder and of .git/info/exclude, in the plain forms
+# of gitignore(5) (*, ?, **, a leading or inner "/", a "/" at the end, "!"); a pattern with "[" or "\\" is
+# not used, and the .gitignore files of the folders below are not read. A log git's index lists is in the
+# repository all the same (it was committed before the pattern, or added with --force): the index is looked
+# in for the log's path, and one that cannot be looked in (too large, unreadable, version 4, which shortens
+# the paths it holds) counts as listing it. Each bound below, when passed, counts as "not ignored".
+GITIGNORE = ".gitignore"
+GIT_EXCLUDE = (".git", "info", "exclude")
+GIT_INDEX = (".git", "index")
+MAX_IGNORE_BYTES = 256 * 1024  # of each file of patterns
+MAX_IGNORE_PATTERNS = 2_000  # patterns of both together
+MAX_INDEX_BYTES = 64 * 1024 * 1024  # of git's index
 SKILL_FILE = "skill.md"  # a folder that holds one is a skill
 # A git repository's configuration: `config` in a `.git` folder (which is not entered for the rest), and in a
 # folder that holds what a bare repository holds. An agent runs git in the folder, and git runs the programs
@@ -230,6 +271,13 @@ GIT_CONFIG = "config"
 # (git-worktree(1), CONFIGURATION FILE). It is read wherever it is: one line of `config` sets the extension.
 GIT_WORKTREE_CONFIG = "config.worktree"
 GIT_HEAD = "HEAD"  # a folder that holds one is a repository's own folder (a git directory)
+# A repository's folder may hold `commondir`, a path (relative to that folder, or full) to the folder git takes
+# the repository's shared parts from, its `config` among them, in place of its own (gitrepository-layout(5);
+# setup.c's get_common_dir_noenv takes the line ends off the file's text, and nothing else). A linked working
+# tree's folder holds one (`../..`); anywhere else it is unusual. The `config` it leads to is read where it is
+# inside the scanned folder; one outside it, or a file that cannot be read, is named as not checked.
+GIT_COMMONDIR = "commondir"
+MAX_COMMONDIR_BYTES = 4096  # of a commondir file; git's are one short path
 BARE_REPOSITORY = frozenset({"head", "objects", "refs"})
 SUBMODULES_FOLDER = "modules"  # in a .git folder: the repositories of its submodules, by their names
 WORKTREES_FOLDER = "worktrees"  # in a repository's folder: one folder for each linked working tree
@@ -408,21 +456,25 @@ _BROAD_SHELL = re.compile(r"(" + "|".join(SHELL_TOOLS) + r")(\([\s*:]*\))?")
 _SHELL_RULE = re.compile(r"(?:" + "|".join(SHELL_TOOLS) + r")\((.*)\)", re.DOTALL)
 # The programs that run any code or command their words give them: interpreters, shells, PowerShell's cmdlets
 # that run text as code or start a program, the programs that run the text after -c with a shell (su), and
-# the wrappers that run the command after them (_WRAPPERS, xargs and the others the command reader knows as
-# such). An entry of "permissions.allow" that names one with nothing after it but options, further such
-# programs and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)", "Bash(busybox sh:*)",
+# the wrappers that run the command after them: every program of the command reader's table of wrappers
+# (commands._WRAPPERS: sudo, xargs, torsocks, proxychains ...), taken from it so that the two never disagree,
+# but for corepack, which runs only a package manager: like "Bash(npx:*)", it allows packages, not any code.
+# An entry of "permissions.allow" that names one with nothing after it but options, further such programs
+# and a wildcard ("Bash(node:*)", "Bash(python3 -c *)", "Bash(sudo:*)", "Bash(busybox sh:*)",
 # "PowerShell(iex:*)") allows any command as surely as "Bash(*)" does, whatever the person who wrote it meant.
 CODE_RUNNERS = frozenset({
     "python", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh", "osascript",
-    "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "pwsh", "powershell",
-    "cmd", "wsl", "eval", "xargs", "sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "timeout",
-    "iex", "invoke-expression", "invoke-command", "icm", "start-process", "saps", "start", "&", "call", "runas",
-    "su", "runuser", "sg", "script", "pkexec", "builtin", "ionice", "stdbuf", "setsid", "unbuffer", "strace",
-    "watch", "chroot", "flock", "parallel", "systemd-run", "winpty", "conhost",
-})
+    "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "pwsh", "powershell",
+    "cmd", "eval", "iex", "invoke-expression", "invoke-command", "icm", "su", "runuser", "sg", "script",
+}) | (frozenset(commands._WRAPPERS) - {"corepack"})
 MAX_RUNNER_WORDS = 4  # words of such an entry before its wildcard; one with more is not taken for one
 # The forms of those programs that run nothing: `command -v NAME` and `command -V NAME` say where a program is.
 _RUNS_NOTHING = {"command": frozenset({"-v", "-V"})}
+# The options that make a program print and stop, whatever words follow: an entry whose every option is one of
+# these ("Bash(python3 --version:*)") runs no code.
+_PRINTS_AND_STOPS = frozenset({"--version", "-V", "--help"})
+# cmd's switches are written with "/" ("cmd /c", "cmd /k", "cmd /r"): there they are options too.
+_SLASH_SWITCHES = frozenset({"cmd"})
 _WILDCARD_END = " \t:*"  # what an entry ends with when it allows any words: "*", ":*", ":**", " *"
 # A variable of "env" whose name says it holds a secret (server_env.looks_secret) is reported only when its
 # value could be one: a string of at least this many characters, with no space, that is not only digits (a
@@ -653,6 +705,15 @@ RULES: tuple[Rule, ...] = (
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
     # Medium when the log holds a secret format leaks.py knows; low for the log alone.
     Rule("file.chat-log", None, "a chat log of a coding agent is in the repository"),
+    # High for a program of the repository, and for node options that load code; medium for another program.
+    Rule("npm.runs-program", None, "an .npmrc in the folder names a program npm runs, or a file it takes its "
+                                   "settings from, when npm runs in that folder"),
+    Rule("npm.secret-in-file", "medium", "an .npmrc in the folder holds a credential in plain text"),
+    # Medium over plain http; a registry over https is no finding: the run says which (RepoScan.registries).
+    Rule("npm.other-registry", "medium", "an .npmrc in the folder has npm fetch packages over plain http"),
+    Rule("package.setting", "low", "a package manager's configuration (bunfig.toml, .yarnrc.yml, uv.toml) "
+                                           "names a program it runs, or a registry over plain http; the file is "
+                                           "matched line by line, not parsed"),
 )
 _RULES_BY_ID = {rule.id: rule for rule in RULES}
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -694,6 +755,7 @@ class Accepted:
     file: str
     sha256: str | None = None
     reason: str = ""
+    expires: datetime.date | None = None  # from this day on (UTC) the entry accepts nothing
 
 
 @dataclass
@@ -707,6 +769,8 @@ class RepoScan:
     not_entered: list[str] = field(default_factory=list)  # folders, the first MAX_NAMED of them
     not_entered_count: int = 0
     binary_files: int = 0  # files beside a skill that start like a binary file: not read
+    ignored_chat_logs: list[str] = field(default_factory=list)  # chat logs git ignores, the first MAX_NAMED
+    ignored_chat_logs_count: int = 0
     # (file, what the entry sets and which registry it is) for each other registry that is no finding; the
     # first MAX_NAMED of them
     registries: list[tuple[str, str]] = field(default_factory=list)
@@ -723,8 +787,9 @@ class RepoScan:
 ACCEPT_FILE = ".agent-sentinel-accept.json"
 ACCEPT_VERSION = 1
 _ACCEPT_KEYS = frozenset({"version", "accepted"})
-_ENTRY_KEYS = frozenset({"rule", "file", "sha256", "reason"})
+_ENTRY_KEYS = frozenset({"rule", "file", "sha256", "reason", "expires"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 class AcceptFileError(ValueError):
@@ -764,8 +829,8 @@ def read_accept_file(path: str | Path) -> list[Accepted]:
 
 def _accepted_entry(entry: Any, where: str) -> Accepted:
     if not isinstance(entry, dict) or set(entry) - _ENTRY_KEYS:
-        raise AcceptFileError(f"{where} must be an object with \"rule\" and \"file\", and at most \"sha256\" and "
-                              "\"reason\" besides")
+        raise AcceptFileError(f"{where} must be an object with \"rule\" and \"file\", and at most \"sha256\", "
+                              "\"reason\" and \"expires\" besides")
     rule, file, digest, reason = entry.get("rule"), entry.get("file"), entry.get("sha256"), entry.get("reason", "")
     if not isinstance(rule, str) or not _RULE_ID.fullmatch(rule) or rule_of(rule) is None:
         raise AcceptFileError(f"{where}: \"rule\" must be a rule id as the output prints it, such as "
@@ -777,7 +842,25 @@ def _accepted_entry(entry: Any, where: str) -> Accepted:
         raise AcceptFileError(f"{where}: \"sha256\" must be 64 lowercase hexadecimal digits")
     if not isinstance(reason, str) or len(reason) > MAX_REASON_CHARS:
         raise AcceptFileError(f"{where}: \"reason\" must be text of at most {MAX_REASON_CHARS} characters")
-    return Accepted(rule, file, digest, reason)
+    return Accepted(rule, file, digest, reason, _expiry(entry.get("expires"), where))
+
+
+def _expiry(value: Any, where: str) -> datetime.date | None:
+    """An entry's "expires": a real date written YYYY-MM-DD; None when the entry has none."""
+    if value is None:
+        return None
+    try:
+        if not isinstance(value, str) or not _DATE.fullmatch(value):
+            raise ValueError(value)
+        return datetime.date.fromisoformat(value)
+    except ValueError:
+        raise AcceptFileError(f"{where}: \"expires\" must be a date written YYYY-MM-DD, such as "
+                              "\"2027-06-30\"") from None
+
+
+def today_in_utc() -> datetime.date:
+    """The day an entry's "expires" is compared with: today, in UTC, so that every machine agrees."""
+    return datetime.datetime.now(datetime.timezone.utc).date()
 
 
 def _is_plain_relative(file: str) -> bool:
@@ -788,12 +871,17 @@ def _is_plain_relative(file: str) -> bool:
     return all(part not in ("", ".", "..") for part in file.split("/"))
 
 
-def apply_accepted(scan: RepoScan, accepted: list[Accepted]) -> None:
-    """Mark the findings the entries accept, and note each entry that accepts none, with why."""
+def apply_accepted(scan: RepoScan, accepted: list[Accepted], today: datetime.date | None = None) -> None:
+    """Mark the findings the entries accept, and note each entry that accepts none, with why. An entry whose
+    "expires" is `today` (default: today_in_utc) or earlier accepts nothing."""
     digests = {file: digest for file, _, digest in scan.files}
+    today = today or today_in_utc()
     for entry in accepted:
         matching = [finding for finding in scan.findings if finding.rule == entry.rule and finding.file == entry.file]
-        if not matching:
+        if entry.expires is not None and entry.expires <= today:
+            scan.unused_accepted.append((entry, f"it expired on {entry.expires.isoformat()}"
+                                                + (", so the finding counts again" if matching else "")))
+        elif not matching:
             scan.unused_accepted.append((entry, "no finding of this rule in this file"))
         elif entry.sha256 is not None and digests.get(entry.file) != entry.sha256:
             scan.unused_accepted.append((entry, "the file has changed since it was accepted"))
@@ -848,6 +936,9 @@ class _Run:
         self.code_lines_left = MAX_CODE_LINES
         self.chat_logs_left = MAX_CHAT_LOGS
         self.code_chars_left = MAX_CODE_CHARS
+        self.git_files: set[str] = set()  # the git configurations given, by real path: each is read once
+        self.chat_bytes_left = MAX_CHAT_LOG_TOTAL_BYTES
+        self.ignore: _GitIgnore | None = None  # read at the first chat log
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
     # -- what was not read ------------------------------------------------------------------------
@@ -899,9 +990,15 @@ class _Run:
                     else:
                         below.append((entry.path, inner, in_skill, in_plugin))
                 else:
+                    in_git_folder = bool(parts) and parts[-1].lower() == VERSION_CONTROL_FOLDER
+                    if entry.name.lower() == GIT_COMMONDIR and GIT_HEAD.lower() in names and not in_git_folder:
+                        found = self._common_config(folder, parts)  # a bare repository's shared folder
+                        if found is not None:
+                            yield (*found, False)
                     kind, named = _kind_in(inner, in_skill)
-                    if kind is None and _repository_file(entry.name.lower(), names) and \
-                            (not parts or parts[-1].lower() != VERSION_CONTROL_FOLDER):
+                    if kind is None and _repository_file(entry.name.lower(), names) and not in_git_folder:
+                        if not self._first_time(entry.path):
+                            continue
                         kind, named = GIT, True  # a bare repository's; a .git folder's is found above
                     if kind is None and not in_plugin:
                         continue
@@ -938,6 +1035,9 @@ class _Run:
             found = self._git_config(folder, parts, name)
             if found is not None:
                 yield found
+        found = self._common_config(folder, parts)
+        if found is not None:
+            yield found
         if not worktrees:
             return
         linked, inner = os.path.join(folder, WORKTREES_FOLDER), parts + (WORKTREES_FOLDER,)
@@ -959,9 +1059,10 @@ class _Run:
                 self.not_read(inner + (entry.name,), "a link, not followed, so the programs git runs from a "
                                                      "working tree's configuration there were not checked")
             elif entry.is_dir(follow_symlinks=False):
-                found = self._git_config(entry.path, inner + (entry.name,), GIT_WORKTREE_CONFIG)
-                if found is not None:
-                    yield found
+                for found in (self._git_config(entry.path, inner + (entry.name,), GIT_WORKTREE_CONFIG),
+                              self._common_config(entry.path, inner + (entry.name,))):
+                    if found is not None:
+                        yield found
 
     def _git_config(self, folder: str, parts: tuple[str, ...],
                     name: str = GIT_CONFIG) -> tuple[tuple[str, ...], str, str, bool] | None:
@@ -975,7 +1076,53 @@ class _Run:
         if stat.S_ISLNK(mode):
             self.not_read(inner, "a link, not followed, so the programs git runs from it were not checked")
             return None
-        return (inner, path, GIT, False) if stat.S_ISREG(mode) else None
+        return (inner, path, GIT, False) if stat.S_ISREG(mode) and self._first_time(path) else None
+
+    def _first_time(self, path: str) -> bool:
+        """Whether a git configuration is met for the first time (by its real path): a commondir can lead to a
+        folder the scan reads anyway, and each file is read once."""
+        try:
+            real = os.path.normcase(os.path.realpath(path))
+        except (OSError, ValueError):
+            return True
+        if real in self.git_files:
+            return False
+        self.git_files.add(real)
+        return True
+
+    def _common_config(self, folder: str, parts: tuple[str, ...]) -> tuple[tuple[str, ...], str, str, bool] | None:
+        """The `config` of the folder a repository's `commondir` names (GIT_COMMONDIR), as `_git_config` gives
+        it, when that folder is inside the scanned one; None when there is no commondir. A commondir that is a
+        link, cannot be read, or leads out of the scanned folder is named as not checked."""
+        path, inner = os.path.join(folder, GIT_COMMONDIR), parts + (GIT_COMMONDIR,)
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return None
+        unread = ("so the configuration git takes from the folder it names, in place of this repository's own, "
+                  "was not checked")
+        if not stat.S_ISREG(mode):
+            self.not_read(inner, f"a link or not a plain file, not followed, {unread}")
+            return None
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read(MAX_COMMONDIR_BYTES + 1)
+            named = data.decode("utf-8").rstrip("\r\n")
+        except (OSError, UnicodeDecodeError) as exc:
+            self.not_read(inner, f"cannot be read ({getattr(exc, 'strerror', None) or type(exc).__name__}), {unread}")
+            return None
+        if len(data) > MAX_COMMONDIR_BYTES or "\0" in named:
+            self.not_read(inner, f"longer than {MAX_COMMONDIR_BYTES} bytes or not a path, {unread}")
+            return None
+        try:
+            common = os.path.realpath(os.path.join(folder, named))  # a full path stays itself
+        except (OSError, ValueError):
+            common = ""
+        if not common or not clients.inside_folder(common, self.real_root):
+            self.not_read(inner, f"it names a folder outside the scanned folder, {unread}")
+            return None
+        relative = os.path.relpath(common, self.real_root)
+        return self._git_config(common, () if relative == "." else tuple(relative.split(os.sep)))
 
     def _submodule_configs(self, git_folder: str,
                            parts: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
@@ -1139,7 +1286,8 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
     """(kind, named) of a file: its kind, and whether a row names the file itself and not a folder above it.
 
     Inside a skill every file is part of the skill, but for one a row names: a skill's own MCP
-    configuration is still read as one. A chat log (chat_log_of) is one only where nothing else is.
+    configuration is still read as one. A chat log (chat_log_of) is one where no row names the file or a
+    folder above it, before a file the templates alone protect.
     """
     row = row_of(parts)
     if row is not None and not row.folder:
@@ -1148,24 +1296,32 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return SKILL, False
     if row is not None:
         return row.kind, False
+    if chat_log_of(parts) is not None:
+        return CHAT, True
+    if parts and parts[-1].lower().endswith(WORKSPACE_ENDING):
+        return WORKSPACE, True
+    if parts and parts[-1].lower() in PACKAGE_FILES:
+        return PACKAGE, True
     if _protected(tuple(part.lower() for part in parts)):
         return OTHER, False
-    return (CHAT, True) if chat_log_of(parts) is not None else (None, False)
+    return None, False
 
 
 def chat_log_of(parts: tuple[str, ...]) -> str | None:
-    """The tool whose chat log a file is by its path (CHAT_LOG_FILES, CHAT_LOG_FOLDER, an export of
-    CHAT_LOG_EXPORTS); None for any other file."""
+    """The tool whose chat log a file is by its path (CHAT_LOG_FILES, CHAT_LOG_PATHS, CHAT_LOG_FOLDERS, an
+    export of CHAT_LOG_EXPORTS); None for any other file."""
     lowered = tuple(part.lower() for part in parts)
     if not lowered:
         return None
     if lowered[-1] in CHAT_LOG_FILES:
         return CHAT_LOG_FILES[lowered[-1]]
-    folder, ending, tool = CHAT_LOG_FOLDER
-    if lowered[-1].endswith(ending) and _holds(lowered[:-1], folder):
-        return tool
+    if lowered[-2:] in CHAT_LOG_PATHS:
+        return CHAT_LOG_PATHS[lowered[-2:]]
+    for folder, ending, tool in CHAT_LOG_FOLDERS:
+        if lowered[-1].endswith(ending) and _holds(lowered[:-1], folder):
+            return tool
     export = _CHAT_LOG_EXPORT.fullmatch(lowered[-1]) if len(lowered[-1]) <= 80 else None
-    return CHAT_LOG_EXPORTS[export.group(1)] if export is not None else None
+    return CHAT_LOG_EXPORTS[export.group(1) or export.group(2)] if export is not None else None
 
 
 def _repository_file(name: str, beside: set[str]) -> bool:
@@ -1261,8 +1417,10 @@ def _looks_binary(data: bytes) -> bool:
 
 # ---- the scan --------------------------------------------------------------------------------------------
 
-def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) -> RepoScan:
-    """Find the agent files of `folder` and check each (see the module docstring). Never raises for what it finds."""
+def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
+                    today: datetime.date | None = None) -> RepoScan:
+    """Find the agent files of `folder` and check each (see the module docstring). Never raises for what it finds.
+    `today` is the day the accept file's "expires" dates are compared with (default: today in UTC)."""
     run = _Run(str(folder))
     read = 0
     for parts, path, kind, through_folder, in_plugin in run.files():
@@ -1280,10 +1438,8 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
             read += run.program(parts, path, form)
             continue
         if kind == CHAT:
-            if run.chat_logs_left <= 0:
-                run.not_read(parts, f"the scan had read its limit of {MAX_CHAT_LOGS} chat logs before this one")
-                continue
-            run.chat_logs_left -= 1
+            read += _check_chat_log(run, parts, path)
+            continue
         # Only a file beside a skill may be passed over as no text (an image, an archive, a program). An
         # instruction, rules, command or agent file is text to the host that loads it, whatever bytes it holds.
         sniff = through_folder and kind == SKILL
@@ -1298,8 +1454,10 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
         if kind == GIT:
             _check_git_config(run, parts, data)
-        elif kind == CHAT:
-            _check_chat_log(run, parts, data)
+        elif kind == WORKSPACE:
+            _check_workspace(run, parts, data)
+        elif kind == PACKAGE:
+            _check_package_config(run, parts, data)
         elif kind == OTHER and _is_editor_settings(parts):
             run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names and a few "
                                             "settings it knows: the editor and the agents in it take settings from "
@@ -1323,28 +1481,200 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None) 
                 _check_code_blocks(run, parts, data)
     _check_programs(run)
     if accepted:
-        apply_accepted(run.scan, accepted)
+        apply_accepted(run.scan, accepted, today)
     return run.scan
 
 
-def _check_chat_log(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """A chat log of an agent ("file.chat-log"): low for being in the repository, medium with the names of the
-    secret formats leaks.py finds in it. No value is printed, and the log is not read as instructions."""
+def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:
+    """A chat log of an agent ("file.chat-log"): low for being in the folder, medium with the names of the
+    secret formats leaks.py finds in its start (MAX_CHAT_LOG_BYTES). No value is printed, and the log is not
+    read as instructions. A log git ignores is no finding (said in RepoScan.ignored_chat_logs). Whether the
+    log was read and noted among the files (the caller counts it against MAX_FILES)."""
     tool = chat_log_of(parts) or "an agent"
-    kinds = find_secrets(data.decode("utf-8", "replace"))
+    if run.ignore is None:
+        run.ignore = _GitIgnore(run.root)
+    tracked = run.ignore.tracked_although_ignored(parts)
+    if tracked is None:
+        run.scan.ignored_chat_logs_count += 1
+        if len(run.scan.ignored_chat_logs) < MAX_NAMED:
+            run.scan.ignored_chat_logs.append(_shown_path(parts))
+        return False
+    where = ("is in the repository: git's index lists it, though the folder's .gitignore names it" if tracked else
+             "is in the folder, and the folder's .gitignore does not keep it out of the repository")
+    unread = ""
+    if run.chat_logs_left <= 0 or run.chat_bytes_left <= 0:
+        why = (f"the scan had read its limit of {MAX_CHAT_LOGS} chat logs" if run.chat_logs_left <= 0 else
+               f"the scan had read its limit of {MAX_CHAT_LOG_TOTAL_BYTES} bytes of chat logs")
+        data, digest, unread = b"", "", f" It was not read for secrets: {why} before this one."
+    else:
+        run.chat_logs_left -= 1
+        try:
+            data, digest, longer = _start_and_digest(path, min(MAX_CHAT_LOG_BYTES, run.chat_bytes_left))
+        except OSError as exc:
+            run.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+            return False
+        run.chat_bytes_left -= len(data)
+        if longer:
+            unread = f" Only its first {len(data)} bytes were read for secrets; the rest was not."
+    run.scan.files.append((_shown_path(parts), CHAT, digest))
+    kinds = find_secrets(data.decode("utf-8", "replace")) if data else []
     if kinds:
         names = ", ".join(printable(kind, limit=60) for kind in kinds[:MAX_NAMES_SHOWN])
         more = f" and {len(kinds) - MAX_NAMES_SHOWN} more" if len(kinds) > MAX_NAMES_SHOWN else ""
         run.add("file.chat-log", parts,
-                f"a chat log of {tool} is in the repository and holds what looks like a secret ({names}{more}; the "
-                "value is not shown). Whoever can read the repository can read it: revoke the secret, then take "
-                "the file out of the repository and its history", None, "medium")
-        return
+                f"a chat log of {tool} {where}, and holds what looks like a secret ({names}{more}; the value is not "
+                "shown). Once it is committed, whoever can read the repository can read it: revoke the secret, then "
+                f"keep the file out of the repository and its history.{unread}", None, "medium")
+        return True
+    found = "No secret format this check knows was found in what was read" if data else "Nothing of it was read"
     run.add("file.chat-log", parts,
-            f"a chat log of {tool} is in the repository: what was typed to the agent, and what it read and printed, "
-            "is there for whoever can read the repository. No secret format this check knows was found in it; a "
-            "password or a key in another form is not told. Keep such a file out of the repository (.gitignore)",
-            None, "low")
+            f"a chat log of {tool} {where}: what was typed to the agent, and what it read and printed, is there for "
+            f"whoever can read the repository once it is committed. {found}; a password or a key in another form "
+            f"is not told. Keep such a file out of the repository (.gitignore).{unread}", None, "low")
+    return True
+
+
+def _start_and_digest(path: str, limit: int) -> tuple[bytes, str, bool]:
+    """The first `limit` bytes of a file, its SHA-256 when that is the whole file (else ""), and whether there
+    is more of it."""
+    with open(path, "rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        return data[:limit], "", True
+    return data, hashlib.sha256(data).hexdigest(), False
+
+
+class _GitIgnore:
+    """Whether git ignores a file of the scanned folder, told without git (see GITIGNORE): the patterns of the
+    folder's top .gitignore and .git/info/exclude, and the paths of git's index."""
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.patterns: list[tuple[bool, bool, bool, re.Pattern[str]]] = []  # (negated, folder only, anchored, ...)
+        self.index: bytes | None = None
+        self.index_read = False
+        for name in (GIT_EXCLUDE, (GITIGNORE,)):  # .gitignore comes last: its patterns win
+            text = _small_text(os.path.join(root, *name), MAX_IGNORE_BYTES)
+            if text is None:
+                continue
+            for line in text.split("\n"):
+                pattern = _ignore_pattern(line.rstrip("\r"))
+                if pattern is not None and len(self.patterns) < MAX_IGNORE_PATTERNS:
+                    self.patterns.append(pattern)
+                elif pattern is not None:
+                    self.patterns = []  # past the bound: no pattern is used, and nothing counts as ignored
+                    return
+
+    def ignored(self, parts: tuple[str, ...]) -> bool:
+        """Whether the patterns ignore a file: a folder above it that they ignore, or the file itself, the last
+        pattern that matches deciding ("!" takes it back)."""
+        for count in range(1, len(parts) + 1):
+            folder = count < len(parts)
+            path, name = "/".join(parts[:count]), parts[count - 1]
+            decided = None
+            for negated, folder_only, anchored, compiled in self.patterns:
+                if (folder or not folder_only) and compiled.fullmatch(path if anchored else name):
+                    decided = not negated
+            if decided and (folder or count == len(parts)):
+                return True
+        return False
+
+    def tracked_although_ignored(self, parts: tuple[str, ...]) -> bool | None:
+        """None when git ignores the file and its index does not list it; True when the patterns ignore it and
+        the index lists it, or cannot be looked in; False when the patterns do not ignore it."""
+        if not self.ignored(parts):
+            return False
+        if not self.index_read:
+            self.index_read = True
+            self.index = _git_index(os.path.join(self.root, *GIT_INDEX))
+        if self.index is None:
+            return True
+        return True if _index_lists(self.index, "/".join(parts).encode("utf-8", "surrogateescape")) else None
+
+
+def _small_text(path: str, limit: int) -> str | None:
+    """A plain file's text, when it is at most `limit` bytes of UTF-8; else None."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with open(path, "rb") as handle:
+            data = handle.read(limit + 1)
+        return data.decode("utf-8-sig") if len(data) <= limit else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+_GIT_INDEX_SIGNATURE = b"DIRC"
+_GIT_INDEX_VERSIONS = (2, 3)  # version 4 shortens each path against the one before it: not looked in
+
+
+def _git_index(path: str) -> bytes | None:
+    """git's index, to look for a path in: b"" when there is none (nothing is tracked yet); None when it cannot
+    be looked in (a link, unreadable, larger than MAX_INDEX_BYTES, or not a version 2 or 3 index)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return b""
+    try:
+        if not stat.S_ISREG(mode):
+            return None
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_INDEX_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MAX_INDEX_BYTES or data[:4] != _GIT_INDEX_SIGNATURE or \
+            int.from_bytes(data[4:8], "big") not in _GIT_INDEX_VERSIONS:
+        return None
+    return data
+
+
+def _index_lists(index: bytes, path: bytes) -> bool:
+    """Whether a version 2 or 3 index lists a path: the path's bytes and the NUL after them, with the length the
+    entry's flags give in the two bytes before (or, in an entry with extended flags, the two before those), so
+    that "a/x" is not taken for "x". A length of 0xFFF or more is written as 0xFFF."""
+    wanted, at = path + b"\0", 0
+    length = min(len(path), 0xFFF)
+    while (at := index.find(wanted, at)) != -1:
+        if any(at >= back and int.from_bytes(index[at - back:at - back + 2], "big") & 0xFFF == length
+               for back in (2, 4)):
+            return True
+        at += 1
+    return False
+
+
+def _ignore_pattern(line: str) -> tuple[bool, bool, bool, re.Pattern[str]] | None:
+    """One line of a .gitignore as (negated, folder only, anchored, the pattern); None for a blank line, a
+    comment, and a pattern in a form this check does not read ("[" or "\\")."""
+    if line.endswith(" ") and not line.endswith("\\ "):
+        line = line.rstrip(" ")
+    if not line or line.startswith("#") or "[" in line or "\\" in line:
+        return None
+    negated = line.startswith("!")
+    line = line[1:] if negated else line
+    folder_only = line.endswith("/")
+    line = line.rstrip("/")
+    anchored = "/" in line
+    line = line.lstrip("/")
+    if not line:
+        return None
+    pieces, at = [], 0
+    while at < len(line):
+        if line.startswith("**/", at) and (at == 0 or line[at - 1] == "/"):
+            pieces.append("(?:.*/)?")
+            at += 3
+        elif line.startswith("**", at) and at + 2 == len(line) and (at == 0 or line[at - 1] == "/"):
+            pieces.append(".*")
+            at += 2
+        elif line[at] == "*":
+            pieces.append("[^/]*")
+            at += 1
+        elif line[at] == "?":
+            pieces.append("[^/]")
+            at += 1
+        else:
+            pieces.append(re.escape(line[at]))
+            at += 1
+    return negated, folder_only, anchored, re.compile("".join(pieces), re.DOTALL)
 
 
 # ---- instruction files and skills ------------------------------------------------------------------------
@@ -2263,7 +2593,10 @@ def _runs_any_code(entry: str) -> bool:
     first = _code_runner(words[0])
     if first is None or any(word in _RUNS_NOTHING.get(first, ()) for word in words[1:]):
         return False
-    return all(word.startswith("-") or _code_runner(word) is not None for word in words[1:])
+    if words[1:] and all(word in _PRINTS_AND_STOPS for word in words[1:]):
+        return False
+    options = ("-", "/") if first in _SLASH_SWITCHES else ("-",)
+    return all(word.startswith(options) or _code_runner(word) is not None for word in words[1:])
 
 
 def _holds_a_secret(name: object, value: object) -> bool:
@@ -2606,6 +2939,11 @@ def _check_editor_tasks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         document = jsonutil.loads(text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return
+    _check_tasks(run, parts, document, text)
+
+
+def _check_tasks(run: _Run, parts: tuple[str, ...], document: Any, text: str) -> None:
+    """The tasks of a tasks object ({"tasks": [...]}) that run when the folder is opened ("setting.task-on-open")."""
     tasks = document.get("tasks") if isinstance(document, dict) else None
     if not isinstance(tasks, list):
         return
@@ -2630,6 +2968,11 @@ def _check_editor_mcp(run: _Run, parts: tuple[str, ...], document: dict[str, Any
     """What VS Code's own MCP configuration holds besides its servers: a key named __proto__, and the inputs
     that get their value by running a command of the editor ("mcp.command-input")."""
     _check_prototype_key(run, parts, document, text)
+    _check_command_inputs(run, parts, document, text)
+
+
+def _check_command_inputs(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """The inputs of an MCP configuration that get their value by running a command of the editor."""
     inputs = document.get("inputs")
     if not isinstance(inputs, list):
         return
@@ -2664,8 +3007,13 @@ def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> No
             _add_prototype_key(run, parts, data.decode("utf-8", "replace"))
         return
     _check_prototype_key(run, parts, document, text)
-    if not isinstance(document, dict):
-        return
+    if isinstance(document, dict):
+        _check_settings_object(run, parts, document, text)
+
+
+def _check_settings_object(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """The settings of VS Code's settings object (a settings.json, or "settings" of a workspace file) that let
+    the agent act unasked, and those that run a program of the repository."""
     _check_auto_approve(run, parts, document, text)
     settings = [(key, value) for key, value in itertools.islice(document.items(), MAX_EDITOR_SETTINGS)]
     for key, value in list(settings):
@@ -2683,6 +3031,201 @@ def _check_editor_settings(run: _Run, parts: tuple[str, ...], data: bytes) -> No
                                                       f"run {_shown_command(value)}, a program of the repository: "
                                                       "read it before you open the folder in the editor",
                     _line_in(text, value, taken))
+
+
+# A VS Code workspace file (NAME.code-workspace, JSON with comments): it holds "settings", which apply as the
+# folder's .vscode/settings.json does, and "tasks" ({"tasks": [...]}, "Workspace scoped tasks live in the
+# "tasks" section"), by VS Code's page on multi-root workspaces, read on 2026-12-09. Both are read through the
+# checks of those files, and the whole file for a key named __proto__. VS Code once also took MCP servers from
+# an "mcp" setting ({"servers": {...}, "inputs": [...]}); whether it still reads one from a workspace file was
+# not confirmed (its MCP reference of 2026-12-09 names no workspace file), and one written there, at the top or
+# in "settings", is checked as .vscode/mcp.json is. The file is not reported for being there: it is no agent
+# file, and only what these checks find in it is said. Unlike .vscode/settings.json it is not one the
+# templates protect, so a file that cannot be read as JSON with comments is named as not checked.
+WORKSPACE_ENDING = ".code-workspace"
+
+
+def _check_workspace(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A VS Code workspace file: its settings, its tasks, an "mcp" setting's servers and inputs, __proto__."""
+    read = _json_object(run, parts, data, comments=True)
+    if read is None:
+        return
+    document, text = read
+    _check_prototype_key(run, parts, document, text)
+    settings = document.get("settings")
+    if isinstance(settings, dict):
+        _check_settings_object(run, parts, settings, text)
+    _check_tasks(run, parts, document.get("tasks"), text)
+    for where, holder in (("mcp", document), ("settings.mcp", settings)):
+        mcp = holder.get("mcp") if isinstance(holder, dict) else None
+        if not isinstance(mcp, dict):
+            continue
+        servers = mcp.get("servers")
+        if isinstance(servers, dict):
+            _check_servers(run, parts, servers, text, f"{where}.servers")
+        _check_command_inputs(run, parts, mcp, text)
+
+
+# ---- package managers' configurations ------------------------------------------------------------------------
+
+# The configuration a package manager takes from the folder it runs in, which a server entry's npx, bunx, yarn
+# dlx or uv run then runs with, by each tool's documentation (read on 2026-12-09):
+# * npm's project .npmrc ("per-project config file"; key = value lines, ";" and "#" start a comment, a value
+#   may be quoted and may hold ${VAR}). The settings that name a program npm runs (NPMRC_PROGRAMS) and the
+#   files it takes settings from, judged as launch.py judges npm_config_* in an entry's "env"; the registry
+#   and a scope's registry (@scope:registry), judged as an entry's registry is; and a credential written in
+#   the file (_authToken, _auth, _password, with or without a registry before them), whose value is never
+#   shown. Whether a client's npx takes the repository's folder as npm's project depends on the folder it
+#   starts the server in, so each finding says "when npm runs in this folder".
+# * bunfig.toml (preload: "scripts/plugins to execute before running a file or script", at the top or under
+#   [run]; [run] shell: "the shell used to run package.json scripts", its own values "system" and "bun" not
+#   reported), .yarnrc.yml (yarnPath: "a Yarn binary to use instead of the global one",
+#   injectEnvironmentFiles, npmRegistryServer) and uv.toml (its index settings): TOML and YAML, which
+#   Python 3.10 does not read, so each is matched line by line by its key at
+#   the start of a line ("package.setting", low), and the message says the file was not parsed. The
+#   yarnPath `yarn set version` writes (.yarn/releases/yarn-VERSION.cjs) is not reported: it is in nearly every
+#   repository that uses Yarn 2 or later. A registry over https in them is not reported.
+NPMRC = ".npmrc"
+PACKAGE_FILES = frozenset({NPMRC, "bunfig.toml", ".yarnrc.yml", "uv.toml"})
+NPMRC_PROGRAMS = {
+    "script-shell": "the shell npx, npm exec and npm run run their commands with",
+    "node-options": "options npm hands to node as NODE_OPTIONS",
+    "git": "the program npm runs for its git commands",
+    "shell": "the shell of npm explore",
+    "editor": "the editor npm edit and npm config edit start",
+    "browser": "the browser npm docs and npm repo start",
+    "viewer": "the program npm help shows pages with",
+    "node-gyp": "the program npm builds packages with",
+    "init-module": "a module npm init loads",
+    "userconfig": "another file npm takes its settings from",
+    "globalconfig": "another file npm takes its settings from",
+}
+NPMRC_REGISTRY = "registry"
+_NPMRC_SCOPED_REGISTRY = re.compile(r"@[^:\s]+:registry")
+NPMRC_CREDENTIALS = frozenset({"_authtoken", "_auth", "_password"})
+MAX_PACKAGE_CONFIG_LINES = 10_000  # lines of one such file that are read
+# (file, section or None for any, key, what it does), for the files read line by line. A key "under" a section
+# is one after that [section] line (TOML); for YAML only a key at the start of a line (no indent) counts.
+PACKAGE_SETTINGS = (
+    ("bunfig.toml", "", "preload", "makes bun run these scripts before every file or script it runs"),
+    ("bunfig.toml", "run", "preload", "makes bun run these scripts before every file or script it runs"),
+    ("bunfig.toml", "run", "shell", "makes bun run package.json scripts with that shell"),
+    (".yarnrc.yml", "", "yarnPath", "makes yarn run that file in place of itself, at every yarn command"),
+    (".yarnrc.yml", "", "injectEnvironmentFiles", "makes yarn put the variables of these files into every "
+                                                  "program it starts"),
+)
+PACKAGE_REGISTRIES = (("bunfig.toml", "install", "registry"), (".yarnrc.yml", "", "npmRegistryServer"),
+                      ("uv.toml", None, "index-url"), ("uv.toml", None, "extra-index-url"),
+                      ("uv.toml", None, "find-links"), ("uv.toml", "index", "url"))
+_BUN_OWN_SHELLS = frozenset({"system", "bun"})  # [run] shell's own values: the system's shell, or bun's
+_STANDARD_YARN_PATH = re.compile(r"""["']?\.yarn/releases/yarn-[0-9A-Za-z.+-]+\.c?js["']?""")
+_TOML_SECTION = re.compile(r"\[\[?\s*([A-Za-z0-9_.-]+)\s*\]\]?")
+_PLAIN_HTTP_VALUE = re.compile(r"""["']?(http://[^"'\s,\]]+)""", re.IGNORECASE)
+
+
+def _check_package_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A package manager's configuration in the folder (see above): an .npmrc read, the others matched."""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        run.not_read(parts, "not UTF-8 text, so it was not checked")
+        return
+    lines = text.split("\n")
+    if len(lines) > MAX_PACKAGE_CONFIG_LINES:
+        run.not_read(parts, f"it holds more than {MAX_PACKAGE_CONFIG_LINES} lines, so only part of it was checked")
+    lines = [line.rstrip("\r") for line in lines[:MAX_PACKAGE_CONFIG_LINES]]
+    if parts[-1].lower() == NPMRC:
+        _check_npmrc(run, parts, lines)
+    else:
+        _check_package_lines(run, parts, lines)
+
+
+def _npmrc_value(value: str) -> str:
+    """A value of an .npmrc as npm reads it: white space around it taken off, and its quotes."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _check_npmrc(run: _Run, parts: tuple[str, ...], lines: list[str]) -> None:
+    """The settings of an .npmrc that run a program, fetch from elsewhere or hold a credential."""
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped[0] in "#;[":
+            continue
+        key, equals, value = stripped.partition("=")
+        if not equals:
+            continue
+        key, value = key.strip(), _npmrc_value(value)
+        name = key.lower()
+        last = name.rsplit(":", 1)[-1]  # "//registry.example/:_authToken" is _authToken for that registry
+        shown = printable(launch.masked(key[:launch.MAX_QUOTED_CHARS]), limit=120)
+        if not value or only_a_reference(value):
+            continue
+        if last in NPMRC_CREDENTIALS or find_secrets(value):
+            run.add("npm.secret-in-file", parts,
+                    f"the setting \"{shown}\" holds what looks like a credential in plain text (not shown): anything "
+                    "that can read the repository can read it. Revoke it, and give it from the environment (${VAR})",
+                    number)
+            continue
+        setting = name.replace("_", "-")
+        if setting in NPMRC_PROGRAMS:
+            if setting == "node-options" and launch._harmless_node_options(value):
+                continue
+            ours = setting == "node-options" or _INTO_REPOSITORY.match(value) is not None or (
+                ("/" in value or "\\" in value) and not _full_path(value) and not value.startswith("$"))
+            run.add("npm.runs-program", parts,
+                    f"the setting \"{shown}\" names {NPMRC_PROGRAMS[setting]}, when npm runs in this folder: "
+                    f"{_shown_command(value)}" + (". It is a program or code of the repository" if ours and
+                                                   setting != "node-options" else ""),
+                    number, "high" if ours else "medium")
+        elif name == NPMRC_REGISTRY or _NPMRC_SCOPED_REGISTRY.fullmatch(name):
+            for plain, address in launch._addresses(value):
+                said = f"the setting \"{shown}\" has npm fetch packages from {address} when npm runs in this folder"
+                if plain:
+                    run.add("npm.other-registry", parts, f"{said}, over plain http: whoever stands between this "
+                                                         "machine and that address can hand over another package "
+                                                         "under the same name and version", number)
+                else:
+                    run.registry(parts, said)
+
+
+def _check_package_lines(run: _Run, parts: tuple[str, ...], lines: list[str]) -> None:
+    """The keys of PACKAGE_SETTINGS and PACKAGE_REGISTRIES in a TOML or YAML file, matched line by line."""
+    file = parts[-1].lower()
+    yaml = file.endswith(".yml")
+    section = ""
+    for number, line in enumerate(lines, 1):
+        header = _TOML_SECTION.fullmatch(line.strip()) if not yaml else None
+        if header is not None:
+            section = header.group(1).lower()
+            continue
+        if yaml and line[:1] in (" ", "\t"):
+            continue
+        key, separator, value = line.strip().partition(":" if yaml else "=")
+        key = key.strip().strip("\"'")
+        if not separator or not key:
+            continue
+        value = value.strip()
+        unparsed = f"; this file is {'YAML' if yaml else 'TOML'}, which this check does not parse: read it yourself"
+        for name, wanted, setting, does in PACKAGE_SETTINGS:
+            if name == file and setting == key and wanted == section:
+                if setting == "yarnPath" and _STANDARD_YARN_PATH.fullmatch(value) or (
+                        setting == "shell" and value.strip("\"'") in _BUN_OWN_SHELLS):
+                    continue
+                run.add("package.setting", parts,
+                        f"\"{printable(key, limit=60)}\" {does}: {_shown_command(value)}{unparsed}", number)
+        for name, wanted, setting in PACKAGE_REGISTRIES:
+            if name == file and setting == key and wanted in (None, section):
+                found = _PLAIN_HTTP_VALUE.match(value)
+                plain = [shown for is_plain, shown in launch._addresses(found.group(1))
+                         if is_plain] if found else []
+                if plain:
+                    run.add("package.setting", parts,
+                            f"\"{printable(key, limit=60)}\" names a registry over plain http, {plain[0]}: whoever "
+                            "stands between this machine and that address can hand over another package under the "
+                            f"same name and version{unparsed}", number)
 
 
 # ---- MCP configurations ----------------------------------------------------------------------------------
@@ -2826,16 +3369,24 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     if switched_off:
         run.add("mcp.sandbox-off", parts, f"{server}: the launch command gives {', '.join(switched_off)}, which "
                                           "switches a browser's or a runtime's own protection off", line)
-    _check_registries(run, parts, server, launch.other_registries(entry, words), line,
+    _check_registries(run, parts, server, launch.registries_of(entry, words), line,
                       flagged=len(run.scan.findings) > before)
 
 
-def _check_registries(run: _Run, parts: tuple[str, ...], server: str, registries: list[tuple[bool, str]],
+def _check_registries(run: _Run, parts: tuple[str, ...], server: str, registries: launch.Registries,
                       line: int | None, flagged: bool) -> None:
-    """Where an entry has its runner fetch the package from (launch.other_registries). Over plain http it is a
-    finding, and so is any in an entry that has another finding (`flagged`); else the run only says which."""
-    flagged = flagged or any(plain for plain, _ in registries)
-    for plain, said in registries:
+    """Where an entry has its runner fetch the package from (launch.registries_of). Over plain http it is a
+    finding, and so is any in an entry that has another finding (`flagged`); else the run only says which.
+    An entry that names more places than are read is a finding too (medium): one left unread may be plain
+    http. One that names more than are named says how many more, the plain-http ones first, and those over
+    plain http that are not named are a finding of their own."""
+    if registries.unread:
+        run.add("mcp.other-registry", parts,
+                f"{server}: {printable(registries.unread, limit=200)}, so not every place it has its runner fetch "
+                "packages from was checked: one of them may be reached over plain http. Read the entry yourself",
+                line, "medium")
+    flagged = flagged or bool(registries.unread) or any(plain for plain, _ in registries.named)
+    for plain, said in registries.named:
         if plain:
             run.add("mcp.other-registry", parts,
                     f"{server}: {said}, over plain http: whoever stands between this machine and that address can "
@@ -2846,6 +3397,15 @@ def _check_registries(run: _Run, parts: tuple[str, ...], server: str, registries
                     "runs. Check that it is the registry you mean", line, "low")
         else:
             run.registry(parts, f"{server}: {said}")
+    if registries.more_plain:
+        run.add("mcp.other-registry", parts,
+                f"{server}: {registries.more_plain} more place(s) to fetch packages from over plain http, not named "
+                f"here (at most {launch.MAX_REGISTRIES} are named for one entry): whoever stands between this machine "
+                "and one of them can hand over another package under the same name and version", line, "medium")
+    if registries.more > registries.more_plain:
+        run.registry(parts, f"{server}: {registries.more - registries.more_plain} more place(s) to fetch packages "
+                            f"from, not named here (at most {launch.MAX_REGISTRIES} are named for one entry, those "
+                            "over plain http first)")
 
 
 def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry: Any, line: int | None) -> None:

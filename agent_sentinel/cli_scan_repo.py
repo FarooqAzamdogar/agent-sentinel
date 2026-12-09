@@ -57,9 +57,11 @@ from .textutil import printable
 
 NOTE = ("A hygiene check with pattern rules, not malware detection: a clean result does not say that the "
         "repository is safe.")
-MAX_FOLDERS_IN_A_NOTE = 20  # folders that were not entered, named in one note of a SARIF log
+MAX_FOLDERS_IN_A_NOTE = 20  # folders not entered, or chat logs git ignores, named in one note of a SARIF log
 # The heading of the registries a server entry names that are no finding (repo_scan.RepoScan.registries).
 OTHER_REGISTRY = "Another registry (no finding by itself)"
+# The heading of the chat logs git ignores (repo_scan.RepoScan.ignored_chat_logs), which are no finding.
+IGNORED_CHAT_LOGS = "Chat logs git ignores (no finding: they stay out of the repository)"
 HELP = "check a repository's agent files (instructions, skills, hooks, MCP configurations)"
 DESCRIPTION = (
     "Check the files of a repository that steer an agent, before an agent reads them: instruction files "
@@ -76,7 +78,8 @@ accepting a finding:
   Documentation that quotes an attack is reported like an attack. To accept a finding you have read,
   name its rule and file in {repo_scan.ACCEPT_FILE} at the top of the scanned folder:
     {{"version": 1, "accepted": [{{"rule": "RULE", "file": "FILE", "sha256": "SHA256", "reason": "why"}}]}}
-  With "sha256" (--format json gives each file's) the entry holds only while the file is unchanged.
+  With "sha256" (--format json gives each file's) the entry holds only while the file is unchanged;
+  with "expires": "YYYY-MM-DD" it holds until that day (UTC), and from then on the finding counts again.
   An accepted finding is still printed and counted, never dropped. The file is the repository's own, so
   whoever can change the repository can change it: --no-accept reads none, which is how to check a
   change somebody else wrote (a pull request).
@@ -202,6 +205,9 @@ def _print_text(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str
         print(f"Not entered: {', '.join(scan.not_entered)}" + (f" and {more} more" if more else ""))
     if scan.binary_files:
         print(f"Not read as text: {scan.binary_files} file(s) beside a skill that start like a binary file")
+    if scan.ignored_chat_logs:
+        more = scan.ignored_chat_logs_count - len(scan.ignored_chat_logs)
+        print(f"{IGNORED_CHAT_LOGS}: {', '.join(scan.ignored_chat_logs)}" + (f" and {more} more" if more else ""))
     if scan.registries:
         print(f"{OTHER_REGISTRY}:")
         for file, said in scan.registries:
@@ -264,6 +270,9 @@ def sarif_notes(scan: repo_scan.RepoScan, by: _AcceptedBy) -> list[str]:
                      "(agent files in them are not checked): " + ", ".join(scan.not_entered[:MAX_FOLDERS_IN_A_NOTE]))
     if scan.binary_files:
         notes.append(f"not read as text: {scan.binary_files} file(s) beside a skill that start like a binary file")
+    if scan.ignored_chat_logs:
+        notes.append(f"{IGNORED_CHAT_LOGS}: {scan.ignored_chat_logs_count}: "
+                     + ", ".join(scan.ignored_chat_logs[:MAX_FOLDERS_IN_A_NOTE]))
     notes += [f"{OTHER_REGISTRY}: {file}: {said}" for file, said in scan.registries]
     if scan.registries_count > len(scan.registries):
         notes.append(f"{OTHER_REGISTRY}: {scan.registries_count - len(scan.registries)} more")
@@ -310,6 +319,8 @@ def as_json(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, by
         "binary_files_not_read": scan.binary_files,
         "other_registries": [{"file": file, "said": said} for file, said in scan.registries],
         "other_registries_count": scan.registries_count,
+        "ignored_chat_logs": scan.ignored_chat_logs,
+        "ignored_chat_logs_count": scan.ignored_chat_logs_count,
         "accept_file": printable(by.file, limit=500) if by.file is not None else None,
         "accept_file_in_folder": by.own,
         "accepted_count": by.count,

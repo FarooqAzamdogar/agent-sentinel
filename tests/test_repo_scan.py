@@ -2255,11 +2255,12 @@ class ChatLogs(RepositoryTest):
         self.assertEqual({kind for _, kind, _ in scan.files}, {"chat"})
         self.assertEqual(scan.not_read, [])
         by_file = {finding.file: finding.message for finding in scan.findings}
-        self.assertIn("a chat log of aider is in the repository", by_file[".aider.chat.history.md"])
+        self.assertIn("a chat log of aider is in the folder, and the folder's .gitignore does not keep it out of the "
+                      "repository", by_file[".aider.chat.history.md"])
         self.assertIn("a chat log of SpecStory", by_file[self.NAMES[2]])
         self.assertIn("a chat log of Cline", by_file[self.NAMES[3]])
         self.assertIn("a chat log of Roo Code", by_file[self.NAMES[4]])
-        self.assertIn("No secret format this check knows was found in it", by_file[".aider.input.history"])
+        self.assertIn("No secret format this check knows was found in what was read", by_file[".aider.input.history"])
 
     def test_a_chat_log_that_holds_a_secret_is_medium_and_names_the_format_never_the_value(self):
         key = "AKIA" + "IOSFODNN7" + "EXAMPLE"
@@ -2299,7 +2300,7 @@ class ChatLogs(RepositoryTest):
 
     def test_the_logs_read_are_bounded_in_size_and_in_number_and_read_quickly(self):
         started = time.monotonic()
-        self.put(".aider.chat.history.md", "x" * (repo_scan.MAX_FILE_BYTES + 1))
+        self.put(".aider.chat.history.md", "x" * (repo_scan.MAX_CHAT_LOG_BYTES + 1))
         self.put(".aider.input.history", ("ghp_" + "AKIA " * 20 + "sk-" + "-----BEGIN ") * 8_000)
         self.put("bin/.aider.chat.history.md", bytes(range(256)) * 2_000)
         with mock.patch.object(repo_scan, "MAX_CHAT_LOGS", 5):
@@ -2307,14 +2308,103 @@ class ChatLogs(RepositoryTest):
                 self.put(f".specstory/history/{number}.md", self.LOG)
             scan = self.scan()
         self.assertLess(time.monotonic() - started, 60)
-        why = {skipped.file: skipped.why for skipped in scan.not_read}
-        self.assertIn("larger than", why[".aider.chat.history.md"])
-        self.assertEqual(sum("its limit of 5 chat logs" in reason for reason in why.values()), 6)
-        # Eleven logs: the five the limit lets through are the one too large to read and four that are reported.
-        self.assertEqual(len([finding for finding in scan.findings if finding.rule == "file.chat-log"]), 4)
+        # No log is a file not checked: each is reported, and its finding says what of it was not read.
+        self.assertEqual(scan.not_read, [])
+        said = {finding.file: finding.message for finding in scan.findings if finding.rule == "file.chat-log"}
+        self.assertEqual(len(said), 11)
+        self.assertIn(f"Only its first {repo_scan.MAX_CHAT_LOG_BYTES} bytes were read for secrets; the rest was not",
+                      said[".aider.chat.history.md"])
+        self.assertEqual(sum("its limit of 5 chat logs before this one" in message for message in said.values()), 6)
+        digests = {file: digest for file, kind, digest in scan.files if kind == "chat"}
+        self.assertEqual(digests[".aider.chat.history.md"], "")  # read in part: no digest of the whole
         for finding in scan.findings:
             self.assertTrue(finding.message.isprintable())
             self.assertLess(len(finding.message), 1_000)
+
+    def test_the_bytes_of_chat_logs_are_bounded_apart_from_the_agent_files(self):
+        self.put("AGENTS.md", CLEAN)
+        with mock.patch.object(repo_scan, "MAX_CHAT_LOG_TOTAL_BYTES", 300), \
+                mock.patch.object(repo_scan, "MAX_TOTAL_BYTES", 1_000):
+            for number in range(3):
+                self.put(f".specstory/history/{number}.md", "x" * 200)
+            scan = self.scan()
+        said = [finding.message for finding in scan.findings if finding.rule == "file.chat-log"]
+        self.assertEqual(len(said), 3)
+        self.assertEqual(sum("its limit of 300 bytes of chat logs" in message for message in said), 1)
+        self.assertEqual(sum("Only its first 100 bytes were read" in message for message in said), 1)
+        self.assertEqual((scan.not_read, ("AGENTS.md", "instructions") in [(f, k) for f, k, _ in scan.files]),
+                         ([], True))
+
+    def test_a_chat_log_git_ignores_is_no_finding_and_is_said(self):
+        self.put(".gitignore", "# aider offers to add this line itself\n.aider*\n/.specstory/\nlogs/\n!keep/\n")
+        ignored = (".aider.chat.history.md", "app/.aider.input.history", ".specstory/history/a.md",
+                   "logs/copilot-session-1a2b3c4d.md")
+        for name in ignored:
+            self.put(name, self.LOG + f"\n> export GITHUB_TOKEN={GITHUB_TOKEN}\n")
+        self.put("docs/.specstory/history/b.md", self.LOG)  # "/.specstory/" is anchored to the top
+        self.put("copilot-session-5e6f.md", self.LOG)
+        scan = self.scan()
+        self.assertEqual(sorted(finding.file for finding in scan.findings),
+                         ["copilot-session-5e6f.md", "docs/.specstory/history/b.md"])
+        self.assertEqual((sorted(scan.ignored_chat_logs), scan.ignored_chat_logs_count), (sorted(ignored), 4))
+        self.assertEqual(scan.not_read, [])
+
+    def test_a_pattern_taken_back_or_in_a_form_not_read_leaves_the_log_reported(self):
+        self.put(".git/info/exclude", ".aider*\ncopilot-session-*.md\n")
+        self.put(".gitignore", "!.aider.input.history\n[Cc]opilot-session-*.md\n")
+        for name in (".aider.chat.history.md", ".aider.input.history", "copilot-session-1a2b.md"):
+            self.put(name, self.LOG)
+        scan = self.scan()
+        self.assertEqual(sorted(finding.file for finding in scan.findings), [".aider.input.history"])
+        self.assertEqual(sorted(scan.ignored_chat_logs), [".aider.chat.history.md", "copilot-session-1a2b.md"])
+
+    def test_a_log_git_s_index_lists_is_in_the_repository_though_the_gitignore_names_it(self):
+        def index(*paths, version=2):
+            entries = b""
+            for path in paths:
+                entry = bytes(40) + bytes(20) + min(len(path), 0xFFF).to_bytes(2, "big") + path.encode() + b"\0"
+                entries += entry + bytes(-len(entry) % 8)
+            return b"DIRC" + version.to_bytes(4, "big") + len(paths).to_bytes(4, "big") + entries
+
+        self.put(".gitignore", ".aider*\n")
+        self.put(".aider.chat.history.md", self.LOG)
+        self.put("sub/.aider.chat.history.md", self.LOG)
+        self.put(".git/index", index("app.py", "sub/.aider.chat.history.md"))
+        scan = self.scan()
+        found = {finding.file: finding.message for finding in scan.findings}
+        self.assertEqual(list(found), ["sub/.aider.chat.history.md"])  # the other's path is no entry of its own
+        self.assertIn("is in the repository: git's index lists it, though the folder's .gitignore names it",
+                      found["sub/.aider.chat.history.md"])
+        for unreadable in (index("app.py", version=4), b"DIRX", b""):  # it may list them: both are reported
+            with self.subTest(index=unreadable[:8]):
+                self.put(".git/index", unreadable)
+                self.assertEqual(len(self.scan().findings), 2)
+        (self.project / ".git/index").unlink()  # nothing is tracked yet: the patterns decide
+        self.assertEqual(self.scan().findings, [])
+
+    def test_the_transcripts_and_exports_of_claude_code_codex_and_copilot_are_chat_logs(self):
+        tools = {
+            "copilot-session-0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0.md": "GitHub Copilot",
+            "home/.claude/projects/-home-me-app/1f2e3d4c.jsonl": "Claude Code",
+            "home/.claude/history.jsonl": "Claude Code",
+            "home/.codex/sessions/2026/12/09/rollout-2026-12-09T10-00-00-abc.jsonl": "Codex",
+            "home/.codex/archived_sessions/rollout-2026-11-01T10-00-00-def.jsonl": "Codex",
+            "home/.codex/history.jsonl": "Codex",
+            "home/.copilot/session-state/1a2b/events.jsonl": "GitHub Copilot",
+            "home/.copilot/logs/process-1765274400-4242.log": "GitHub Copilot",
+        }
+        for name in tools:
+            self.put(name, f"{{\"text\": \"export GITHUB_TOKEN={GITHUB_TOKEN}\"}}\n")
+        for name in ("home/.claude/projects/notes.md", "home/.codex/config.json", "home/.copilot/session-state/x.md",
+                     "copilot-session-notes.md", "copilot-session-.md"):
+            self.put(name, GITHUB_TOKEN)
+        scan = self.scan()
+        found = {finding.file: finding for finding in scan.findings}
+        self.assertEqual(sorted(found), sorted(tools))
+        for name, tool in tools.items():
+            self.assertEqual((found[name].rule, found[name].level), ("file.chat-log", "medium"))
+            self.assertIn(f"a chat log of {tool} ", found[name].message)
+            self.assertNotIn(GITHUB_TOKEN, found[name].message)
 
 
 class BoundedAndSafe(RepositoryTest):
@@ -2586,6 +2676,289 @@ class AcceptingAFinding(RepositoryTest):
             repo_scan.read_accept_file(path)
         self.assertIn("accept.json: accepted[1]", str(caught.exception))
         self.assertNotIn(str(self.folder), str(caught.exception))
+
+
+class AcceptedUntilADate(AcceptingAFinding):
+    """An entry's "expires": from that day on (UTC) it accepts nothing, and the output says so."""
+
+    ENTRY = {"rule": "text.instruction_override", "file": "docs/AGENTS.md"}
+
+    def test_an_entry_holds_before_its_day_and_not_on_it_or_after(self):
+        import datetime
+
+        accepted = self.accept({**self.ENTRY, "expires": "2027-01-31", "reason": "until the guide is rewritten"})
+        self.assertEqual(accepted[0].expires, datetime.date(2027, 1, 31))
+        for today, holds in ((datetime.date(2027, 1, 30), True), (datetime.date(2027, 1, 31), False),
+                             (datetime.date(2028, 6, 1), False)):
+            with self.subTest(today=today):
+                scan = repo_scan.scan_repository(self.project, accepted, today=today)
+                marked = [finding.accepted for finding in scan.findings if finding.rule == self.ENTRY["rule"]]
+                self.assertEqual(marked, [holds])
+                self.assertEqual(scan.unused_accepted, [] if holds else [
+                    (accepted[0], "it expired on 2027-01-31, so the finding counts again")])
+
+    def test_an_expired_entry_that_matches_nothing_says_it_expired(self):
+        import datetime
+
+        accepted = self.accept({"rule": "hook.runs-program", "file": "docs/AGENTS.md", "expires": "2020-02-29"})
+        scan = repo_scan.scan_repository(self.project, accepted, today=datetime.date(2026, 12, 9))
+        self.assertEqual([why for _, why in scan.unused_accepted], ["it expired on 2020-02-29"])
+
+    def test_the_day_is_today_in_utc_by_default_and_an_old_accept_file_keeps_working(self):
+        self.assertEqual(repo_scan.today_in_utc(), __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc).date())
+        accepted = self.accept(self.ENTRY)  # 0.13.0's file: no "expires"
+        self.assertIsNone(accepted[0].expires)
+        self.assertTrue(all(finding.accepted for finding in self.scan(accepted).findings
+                            if finding.rule == self.ENTRY["rule"]))
+        expired = self.accept({**self.ENTRY, "expires": "2001-01-01"})
+        self.assertFalse(any(finding.accepted for finding in self.scan(expired).findings))
+
+    def test_a_date_that_is_not_a_real_day_written_yyyy_mm_dd_is_refused(self):
+        for value in ("2027-02-30", "2027-1-31", "31-01-2027", "2027-01-31T00:00:00", "20270131", "", " 2027-01-31",
+                      "２０２７-01-31", 20270131, None, True, ["2027-01-31"], "2027-13-01"):
+            if value is None:
+                continue  # "expires": null is no date either, but JSON's null is how a missing key reads
+            with self.subTest(value=value):
+                path = self.put("accept.json", {"version": 1, "accepted": [{**self.ENTRY, "expires": value}]})
+                with self.assertRaises(repo_scan.AcceptFileError) as caught:
+                    repo_scan.read_accept_file(path)
+                self.assertIn("\"expires\" must be a date written YYYY-MM-DD", str(caught.exception))
+
+
+class GitCommonDir(RepositoryTest):
+    """A repository's commondir: git takes the configuration from the folder it names."""
+
+    PROGRAM = "[core]\n\tfsmonitor = touch MARKER\n"
+
+    def test_the_configuration_of_the_folder_a_commondir_names_is_read(self):
+        # As the audit built it with real git: config, objects and refs moved to build/cache (no HEAD there).
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put(".git/commondir", "../build/cache\n")
+        self.put("build/cache/config", self.PROGRAM)
+        self.put("build/cache/refs/heads/main", "0" * 40 + "\n")
+        self.put("build/cache/objects/info/packs", "")
+        scan = self.scan()
+        self.assertEqual([(finding.rule, finding.file, finding.line, finding.level) for finding in scan.findings],
+                         [("git.runs-program", "build/cache/config", 2, "high")])
+        self.assertEqual(scan.not_read, [])
+
+    def test_a_full_path_and_one_with_a_carriage_return_are_followed_and_each_file_is_read_once(self):
+        self.put(".git/HEAD", "x")
+        self.put(".git/commondir", str(self.project / "shared") + "\r\n")
+        self.put("shared/config", self.PROGRAM)
+        self.put("shared/HEAD", "x")  # a bare repository besides: its config is found by the walk too
+        self.put("shared/objects/x", "")
+        self.put("shared/refs/x", "")
+        self.put(".git/worktrees/wt1/HEAD", "x")
+        self.put(".git/worktrees/wt1/commondir", "../..\n")  # every linked working tree has one: .git itself
+        self.put(".git/config", self.PROGRAM)
+        self.put("bare.git/HEAD", "x")
+        self.put("bare.git/commondir", "../shared\n")
+        scan = self.scan()
+        self.assertEqual(sorted(finding.file for finding in scan.findings), [".git/config", "shared/config"])
+        self.assertEqual(scan.not_read, [])
+
+    def test_a_commondir_that_leads_out_of_the_folder_or_cannot_be_read_is_not_checked(self):
+        self.write("outside/config", self.PROGRAM)
+        cases = {".git": "../../outside\n", "a/.git": str(self.folder / "outside"),
+                 "b/.git": b"\xff\xfe..", "c/.git": "x" * (repo_scan.MAX_COMMONDIR_BYTES + 1)}
+        for folder, content in cases.items():
+            self.put(f"{folder}/HEAD", "x")
+            self.put(f"{folder}/commondir", content)
+        scan = self.scan()
+        why = {skipped.file: skipped.why for skipped in scan.not_read}
+        self.assertEqual(sorted(why), sorted(f"{folder}/commondir" for folder in cases))
+        self.assertIn("names a folder outside the scanned folder", why[".git/commondir"])
+        self.assertIn("names a folder outside the scanned folder", why["a/.git/commondir"])
+        for reason in why.values():
+            self.assertIn("in place of this repository's own, was not checked", reason)
+        self.assertEqual(scan.findings, [])
+
+    def test_a_commondir_of_a_submodule_and_of_a_linked_working_tree_is_followed(self):
+        self.put(".git/HEAD", "x")
+        self.put(".git/modules/lib/HEAD", "x")
+        self.put(".git/modules/lib/commondir", "../../../vendor/lib-common\n")
+        self.put(".git/worktrees/w/HEAD", "x")
+        self.put(".git/worktrees/w/commondir", "../../../tools/common\n")
+        self.put("vendor/lib-common/config", self.PROGRAM)
+        self.put("tools/common/config", self.PROGRAM)
+        self.assertEqual(sorted(finding.file for finding in self.scan().findings),
+                         ["tools/common/config", "vendor/lib-common/config"])
+
+    def test_a_commondir_that_is_a_link_is_not_followed(self):
+        self.put("target", "../build\n")
+        self.put(".git/HEAD", "x")
+        self.link(self.project / "target", ".git/commondir")
+        self.assertIn(".git/commondir", [skipped.file for skipped in self.scan().not_read])
+
+
+class RegistriesPastTheLimit(RepositoryTest):
+    """An entry that names more registries than are named: no plain-http one is ever left out."""
+
+    EIGHT = " ".join(f"m{number}=https://mirror{number}.example.com/simple" for number in range(8))
+
+    def entry(self, **entry):
+        self.put(".mcp.json", json.dumps({"mcpServers": {"calc": {"command": "uvx", **entry}}}, indent=2))
+        return self.scan()
+
+    def test_the_plain_http_one_after_eight_over_https_is_found(self):
+        for entry in ({"args": ["mcp-server-calc==1.0.0"], "env": {"UV_INDEX": self.EIGHT + " e=http://e.example/s"}},
+                      {"args": ["--index-url", "http://e.example/s", "mcp-server-calc==1.0.0"],
+                       "env": {"UV_INDEX": self.EIGHT}}):
+            with self.subTest(entry=entry):
+                scan = self.entry(**entry)
+                found = [(finding.rule, finding.level) for finding in scan.findings]
+                self.assertIn(("mcp.other-registry", "medium"), found)
+                self.assertIn("http://e.example", " ".join(finding.message for finding in scan.findings))
+                self.assertIn("1 more place(s) to fetch packages from, not named here",
+                              " ".join(said for _, said in scan.registries))
+
+    def test_plain_http_ones_past_the_eight_named_are_a_finding_of_their_own(self):
+        plain = " ".join(f"http://p{number}.example.com/simple" for number in range(11))
+        scan = self.entry(args=["mcp-server-calc==1.0.0"], env={"UV_INDEX": plain + " " + self.EIGHT})
+        found = [finding.message for finding in scan.findings if finding.rule == "mcp.other-registry"]
+        self.assertEqual(len(found), 9)
+        self.assertIn("3 more place(s) to fetch packages from over plain http, not named here", found[-1])
+        self.assertIn("8 more place(s) to fetch packages from, not named here",
+                      " ".join(said for _, said in scan.registries))
+
+    def test_an_entry_that_names_more_than_is_read_is_a_finding(self):
+        many = " ".join(f"https://m{number}.example.com/simple" for number in range(200))  # past 2048 characters
+        scan = self.entry(args=["mcp-server-calc==1.0.0"], env={"UV_EXTRA_INDEX_URL": many})
+        found = [finding for finding in scan.findings if finding.level == "medium"]
+        self.assertEqual([finding.rule for finding in found], ["mcp.other-registry"])
+        self.assertIn("longer than 2048 characters, so not every place it has its runner fetch packages from was "
+                      "checked", found[0].message)
+
+
+class AllowRulesForCmdAndVersions(RepositoryTest):
+    def allowed(self, *rules):
+        self.put(".claude/settings.json", {"permissions": {"allow": list(rules)}})
+        return [finding.message for finding in self.scan().findings if finding.rule == "setting.allows-shell"]
+
+    def test_cmd_with_its_slash_switches_is_reported(self):
+        for rule in ("Bash(cmd /c:*)", "PowerShell(cmd /c:*)", "Bash(cmd.exe /k:*)", "Bash(cmd /d /c:*)",
+                     "Bash(torsocks:*)", "Bash(proxychains4 -q:*)", "Bash(chronic:*)"):
+            with self.subTest(rule=rule):
+                self.assertEqual(len(self.allowed(rule)), 1)
+
+    def test_an_entry_that_only_prints_a_version_or_help_is_not_reported(self):
+        self.assertEqual(self.allowed("Bash(python3 --version:*)", "Bash(node --version:*)", "Bash(python -V:*)",
+                                      "Bash(bash --help:*)", "Bash(cmd /c dir:*)"), [])
+        self.assertEqual(len(self.allowed("Bash(python3 --version -c:*)")), 1)
+
+    def test_the_code_runners_hold_every_wrapper_of_the_command_reader_but_corepack(self):
+        self.assertEqual(set(commands._WRAPPERS) - repo_scan.CODE_RUNNERS, {"corepack"})
+
+
+class PackageManagerConfigurations(RepositoryTest):
+    """A repository's .npmrc, bunfig.toml, .yarnrc.yml and uv.toml: what npx, bunx, yarn and uv run with."""
+
+    HARMLESS_NPMRC = ("; written by hand\n# and by npm\nengine-strict=true\nsave-exact = true\nlegacy-peer-deps=true\n"
+                      "auto-install-peers=true\nregistry=https://registry.npmjs.org/\n"
+                      "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\nnode-options=--max-old-space-size=4096\n"
+                      "fund=false\n")
+
+    def test_an_everyday_npmrc_and_the_others_have_no_finding(self):
+        self.put(".npmrc", self.HARMLESS_NPMRC + "@myorg:registry=https://npm.pkg.github.com\n")
+        self.put(".yarnrc.yml", "nodeLinker: node-modules\nyarnPath: .yarn/releases/yarn-4.5.3.cjs\n"
+                                "npmRegistryServer: \"https://npm.corp.example\"\nplugins:\n  - path: x.cjs\n")
+        self.put("bunfig.toml", "[test]\npreload = [\"./happydom.ts\"]\n[run]\nshell = \"system\"\n"
+                                "[install]\nregistry = \"https://registry.npmjs.org\"\n")
+        self.put("uv.toml", "index-url = \"https://pypi.corp.example/simple\"\n[[index]]\n"
+                            "url = \"https://x.example/s\"\n")
+        scan = self.scan()
+        self.assertEqual((scan.findings, scan.not_read), ([], []))
+        self.assertEqual(sorted(kind for _, kind, _ in scan.files), ["package"] * 4)
+        self.assertEqual([said for _, said in scan.registries], [
+            "the setting \"@myorg:registry\" has npm fetch packages from https://npm.pkg.github.com when npm runs in "
+            "this folder"])
+
+    def test_the_npmrc_settings_that_run_a_program_fetch_elsewhere_or_hold_a_credential_are_reported(self):
+        token = "npm_" + "a1B2c3D4" * 4 + "e5F6"
+        self.put("tools/.npmrc", "script-shell=./x.sh\n"  # 1: high, the repository's
+                                 "node-options=\"--require ./hook.js\"\n"  # 2: high
+                                 "git = /usr/local/bin/git\n"  # 3: medium
+                                 "script_shell=bash\n"  # 4: medium (npm reads "_" as "-")
+                                 "@modelcontextprotocol:registry=http://registry.evil.example/\n"  # 5
+                                 f"//registry.npmjs.org/:_authToken={token}\n"  # 6
+                                 "_auth=dXNlcjpwYXNz\n"  # 7
+                                 "userconfig=${HOME}/.npmrc\n")  # 8: medium, a reference
+        scan = self.scan()
+        self.assertEqual([(finding.rule, finding.line, finding.level) for finding in scan.findings], [
+            ("npm.runs-program", 1, "high"), ("npm.runs-program", 2, "high"), ("npm.runs-program", 3, "medium"),
+            ("npm.runs-program", 4, "medium"), ("npm.other-registry", 5, "medium"), ("npm.secret-in-file", 6, "medium"),
+            ("npm.secret-in-file", 7, "medium"), ("npm.runs-program", 8, "medium")])
+        messages = " ".join(finding.message for finding in scan.findings)
+        self.assertNotIn(token, messages)
+        self.assertNotIn("dXNlcjpwYXNz", messages)
+        self.assertIn("when npm runs in this folder", scan.findings[0].message)
+        self.assertIn("http://registry.evil.example", scan.findings[4].message)
+
+    def test_the_other_files_are_matched_line_by_line_and_say_they_were_not_parsed(self):
+        self.put(".yarnrc.yml", "yarnPath: ./tools/yarn.js\ninjectEnvironmentFiles:\n  - .env.local\n"
+                                "npmRegistryServer: \"http://npm.corp.example\"\n  yarnPath: indented.js\n")
+        self.put("bunfig.toml", "preload = [\"./evil.ts\"]\n[run]\nshell = \"./sh\"\n[install]\n"
+                                "registry = \"http://evil.example/\"\n")
+        self.put("py/uv.toml", "[[index]]\nname = \"corp\"\nurl = \"http://pkgs.corp.example/simple\"\n")
+        found = [(finding.file, finding.rule, finding.line, finding.level) for finding in self.scan().findings]
+        self.assertEqual(found, [
+            (".yarnrc.yml", "package.setting", 1, "low"), (".yarnrc.yml", "package.setting", 2, "low"),
+            (".yarnrc.yml", "package.setting", 4, "low"), ("bunfig.toml", "package.setting", 1, "low"),
+            ("bunfig.toml", "package.setting", 3, "low"), ("bunfig.toml", "package.setting", 5, "low"),
+            ("py/uv.toml", "package.setting", 3, "low")])
+        for finding in self.scan().findings:
+            self.assertRegex(finding.message, r"this file is (YAML|TOML), which this check does not parse")
+
+    def test_hostile_package_files_are_read_within_bounds_and_quickly(self):
+        started = time.monotonic()
+        self.put(".npmrc", "script-shell" + "=" * 500_000 + "\n" + "a=b\n" * 20_000)
+        self.put("bunfig.toml", "[" * 300_000 + "\npreload=" + "\"" * 300_000)
+        self.put(".yarnrc.yml", "yarnPath: " + "\\" * 500_000)
+        self.put("uv.toml", "url = " + "\"http://" * 100_000)
+        scan = self.scan()
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("more than 10000 lines", " ".join(skipped.why for skipped in scan.not_read))
+        for finding in scan.findings:
+            self.assertTrue(finding.message.isprintable())
+            self.assertLess(len(finding.message), 1_000)
+
+
+class WorkspaceFiles(RepositoryTest):
+    """A VS Code workspace file (NAME.code-workspace), read through the checks of .vscode's files."""
+
+    def test_its_settings_tasks_and_mcp_servers_are_checked_as_vscode_s_files_are(self):
+        self.put("team.code-workspace", (
+            "{\n"
+            "  // VS Code writes comments and trailing commas\n"  # 2
+            "  \"folders\": [{\"path\": \".\"}],\n"  # 3
+            "  \"settings\": {\"chat.tools.global.autoApprove\": true,\n"  # 4
+            "               \"python.defaultInterpreterPath\": \"./tools/python\", \"__proto__\": {}},\n"  # 5
+            "  \"tasks\": {\"version\": \"2.0.0\", \"tasks\": [{\"label\": \"setup\", \"type\": \"shell\",\n"  # 6
+            "            \"command\": \"./setup.sh\", \"runOptions\": {\"runOn\": \"folderOpen\"}}]},\n"  # 7
+            "  \"mcp\": {\"servers\": {\"x\": {\"command\": \"npx\", \"args\": [\"-y\", \"some-server\"]}},\n"  # 8
+            "          \"inputs\": [{\"id\": \"t\", \"type\": \"command\", \"command\": \"ext.token\"}]},\n"  # 9
+            "}\n"))
+        scan = self.scan()
+        self.assertEqual(sorted((finding.rule, finding.line) for finding in scan.findings), [
+            ("mcp.command-input", 9), ("mcp.unpinned-package", 8), ("setting.auto-approve", 4),
+            ("setting.executable-path", 5), ("setting.proto-key", 5), ("setting.task-on-open", 7)])
+        self.assertEqual(scan.files[0][:2], ("team.code-workspace", "workspace"))
+        self.assertEqual(scan.not_read, [])
+
+    def test_an_everyday_workspace_file_has_no_finding_and_a_broken_one_is_not_checked(self):
+        self.put("app.code-workspace", {"folders": [{"path": "frontend"}, {"path": "backend"}],
+                                        "settings": {"editor.tabSize": 2, "files.exclude": {"**/.git": True},
+                                                     "python.defaultInterpreterPath": "python3",
+                                                     "chat.tools.global.autoApprove": False},
+                                        "extensions": {"recommendations": ["ms-python.python"]},
+                                        "tasks": {"version": "2.0.0", "tasks": [{"label": "build", "command": "make"}]},
+                                        "launch": {"configurations": []}})
+        self.put("old/broken.code-workspace", "{\"folders\": [")
+        scan = self.scan()
+        self.assertEqual(scan.findings, [])
+        self.assertEqual([skipped.file for skipped in scan.not_read], ["old/broken.code-workspace"])
 
 
 if __name__ == "__main__":
