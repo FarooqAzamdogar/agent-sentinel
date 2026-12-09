@@ -5745,15 +5745,20 @@ class CopilotsMcpFileInARepository(unittest.TestCase):
 
     def test_the_example_committed_beside_it_stays_readable(self):
         # As .env.example and the rest: the four endings hold placeholders where the name ends there.
-        for name in (".github/mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"):
+        for name in (".cursor/mcp.json", ".vscode/mcp.json"):
             for ending in (".example", ".sample", ".template", ".dist"):
                 with self.subTest(name=name, ending=ending):
                     self.assertNotIn("secret_read", kinds(f"cat {name}{ending}"))
                     self.assertEqual(STRICT.evaluate("Bash", {"command": f"cat {name}{ending}"}).action, "allow")
+        for name in (".github/mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"):
             for text in (f"cat {name}", f"cat {name}.example.bak", f"cat {name}.bak", f"cat {name}.example/x"):
                 with self.subTest(text=text):
                     self.assertIn("secret_read", kinds(text))
-        self.assertEqual(kinds("echo x > .github/mcp.json.example"), set())
+        # .github/mcp.json is also one of the agent's own configuration files (templates.AGENT_CONFIG_PATTERN),
+        # whose examples count as the file, as .mcp.json.example and CLAUDE.md.example always have.
+        for text in ("cat .github/mcp.json.example", "cat .mcp.json.example"):
+            with self.subTest(text=text):
+                self.assertIn("secret_read", kinds(text))
         self.assertIn("config_write", kinds("echo x > .github/mcp.json.example.bak"))
 
 
