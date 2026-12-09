@@ -55,7 +55,10 @@ PreToolUse   let through: {}. Refused: exit code 2, the reason on stderr as plai
              agent-sentinel: ..." is not), and on stdout {"hookSpecificOutput": {"hookEventName": "PreToolUse",
              "permissionDecision": "deny", "permissionDecisionReason": TEXT}} for a reader that takes stdout.
              A call the policy asks about is refused: Qwen Code turns "ask" into "deny" where it cannot
-             prompt (headless and ACP runs), and no field tells the hook which run it is in.
+             prompt (headless runs), and no field tells the hook which run it is in. Over ACP it rejected an
+             "ask" too until v0.29.7, whose release note (2026-12-08) says that "PreToolUse hooks that answer
+             ask now trigger the permission prompt in the ACP tool executor" (#19419, "the ACP legacy tool
+             executor"); an older Qwen Code, and a headless run, still cannot be told apart from it.
 PostToolUse  let through: {}, or {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
              the notice}}. Refused: {"decision": "block", "reason": TEXT, "continue": false, "stopReason": TEXT}
              with exit code 0, which replaces the result with an error that carries TEXT. A result with a

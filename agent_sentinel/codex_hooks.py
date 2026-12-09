@@ -27,8 +27,13 @@ Bash               Codex's shell tool, whatever shell runs it. `tool_input` is {
                    tool on Windows is not recorded either, so there the text is read as Bash, as
                    PowerShell and as cmd.exe would run it, and the strictest reading holds
                    (shell_readers).
-                   A command that holds the first line of a patch is refused: nothing records
-                   whether Codex then applies it as a patch.
+                   A command that holds the first line of a patch is refused. Codex can take an
+                   `apply_patch` heredoc out of a shell command and apply the patch itself; until
+                   rust-v0.175.0 that "ran shell hooks but bypassed `apply_patch` hooks", and from
+                   that release on the apply_patch hooks run as well, after the shell's ("Run patch
+                   hooks for intercepted `apply_patch` commands", #65077, read 2026-12-09). The
+                   hook is not told which version runs it, and what the apply_patch event holds
+                   for such a patch was not read, so the refusal stays.
 apply_patch        Every file write and edit. `tool_input` is {"command": the whole patch} and
                    nothing else. The files are only in that text, so it is read here (patched_files)
                    and the policy is given "command" (the patch) and "paths": every file the patch
@@ -39,8 +44,8 @@ apply_patch        Every file write and edit. `tool_input` is {"command": the wh
                    (patched_files says which source files, and what is refused that Codex takes).
                    Codex joins a name to the folder it is given by its caller, and to a folder
                    inside it when the patch came in a shell command as `cd DIR && apply_patch`
-                   (invocation.rs); that the caller's folder is the event's `cwd`, and that such a
-                   command reaches the hook as Bash, is outside the crate that was read.
+                   (invocation.rs); that the caller's folder is the event's `cwd` is outside the
+                   crate that was read. Such a command reaches the shell's hook first (#65077, above).
 mcp__SERVER__TOOL  An MCP tool: `tool_input` is the tool's arguments. Codex sends the raw text when
                    they were not valid JSON; that is refused. Nothing says where the server comes
                    from, so a tool rule with "sources" refuses every call.
