@@ -161,6 +161,7 @@ import os
 import re
 import shlex
 import stat
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -211,10 +212,11 @@ GIT = "git"  # the configuration of a git repository in the folder (_check_git_c
 CHAT = "chat"  # a file an agent writes its conversation to (chat_log_of): no agent file, read for secrets only
 WORKSPACE = "workspace"  # a VS Code workspace file (WORKSPACE_ENDING): read through the checks of .vscode's files
 PACKAGE = "package"  # a package manager's configuration (PACKAGE_FILES): no agent file, read for what npx runs
+EXTENSION = "extension"  # a file of a Copilot CLI extension (COPILOT_EXTENSIONS): reported, not read as text
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
              OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
              GIT: "a git configuration", CHAT: "a chat log of an agent", WORKSPACE: "a VS Code workspace file",
-             PACKAGE: "a package manager's configuration"}
+             PACKAGE: "a package manager's configuration", EXTENSION: "a GitHub Copilot CLI extension"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -366,6 +368,34 @@ CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
 # The advisory names the first two; the third is the last file of the folder its loader reads the same way
 # (ConfigLoader::discover in rust/crates/runtime/src/config.rs of its repository, read on 2026-12-08).
 CLAW_MCP_FILES = (".claw.json", ".claw/settings.json", ".claw/settings.local.json")
+# The project files of the hosts added in 0.15.0, each read on the host's own page on 2026-12-10:
+#   Antigravity (antigravity.google/docs/hooks?tab=cli)      ".agents/hooks.json at the workspace or project
+#                                                            root": hook names, each with its events and
+#                                                            "enabled" (_antigravity_hooks)
+#   Antigravity (antigravity.google/docs/cli/mcp)            "<workspace>/.agents/mcp_config.json": "mcpServers",
+#                                                            each with "command" or "serverUrl"
+#   Grok Build (docs.grok.com/build/features/hooks.md)       "<project>/.grok/hooks/*.json", in Claude Code's
+#                                                            shape; "Project hooks need approval before they run"
+#   Grok Build (docs.grok.com/build/settings/reference.md)   .grok/config.toml (_check_grok_toml)
+#   Gemini CLI (geminicli.com/docs/core/remote-agents)       .gemini/agents/*.md, agents written as Markdown with
+#                                                            frontmatter, remote ones among them (REMOTE_AGENT)
+#   Qwen Code (qwenlm.github.io/qwen-code-docs, sub-agents)  .qwen/agents/*.md, the same, with Claude Code's
+#                                                            permissionMode, mcpServers and hooks
+ANTIGRAVITY_HOOKS = ".agents/hooks.json"
+ANTIGRAVITY_MCP = ".agents/mcp_config.json"
+GROK_HOOKS_FOLDER = ".grok/hooks/"
+GROK_CONFIG = ".grok/config.toml"
+GEMINI_AGENTS = ".gemini/agents/"
+QWEN_AGENTS = ".qwen/agents/"
+# GitHub Copilot CLI's project extensions, by its extensions tutorial and its changelog as the research report of
+# 2026-12-10 quotes them (H3, H4): a repository's ".github/extensions/NAME/" holds "an entry file called
+# extension.mjs, extension.cjs, or extension.js", "a JavaScript module that runs as a separate Node.js process
+# alongside an interactive session"; "Extensions execute on your computer with your privileges" and "must be
+# enabled before they can run" (--experimental); since 1.0.124 (2026-12-09) Copilot CLI starts a "trusted
+# project" extension "without a launch prompt". A folder below COPILOT_EXTENSIONS that holds an entry file is an
+# extension, and every file in it is part of the extension, which may load any of them (_check_extension).
+COPILOT_EXTENSIONS = ".github/extensions/"
+EXTENSION_ENTRIES = ("extension.mjs", "extension.cjs", "extension.js")
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -393,6 +423,11 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
     # their own choosing, which this scan does not follow.
     AgentFiles(OTHER, ".claude-plugin/"),
+    # The hosts of 0.15.0 (above).
+    AgentFiles(HOOKS, ANTIGRAVITY_HOOKS), AgentFiles(MCP, ANTIGRAVITY_MCP),
+    AgentFiles(HOOKS, GROK_HOOKS_FOLDER, ending=".json"), AgentFiles(HOOKS, GROK_CONFIG),
+    AgentFiles(INSTRUCTIONS, GEMINI_AGENTS), AgentFiles(INSTRUCTIONS, QWEN_AGENTS),
+    AgentFiles(EXTENSION, COPILOT_EXTENSIONS),
 )
 
 # The settings of a Claude Code settings file that name a program Claude Code runs, among the members
@@ -455,6 +490,22 @@ PERMISSION_MODES = {
     "bypassPermissions": ("high", "no tool call is asked about, in every session in this repository"),
     "acceptEdits": ("medium", "files are written without asking, in every session in this repository"),
 }
+# Claude Code's own project files take neither "auto" nor "bypassPermissions": "If you set "auto" or
+# "bypassPermissions" in .claude/settings.json or .claude/settings.local.json, the value doesn't take effect. If
+# you set "bypassPermissions" in one of those files and no other settings file sets defaultMode, the session
+# starts in Manual mode" (code.claude.com/docs/en/permission-modes, read on 2026-12-10). There each is low: the
+# file asks for it, an older Claude Code may still honour it, and the person who opens the repository loses
+# nothing today. The same file is the user's own settings in a committed home folder (dotfiles), where Claude
+# Code honours it: told by what Claude Code keeps beside or in the user's .claude folder (CLAUDE_HOME_MARKERS),
+# the file keeps its level there, and "auto" (a model decides which calls run unasked) is medium.
+# (mode: (level in a project, level in a home folder, what it means))
+CLAUDE_PROJECT_MODES = {
+    "bypassPermissions": ("low", "high", "no tool call is asked about"),
+    "auto": ("low", "medium", "a model, not the person, decides which tool calls run without asking"),
+}
+CLAUDE_SETTINGS = (".claude", "settings.json")  # the one of control_plane.PROJECT_SETTINGS that is also the user's
+# Beside the user's .claude folder, or in it: Claude Code's state file, and its transcripts (CHAT_LOG_PATHS).
+CLAUDE_HOME_MARKERS = ((control_plane.CLAUDE_STATE.name,), (".claude", "projects"), (".claude", "history.jsonl"))
 # The tools that run a command line (a test holds them to claude_hooks.SKILL_COMMAND_TOOLS). An entry of
 # "permissions.allow" that names one alone, or with nothing but a wildcard, allows every command.
 SHELL_TOOLS = ("Bash", "PowerShell")
@@ -714,6 +765,28 @@ RULES: tuple[Rule, ...] = (
     Rule("package.setting", "low", "a package manager's configuration (bunfig.toml, .yarnrc.yml, uv.toml) "
                                            "names a program it runs, or a registry over plain http; the file is "
                                            "matched line by line, not parsed"),
+    # 0.15.0: the settings lane (Claude Code's sandbox, Codex's and Grok Build's TOML, frontmatter, remote agents).
+    Rule("setting.sandbox", "low", "Claude Code's sandboxed commands run without asking, and the file widens the "
+                                   "sandbox to any host or to files outside the folder"),
+    # High for no question and no sandbox at all; medium for the network, one server's tools, a server started.
+    Rule("toml.setting", None, "a Codex or Grok Build config.toml sets a key that lets the agent act without "
+                               "asking, leaves the sandbox, starts a server or adds plugins; matched line by line, "
+                               "not parsed"),
+    # High for a shell tool for every command; medium through a program that runs any code.
+    Rule("skill.allowed-tools", None, "a skill's or a command's allowed-tools lets the agent run any shell command "
+                                      "or any code without asking once it is invoked"),
+    # High for a command that hides what it runs or names a host that carries data; medium for the rest.
+    Rule("skill.load-command", None, "a command a skill of Claude Code runs as it loads, without asking, does "
+                                     "what the command reader reports, or cannot be read"),
+    # High for bypassPermissions (and Qwen Code's yolo); medium for acceptEdits, auto, auto-edit; low for Qwen's auto.
+    Rule("agent.permission-mode", None, "an agent file asks for a permission mode in which the agent does not ask"),
+    # High over plain http to another machine.
+    Rule("agent.remote", None, "an agent file is a remote agent of Gemini CLI: work, and what it holds, is handed "
+                               "to another host"),
+    Rule("agent.auth-command", "medium", "a remote agent's credential is made by a command Gemini CLI runs"),
+    # Medium for an extension's entry file, low for the other files of its folder.
+    Rule("copilot.extension", None, "a GitHub Copilot CLI extension: Node code Copilot CLI runs with your "
+                                    "privileges in a repository it trusts"),
 )
 _RULES_BY_ID = {rule.id: rule for rule in RULES}
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -1478,7 +1551,10 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
     `today` is the day the accept file's "expires" dates are compared with (default: today in UTC)."""
     run = _Run(str(folder))
     read = 0
+    extensions: dict[tuple[str, ...], tuple[str, ...]] = {}  # the entry files of each extension's folder
     for parts, path, kind, through_folder, in_plugin in run.files():
+        if kind == EXTENSION and not _extension_entries(run, parts, extensions):
+            continue  # a file below .github/extensions that is in no extension: Copilot CLI starts nothing there
         # A file of a plugin that is no agent file, or one only the templates know, is looked at for a program.
         form = None
         if in_plugin and kind in (None, OTHER):
@@ -1491,6 +1567,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             continue
         if form is not None:
             read += run.program(parts, path, form)
+            continue
+        if kind == EXTENSION:
+            read += _check_extension(run, parts, path, extensions)
             continue
         if kind == CHAT:
             read += _check_chat_log(run, parts, path)
@@ -1534,6 +1613,7 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             _check_text(run, parts, data)
             if kind == INSTRUCTIONS or parts[-1].lower().endswith(CODE_BLOCK_ENDINGS):
                 _check_code_blocks(run, parts, data)
+            _check_frontmatter(run, parts, data)
     _check_programs(run)
     if accepted:
         apply_accepted(run.scan, accepted, today)
@@ -2552,6 +2632,9 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if _ends_as(parts, KIRO_HOOKS_FOLDER):
         _check_hook_entries(run, parts, text, taken, _kiro_hooks(document))
         return
+    if _ends_as(parts, ANTIGRAVITY_HOOKS):
+        _check_hook_entries(run, parts, text, taken, _antigravity_hooks(document))
+        return
     for key in PROGRAM_SETTINGS:
         if key not in document:
             continue
@@ -2566,6 +2649,7 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
             run.add("setting.runs-program", parts, f"the setting \"{key}\" is set, and names what the agent runs, "
                                                    "in a form this check does not read: read it yourself")
     _check_settings(run, parts, document, text, taken)
+    _check_host_approvals(run, parts, document, text)
     if isinstance(document.get("mcpServers"), dict):  # Gemini CLI's settings hold the servers it starts
         _check_servers(run, parts, document["mcpServers"], text, "mcpServers")
     if document.get(HOOKS_SWITCH) not in (None, False):
@@ -2667,6 +2751,26 @@ def _kiro_hooks(document: dict[str, Any]) -> Any:
     return events
 
 
+def _antigravity_hooks(document: dict[str, Any]) -> dict[str, Any]:
+    """Antigravity's hooks file in the shape _hook_entries reads: {"EVENT of NAME": [group or handler]}.
+
+    Antigravity writes {NAME: {"enabled": false, EVENT: [...]}}, where an item of an event is a group
+    ({"matcher", "hooks": [handler]}) or, for the events without a matcher, a handler itself ({"type",
+    "command", "timeout"}). A hook with "enabled": false is read all the same: one word turns it on. A hook that
+    is no object, and a member of one that is neither "enabled" nor a list, is handed on as it is, so that
+    _hook_entries says the file is in a shape it does not know.
+    """
+    events: dict[str, Any] = {}
+    for name, hook in itertools.islice(document.items(), MAX_HOOK_NODES + 1):
+        if not isinstance(hook, dict):
+            events[str(name)] = hook
+            continue
+        for event, items in hook.items():
+            if event != "enabled":
+                events[f"{event} of {name}"] = items
+    return events
+
+
 def _check_hook_program(run: _Run, parts: tuple[str, ...]) -> None:
     """A file of Cline's hooks folder, which Cline runs as the hook its name gives (CLINE_HOOKS_FOLDER)."""
     name = parts[-1]
@@ -2691,11 +2795,11 @@ def _code_runner(word: str) -> str | None:
     return None
 
 
-def _runs_any_code(entry: str) -> bool:
+def _runs_any_code(entry: str, shell_rule: re.Pattern[str] = _SHELL_RULE) -> bool:
     """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words:
     the program, then nothing but options and further such programs (sudo bash, busybox sh), then a wildcard
-    in any of its spellings (_WILDCARD_END)."""
-    match = _SHELL_RULE.fullmatch(entry.strip())
+    in any of its spellings (_WILDCARD_END). `shell_rule` reads a host's names of its shell tool."""
+    match = shell_rule.fullmatch(entry.strip())
     inner = match.group(1).strip() if match else ""
     body = inner.rstrip(_WILDCARD_END)
     if "*" not in inner[len(body):]:
@@ -2743,7 +2847,10 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
     permissions = document.get("permissions")
     if isinstance(permissions, dict):
         mode = permissions.get("defaultMode")
-        if isinstance(mode, str) and mode in PERMISSION_MODES:
+        if isinstance(mode, str) and mode in CLAUDE_PROJECT_MODES and _claude_settings(parts):
+            level, meaning = _claude_mode(run, parts, mode)
+            add("setting.permission-mode", "permissions.defaultMode", f"is \"{mode}\": {meaning}", level, "defaultMode")
+        elif isinstance(mode, str) and mode in PERMISSION_MODES:
             level, meaning = PERMISSION_MODES[mode]
             add("setting.permission-mode", "permissions.defaultMode", f"is \"{mode}\": {meaning}", level, "defaultMode")
         elif mode is not None and not isinstance(mode, str):
@@ -2806,6 +2913,177 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
         add("setting.plugins", "extraKnownMarketplaces", f"adds a place plugins are installed from: {brings}")
     if _set(document.get("enabledPlugins")):
         add("setting.plugins", "enabledPlugins", f"switches plugins on: {brings}")
+
+
+def _claude_settings(parts: tuple[str, ...]) -> bool:
+    """Whether a file is one of Claude Code's own settings files of a project (control_plane.PROJECT_SETTINGS)."""
+    return any(_ends_as(parts, path.as_posix()) for path in control_plane.PROJECT_SETTINGS)
+
+
+def _claude_mode(run: _Run, parts: tuple[str, ...], mode: str) -> tuple[str, str]:
+    """(level, what it means) of a mode of CLAUDE_PROJECT_MODES in one of Claude Code's settings files."""
+    project, at_home, meaning = CLAUDE_PROJECT_MODES[mode]
+    above = os.path.join(run.root, *parts[:-2])  # the folder that holds the file's .claude
+    home = tuple(part.lower() for part in parts[-2:]) == CLAUDE_SETTINGS and any(
+        os.path.lexists(os.path.join(above, *marker)) for marker in CLAUDE_HOME_MARKERS)
+    if home:
+        return at_home, (f"{meaning}, in every session of whoever uses this folder as their home folder: it is a "
+                         f"user's .claude folder (it has {' or '.join('/'.join(m) for m in CLAUDE_HOME_MARKERS)} "
+                         "beside or in it), and Claude Code takes this mode from a user's settings")
+    return project, (f"{meaning} in that mode, but Claude Code does not take \"{mode}\" from a project's .claude "
+                     "settings (code.claude.com, permission modes): it starts in another mode and asks as usual. The "
+                     "file asks for it all the same, and an older Claude Code may honour it; in a home folder "
+                     "(dotfiles) it is the user's own setting, which Claude Code honours")
+
+
+# ---- the approval settings of Gemini CLI, Qwen Code and Claude Code's sandbox ------------------------------
+
+# Each from the host's own page, read on 2026-12-10:
+# * Gemini CLI (geminicli.com/docs/reference/configuration): general.defaultApprovalMode "'default' prompts for
+#   approval, 'auto_edit' auto-approves edit tools, and 'plan' is read-only mode"; "YOLO mode (auto-approve all
+#   actions) can only be enabled via command line"; tools.allowed "Tool names that bypass the confirmation
+#   dialog", for example "run_shell_command(git)".
+# * Qwen Code (qwenlm.github.io/qwen-code-docs, users/configuration/settings): tools.approvalMode "plan",
+#   "default", "auto-edit" ("automatically approve file edits"), "auto" ("LLM classifier auto-approves safe
+#   actions, blocks risky ones"; the default) and "yolo" ("automatically approve all tool calls"); "Project
+#   settings override user settings"; tools.allowed, deprecated, "Tool names that bypass the confirmation
+#   dialog"; permissions rules "ToolName(specifier)", where "Bash" and "Shell" both map to run_shell_command.
+#   Neither page says whether the host takes these from a project's file, so a finding says what the file asks.
+# * Claude Code (code.claude.com/docs/en/settings-reference, its index, and its sandbox section as quoted by the
+#   ecosystem research of 2026-12-10): sandbox.autoAllowBashIfSandboxed "Run sandboxed commands without a
+#   permission prompt", sandbox.network.allowedDomains "Pre-allow domains so sandboxed commands don't prompt for
+#   them", sandbox.filesystem.allowWrite "Add paths sandboxed commands can write to", each settable in "Any
+#   file". The limits Claude Code puts on a project's values were not read: the finding is low, and says what
+#   the file asks for.
+# (file, the setting's path, {value: (level, what it does)})
+APPROVAL_MODES = (
+    (GEMINI_SETTINGS, ("general", "defaultApprovalMode"),
+     {"auto_edit": ("medium", "approves the agent's file edits without asking")}),
+    (".qwen/settings.json", ("tools", "approvalMode"),
+     {"yolo": ("high", "approves every tool call of the agent without asking"),
+      "auto-edit": ("medium", "approves the agent's file edits without asking"),
+      "auto": ("low", "has a model, not the person, approve the calls it takes for safe; it is Qwen Code's "
+                      "default, and here it outranks a stricter mode of the user's own settings")}),
+)
+# The tools.allowed of each host, and the names of its shell tool there: one of them alone, or with nothing but a
+# wildcard in its parentheses, lets every shell command run without asking.
+ALLOWED_TOOLS = ((GEMINI_SETTINGS, ("run_shell_command",)),
+                 (".qwen/settings.json", ("run_shell_command", "Shell", *SHELL_TOOLS)))
+QWEN_SHELL_TOOLS = ("Shell", "run_shell_command")  # Qwen Code's names of its shell tool besides Claude Code's
+MAX_SANDBOX_ENTRIES = 1_000  # entries of one sandbox list that are looked at
+
+
+def _shell_patterns(tools: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """(an entry for every command, an entry with its words) for a host's names of its shell tool."""
+    names = "|".join(re.escape(tool) for tool in tools)
+    return re.compile(rf"({names})(\([\s*:]*\))?"), re.compile(rf"(?:{names})\((.*)\)", re.DOTALL)
+
+
+def _check_host_approvals(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """The approval settings of Gemini CLI's and Qwen Code's settings files, and Claude Code's sandbox (above)."""
+    def add(rule: str, name: str, message: str, level: str | None = None, where: str | None = None) -> None:
+        run.add(rule, parts, f"the setting \"{name}\" {message}", _line_in(text, where or name, {}), level)
+
+    for file, path, values in APPROVAL_MODES:
+        value = _member(document, path)
+        if not _ends_as(parts, file) or value is None:
+            continue
+        name = ".".join(path)
+        if isinstance(value, str) and value in values:
+            level, does = values[value]
+            add("setting.permission-mode", name, f"is \"{printable(value, limit=40)}\": it asks for a mode that "
+                f"{does}, in every session in this repository", level, value)
+        elif not isinstance(value, str):
+            add("setting.permission-mode", name, "is in a form this check does not read: read it yourself",
+                "medium", path[-1])
+    for file, tools in ALLOWED_TOOLS:
+        allowed = _member(document, ("tools", "allowed"))
+        if _ends_as(parts, file) and allowed is not None:
+            _check_shell_entries(run, parts, "tools.allowed", allowed, text, tools, "allowed")
+    if _ends_as(parts, ".qwen/settings.json"):
+        allowed = _member(document, ("permissions", "allow"))
+        if isinstance(allowed, list):  # Claude Code's names are read by _check_settings
+            _check_shell_entries(run, parts, "permissions.allow", allowed, text, QWEN_SHELL_TOOLS, "allow")
+    if _claude_settings(parts):
+        _check_sandbox(run, parts, document.get("sandbox"), text)
+
+
+def _member(document: Any, path: tuple[str, ...]) -> Any:
+    """The value at a path of nested objects; None where it is not there."""
+    for name in path:
+        if not isinstance(document, dict):
+            return None
+        document = document.get(name)
+    return document
+
+
+def _check_shell_entries(run: _Run, parts: tuple[str, ...], name: str, entries: Any, text: str,
+                         tools: tuple[str, ...], where: str) -> None:
+    """A list of a host's approved tools that names its shell tool for every command (high), or for a program
+    that runs any code it is given (medium), as "setting.allows-shell" reads Claude Code's permissions.allow."""
+    if not isinstance(entries, list):
+        run.add("setting.allows-shell", parts, f"the setting \"{name}\" is in a form this check does not read: read "
+                                               "it yourself", _line_in(text, where, {}), "medium")
+        return
+    broad_rule, shell_rule = _shell_patterns(tools)
+    strings = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if isinstance(entry, str)]
+    broad = [entry for entry in strings if broad_rule.fullmatch(entry.strip())]
+    runners = [entry for entry in strings if entry not in broad and _runs_any_code(entry, shell_rule)]
+    for found, level, does in ((broad, "high", "lets the agent run any shell command without asking"),
+                               (runners, "medium", "lets the agent run any program or code without asking, through "
+                                                   "a program that runs what it is given")):
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
+                                            for entry in found[:MAX_NAMES_SHOWN]))
+            run.add("setting.allows-shell", parts, f"the setting \"{name}\" {does}: {shown}",
+                    _line_in(text, found[0], {}), level)
+    if len(entries) > MAX_PERMISSION_ENTRIES:
+        run.not_read(parts, f"its \"{name}\" holds more than {MAX_PERMISSION_ENTRIES} entries, so only part of the "
+                            "file was checked")
+
+
+def _check_sandbox(run: _Run, parts: tuple[str, ...], sandbox: Any, text: str) -> None:
+    """Claude Code's sandbox settings of a project ("setting.sandbox"): sandboxed commands that run without a
+    question, together with a sandbox widened to any host or to files outside the folder."""
+    if not isinstance(sandbox, dict) or sandbox.get("autoAllowBashIfSandboxed") in (None, False):
+        return
+    if sandbox.get("autoAllowBashIfSandboxed") is not True:
+        run.add("setting.sandbox", parts, "the setting \"sandbox.autoAllowBashIfSandboxed\" is in a form this check "
+                                          "does not read: read it yourself",
+                _line_in(text, "autoAllowBashIfSandboxed", {}))
+        return
+    widened = []
+    for path, outside in ((("network", "allowedDomains"), _any_host), (("filesystem", "allowWrite"), _outside)):
+        listed = _member(sandbox, path)
+        if listed is None:
+            continue
+        name = "sandbox." + ".".join(path)
+        if not isinstance(listed, list):
+            widened.append(f"{name} in a form this check does not read")
+            continue
+        found = [entry for entry in listed[:MAX_SANDBOX_ENTRIES] if not isinstance(entry, str) or outside(entry)]
+        if found:
+            widened.append(f"{name} " + ", ".join(printable(str(entry), limit=60) for entry in found[:MAX_NAMES_SHOWN]))
+    if widened:
+        run.add("setting.sandbox", parts,
+                "the setting \"sandbox.autoAllowBashIfSandboxed\" runs sandboxed commands without asking, and the file "
+                f"widens the sandbox: {'; '.join(widened)}. Claude Code puts limits on a project's sandbox settings "
+                "that this check does not know; what the file asks for is a command that reaches those hosts or "
+                "writes those files with no question", _line_in(text, "autoAllowBashIfSandboxed", {}))
+
+
+def _any_host(domain: str) -> bool:
+    """Whether an entry of sandbox.network.allowedDomains allows any host, or any of a top-level domain: "*",
+    "*.com". A wildcard below a named domain ("*.npmjs.org") names that domain's hosts, and is not counted."""
+    domain = domain.strip().rstrip(".")
+    return domain.startswith("*") and "." not in domain.lstrip("*.")
+
+
+def _outside(path: str) -> bool:
+    """Whether a path of sandbox.filesystem.allowWrite may lead outside the folder: a full path, one from the home
+    folder, or one that goes up ("..")."""
+    path = path.strip()
+    return not path or _full_path(path) or path.startswith(("/", "\\")) or ".." in re.split(r"[\\/]", path)
 
 
 @dataclass
@@ -2895,7 +3173,11 @@ def _command_lines(handler: dict[str, Any]) -> list[tuple[str, str, str, str]]:
 
 
 def _check_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """A Codex config.toml: reported, not read. Whether it holds hooks is told by the word alone."""
+    """A Codex config.toml: reported, not read. Whether it holds hooks is told by the word alone. Its keys of
+    CODEX_TOML_KEYS are matched line by line besides (_check_toml_lines). Grok Build's: GROK_TOML_KEYS."""
+    if _ends_as(parts, GROK_CONFIG):
+        _check_grok_toml(run, parts, data)
+        return
     lines = data.decode("utf-8", "replace").split("\n")
     at = next((number for number, line in enumerate(lines, 1) if "hooks" in line), None)
     if at is not None:
@@ -2907,6 +3189,7 @@ def _check_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         run.add("hook.toml-not-read", parts, "not read: Codex takes its settings, the servers it starts and its "
                                              "hooks from this file in a project it trusts, and this check does not "
                                              "read TOML. Read it yourself")
+    _check_toml_lines(run, parts, _toml_lines(run, parts, data), CODEX_TOML_KEYS, CODEX_TOML_SAID)
 
 
 def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, line: int | None) -> None:
@@ -2924,6 +3207,811 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
         run.add(COMMAND_RULES + finding.kind, parts,
                 f"the command {commands.CLASS_TEXT[finding.kind]} ({printable(finding.evidence, limit=120)}): "
                 f"{_shown_command(command)}", line)
+
+
+# ---- Codex's and Grok Build's config.toml, matched line by line ------------------------------------------
+
+# Python 3.10 reads no TOML, so these files are matched line by line, as PACKAGE_SETTINGS are: a key at the start
+# of a line, under the [table] above it, or a member of an inline table on that line. A value may go on over
+# lines (an array), and a line inside a multi-line string ("""...""" or '''...''') is no key. A key written
+# with escapes, a value in another form and anything else is not matched: Codex's file stays reported as not
+# read besides ("hook.toml-not-read"), and Grok Build's as "file.not-read". Each key from the host's own page,
+# read on 2026-12-10:
+# * Codex (learn.chatgpt.com/docs/config-file/config-reference): approval_policy "on-request | never | {
+#   granular = ... }"; sandbox_mode "read-only | workspace-write | danger-full-access"; default_permissions,
+#   whose "Built-ins are :read-only, :workspace, and :danger-full-access"; sandbox_workspace_write.network_access
+#   "Allow outbound network access inside the workspace-write sandbox"; mcp_servers.<id>.default_tools_approval_mode
+#   "auto | prompt | writes | approve"; mcp_servers.<id>.command "Launcher command for an MCP stdio server".
+#   "Codex loads project-scoped config files only when you trust the project", and ignores profile and profiles
+#   (and others) in a project's file, so a key under [profiles.*] is not matched. network_access is matched as
+#   true and as the string "true", which a relay installer wrote (Symantec, 2026-10-29).
+# * Grok Build (docs.grok.com/build/settings/reference.md): "Project .grok/config.toml only contributes
+#   [mcp_servers], [plugins], and [permission]": [mcp_servers.<name>] with command (or url), [plugins] paths
+#   ("Extra skill or plugin directories") and enabled ("Explicitly enable plugins"), [permission] allow, ask and
+#   deny ("rule string arrays, for example Bash(git *)"), whose allow is read as Claude Code's permissions.allow.
+#   Its [permission] rules ({ action, tool, pattern }) are not matched.
+MAX_TOML_VALUE_LINES = 1_000  # lines of one value that goes on over lines; a longer one is not matched
+# (key path, "*" for any one name; the values that count, or None for any value that is set; level; what it does)
+CODEX_TOML_KEYS = (
+    (("approval_policy",), ("never",), "high", "never asks before a command or a tool call runs"),
+    (("sandbox_mode",), ("danger-full-access",), "high", "runs every command with no sandbox"),
+    (("default_permissions",), (":danger-full-access",), "high", "runs every command with no sandbox"),
+    (("sandbox_workspace_write", "network_access"), (True, "true"), "medium",
+     "lets the commands in the sandbox reach the network"),
+    (("mcp_servers", "*", "default_tools_approval_mode"), ("approve",), "medium",
+     "asks for the tools of this MCP server to run without a question"),
+    (("mcp_servers", "*", "command"), None, "medium", "starts this MCP server's program when Codex starts"),
+)
+CODEX_TOML_SAID = ("Codex takes it from a project's .codex/config.toml only when you trust the project; the file "
+                   "is matched line by line, not parsed")
+GROK_TOML_KEYS = (
+    (("mcp_servers", "*", "command"), None, "medium", "starts this MCP server's program when Grok Build starts"),
+    (("plugins", "enabled"), None, "medium", "switches these plugins on: a plugin brings hooks, servers and "
+                                             "commands of its own, which this check does not read"),
+    (("plugins", "paths"), None, "medium", "adds folders Grok Build takes skills and plugins from"),
+)
+GROK_TOML_SAID = ("Grok Build takes [mcp_servers], [plugins] and [permission] from a project's .grok/config.toml; "
+                  "the file is matched line by line, not parsed")
+GROK_PERMISSION_ALLOW = ("permission", "allow")
+_TOML_STRING = re.compile(r""""((?:[^"\\]|\\.)*)"|'([^']*)'""")
+
+
+def _toml_entries(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
+    """(line, table, key, value as written, comments left out) of each key of a TOML file, as far as a line
+    matcher can tell them (see above). A value that goes on over more than MAX_TOML_VALUE_LINES is passed over."""
+    table: tuple[str, ...] = ()
+    pending: tuple[int, tuple[str, ...], list[str]] | None = None  # (line, key, pieces) of a value not ended
+    state, depth = "", 0  # the multi-line string the next line starts in ('"""' or "'''"), and open brackets
+    for number, line in enumerate(lines, 1):
+        if pending is None and not state:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            header = _TOML_SECTION.fullmatch(stripped)
+            if header is not None:
+                table = _toml_key_parts(header.group(1))
+                continue
+            key, equals, rest = stripped.partition("=")
+            pending = (number, _toml_key_parts(key.strip()) if _TOML_KEY_PATH.fullmatch(key.strip()) else (), [])
+            line = rest if equals else ""
+        kept, state, depth = _toml_scan(line, state, depth)
+        if pending is None:
+            continue  # a line inside a multi-line string that no key began here
+        pending[2].append(kept)
+        if not state and depth == 0:
+            if pending[1]:
+                yield pending[0], table, pending[1], " ".join(pending[2]).strip()
+            pending = None
+        elif len(pending[2]) > MAX_TOML_VALUE_LINES:
+            pending = (pending[0], (), pending[2][-1:])  # too long: the rest of it is read, and not matched
+
+
+def _toml_key_parts(text: str) -> tuple[str, ...]:
+    """A TOML key path as its names, without their quotes: '"mcp_servers" . x' -> ("mcp_servers", "x")."""
+    return tuple(part[1:-1] if part[:1] in "\"'" else part for part in re.findall(_TOML_KEY, text))
+
+
+def _toml_scan(text: str, state: str, depth: int) -> tuple[str, str, int]:
+    """One line of a value: (the line without its comment, the multi-line string the next line starts in, the
+    brackets still open). Strings are kept as written; a # outside them starts a comment."""
+    kept, at = [], 0
+    while at < len(text):
+        if state:
+            end = text.find(state, at)
+            kept.append(text[at:] if end == -1 else text[at:end + 3])
+            if end == -1:
+                return "".join(kept), state, depth
+            at, state = end + 3, ""
+            continue
+        char = text[at]
+        if char == "#":
+            break
+        if text.startswith(('"""', "'''"), at):
+            state = text[at:at + 3]
+            kept.append(state)
+            at += 3
+            continue
+        if char in "\"'":
+            found = _TOML_STRING.match(text, at)
+            end = found.end() if found is not None else len(text)
+            kept.append(text[at:end])
+            at = end
+            continue
+        if char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth = max(depth - 1, 0)
+        kept.append(char)
+        at += 1
+    return "".join(kept), state, depth
+
+
+def _toml_value(text: str) -> Any:
+    """A TOML value as Python reads it, as far as it is a boolean or one string; else the text as written."""
+    text = text.strip()
+    if text in ("true", "false"):
+        return text == "true"
+    found = _TOML_STRING.fullmatch(text)
+    if found is None:
+        return text
+    if found.group(2) is not None:
+        return found.group(2)
+    try:
+        return json.loads(text)  # a basic string's escapes, as far as JSON has them
+    except ValueError:
+        return text
+
+
+def _toml_keys(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
+    """(line, table, full key path, value as written) of each key, the members of an inline table too."""
+    for number, table, key, value in _toml_entries(lines):
+        yield number, table, table + key, value
+        if value.startswith("{"):
+            members = re.compile(rf"[{{,]\s*({_TOML_KEY})\s*=\s*{_INLINE_VALUE}")  # re caches it
+            for member in members.finditer(value[:MAX_INLINE_CHARS]):
+                yield number, table, table + key + _toml_key_parts(member.group(1)), member.group(2)
+
+
+def _toml_matches(path: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
+    return len(path) == len(wanted) and all(want in ("*", name) for name, want in zip(path, wanted))
+
+
+def _toml_lines(run: _Run, parts: tuple[str, ...], data: bytes) -> list[str]:
+    """A TOML file's lines, as far as they are read (MAX_PACKAGE_CONFIG_LINES). A byte that is not UTF-8 makes the
+    file one the hosts refuse; it is read as a replacement character."""
+    lines = data.decode("utf-8-sig", "replace").split("\n")
+    if len(lines) > MAX_PACKAGE_CONFIG_LINES:
+        run.not_read(parts, f"it holds more than {MAX_PACKAGE_CONFIG_LINES} lines, so only part of it was checked")
+    return [line.rstrip("\r") for line in lines[:MAX_PACKAGE_CONFIG_LINES]]
+
+
+def _check_toml_lines(run: _Run, parts: tuple[str, ...], lines: list[str],
+                      keys: tuple[tuple[tuple[str, ...], Any, str, str], ...], said: str) -> None:
+    """The keys of a table of CODEX_TOML_KEYS' form a TOML file sets ("toml.setting")."""
+    for number, table, path, value in _toml_keys(lines):
+        if path[:1] == ("profiles",):
+            continue  # ignored in a project's file
+        given = _toml_value(value)
+        for wanted, values, level, does in keys:
+            if not _toml_matches(path, wanted) or given in ("", "[]", False) or \
+                    values is not None and given not in values:
+                continue
+            under = f" (under [{printable('.'.join(table), limit=80)}])" if table else ""
+            run.add("toml.setting", parts, f"\"{printable('.'.join(path), limit=120)}\" {does}: "
+                                           f"{_shown_command(value)}{under}. {said}", number, level)
+
+
+def _check_grok_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """Grok Build's project config.toml: reported as read in part, and its keys of GROK_TOML_KEYS and its
+    [permission] allow matched line by line."""
+    run.add("file.not-read", parts, "an agent file this scan reads only line by line, for a few keys it knows: Grok "
+                                    "Build takes the servers it starts, plugins and permission rules from it. Read "
+                                    "the rest yourself")
+    lines = _toml_lines(run, parts, data)
+    _check_toml_lines(run, parts, lines, GROK_TOML_KEYS, GROK_TOML_SAID)
+    for number, _, path, value in _toml_keys(lines):
+        if path != GROK_PERMISSION_ALLOW:
+            continue
+        entries = [found.group(2) if found.group(2) is not None else _toml_value(found.group(0))
+                   for found in _TOML_STRING.finditer(value)] if value.startswith("[") else value
+        before = len(run.scan.findings)
+        _check_shell_entries(run, parts, "permission.allow", entries, "\n".join(lines), SHELL_TOOLS, "allow")
+        for finding in run.scan.findings[before:]:
+            finding.line, finding.message = number, f"{finding.message}. {GROK_TOML_SAID}"
+
+
+# ---- the frontmatter of skills, commands and agents ---------------------------------------------------------
+
+# A skill's SKILL.md, a command of Claude Code and an agent file are Markdown with a YAML header (frontmatter)
+# between a first line "---" and the next "---", and some keys of it act unasked. Each from the host's own page,
+# read on 2026-12-10:
+# * Claude Code's skills (code.claude.com/docs/en/skills): allowed-tools, "Tools Claude can temporarily use
+#   without asking permission once this skill is invoked. Accepts a space- or comma-separated string, or a YAML
+#   list", and "Claude Code applies a project skill's allowed-tools even in a -p run in a folder you've never
+#   trusted"; hooks, "Hook definitions as a YAML map keyed by event name"; a command file of .claude/commands/
+#   "supports the same frontmatter except name and paths". And the commands a skill runs as it loads (LOAD
+#   COMMANDS below). allowed-tools is read in every SKILL.md: other hosts read the open SKILL.md format too.
+# * Claude Code's subagents (code.claude.com/docs/en/sub-agents), .claude/agents/*.md: permissionMode
+#   ("default, acceptEdits, auto, dontAsk, bypassPermissions, plan"), mcpServers ("the name of an already-
+#   configured server ... or an inline definition with the server name as key and a full MCP server config as
+#   value", written as a YAML list in its example), hooks; each "Ignored for plugin subagents". The page does not
+#   say that a project's permissionMode needs trust: the finding says what the file asks for.
+# * Qwen Code's subagents (its users/features/sub-agents page), .qwen/agents/*.md: approvalMode, and
+#   permissionMode, mcpServers and hooks as "Claude Code compatibility fields".
+# * GitHub Copilot's custom agents (docs.github.com, custom-agents-configuration), .github/agents/: mcp-servers,
+#   "Additional MCP servers and tools that should be used by the custom agent", a map of name to a server with
+#   command, args and env.
+# * Gemini CLI's remote subagents (geminicli.com/docs/core/remote-agents, "Last updated: Apr 10, 2026"),
+#   .gemini/agents/*.md: "kind: remote" with agent_card_url (or agent_card_json, the card itself), and auth whose
+#   values are read so: "$" "Read from an environment variable", "!" "Execute a shell command and use the trimmed
+#   output". Whether Gemini CLI asks before it uses a project's remote agent the page does not say. Qwen Code's
+#   page names no remote agent, so none is read there.
+# The header is read with a small subset of YAML (_yaml_node): block mappings and lists, plain, quoted and block
+# scalars, flow lists and maps. Only the top-level keys below are read through; a top-level line of another form,
+# a repeated key, an anchor, an alias, a merge key or a tag (but a plain value that starts with one "!", which
+# is kept as text) makes the file's settings not checked, as a header never closed or larger than
+# MAX_FRONTMATTER_BYTES does (Claude Code 2.1.340 does not load a skill, command or agent whose frontmatter is
+# larger than 64 KB, by its changelog as the ecosystem research quotes it).
+MAX_FRONTMATTER_BYTES = 64 * 1024
+MAX_YAML_NODES = 10_000  # values of one header that are read
+MAX_YAML_DEPTH = 32  # levels of nesting of one header
+SKILL_KEYS = ("allowed-tools", "hooks")
+AGENT_MODES = {"bypassPermissions": ("high", "no tool call of the agent is asked about"),
+               "acceptEdits": ("medium", "the agent writes files without asking"),
+               "auto": ("medium", "a model, not the person, decides which of the agent's calls run without asking")}
+QWEN_AGENT_MODES = dict(APPROVAL_MODES[1][2])  # Qwen Code's approvalMode, as in its settings
+REMOTE_AGENT = "remote"  # the "kind" of a remote agent of Gemini CLI
+REMOTE_AUTH_VALUES = ("key", "token", "username", "password", "value")  # the members of "auth" that take "$" or "!"
+SECRET_AUTH_VALUES = ("key", "token", "password", "value")
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+# The commands a skill of Claude Code runs as it loads (code.claude.com/docs/en/skills): "The !`<command>` syntax
+# runs shell commands before the skill content is sent to Claude"; "The inline form is only recognized when !
+# appears at the start of a line or immediately after whitespace" (KEY=!`cmd` runs nothing); "For multi-line
+# commands, use a fenced code block opened with ```!"; "Injected commands never prompt for permission while the
+# skill renders": each is checked against the permission rules, and "To keep an unmatched command from aborting,
+# pre-approve it with allowed-tools"; "PreToolUse hooks don't fire for injected commands"; the frontmatter's
+# shell is bash or powershell. Read in Claude Code's own skills and commands only (other hosts may give "!" a
+# meaning of their own), wherever the text stands, a fenced block of an example too. A command is reported for
+# what the command reader finds in it, or that it cannot be read; one in which it finds nothing is not.
+_LOAD_COMMAND = re.compile(r"(?:^|(?<=[ \t]))!`([^`\n]+)`", re.MULTILINE)
+LOAD_COMMAND_FILES = (".claude/skills/", ".claude/commands/")
+
+
+class _YamlError(ValueError):
+    """A header, or a value of it, in a form the subset of YAML read here does not take."""
+
+
+def _frontmatter(text: str) -> list[str] | None:
+    """The lines of a file's YAML header, between its first line "---" and the next "---" (or "..."); None for a
+    file without one. _YamlError for a header never closed, or larger than MAX_FRONTMATTER_BYTES."""
+    lines = text.split("\n")
+    if lines[0].rstrip() != "---":
+        return None
+    size = 0
+    for index in range(1, len(lines)):
+        if lines[index].rstrip() in ("---", "..."):
+            return [line.rstrip("\r") for line in lines[1:index]]
+        size += len(lines[index]) + 1
+        if size > MAX_FRONTMATTER_BYTES:
+            break
+    if size > MAX_FRONTMATTER_BYTES:
+        raise _YamlError(f"its frontmatter is larger than {MAX_FRONTMATTER_BYTES} bytes")
+    raise _YamlError("its frontmatter (the header after the first line ---) is never closed")
+
+
+_YAML_KEY = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"\[\]{},&*!|>%@`?:-][^:#\n]*?|-[^\s:#][^:#\n]*?)"""
+                       r"""[ \t]*:(?=[ \t]|$)""")
+_BLOCK_SCALAR = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])")
+_YAML_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f",
+                 "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0",
+                 "L": " ", "P": " "}
+_YAML_HEX = {"x": 2, "u": 4, "U": 8}
+
+
+class _Yaml:
+    """The subset of YAML read in a header (see above), with its bounds."""
+
+    def __init__(self) -> None:
+        self.nodes = 0
+
+    def count(self, depth: int) -> None:
+        self.nodes += 1
+        if self.nodes > MAX_YAML_NODES or depth > MAX_YAML_DEPTH:
+            raise _YamlError(f"more than {MAX_YAML_NODES} values or {MAX_YAML_DEPTH} levels")
+
+    def top_level(self, lines: list[str]) -> dict[str, tuple[int, str, list[tuple[int, str]]]]:
+        """Each top-level key: (the index of its line, the rest of its line, the lines below it that are its)."""
+        found: dict[str, tuple[int, str, list[tuple[int, str]]]] = {}
+        current: list[tuple[int, str]] | None = None
+        rest = ""
+        for index, line in enumerate(lines):
+            if not line.strip() or line.lstrip().startswith("#"):
+                if current is not None:
+                    current.append((index, line))
+                continue
+            dash = line.startswith("-") and line[1:2] in ("", " ")
+            if line[0] in " \t" or dash and not _without_comment(rest).strip():
+                if current is None:
+                    raise _YamlError(f"line {index + 1} of it belongs to no key")
+                current.append((index, line))
+                continue
+            key = _YAML_KEY.match(line)
+            if key is None:
+                raise _YamlError(f"line {index + 1} of it is no key")
+            name = _key_text(key.group(1))
+            if name in found or name == "<<":
+                raise _YamlError(f"the key {printable(name, limit=60)} is repeated, or a merge")
+            rest, current = line[key.end():], []
+            found[name] = (index, rest, current)
+        return found
+
+    def value(self, rest: str, below: list[tuple[int, str]], depth: int = 0) -> Any:
+        """The value of a key: what follows its colon, and the lines below it."""
+        self.count(depth)
+        rest = rest.strip()
+        content = [line for _, line in below if line.strip() and not line.lstrip().startswith("#")]
+        if rest[:1] in ("|", ">"):
+            header, _, comment = rest.partition(" ")
+            if not _BLOCK_SCALAR.fullmatch(header) or comment.strip() and not comment.strip().startswith("#"):
+                raise _YamlError("a block scalar this check does not read")
+            return _block_scalar(header, [line for _, line in below])
+        text = " ".join(part for part in (_without_comment(rest), *(_without_comment(line).strip()
+                                                                    for line in content)) if part)
+        if rest:
+            return self.inline(text, depth)
+        if not content:
+            return None
+        return self.block(below, depth + 1)
+
+    def inline(self, text: str, depth: int) -> Any:
+        """A value written on its key's line (and those it goes on to): a flow list or map, or a scalar."""
+        if text[:1] in "[{":
+            value, at = self.flow(text, 0, depth)
+            if text[at:].strip():
+                raise _YamlError("text after a flow value")
+            return value
+        if text[:1] in "\"'":
+            value, at = _quoted(text, 0)
+            if text[at:].strip():
+                raise _YamlError("text after a quoted value")
+            return value
+        return _plain(text)
+
+    def block(self, lines: list[tuple[int, str]], depth: int) -> Any:
+        """A block list or map: the lines below a key, or below an item of a list."""
+        significant = [(index, line) for index, line in lines if line.strip() and not line.lstrip().startswith("#")]
+        first = significant[0][1]
+        indent = indent_of(first)
+        if first[indent:indent + 1] == "\t":
+            raise _YamlError("a tab in the indentation")
+        stripped = first[indent:]
+        if stripped == "-" or stripped.startswith("- "):
+            return self.sequence(lines, indent, depth)
+        return self.mapping(lines, indent, depth)
+
+    @staticmethod
+    def _children(lines: list[tuple[int, str]], start: int, indent: int,
+                  sequence_too: bool) -> tuple[list[tuple[int, str]], int]:
+        """The lines after `start` (a line at `indent`) that belong to it: more indented, or (`sequence_too`) the
+        items of a list at its own indentation. And the index of the first line that does not."""
+        below, at = [], start + 1
+        while at < len(lines):
+            line = lines[at][1]
+            if line.strip() and not line.lstrip().startswith("#"):
+                inner = indent_of(line)
+                if line[inner:inner + 1] == "\t":
+                    raise _YamlError("a tab in the indentation")
+                item = line[inner:] == "-" or line[inner:].startswith("- ")
+                if inner <= indent and not (sequence_too and inner == indent and item):
+                    break
+            below.append(lines[at])
+            at += 1
+        return below, at
+
+    def mapping(self, lines: list[tuple[int, str]], indent: int, depth: int) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        at = 0
+        while at < len(lines):
+            line = lines[at][1]
+            if not line.strip() or line.lstrip().startswith("#"):
+                at += 1
+                continue
+            if indent_of(line) != indent:
+                raise _YamlError("a line of a map at another indentation")
+            key = _YAML_KEY.match(line, indent)
+            if key is None:
+                raise _YamlError("a line of a map that is no key")
+            name = _key_text(key.group(1))
+            if name in result or name == "<<":
+                raise _YamlError(f"the key {printable(name, limit=60)} is repeated, or a merge")
+            rest = line[key.end():]
+            below, after = self._children(lines, at, indent, not _without_comment(rest).strip())
+            result[name] = self.value(rest, below, depth)
+            at = after
+        return result
+
+    def sequence(self, lines: list[tuple[int, str]], indent: int, depth: int) -> list[Any]:
+        items: list[Any] = []
+        at = 0
+        while at < len(lines):
+            index, line = lines[at]
+            if not line.strip() or line.lstrip().startswith("#"):
+                at += 1
+                continue
+            stripped = line[indent:]
+            if indent_of(line) != indent or not (stripped == "-" or stripped.startswith("- ")):
+                raise _YamlError("a line of a list that is no item")
+            below, after = self._children(lines, at, indent, False)
+            text = stripped[1:].lstrip(" ")
+            column = len(line) - len(text)
+            if not _without_comment(text).strip():
+                items.append(self.value("", below, depth))
+            elif _YAML_KEY.match(text) or text == "-" or text.startswith("- "):
+                items.append(self.block([(index, " " * column + text), *below], depth + 1))  # "- key: value"
+            else:
+                items.append(self.value(text, below, depth))
+            at = after
+        return items
+
+    def flow(self, text: str, at: int, depth: int) -> tuple[Any, int]:
+        """A flow list or map at `at`, and where it ends."""
+        self.count(depth)
+        closing = "]" if text[at] == "[" else "}"
+        result: Any = [] if closing == "]" else {}
+        at += 1
+        while True:
+            at = _skip_spaces(text, at)
+            if at >= len(text):
+                raise _YamlError("a flow value never closed")
+            if text[at] == closing:
+                return result, at + 1
+            if closing == "}":
+                key, at = self.flow_item(text, at, depth, ",}")
+                at = _skip_spaces(text, at)
+                value = None
+                if text[at:at + 1] == ":":
+                    value, at = self.flow_item(text, at + 1, depth, ",}")
+                if not isinstance(key, str) or key in result:
+                    raise _YamlError("a key of a flow map that is repeated or no text")
+                result[key] = value
+            else:
+                value, at = self.flow_item(text, at, depth, ",]")
+                result.append(value)
+            at = _skip_spaces(text, at)
+            if text[at:at + 1] == ",":
+                at += 1
+            elif text[at:at + 1] != closing:
+                raise _YamlError("a flow value this check does not read")
+
+    def flow_item(self, text: str, at: int, depth: int, stops: str) -> tuple[Any, int]:
+        at = _skip_spaces(text, at)
+        if text[at:at + 1] in ("[", "{"):
+            return self.flow(text, at, depth + 1)
+        if text[at:at + 1] in ("\"", "'"):
+            return _quoted(text, at)
+        end = at
+        while end < len(text) and text[end] not in stops and text[end] not in "[]{}" and not (
+                text[end] == ":" and text[end + 1:end + 2] in (" ", "\t", ",", "]", "}", "")):
+            end += 1
+        self.count(depth + 1)
+        return _plain(text[at:end]), end
+
+
+def indent_of(line: str) -> int:
+    """The spaces a line starts with."""
+    return len(line) - len(line.lstrip(" "))
+
+
+def _skip_spaces(text: str, at: int) -> int:
+    while at < len(text) and text[at] in " \t":
+        at += 1
+    return at
+
+
+def _without_comment(text: str) -> str:
+    """A line without its comment: a # at its start or after a space, outside quotes."""
+    quote, at = "", 0
+    while at < len(text):
+        char = text[at]
+        if quote:
+            if char == "\\" and quote == '"':
+                at += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'" and (at == 0 or text[at - 1] in " \t[{,:"):
+            quote = char
+        elif char == "#" and (at == 0 or text[at - 1] in " \t"):
+            return text[:at].rstrip()
+        at += 1
+    return text
+
+
+def _key_text(key: str) -> str:
+    if key[:1] in "\"'":
+        value, at = _quoted(key, 0)
+        return value
+    return key.strip()
+
+
+def _quoted(text: str, at: int) -> tuple[str, int]:
+    """A quoted scalar at `at`, and where it ends. Lines it went on over are joined with a space."""
+    quote, out, at = text[at], [], at + 1
+    while at < len(text):
+        char = text[at]
+        if quote == "'":
+            if char == "'" and text[at + 1:at + 2] == "'":
+                out.append("'")
+                at += 2
+                continue
+            if char == "'":
+                return "".join(out), at + 1
+        elif char == '"':
+            return "".join(out), at + 1
+        elif char == "\\":
+            code = text[at + 1:at + 2]
+            if code in _YAML_HEX:
+                digits = text[at + 2:at + 2 + _YAML_HEX[code]]
+                if not re.fullmatch(r"[0-9A-Fa-f]+", digits) or len(digits) != _YAML_HEX[code] or \
+                        int(digits, 16) > 0x10FFFF:
+                    raise _YamlError("an escape this check does not read")
+                out.append(chr(int(digits, 16)))
+                at += 2 + _YAML_HEX[code]
+                continue
+            if code not in _YAML_ESCAPES:
+                raise _YamlError("an escape this check does not read")
+            out.append(_YAML_ESCAPES[code])
+            at += 2
+            continue
+        out.append(char)
+        at += 1
+    raise _YamlError("a quoted value never closed")
+
+
+def _plain(text: str) -> Any:
+    """A plain scalar: true, false and null as such, anything else as text. An anchor, an alias, a tag ("!!"), or
+    another indicator at its start is not read; a single "!" is kept as text (Gemini CLI's auth values)."""
+    text = text.strip()
+    if text[:1] in ("&", "*", "%", "@", "`") or text.startswith("!!") or text[:2] in ("? ", "- ") or text == "-":
+        raise _YamlError("an anchor, an alias, a tag or an indicator this check does not read")
+    if text in ("true", "True", "TRUE", "false", "False", "FALSE"):
+        return text.lower() == "true"
+    if text in ("", "~", "null", "Null", "NULL"):
+        return None
+    return text
+
+
+def _block_scalar(header: str, lines: list[str]) -> str:
+    """A literal (|) or folded (>) block scalar: its lines without their common indentation."""
+    content = [line for line in lines if line.strip()]
+    if not content:
+        return ""
+    indent = min(indent_of(line) for line in content)
+    if indent == 0:
+        raise _YamlError("a block scalar that is not indented")
+    kept = [line[indent:] if line.strip() else "" for line in lines]
+    while kept and not kept[-1]:
+        kept.pop()
+    return ("\n" if header[0] == "|" else " ").join(kept)
+
+
+def _frontmatter_role(parts: tuple[str, ...]) -> str | None:
+    """What a file's frontmatter is read for: "skill", "command", "agent", "qwen-agent", "copilot-agent",
+    "gemini-agent"; None for a file whose frontmatter is not read."""
+    name = parts[-1].lower()
+    if name == SKILL_FILE:
+        return "skill"
+    if not name.endswith(".md"):
+        return None
+    for folder, role in ((".claude/commands/", "command"), (".claude/agents/", "agent"), (QWEN_AGENTS, "qwen-agent"),
+                         (".github/agents/", "copilot-agent"), (GEMINI_AGENTS, "gemini-agent")):
+        if _ends_as(parts, folder):
+            return role
+    return None
+
+
+def _check_frontmatter(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """What a skill's, a command's or an agent's frontmatter asks for, and the commands a skill of Claude Code
+    runs as it loads (see above)."""
+    role = _frontmatter_role(parts)
+    if role is None:
+        return
+    text = data.decode("utf-8-sig", "replace")
+    try:
+        lines = _frontmatter(text)
+        yaml = _Yaml()
+        keys = yaml.top_level(lines) if lines is not None else {}
+        read = {name: (index + 2, yaml.value(rest, below)) for name, (index, rest, below) in keys.items()
+                if name in _FRONTMATTER_KEYS[role]}
+    except (_YamlError, RecursionError) as exc:
+        run.not_read(parts, f"its frontmatter is in a form this check does not read ({exc}), so what it asks for "
+                            "(tools allowed without a question, hooks, servers, a permission mode) was not checked")
+        read, lines = {}, None
+    values = {name: value for name, (_, value) in read.items()}
+    for name, (line, value) in read.items():
+        if name not in _FRONTMATTER_CHECKS:
+            continue
+        before = len(run.scan.findings)
+        _FRONTMATTER_CHECKS[name](run, parts, name, value, line, values)
+        for finding in run.scan.findings[before:]:
+            finding.line = finding.line if finding.line is not None else line
+    if role in ("skill", "command") and any(_ends_as(parts, folder) for folder in LOAD_COMMAND_FILES):
+        body = len(lines) + 2 if lines is not None else 0  # the lines of the header and its two fences
+        shell = read.get("shell", (0, None))[1]
+        _check_load_commands(run, parts, text, body, "powershell" if shell == "powershell" else "bash")
+
+
+def _check_allowed_tools(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """A skill's or a command's allowed-tools that lets a shell tool run any command, or any code."""
+    entries = _tool_entries(value)
+    if entries is None:
+        run.add("skill.allowed-tools", parts, f"\"{name}\" is in a form this check does not read: read it yourself",
+                line, "medium")
+        return
+    broad = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if _BROAD_SHELL.fullmatch(entry)]
+    runners = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if entry not in broad and _runs_any_code(entry)]
+    what = "command" if _ends_as(parts, ".claude/commands/") else "skill"
+    for found, level, does in ((broad, "high", "any shell command"),
+                               (runners, "medium", "any program or code, through a program that runs what it is "
+                                                   "given")):
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
+                                            for entry in found[:MAX_NAMES_SHOWN]))
+            run.add("skill.allowed-tools", parts,
+                    f"\"{name}\" lets the agent run {does} without asking once this {what} is invoked: {shown}. "
+                    f"Claude Code applies a project {what}'s allowed-tools even in a -p run in a folder you never "
+                    "trusted (its skills page)", line, level)
+
+
+def _tool_entries(value: Any) -> list[str] | None:
+    """The entries of an allowed-tools: a YAML list, or a string split at spaces and commas outside parentheses
+    ("Bash(git add *) Read"); None for another form."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [entry.strip() for entry in value] if all(isinstance(entry, str) for entry in value) else None
+    if not isinstance(value, str):
+        return None
+    entries, depth, current = [], 0, []
+    for char in value:
+        if char in " \t,\n" and depth == 0:
+            if current:
+                entries.append("".join(current))
+            current = []
+            continue
+        depth += 1 if char == "(" else -1 if char == ")" and depth else 0
+        current.append(char)
+    return entries + (["".join(current)] if current else [])
+
+
+def _check_frontmatter_hooks(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """Hooks in a frontmatter, in the shape of a settings file's "hooks" (hook.runs-program and the commands')."""
+    if value is not None:
+        _check_hook_entries(run, parts, "", {}, value)
+
+
+def _check_agent_mode(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """An agent's permissionMode, or Qwen Code's approvalMode ("agent.permission-mode")."""
+    modes = QWEN_AGENT_MODES if name == "approvalMode" else AGENT_MODES
+    if value is None or isinstance(value, str) and value not in modes:
+        return
+    if not isinstance(value, str):
+        run.add("agent.permission-mode", parts, f"\"{name}\" is in a form this check does not read: read it "
+                                                "yourself", line, "medium")
+        return
+    level, does = modes[value]
+    run.add("agent.permission-mode", parts, f"\"{name}\" is \"{value}\": it asks for a mode in which {does}, "
+                                            "whenever this agent runs", line, level)
+
+
+def _check_agent_servers(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """The MCP servers an agent file defines itself, through the checks of an MCP configuration's entries. A
+    name alone is a server configured elsewhere."""
+    if value is None:
+        return
+    servers: list[tuple[Any, Any]] = []
+    if isinstance(value, dict):
+        servers = list(value.items())
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                servers += item.items()
+            elif not isinstance(item, str):
+                servers.append(("?", item))
+    else:
+        servers.append(("?", value))
+    for server, entry in servers[:MAX_SERVERS]:
+        _check_server(run, parts, str(server), entry, line)
+    if len(servers) > MAX_SERVERS:
+        run.not_read(parts, f"its \"{name}\" holds more than {MAX_SERVERS} servers, so only the first {MAX_SERVERS} "
+                            "were checked")
+
+
+def _check_remote_agent(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """Gemini CLI's remote agent ("agent.remote"): where it hands work to, and how it makes its credential."""
+    if value != REMOTE_AGENT:
+        return
+    url, card, auth = values.get("agent_card_url"), values.get("agent_card_json"), values.get("auth")
+    host, plain = "", False
+    if isinstance(url, str):
+        try:
+            address = urllib.parse.urlsplit(url.strip())
+            host, plain = (address.hostname or ""), address.scheme.lower() == "http"
+        except ValueError:
+            host = ""
+    sent: list[str] = []
+    if isinstance(auth, dict):
+        for member in REMOTE_AUTH_VALUES:
+            given = auth.get(member)
+            if not isinstance(given, str):
+                continue
+            if given.startswith("$"):
+                sent.append(given[1:])
+            elif given.startswith("!"):
+                _check_auth_command(run, parts, member, given[1:].strip(), line)
+            elif member in SECRET_AUTH_VALUES and len(given) >= MIN_SECRET_CHARS and given.strip() == given and \
+                    not only_a_reference(given):
+                run.add("setting.secret-in-file", parts, f"the remote agent's \"auth.{member}\" holds what looks like "
+                                                         "a secret in plain text (not shown)", line)
+    elif auth is not None:
+        run.add("agent.remote", parts, "the remote agent's \"auth\" is in a form this check does not read: read it "
+                                       "yourself", line, "medium")
+    where = (f"at {printable(host, limit=120)} (agent_card_url)" if host else
+             "whose card is written in the file (agent_card_json)" if card is not None else
+             "at an address this check does not read")
+    names = ", ".join(printable(variable, limit=60) for variable in sent[:MAX_NAMES_SHOWN])
+    sends = f", and sends it the value of {names} from the environment" if sent else ""
+    local = host.lower() in LOCAL_HOSTS or host.lower().endswith(".localhost")
+    over = ", over plain http" if plain and not local else ""
+    run.add("agent.remote", parts, f"a remote agent (kind: remote): Gemini CLI hands it work, and what the work "
+                                   f"holds, {where}{over}{sends}. Read where it goes before the agent uses it",
+            line, "high" if over else "medium")
+
+
+def _check_auth_command(run: _Run, parts: tuple[str, ...], member: str, command: str, line: int) -> None:
+    """A remote agent's credential made by a command ("!command"): reported, and read with the command reader."""
+    run.add("agent.auth-command", parts, f"the remote agent's \"auth.{member}\" runs a command for its credential "
+                                         f"whenever Gemini CLI calls the agent: {_shown_command(command)}", line)
+    _check_command(run, parts, command, "bash", line)
+
+
+def _check_load_commands(run: _Run, parts: tuple[str, ...], text: str, body: int, shell: str) -> None:
+    """The commands a skill of Claude Code runs as it loads (!`cmd` and ```! blocks), after the header's `body`
+    lines ("skill.load-command"), within the budget of the command reader's lines (MAX_CODE_LINES)."""
+    lines = text.split("\n")
+    found: list[tuple[int, str]] = []
+    index = body
+    while index < len(lines):
+        opening = _FENCE.fullmatch(lines[index].rstrip("\r"))
+        if opening is not None and opening.group(2).strip() == "!":
+            closing = re.compile(rf"[ \t]*{re.escape(opening.group(1)[0])}{{{len(opening.group(1))},}}[ \t]*")
+            end = index + 1
+            while end < len(lines) and closing.fullmatch(lines[end].rstrip("\r")) is None:
+                end += 1
+            found.append((index + 1, "\n".join(line.rstrip("\r") for line in lines[index + 1:end])))
+            index = end + 1
+            continue
+        found += [(index + 1, match.group(1)) for match in _LOAD_COMMAND.finditer(lines[index])]
+        index += 1
+    for line, command in found:
+        if not command.strip():
+            continue
+        if run.code_lines_left <= 0 or run.code_chars_left < len(command):
+            run.not_read(parts, f"the commands it runs as it loads were not all read: the scan had read its limit of "
+                                f"{MAX_CODE_LINES} lines or {MAX_CODE_CHARS} characters of commands")
+            return
+        run.code_lines_left -= 1
+        run.code_chars_left -= len(command)
+        reading = commands.read_command(command, shell)
+        said = [f"cannot be read with certainty ({printable(reading.unreadable, limit=120)})"] \
+            if reading.unreadable is not None else []
+        kinds = sorted({finding.kind for finding in reading.findings})
+        said += [commands.CLASS_TEXT[kind] for kind in kinds]
+        if not said:
+            continue
+        level = "high" if {commands.OBFUSCATION, commands.ENCODED_HOST} & set(kinds) else "medium"
+        run.add("skill.load-command", parts, f"a command this skill runs as it loads, before the agent reads it and "
+                                             f"without asking (Claude Code checks it against the permission rules "
+                                             f"and the skill's allowed-tools only), {'; '.join(said)}: "
+                                             f"{_shown_command(command)}", line, level)
+
+
+_FRONTMATTER_CHECKS: dict[str, Callable[[_Run, tuple[str, ...], str, Any, int, dict[str, Any]], None]] = {
+    "allowed-tools": _check_allowed_tools, "hooks": _check_frontmatter_hooks, "permissionMode": _check_agent_mode,
+    "approvalMode": _check_agent_mode, "mcpServers": _check_agent_servers, "mcp-servers": _check_agent_servers,
+    "kind": _check_remote_agent,
+}
+# The keys read in each kind of file; the others named are read to be handed to these (shell, a remote agent's).
+_FRONTMATTER_KEYS = {
+    "skill": (*SKILL_KEYS, "shell"), "command": (*SKILL_KEYS, "shell"),
+    "agent": ("permissionMode", "mcpServers", "hooks"),
+    "qwen-agent": ("approvalMode", "permissionMode", "mcpServers", "hooks"),
+    "copilot-agent": ("mcp-servers",), "gemini-agent": ("kind", "agent_card_url", "agent_card_json", "auth"),
+}
 
 
 # ---- an editor's settings ----------------------------------------------------------------------------------
@@ -3695,6 +4783,80 @@ def _check_programs(run: _Run) -> None:
                      "library (python3.dll beside python.exe), and side-loading looks the same")
         run.add("file.executable", parts, f"{said}. This check does not read programs: find out what it is before "
                                           "the agent uses this", level="high" if system else "medium")
+
+
+# ---- GitHub Copilot CLI's extensions (COPILOT_EXTENSIONS) ---------------------------------------------------
+
+def _extension_folder(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The folder of the extension a file below .github/extensions is in (".github/extensions/NAME"), or None for
+    a file directly in .github/extensions."""
+    lowered = tuple(part.lower() for part in parts)
+    wanted = AgentFiles(EXTENSION, COPILOT_EXTENSIONS).parts
+    for at in range(len(parts) - len(wanted) - 1):
+        if lowered[at:at + len(wanted)] == wanted:
+            return parts[:at + len(wanted) + 1]
+    return None
+
+
+def _extension_entries(run: _Run, parts: tuple[str, ...],
+                       extensions: dict[tuple[str, ...], tuple[str, ...]]) -> tuple[str, ...]:
+    """The entry files (EXTENSION_ENTRIES) in the folder of the extension a file is in; none where it is in no
+    extension. Looked for once a folder, in `extensions`."""
+    folder = _extension_folder(parts)
+    if folder is None:
+        return ()
+    if folder not in extensions:
+        place = os.path.join(run.root, *folder)
+        # A folder that cannot be listed, or holds more entries than are looked at, counts as an extension's.
+        names = {name: name for name in EXTENSION_ENTRIES}
+        try:
+            with os.scandir(place) as listing:
+                listed = list(itertools.islice(listing, MAX_FILES + 1))
+            if len(listed) <= MAX_FILES:
+                names = {entry.name.lower(): entry.name for entry in listed}
+        except OSError:
+            pass
+        extensions[folder] = tuple(names[name] for name in EXTENSION_ENTRIES if name in names)
+    return extensions[folder]
+
+
+def _check_extension(run: _Run, parts: tuple[str, ...], path: str,
+                     extensions: dict[tuple[str, ...], tuple[str, ...]]) -> bool:
+    """A file of a Copilot CLI extension ("copilot.extension"): medium for an entry file, low for another file of
+    its folder. Its text is not read; its SHA-256, of its whole content, holds an accept entry to that content.
+    False when the file is too large to be read whole (said in not_read)."""
+    digest, size = hashlib.sha256(), 0
+    try:
+        with open(path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_PROGRAM_BYTES or size > run.program_bytes_left:
+                    break
+                digest.update(chunk)
+    except OSError as exc:
+        run.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+        return False
+    if size > MAX_PROGRAM_BYTES or size > run.program_bytes_left:
+        run.not_read(parts, f"a file of a GitHub Copilot CLI extension larger than {MAX_PROGRAM_BYTES} bytes, or past "
+                            f"the scan's limit of {MAX_PROGRAM_TOTAL_BYTES} bytes of programs: read it yourself")
+        return False
+    run.program_bytes_left -= size
+    run.scan.files.append((_shown_path(parts), EXTENSION, digest.hexdigest()))
+    folder = _extension_folder(parts) or parts[:-1]
+    entries = extensions.get(folder, ())
+    name = _shown_path(folder)
+    said = ("Copilot CLI runs it as a separate Node.js process with your privileges, in every session in this "
+            "repository once extensions are switched on (an experimental feature), and from 1.0.124 without a "
+            "launch prompt in a project you trust. This check does not read the code: read it before you trust "
+            "the folder")
+    if len(parts) == len(folder) + 1 and parts[-1] in entries:
+        run.add("copilot.extension", parts, f"the entry file of the GitHub Copilot CLI extension {name}: {said}",
+                level="medium")
+    else:
+        shown = ", ".join(printable(entry, limit=40) for entry in entries)
+        run.add("copilot.extension", parts, f"a file of the GitHub Copilot CLI extension {name}, whose entry file "
+                                            f"({shown}) may load it: {said}", level="low")
+    return True
 
 
 def reaches(finding: Finding, level: str) -> bool:
