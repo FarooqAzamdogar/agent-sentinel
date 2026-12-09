@@ -1,12 +1,14 @@
 """`agent-sentinel replay`: an audit log's calls decided again under another policy (agent_sentinel/cli_replay.py)."""
 
 import json
+import time
 import unittest
+import weakref
 from unittest import mock
 
 from cli_support import TempFolderTest, run_cli
 from support import INJECTION
-from agent_sentinel import Firewall, Policy, cli_replay, templates
+from agent_sentinel import Firewall, Policy, auditlog, cli_replay, templates
 from agent_sentinel.firewall import MAX_LOGGED_ARGS_CHARS
 
 TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
@@ -281,6 +283,110 @@ class WhatCannotBeReplayed(ReplayTest):
         self.assertEqual(data["results"], 1)
 
 
+class Requests(ReplayTest):
+    """What the client and the servers sent besides calls: the policy's client_requests and server_requests."""
+
+    SECTIONS = {"default": "allow", "client_requests": {"completion/complete": "block"},
+                "server_requests": {"sampling/createMessage": "block"}}
+
+    def refused_as_the_proxy_refuses(self, firewall):
+        """A client's request and a server's, refused by their sections as mcp_proxy logs them."""
+        verdict = firewall.policy.client_request_verdict("completion/complete")
+        firewall.block("completion/complete", verdict.reason, event="client_request", public_reason=verdict.public,
+                       rule=verdict.rule)
+        verdict = firewall.policy.server_request_verdict("sampling/createMessage")
+        firewall.block("server:sampling/createMessage", verdict.reason, "server_request", rule=verdict.rule)
+
+    def record(self, event, tool, action="block", rule=None, server="files"):
+        return {"time": "2026-12-09T10:00:00+00:00", "event": event, "server": server, "tool": tool,
+                "action": action, "rule": rule}
+
+    def test_requests_the_sections_refused_are_decided_again(self):
+        firewall = self.firewall(self.SECTIONS)
+        firewall.check_call("read_file", {"path": "a.txt"})
+        self.refused_as_the_proxy_refuses(firewall)
+        code, out, _ = self.replay({"default": "allow"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("client request completion/complete  block -> allow  (now: (none); "
+                      "then: client_requests.completion/complete)", out)
+        self.assertIn("server request server:sampling/createMessage  block -> allow", out)
+        self.assertIn("Calls: 1 in the log: 1 unchanged", out)
+        self.assertIn("Requests (client_requests, server_requests): 2 in the log: 0 unchanged, 2 changed", out)
+        code, out, _ = self.replay(self.SECTIONS)
+        self.assertEqual(code, 0, out)
+        self.assertIn("No verdict would change", out)
+        self.assertIn("2 in the log: 2 unchanged", out)
+
+    def test_a_log_of_requests_alone_is_replayed(self):
+        self.refused_as_the_proxy_refuses(self.firewall(self.SECTIONS))
+        code, data = self.replay_json({"default": "allow", "client_requests": {"*": "block"}})
+        self.assertEqual(code, 1)
+        self.assertEqual(data["calls"], 0)
+        requests = data["requests"]
+        self.assertEqual((requests["in_log"], requests["replayed"], requests["unchanged"], requests["changed"]),
+                         (2, 2, 1, 1))
+        self.assertEqual(requests["changes_by_kind"], {"block -> allow": 1})
+        change = requests["changes"][0]
+        self.assertEqual((change["event"], change["tool"], change["old"], change["new"], change["rule_then"]),
+                         ("server_request", "server:sampling/createMessage", "block", "allow",
+                          "server_requests.sampling/createMessage"))
+        self.assertIsNotNone(change["ref"])
+
+    def test_a_request_the_scan_let_through_is_refused_by_a_new_section(self):
+        self.audit = self.write_log("audit.jsonl", [
+            self.record("server_request", "server:notifications/message", action="allow"),
+            self.record("server_request", "server:notifications/message", action="note"),  # decides nothing
+        ])
+        code, out, _ = self.replay({"default": "allow", "server_requests": {"notifications/*": "block"}})
+        self.assertEqual(code, 1)
+        self.assertIn("server:notifications/message  allow -> block  (now: server_requests.notifications/*", out)
+        self.assertIn("1 in the log: 0 unchanged, 1 changed", out)
+        self.assertEqual(self.replay({"default": "allow"})[0], 0)
+
+    def test_the_hook_s_elicitation_is_decided_by_server_requests(self):
+        self.audit = self.write_log("audit.jsonl", [
+            self.record("server_request", "docs:elicitation/create", rule="server_requests.elicitation/create",
+                        server="claude-code"),
+        ])
+        code, out, _ = self.replay({"default": "allow"})
+        self.assertEqual(code, 1)
+        self.assertIn("server request docs:elicitation/create  block -> allow", out)
+        self.assertEqual(self.replay({"default": "allow", "server_requests": {"*": "block"}})[0], 0)
+
+    def test_a_request_refused_by_another_check_is_counted_not_guessed(self):
+        firewall = self.firewall(self.SECTIONS)
+        firewall.refuse("server:sampling/createMessage", "the whole server is quarantined", event="server_request",
+                        rule="quarantine")
+        firewall.block("server:elicitation/create", "it asks for a password", event="server_request",
+                       rule="elicitation.secret_field")
+        firewall.refuse("completion/complete", "too many requests are waiting", event="client_request",
+                        rule="malformed")
+        code, out, _ = self.replay({"default": "allow"})
+        self.assertEqual(code, 1)
+        self.assertNotIn("->", out.split("Requests")[0])
+        self.assertIn("3 in the log: 0 unchanged, 0 changed, 3 not replayed", out)
+        self.assertIn("decided by a check the log cannot replay: 3", out)
+
+    def test_a_request_whose_method_cannot_be_told_is_counted_not_guessed(self):
+        self.audit = self.write_log("audit.jsonl", [
+            self.record("client_request", "m" * 200 + "...", rule="client_requests.*"),  # shortened by the proxy
+            self.record("server_request", "sampling/createMessage", rule="server_requests.*"),  # no "server:"
+            self.record("server_request", "server:", rule="server_requests.*"),
+            self.record("client_request", {"not": "text"}, rule="client_requests.*"),
+        ])
+        code, out, _ = self.replay({"default": "allow"})
+        self.assertEqual(code, 1)
+        self.assertIn("a request whose method the log does not tell: 4", out)
+        self.assertNotIn("->", out)
+
+    def test_a_request_monitor_mode_let_through_was_refused(self):
+        self.refused_as_the_proxy_refuses(self.firewall(self.SECTIONS, monitor=True))
+        code, out, _ = self.replay(self.SECTIONS)
+        self.assertEqual(code, 0, out)
+        code, out, _ = self.replay({"default": "allow"})
+        self.assertIn("2 changed (block -> allow 2)", out)
+
+
 class FailingClosed(ReplayTest):
     def test_a_broken_chain_is_refused(self):
         firewall = self.firewall()
@@ -368,6 +474,65 @@ class FailingClosed(ReplayTest):
         _, data = self.replay_json(STRICTER, "--since", "2026-12-05")
         self.assertEqual((data["calls"], data["before_since"]), (1, 1))
         self.assertEqual(self.replay(STRICTER, "--since", "someday")[0], 2)
+
+
+class Bounds(ReplayTest):
+    """A replay's time and memory are bounded by its bounds, whatever the calls of the log hold."""
+
+    @staticmethod
+    def call(number, args, tool="write_note"):
+        return {"time": f"2026-12-09T10:{number // 60 % 60:02d}:{number % 60:02d}+00:00", "event": "call",
+                "server": "notes", "session": "s", "tool": tool, "action": "allow", "call_id": f"c{number}",
+                "args": args}
+
+    def test_a_log_of_large_calls_is_replayed_within_a_fixed_time(self):
+        # Arguments of many small JSON values, just under the logging limit, cost the most to check.
+        args = {"a": [{} for _ in range((MAX_LOGGED_ARGS_CHARS - 2_000) // 4)]}
+        self.audit = self.write_log("audit.jsonl", [self.call(number, args) for number in range(8)])
+        started = time.monotonic()
+        code, data = self.replay_json({"default": "allow"})
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((code, data["unchanged"]), (0, 8))
+
+    def test_no_call_keeps_its_arguments_once_it_is_checked(self):
+        """Its memory grows with the sessions, not with the arguments of the calls it checked."""
+        class Arguments(dict):  # a dict that a weak reference can follow
+            pass
+
+        kept = []
+        read = auditlog.iter_records
+
+        def records(path, on_line=None):
+            for record in read(path, on_line=on_line):
+                # The call before the last is behind the replay: nothing may hold its arguments any more.
+                kept.append(sum(alive() is not None for alive in alive_args[:-1]))
+                if isinstance(record, dict) and isinstance(record.get("args"), dict):
+                    record["args"] = Arguments(record["args"])
+                    alive_args.append(weakref.ref(record["args"]))
+                yield record
+
+        alive_args = []
+        firewall = self.firewall(FLOW)
+        for number in range(30):
+            firewall.check_call("read_file", {"path": f"{number}.txt", "padding": "x" * 1000})
+        firewall.check_call("send_email", {"to": "bob@example.com"})
+        with mock.patch.object(auditlog, "iter_records", records):
+            code, out, _ = self.replay(FLOW)
+        # The reads' results reach the agent in the replay (none was delivered when the log was written), and the
+        # marks they set, worked out when each read was checked, stop the e-mail.
+        self.assertEqual(code, 1, out)
+        self.assertIn("send_email  allow -> block", out)
+        self.assertEqual(len(alive_args), 31)
+        self.assertEqual(max(kept), 0)
+
+    def test_more_arguments_than_one_replay_checks_are_refused(self):
+        self.audit = self.write_log("audit.jsonl", [self.call(number, {"text": "x" * 100}) for number in range(3)])
+        with mock.patch.object(cli_replay, "MAX_REPLAYED_ARGUMENT_CHARS", 250):
+            code, out, err = self.replay(OLD)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("MiB of arguments", err)
+        self.assertIn("--since", err)
+        self.assertEqual(self.replay(OLD)[0], 0)
 
 
 class Output(ReplayTest):
