@@ -700,7 +700,7 @@ class Packages(unittest.TestCase):
         self.assertEqual(levels("uvx", "mcp-server-git==2026.12.5"), [])
         self.assertEqual(levels("npx", "mcp-server-git@1.0.0"), [])  # another registry, another package
         # The servers of the advisories of October and November 2026: the last version each counts, and its fix.
-        for words, fixed in ((("uvx", "mcp-atlassian==0.24.7"), ("uvx", "mcp-atlassian==0.24.8")),
+        for words, fixed in ((("uvx", "mcp-atlassian==0.24.8"), ("uvx", "mcp-atlassian==0.24.9")),
                              (("npx", "@zereight/mcp-gitlab@3.1.1"), ("npx", "@zereight/mcp-gitlab@3.1.2")),
                              (("npx", "mcp-server-kubernetes@4.1.9"), ("npx", "mcp-server-kubernetes@4.2.0")),
                              (("uvx", "jupyter-mcp-server==2.1.2"), ("uvx", "jupyter-mcp-server==2.1.3")),
@@ -1223,7 +1223,7 @@ class TheListAsItStands(unittest.TestCase):
             (("uvx",), "mcp-proxy", "0.3.0", "0.13.2", "0.13.3", "GHSA-8grc-q47q-7v3r"),
             (("npx", "-y"), "n8n-mcp", None, "2.101.0", "2.101.1", "GHSA-gwj8-fp64-q94q, GHSA-68rj-xv59-f2ch"),
             (("uvx",), "awslabs.aws-healthomics-mcp-server", "0.0.9", "0.1.9", "0.1.10",
-             "CVE-2026-142134 (GHSA-4h8f-6284-fpxp)"),
+             "CVE-2026-142134 (GHSA-4h8f-6284-fpxp, GHSA-vwq6-4j3w-7rgx)"),
             (("npx", "-y"), "mcp-ssh-manager", None, "4.4.6", "4.4.7", "GHSA-w6p4-h278-pj6q from 4.3.4 to 4.4.6"),
         ):
             pin = "==" if runner == ("uvx",) else "@"
@@ -1240,6 +1240,44 @@ class TheListAsItStands(unittest.TestCase):
         self.assertIn("its stdio-to-remote client mode is not affected by that one", text)
         # the PyPI name is compared as the index compares it
         self.assertEqual(len(self.said("uvx", "awslabs-aws-healthomics-mcp-server==0.1.0")), 1)
+
+    def test_the_servers_of_the_advisories_of_2026_12_09(self):
+        # CircleCI's five advisories count every version up to 0.19.1 between them; context-mode's two (unreviewed,
+        # no package in GitHub's database) count those before 2.0.0; mcp-atlassian's three count 0.24.8 too.
+        for runner, name, last, fixed, ids in (
+            (("npx", "-y"), "@circleci/mcp-server-circleci", "0.19.1", "0.19.2",
+             "CVE-2026-95858 (GHSA-xv5j-cwgj-22r4) from 0.16.1 to 0.19.1"),
+            (("npx", "-y"), "context-mode", "1.0.169", "2.0.0",
+             "CVE-2026-147799 (GHSA-pwgv-w335-7m86), CVE-2026-147795 (GHSA-h64w-fwc4-h8x6)"),
+            (("uvx",), "mcp-atlassian", "0.24.8", "0.24.9", "GHSA-v86x-v63q-987r"),
+        ):
+            pin = "==" if runner == ("uvx",) else "@"
+            for version in ("0.0.1", last):
+                with self.subTest(name=name, version=version):
+                    self.assertIn(ids, self.warned(runner, f"{name}{pin}{version}", fixed))
+            for version in (fixed, "9.0.0"):
+                with self.subTest(name=name, version=version):
+                    self.assertEqual(self.said(*runner, f"{name}{pin}{version}"), [])
+        circleci = self.said("npx", "-y", "@circleci/mcp-server-circleci@0.16.1")[0]
+        for said in ("CVE-2026-95856 (GHSA-m9x7-h9px-p447) before 0.16.1", "GHSA-4pxc-9x5p-39fc",
+                     "under stdio", "deprecated"):  # the fix of 0.16.1 covers the HTTP mode only: stdio is not safe
+            self.assertIn(said, circleci)
+        self.assertIn("CONTEXT_MODE_SECURITY_BUNDLE_PATH", self.said("npx", "context-mode@1.0.169")[0])
+        atlassian = self.said("uvx", "mcp-atlassian==0.24.8")[0]
+        for said in ("GHSA-m2p2-rqh6-2xpx", "CVE-2026-149066", "GHSA-7cp7-gqfv-hg7x", "GHSA-pxv4-r367-pv88",
+                     "READ_ONLY_MODE"):
+            self.assertIn(said, atlassian)
+        # Ids only: the fastmcp and HealthOmics entries already counted these versions.
+        fastmcp = self.said("uvx", "fastmcp==4.2.0")[0]
+        self.assertIn("GHSA-39hv-x76v-j25m", fastmcp)
+        self.assertIn("GHSA-p3jh-m45x-q6fj", fastmcp)
+        self.assertIn("GHSA-vwq6-4j3w-7rgx", self.said("uvx", "awslabs.aws-healthomics-mcp-server==0.1.9")[0])
+
+    def test_an_advisory_of_another_project_with_a_taken_npm_name_is_not_listed(self):
+        # CVE-2026-147531 is about amafjarkasi's electron-mcp-server; the npm name is another project's.
+        self.assertIn("CVE-2026-147531", advisories.__doc__)
+        self.assertNotIn("electron-mcp-server", [entry.name for entry in advisories.VULNERABLE])
+        self.assertEqual(self.said("npx", "-y", "electron-mcp-server@1.5.1"), [])
 
     def test_mcp_remote_s_server_side_request_forgery_is_named_as_known_and_not_listed(self):
         # CVE-2026-51994 has no fixed version anywhere, so no entry can say what to update to.
