@@ -105,7 +105,8 @@ DESCRIPTION = (
 EPILOG = """\
 clients:
   claude-desktop, cursor (add --project for .cursor/mcp.json), vscode (.vscode/mcp.json),
-  claude-code (.mcp.json), windsurf: their configuration is edited.
+  claude-code (.mcp.json), windsurf, copilot (~/.copilot/mcp-config.json; add --project for
+  .github/mcp.json): their configuration is edited.
   cline, antigravity, codex, other: an entry to paste is printed (give the server command after --).
 
 examples:
@@ -204,7 +205,9 @@ def add_config_arguments(parser: argparse.ArgumentParser) -> None:
     """The options that choose the configuration file (wrap and unwrap share them)."""
     parser.add_argument("--config", metavar="FILE", help="the configuration file (default: the client's usual one)")
     parser.add_argument("--project", action="store_true",
-                        help="cursor: the project's .cursor/mcp.json in this folder, not the user's ~/.cursor/mcp.json")
+                        help="cursor: the project's .cursor/mcp.json in this folder, not the user's "
+                             "~/.cursor/mcp.json; copilot: the repository's .github/mcp.json, not the user's "
+                             "~/.copilot/mcp-config.json")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -284,9 +287,21 @@ def open_config(client: str, config: str | None, project: bool) -> ConfigFile:
 
 
 def servers_of(config: ConfigFile, client: str) -> dict[str, Any]:
-    key = CLIENTS[client].servers_key
-    servers = config.document.get(key)
-    if servers is None:
+    try:
+        key, servers = clients.servers_in(client, config.document)
+    except ValueError as exc:
+        raise CommandError(f"{config.path} cannot be changed: {exc}; fix it by hand first") from exc
+    if key is None and not servers:  # an empty file holds no server in either form
+        key = CLIENTS[client].servers_key
+    if key is None:
+        # The bare form has no member to change entries in (config_file.edited_text), and a new "mcpServers"
+        # would make the file hold both forms.
+        raise CommandError(
+            f"{config.path} holds its servers at its top level (the bare form {CLIENTS[client].label} also reads), "
+            f"which wrap and unwrap do not change. Move the entries under \"{CLIENTS[client].servers_key}\", or "
+            f"print an entry to paste:\n  agent-sentinel wrap --client {client} --policy POLICY --name NAME -- "
+            "<server command>")
+    if key not in config.document:
         raise CommandError(f"{config.path} has no \"{key}\" section, so there is nothing to change")
     if not isinstance(servers, dict):
         raise CommandError(f"in {config.path}, \"{key}\" is not an object ({{ ... }}); fix it by hand first")
@@ -735,6 +750,8 @@ def _print_snippet(args: argparse.Namespace) -> int:
     entry: dict[str, Any] = {"command": command[0], "args": command[1:]}
     if args.client == "vscode":
         entry = {"type": "stdio", **entry}
+    elif args.client == "copilot":  # as GitHub's example of the user's file writes a server
+        entry = {"type": "local", **entry, "tools": ["*"]}
     # Named after the server command too, so that two entries printed for two servers given the same name
     # never share a pins file.
     pins = pins_file(settings, args.client, label, "\0".join(command))

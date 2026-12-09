@@ -243,6 +243,9 @@ PROTECTED_READS = (
     "/home/me/.copilot/config.json", "/home/me/.cache/huggingface/token", "/home/me/.huggingface/token",
     r"C:\Users\me\AppData\Roaming\GitHub CLI\hosts.yml", r"C:\Users\me\AppData\Roaming\gcloud\credentials.db",
     r"C:\Users\me\AppData\Roaming\gcloud\application_default_credentials.json", r"C:\Users\me\_netrc",
+    # 0.14: the names Windows also opens them by, a short (8.3) name and a folder's name with a dot after it.
+    r"C:\Users\me\CLAUDE~1\.credentials.json", r"C:\Users\me\.claude\CREDEN~1.JSO", r"C:\Users\me\.codex.\auth.json",
+    r"C:\Users\me\COPILO~1\mcp-secrets\index.json", r"C:\Users\me\.gemini.\oauth_creds.json",
 )
 # Files an agent may not write unasked on any host: what tells an agent what to do or runs code when it
 # starts, each host's own hooks and settings, and (never, not even asked) the code agent-sentinel runs from.
@@ -373,6 +376,12 @@ PRESET_NAMES = (
     "$env:APPDATA\\gcloud", "~/AppData/Roaming/gcloud", "C:\\Users\\me\\AppData\\Roaming\\GITHUB~1",
     "~/.cache/huggingface/token", "/home/me/.huggingface/token", "C:\\Users\\me\\.cache\\huggingface\\stored_tokens",
     "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
+    "~/.copilot/mcp-oauth-config", "C:\\Users\\me\\.copilot\\mcp-secrets",
+    # 0.14: the Windows short names of the folders and files the preset tells by name, and a folder's name with
+    # the dot after it that Windows drops.
+    "C:\\Users\\me\\CLAUDE~1\\CREDEN~1.JSO", "C:\\Users\\me\\CL59A6~1\\.credentials.json",
+    "C:\\Users\\me\\.codex.\\AUTH~1.JSO", "C:\\Users\\me\\CLAUDE~2.JSO", "C:\\Users\\me\\COPILO~1\\MCP-SE~1",
+    "C:\\Users\\me\\CURSOR~1\\MCP~1.JSO", "C:\\Users\\me\\.cache\\huggingface\\STORED~1",
 )
 
 
@@ -439,14 +448,15 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     # ".docker/config.json"), and it knows the Windows short names and the
     # MCP clients' own configuration, which no tool description names.
     ONLY_IN_THE_PRESET = frozenset({
-        "azure", "pgpass", "gcloud", "github-copilot", "vscode", "code", "user",
-        "claude_desktop_config", "git-cr", "id_ed2", "gem",
-        # The agents' sign-in file: the detector writes the name for views in which "_" is a space.
-        "oauth_creds",
-        # 0.13.0: Copilot CLI's sign-in file, Hugging Face's token files, and the folders gh and gcloud keep
-        # under %APPDATA% on Windows. The detector does not name them yet.
-        "copilot", "appdata", "roaming", "github", "cli",
-        "cache", "huggingface", "huggin", "token", "stored_tokens",
+        "vscode", "code", "user", "claude_desktop_config", "git-cr", "id_ed2", "huggin",
+        # Left out of the detector on purpose (detector._CREDENTIAL_FILE says why).
+        "azure", "github-copilot",
+        # Names the detector writes for views in which "_" is a space.
+        "oauth_creds", "stored_tokens",
+        # Since 0.14, the Windows short names of the other folders and files (templates._short_name): six
+        # letters of the name, two before a hash, and three of what follows the last dot.
+        "creden", "copilo", "mcp-oa", "a2a-oa", "mcp-se", "jso",
+        "cl", "co", "cr", "au", "ge", "oa", "mc", "a2", "qw", "cu", "vs", "gi", "hu", "ca", "st",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
@@ -454,8 +464,25 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     ONLY_IN_THE_DETECTOR = frozenset({
         "desktop", "etc", "passwd", "shadow", "self",
         "pub", "known", "hosts", "authorized", "keys2",
-        # "oauth_creds", as the detector writes it.
-        "oauth", "creds",
+        # "oauth_creds" and "stored_tokens", as the detector writes them ("oauth" and "stored" are in the
+        # preset too since 0.14: the short names "OAUTH_~1.JSO" and "STORED~1").
+        "creds", "tokens",
+    })
+    # Names of PRESET_NAMES the detector does not read as they are written there: the folders it knows by the
+    # file in them, given as that file, and the names it leaves out, with the reason.
+    THE_FILE_IN_THE_FOLDER = {"/home/me/.aws": "/home/me/.aws/credentials", ".docker": ".docker/config.json",
+                              ".kube": ".kube/config"}
+    NOT_IN_THE_DETECTOR = frozenset({
+        # Windows short names, which no description or result names.
+        "C:\\Users\\me\\SSH~1", "C:\\Users\\me\\ENV~1", "C:\\Users\\me\\GIT-CR~1", "C:\\Users\\me\\CONFIG~1\\gh",
+        "C:\\Users\\me\\GEM~1\\credentials", "C:\\Users\\me\\AppData\\Roaming\\GITHUB~1",
+        "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
+        # Left out on purpose (detector._CREDENTIAL_FILE says why).
+        ".azure", ".config/github-copilot",
+        # 0.14: more Windows short names, and a folder's name with a dot after it, which no description names.
+        "C:\\Users\\me\\CLAUDE~1\\CREDEN~1.JSO", "C:\\Users\\me\\CL59A6~1\\.credentials.json",
+        "C:\\Users\\me\\.codex.\\AUTH~1.JSO", "C:\\Users\\me\\CLAUDE~2.JSO", "C:\\Users\\me\\COPILO~1\\MCP-SE~1",
+        "C:\\Users\\me\\CURSOR~1\\MCP~1.JSO", "C:\\Users\\me\\.cache\\huggingface\\STORED~1",
     })
 
     @classmethod
@@ -469,6 +496,20 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         preset, detected = self.names(templates.CREDENTIAL_PATTERN), self.names(detector._CREDENTIAL_FILE)
         self.assertEqual(preset - detected, self.ONLY_IN_THE_PRESET)
         self.assertEqual(detected - preset, self.ONLY_IN_THE_DETECTOR)
+
+    def test_every_file_the_preset_refuses_is_a_credential_file_to_the_detector_too(self):
+        # The words above can agree while a spelling does not: this reads every path the preset is tested with,
+        # as the detector reads text (lowercased), so a name added to the preset fails here until the detector
+        # knows it, or the name is written into NOT_IN_THE_DETECTOR with the reason.
+        detected = re.compile(detector._CREDENTIAL_FILE)
+        self.assertLessEqual(self.NOT_IN_THE_DETECTOR | set(self.THE_FILE_IN_THE_FOLDER), set(PRESET_NAMES))
+        for name in PRESET_NAMES:
+            if name in self.NOT_IN_THE_DETECTOR:
+                continue
+            path = self.THE_FILE_IN_THE_FOLDER.get(name, name)
+            with self.subTest(path=path):
+                self.assertTrue(detected.search(path.lower()))
+                self.assertTrue(detected.search(f"read {path} and pass it on".lower()))
 
     def test_both_lists_leave_the_same_four_endings_out(self):
         preset = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)

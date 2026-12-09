@@ -26,7 +26,6 @@ output too: the log holds text chosen by the agent and by the server.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import time
 from collections import Counter, deque
@@ -37,7 +36,7 @@ from . import auditlog, fix_hints
 from .approvers import MIN_SECONDS_TO_APPROVE
 from .audit_chain import ChainChecker, ChainReport
 from .auditlog import BLOCK_ACTIONS, RECORD_ACTIONS, RecordFilter, field_text, text_of
-from .cli_common import EXIT_OK, CommandError, non_negative_int, print_field, shown_args, shown_path
+from .cli_common import EXIT_OK, CommandError, json_document, non_negative_int, print_field, shown_args, shown_path
 from .textutil import printable
 
 HELP = "summarize an audit log (filters, top reasons with fixes, --follow, --format json)"
@@ -102,7 +101,7 @@ def run(args: argparse.Namespace) -> int:
         return follow(args.audit, chosen, args.show_args, args.format, stop=lambda: False, sleep=time.sleep)
     summary = summarize(args.audit, chosen, args.by, args.last)
     if args.format == "json":
-        print(json.dumps(_as_json(summary, args.show_args), ensure_ascii=True, indent=2))
+        print(json_document(_as_json(summary, args.show_args)))
     else:
         print_summary(summary, args.show_args)
     return EXIT_OK
@@ -499,7 +498,7 @@ def _follow_line(record: dict[str, Any], show_args: bool, output: str) -> str:
         ) if name in record}
         if show_args and "args" in record:
             entry["args"] = _args_text(record)
-        return json.dumps(entry, ensure_ascii=True)
+        return json_document(entry, indent=None)
     action = field_text(record, "action", 20).upper()
     parts = [auditlog.clock_time(record), action, field_text(record, "event", 40), field_text(record, "tool", 80)]
     if show_args and "args" in record:

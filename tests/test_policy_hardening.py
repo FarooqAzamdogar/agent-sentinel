@@ -484,8 +484,11 @@ class AgentConfigurationIsWriteProtected(unittest.TestCase):
                 with self.subTest(tool=tool, path=path):
                     self.assertEqual(hooks[0].evaluate(tool, {argument: path, "content": "{}"}).action, "ask")
                     self.assertEqual(hooks[1].evaluate(tool, {argument: path, "content": "{}"}).action, "block")
-            # Reading through such a path is not a write: still allowed.
-            self.assertEqual(hooks[1].evaluate("Read", {"file_path": path}).action, "allow")
+            # Reading through such a path is not a write: still allowed, unless (0.14) the path goes through a
+            # folder the credential preset tells a file by, where it could name a sign-in file the preset misses.
+            through_a_credential_folder = parts[0] in (".claude", ".cursor", ".vscode")
+            self.assertEqual(hooks[1].evaluate("Read", {"file_path": path}).action,
+                             "block" if through_a_credential_folder else "allow")
         strict = Policy.from_dict(templates.template("strict", roots=(project,)))
         for path in (os.path.join(project, ".claude") + "/./settings.json", os.path.join(project, ".git") + "//hooks/x",
                      os.path.join(project, ".vscode", "x") + "/../settings.json"):
@@ -965,6 +968,215 @@ class TheOtherFoldersThroughAStream(unittest.TestCase):
                     self.assertLess(time.perf_counter() - start, 5.0)
 
 
+# Every read, search and listing tool of every template, and the arguments that name a file, a folder or a file
+# pattern ("path" for a tool whose argument names are not documented: its rules read every argument).
+PROXY_READ_CALLS = tuple((tool, argument) for tool, arguments in templates._PATH_ARGUMENTS.items()
+                         if tool not in templates.FILE_WRITE_TOOLS for argument in arguments)
+HOOK_READ_CALLS = (("Read", "file_path"), ("Grep", "path"), ("Grep", "glob"), ("Glob", "path"), ("Glob", "pattern"))
+READ_CALLS = {
+    "starter": PROXY_READ_CALLS, "strict": PROXY_READ_CALLS, "readonly": PROXY_READ_CALLS,
+    "claude-code": HOOK_READ_CALLS, "claude-code-strict": HOOK_READ_CALLS,
+    "copilot": (("view", "path"), ("glob", "pattern"), ("grep", "path"), ("rg", "path")),
+    "cursor": (("Read", "path"), ("Grep", "path")),
+    "gemini": (("read_file", "file_path"), ("list_directory", "dir_path"), ("glob", "dir_path"), ("glob", "path"),
+               ("glob", "pattern"), ("grep_search", "dir_path"), ("grep_search", "path"), ("grep_search", "include"),
+               ("grep_search", "include_pattern"), ("read_many_files", "include")),
+    "qwen": (("read_file", "file_path"), ("list_directory", "path"), ("glob", "path"), ("glob", "pattern"),
+             ("grep_search", "path"), ("grep_search", "glob")),
+}
+# The arguments that hold a list of paths.
+LIST_ARGUMENTS = ("paths", "include")
+
+
+class ACredentialFileSpelledInARoundaboutWay(unittest.TestCase):
+    """The credential preset is a text pattern: it names ".claude/.credentials.json", not ".claude/./.credentials.json"
+    or ".claude/x/../.credentials.json", which every system opens as the same file. Every read, search and listing
+    tool of every template let those through until 0.14 (a folder the preset counts whole, ".ssh", was refused).
+    Like the write rules, the read rules now refuse such a spelling, but only of a path that goes through a
+    folder the preset tells a credential file by: "src/../lib/x.py" is read as before."""
+
+    BACKSLASH = "\\"
+    ROUNDABOUT = ("~/.claude/./.credentials.json", "~/.claude/x/../.credentials.json", "~/.claude//.credentials.json",
+                  "~/.claude/a/b/../../.credentials.json", "~/.codex/./auth.json", "/home/u/.codex//auth.json",
+                  "~/.config/./gh/hosts.yml", "~/.config/x/../gcloud/credentials.db", "~/.gemini/./oauth_creds.json",
+                  "~/.qwen//oauth_creds.json", "~/.copilot/./config.json", "/proc/self/./environ",
+                  "/proc//self/environ", "~/.cursor/./mcp.json", "/w/repo/.vscode//mcp.json", "~/.gem/./credentials",
+                  "~/AppData/Roaming/./gcloud/x.json", "~/.cache/huggingface/./token", "~/.huggingface//token",
+                  "C:\\Users\\u\\.claude\\.\\.credentials.json", "C:\\Users\\u\\.config\\gh\\..\\gh\\hosts.yml",
+                  "C:\\Users\\u\\AppData\\Roaming\\Code\\.\\User\\mcp.json", "%APPDATA%\\GitHub CLI\\.\\hosts.yml",
+                  "C:\\Users\\u\\.claude::$INDEX_ALLOCATION\\.\\.credentials.json", "~/.ssh/./id_rsa")
+    # Ordinary reads: no roundabout spelling, or one that goes through no folder the preset tells a file by.
+    # (A folder a search starts in must be absolute on the system the test runs on: "/w" is not, on Windows.)
+    WORK = "C:/w/repo" if os.name == "nt" else "/w/repo"
+    ORDINARY = (f"{WORK}/src/app.py", f"{WORK}/src/../lib/util.py", "src//x.py", f"{WORK}/./README.md",
+                "../other/src/main.ts", "./notes.md", "~/.claude/projects/p/s.jsonl", "~/.config/nvim/init.lua",
+                f"{WORK}/docs/code/../user.md", f"{WORK}/.github/../src/x.py")
+    if os.name == "nt":  # elsewhere a path rule refuses any path with a backslash (matchers.PathMatcher)
+        ORDINARY += ("src\\..\\lib\\x.py",)
+
+    def call(self, tool, argument, value):
+        return tool, {argument: [value] if argument in LIST_ARGUMENTS else value}
+
+    def test_the_table_holds_every_template_with_a_tool_that_reads(self):
+        self.assertEqual(set(READ_CALLS) | {"monitor", "codex"}, set(templates.TEMPLATES))
+
+    def test_every_read_search_and_listing_tool_of_every_template_refuses_it(self):
+        for name, calls in READ_CALLS.items():
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in calls:
+                for path in self.ROUNDABOUT:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        self.assertEqual(policy.evaluate(*self.call(tool, argument, path)).action, "block")
+
+    def test_ordinary_reads_are_left_as_they_were(self):
+        for name, calls in READ_CALLS.items():
+            if name == "strict":
+                continue  # its reads must stay inside its root
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in calls:
+                for path in self.ORDINARY:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        self.assertNotEqual(policy.evaluate(*self.call(tool, argument, path)).action, "block")
+
+    def test_the_pattern_names_only_a_roundabout_path_through_such_a_folder(self):
+        pattern = re.compile(templates.ROUNDABOUT_SECRET_PATH_PATTERN, re.IGNORECASE)
+        for path in self.ROUNDABOUT:
+            with self.subTest(path=path):
+                self.assertTrue(pattern.search(path) or ".ssh" in path)
+        for path in (*self.ORDINARY, "~/.claude/.credentials.json", "~/.config/gh/hosts.yml", "~/.claudex/./a",
+                     "~/my.config/./gh", "https://example.com/.config/gh-pages", "~/.config:x y/./gh"):
+            with self.subTest(path=path):
+                self.assertIsNone(pattern.search(path))
+
+    def test_the_entries_before_it_keep_their_positions(self):
+        """A rule id names an entry by its position: the new entry comes after the ones 0.13.0 had."""
+        old = {"Read": 1, "Grep": 2, "Glob": 2}
+        new = {"Read": ["file_path"], "Grep": ["path", "glob"], "Glob": ["path", "pattern"]}
+        rules = templates.template("claude-code")["tools"]
+        for tool, count in old.items():
+            with self.subTest(tool=tool):
+                entries = rules[tool]["deny_args"]
+                self.assertNotIn(templates.ROUNDABOUT_SECRET_PATH_PATTERN, [entry.get("pattern") for entry in
+                                                                           entries[:count]])
+                self.assertEqual(entries[count:], templates.read_protection(tuple(new[tool])))
+                self.assertEqual({entry["pattern"] for entry in entries[count:]},
+                                 {templates.ROUNDABOUT_SECRET_PATH_PATTERN})
+
+    def test_a_megabyte_of_hostile_path_stays_quick(self):
+        pattern = re.compile(templates.ROUNDABOUT_SECRET_PATH_PATTERN, re.IGNORECASE)
+        hostile = ("/.claude" * 125_000, "/.claude/" * 110_000, ".config/" + "a" * 1_000_000, "/" * 1_000_000,
+                   "a/" * 500_000, "./" * 500_000, ("/.claude" + "/." * 40) * 10_000, "x" * 1_000_000 + "/.claude/./",
+                   "/proc/" * 160_000, "/appdata/roaming" * 60_000, ".claude:" * 125_000, "/." * 500_000)
+        for text in hostile:
+            with self.subTest(text=text[:16]):
+                start = time.perf_counter()
+                pattern.search(text)
+                self.assertLess(time.perf_counter() - start, 5.0)
+        # A long value is searched in parts by the policy (matchers.LONG_TEXT_CHARS): the spelling is still found.
+        policy = Policy.from_dict(templates.template("cursor"))
+        for value in ("a/" * 100_000 + ".claude/./.credentials.json", "/.claude/./" + "a" * 200_000 + "/.credentials"):
+            with self.subTest(value=value[:16]):
+                start = time.perf_counter()
+                self.assertEqual(policy.evaluate("Read", {"path": value}).action, "block")
+                self.assertLess(time.perf_counter() - start, 5.0)
+
+
+class ACredentialFileByAnotherWindowsName(unittest.TestCase):
+    """Windows opens a file or a folder by its short (8.3) name ("CLAUDE~1" for ".claude", "CREDEN~1.JSO" for
+    ".credentials.json", "CL59A6~1" after four names that start alike), and a folder by its name with dots or
+    blanks after it (".claude."). The credential preset, the roundabout-path rule and the sign-in folder rule
+    are text patterns, and named none of those: the read tools of the templates that have no path entry
+    (cursor, copilot, starter, readonly) read the sign-in files through them until 0.14.0's fix pass."""
+
+    BACKSLASH = "\\"
+    SPELLINGS = ("~/.claude./.credentials.json", "~/.claude /.credentials.json", "~/.claude. ./.credentials.json",
+                 "~/CLAUDE~1/.credentials.json", "~/.claude/CREDEN~1.JSO", "~/CLAUDE~1/CREDEN~1.JSO",
+                 "~/CL59A6~1/CR96D3~1.JSO", "C:\\Users\\u\\.claude.\\.credentials.json",
+                 "C:\\Users\\u\\CLAUDE~1\\.credentials.json", "~/.claude.::$INDEX_ALLOCATION/.credentials.json",
+                 "~/.codex./auth.json", "~/CODEX~1/AUTH~1.JSO", "~/.config./gh/hosts.yml",
+                 "~/CONFIG~1/GITHUB~1/apps.json", "~/.gemini./oauth_creds.json", "~/GEMINI~1/OAUTH_~1.JSO",
+                 "~/.gemini/MCP-OA~1.JSO", "~/.gemini/A2A-OA~1.JSO", "~/.gemini/GEMINI~1.JSO",
+                 "~/.qwen./oauth_creds.json", "~/QWEN~1/MCP-OA~1.JSO", "~/.copilot./config.json",
+                 "~/COPILO~1/CONFIG~1.JSO", "~/COPILO~1/mcp-secrets/index.json", "~/.copilot/MCP-SE~1/index.json",
+                 "~/.copilot./mcp-oauth-config/t.json", "~/.copilot/MCP-OA~1/t.json", "C:\\Users\\u\\CLAUDE~2.JSO",
+                 "C:\\Users\\u\\AppData\\Roaming\\Claude\\CLAUDE~1.JSO", "~/.cursor./mcp.json", "~/CURSOR~1/MCP~1.JSO",
+                 "/w/repo/VSCODE~1/mcp.json", "C:\\Users\\u\\AppData\\Roaming\\Code.\\User.\\mcp.json",
+                 "~/.gem./credentials", "~/GEM~1/CREDEN~1", "~/.cache./huggingface./token",
+                 "~/.cache/huggingface/STORED~1", "~/HUGGIN~1/token", "~/AppData./Roaming./gcloud/x.json",
+                 "C:\\Users\\u\\AppData\\Roaming\\GI1F2E~1\\hosts.yml", "~/.claude./x/../.credentials.json",
+                 "~/CLAUDE~1/./.credentials.json", "~/.ssh./id_rsa")
+    # Names with a "~" that stand for no credential file, and the agents' folders where no sign-in file is named.
+    WORK = "C:/w/repo" if os.name == "nt" else "/w/repo"
+    ORDINARY = ("notes~1.txt", f"{WORK}/NOTES~1.TXT", "~/projects/REPORT~1.PDF", "~/.claude./projects/p/s.jsonl",
+                "~/CLAUDE~1/projects/x.jsonl", "~/.claude/NOTES~1.MD", "src/HEAD~1.patch", "~/.config./nvim/init.lua",
+                f"{WORK}/docs/claude~1.md", "~/.copilot./logs/x.log", "~/CODEX~1/sessions/x.jsonl",
+                "~/.gemini./tmp/x.txt", f"{WORK}/backup~2/auth.json", f"{WORK}/CONFIG~1.JSO")
+    # The templates whose read tools have no path entry: the others' path entries refuse every short name, and
+    # every name that ends in a dot or a blank, on Windows, as they always have.
+    TEXT_ONLY = ("starter", "readonly", "copilot", "cursor")
+
+    def call(self, tool, argument, value):
+        return tool, {argument: [value] if argument in LIST_ARGUMENTS else value}
+
+    def test_every_read_search_and_listing_tool_of_every_template_refuses_it(self):
+        for name, calls in READ_CALLS.items():
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in calls:
+                for path in self.SPELLINGS:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        self.assertEqual(policy.evaluate(*self.call(tool, argument, path)).action, "block")
+
+    def test_names_with_a_tilde_that_name_no_credential_file_are_read_as_before(self):
+        for name in self.TEXT_ONLY:
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in READ_CALLS[name]:
+                for path in self.ORDINARY:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        self.assertNotEqual(policy.evaluate(*self.call(tool, argument, path)).action, "block")
+
+    def test_the_patterns_name_them_and_no_ordinary_name(self):
+        credential = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        roundabout = re.compile(templates.ROUNDABOUT_SECRET_PATH_PATTERN, re.IGNORECASE)
+        for path in self.SPELLINGS:
+            with self.subTest(path=path):
+                self.assertTrue(credential.search(path) or roundabout.search(path))
+        for path in self.ORDINARY:
+            with self.subTest(path=path):
+                self.assertIsNone(credential.search(path))
+                self.assertIsNone(roundabout.search(path))
+        # Everyday text with a "~" and a digit in it.
+        for text in ("git log HEAD~1", "git diff main~2 -- src/app.py", "git rebase -i claude~3", "cp a.txt a.txt~1",
+                     "echo ~1", "C:\\PROGRA~1\\Git\\bin\\git.exe", "C:\\Users\\ADALOV~1\\work\\app.py",
+                     "git show codex~2:auth.json", "ls ~/CLAUDE~1", "cat ~/.claude./settings.json"):
+            with self.subTest(text=text):
+                self.assertIsNone(credential.search(text))
+
+    def test_the_sign_in_folders_of_gemini_and_qwen_by_those_names_too(self):
+        pattern = re.compile(templates.SIGN_IN_FOLDER_PATTERN, re.IGNORECASE)
+        for value in ("~/.gemini.", "~/.gemini. /", "~/GEMINI~1", "~/GE12AB~1/", "~/.qwen./*.json", "~/QWEN~1/o*",
+                      "C:\\Users\\u\\.gemini.\\*", "~/.gemini.::$INDEX_ALLOCATION/*.json"):
+            with self.subTest(value=value):
+                self.assertTrue(pattern.search(value))
+        for value in ("~/.gemini./tmp/x.txt", "~/GEMINI~1/skills", "~/.qwen/skills", "~/QWEN~1/tmp/3f/x.txt",
+                      "docs/gemini~1.md"):
+            with self.subTest(value=value):
+                self.assertIsNone(pattern.search(value))
+
+    def test_a_megabyte_of_dots_blanks_and_short_names_stays_quick(self):
+        patterns = [re.compile(text, re.IGNORECASE) for text in (templates.CREDENTIAL_PATTERN,
+                    templates.ROUNDABOUT_SECRET_PATH_PATTERN, templates.SIGN_IN_FOLDER_PATTERN)]
+        hostile = ("/.claude" + "." * 1_000_000, "/.claude" + " ." * 500_000 + "x", ("/.claude" + ". " * 50) * 9_000,
+                   "/.gemini" + "." * 1_000_000 + "x", ("/.gemini" + "." * 40 + "x") * 20_000,
+                   "/claude~1" * 110_000, ("/cl12ab~1" + "." * 40) * 20_000, "/.copilot. /mcp-oa~" * 50_000,
+                   " ~1" * 330_000, ("/co" + "f" * 4 + "~1") * 110_000)
+        for text in hostile:
+            for pattern in patterns:
+                with self.subTest(text=text[:16], pattern=pattern.pattern[:16]):
+                    start = time.perf_counter()
+                    pattern.search(text)
+                    self.assertLess(time.perf_counter() - start, 5.0)
+
+
 # ---- R5: labels and the Rule of Two -----------------------------------------------------------------------
 
 class ExamplePolicyLabels(unittest.TestCase):
@@ -1168,7 +1380,13 @@ class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
              "http://db.internal:5432/", "http://metadata.google.internal/computeMetadata/v1/",
              "http://router.home.arpa/", "http://nas.lan/", "http://nas.LAN:8080/x", "http://wiki.corp/",
              "http://tv.home/", "http://files.intranet/", "http://db.private/", "http://metadata.goog/",
-             "http://router/", "https://app.localhost/", "https://printer.local/status")
+             "http://router/", "https://app.localhost/", "https://printer.local/status",
+             # 0.14: Fedora's and RHEL's names for this machine, Kubernetes' names inside a cluster, Consul's.
+             "http://localhost.localdomain/admin", "http://localhost4.localdomain4/admin",
+             "http://localhost6.localdomain6:8080/x", "http://localhost4/", "http://kubernetes.default/api",
+             "http://kubernetes.default.svc/api", "http://kubernetes.default.svc.cluster.local/api",
+             "http://redis.prod.svc:6379/", "http://vault.service.consul:8200/v1/secret",
+             "http://web.service.dc1.consul/")
     ADDRESSES = ("http://127.0.0.1:8080/admin", "http://2130706433/admin", "http://0x7f000001/admin",
                  "http://0177.0.0.1/admin", "http://127.1/admin", "http://0x7f.1/admin", "http://0x7f.0.0.1/admin",
                  "http://0x7f.0x0.0x0.0x1/admin", "http://0X7F.1/", "http://127.0.0.1./admin", "http://0/admin",
@@ -1191,7 +1409,10 @@ class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
               "https://127-0-0-1.example.com/", "https://1.1.1.1.example.com/", "https://0x.org/",
               "https://0x7f.example.com/", "https://example.com/127.0.0.1", "https://example.com/?host=localhost",
               "https://docs.python.org/3.13/library/re.html", "https://example.com:8443/x", "https://192.com/",
-              "https://example.com/0x7f.1", "https://example.com./x", "HTTPS://Example.COM/Page")
+              "https://example.com/0x7f.1", "https://example.com./x", "HTTPS://Example.COM/Page",
+              "https://svc.example.com/", "https://www.consul.io/docs", "https://default.example.com/",
+              "https://localdomain.example.com/", "https://kubernetes.io/docs/", "https://consul.example.com/",
+              "https://kubernetes.default.example.com/")
 
     def arguments(self, template, url):
         tool, argument = self.FETCHES[template]
@@ -1217,9 +1438,35 @@ class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
                 with self.subTest(template=template, url=url):
                     self.assertNotEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
 
+    def test_the_url_matcher_and_the_registry_check_take_their_names_from_the_same_lists(self):
+        """matchers._LOCAL_NAMES (never allowed in a url entry's hosts) and launch._THIS_MACHINE (a registry on
+        this machine) were lists of their own, without 0.14's names. Both are now made of templates' lists."""
+        from agent_sentinel import launch, matchers
+        names = (*templates.THIS_MACHINE_NAMES, *templates.METADATA_NAMES, *templates.LOCAL_NAMES)
+        self.assertEqual(set(matchers._LOCAL_NAMES), set(names))
+        self.assertEqual(set(launch._THIS_MACHINE), {*templates.THIS_MACHINE_NAMES, "127.0.0.1", "::1"})
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(templates.is_local_host_name(name))
+        # What the two did before is kept, and 0.14's names are added.
+        for name in ("localhost", "metadata", "metadata.google.internal", "metadata.goog", "instance-data",
+                     "localhost.localdomain", "localhost4.localdomain4", "localhost6", "kubernetes.default"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(PolicyError, "never allowed"):
+                    rules({"f": {"action": "allow", "allow_args": [{"arg": "u", "type": "url", "hosts": [name]}]}})
+        # A host of the policy's own network may still be allowed.
+        for name in ("gitlab.corp", "nexus.lan", "registry.prod.svc", "vault.service.consul"):
+            with self.subTest(name=name):
+                rules({"f": {"action": "allow", "allow_args": [{"arg": "u", "type": "url", "hosts": [name]}]}})
+        self.assertEqual(launch._addresses("http://localhost.localdomain:4873 http://localhost:4873"),
+                         [(False, "http://localhost.localdomain:4873"), (False, "http://localhost:4873")])
+        self.assertEqual(launch._addresses("http://nexus.lan:8081"), [(True, "http://nexus.lan:8081")])
+
     def test_the_names_are_declared_once_and_every_rule_is_made_from_them(self):
-        for suffix in ("localhost", "local", "internal", "arpa", "lan"):
+        for suffix in ("localhost", "local", "internal", "arpa", "lan", "localdomain", "localdomain4", "localdomain6",
+                       "svc", "consul"):
             self.assertIn(suffix, templates.LOCAL_SUFFIXES)
+        self.assertIn("kubernetes.default", templates.LOCAL_NAMES)
         hosts = templates.fetch_denies()[0]["hosts"]
         self.assertIn("localhost", hosts)
         for suffix in templates.LOCAL_SUFFIXES:

@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "agent-sentinel policy",
+  "description": "The policy file of agent-sentinel, for an editor's completion and checks. The loader (agent-sentinel validate) is stricter and decides: it also checks patterns, paths, hosts and what may go together.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string", "description": "Where an editor finds this schema. agent-sentinel ignores it and never fetches it."},
+    "default": {"$ref": "#/$defs/action", "description": "What happens to a call no tool rule matches. Default: block."},
+    "deny_args": {"type": "array", "items": {"$ref": "#/$defs/denyEntry"}, "description": "Argument values refused for every tool."},
+    "tools": {
+      "type": "object",
+      "description": "Tool rules by tool name; \"*\" in a name stands for anything.",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"anyOf": [{"$ref": "#/$defs/action"}, {"$ref": "#/$defs/toolRule"}]}
+    },
+    "server_requests": {"$ref": "#/$defs/methodRules", "description": "Which requests the server may send the client."},
+    "client_requests": {"$ref": "#/$defs/methodRules", "description": "Which requests the client may send the server."},
+    "injection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "block_severity": {"$ref": "#/$defs/severityOrNull", "description": "Default: high. null turns blocking off."},
+        "warn_severity": {"$ref": "#/$defs/severityOrNull", "description": "null gives no notice."},
+        "mark_at": {"$ref": "#/$defs/severityOrNull", "description": "null sets no mark."},
+        "mark": {"$ref": "#/$defs/label", "description": "Default: untrusted. Never sink."}
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "in_arguments": {"enum": ["block", "allow"]},
+        "in_results": {"enum": ["off", "redact", "block"]},
+        "known_values_from_env": {
+          "type": "array", "maxItems": 100,
+          "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+          "description": "Names of environment variables whose values are never sent. Never the values themselves."
+        },
+        "known_values_ignore_case": {"type": "array", "items": {"type": "string"}},
+        "canaries": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 8, "maxLength": 200}},
+        "patterns": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/secretFormat"}}
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_calls_per_minute": {"type": "integer", "minimum": 1},
+        "max_calls_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+        "max_distinct": {"$ref": "#/$defs/distinctLimits"},
+        "max_sink_bytes_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000000000},
+        "max_identical_calls": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "call_timeout_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400}
+      }
+    },
+    "flows": {"type": "array", "items": {"$ref": "#/$defs/flow"}},
+    "classify_by_annotations": {"type": "boolean"},
+    "hide_blocked_tools": {"type": "boolean"},
+    "require_labels": {"type": "boolean"},
+    "server_labels": {
+      "type": "object",
+      "maxProperties": 1000,
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/label"}}
+    },
+    "approvals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "refusal_window_seconds": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "max_refusals_per_tool": {"type": "integer", "minimum": 0, "maximum": 1000}
+      }
+    },
+    "hook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "config_changes": {"enum": ["audit", "block"]},
+        "treat_auto_as_non_prompting": {"type": "boolean"},
+        "policy_changes": {"enum": ["block", "audit"]},
+        "mcp_prompts": {"$ref": "#/$defs/methodRules", "maxProperties": 1000}
+      }
+    },
+    "schema_checks": {"$ref": "#/$defs/schemaChecks"}
+  },
+  "$defs": {
+    "action": {"enum": ["allow", "ask", "block"]},
+    "severityOrNull": {"enum": ["low", "medium", "high", null]},
+    "label": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
+    "labels": {"type": "array", "items": {"$ref": "#/$defs/label"}},
+    "commandClass": {"enum": ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host"]},
+    "commandClasses": {"type": "array", "items": {"$ref": "#/$defs/commandClass"}},
+    "shell": {"enum": ["bash", "powershell"]},
+    "texts": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "methodRules": {
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"enum": ["allow", "block"]}
+    },
+    "schemaChecks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {"enum": ["off", "warn", "enforce"]},
+        "results": {"enum": ["off", "warn", "enforce"]},
+        "undeclared_args": {"enum": ["allow", "block"]},
+        "remote_refs": {"enum": ["warn", "quarantine"]}
+      }
+    },
+    "distinctLimits": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["arg", "max"],
+        "properties": {
+          "arg": {"type": "string", "minLength": 1},
+          "max": {"type": "integer", "minimum": 1, "maximum": 1000}
+        }
+      }
+    },
+    "secretFormat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "prefix", "charset", "min_len", "max_len"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 60},
+        "prefix": {"type": "string", "pattern": "^[A-Za-z0-9_.:/+=@~-]{3,64}$"},
+        "charset": {"enum": ["alnum", "upper_alnum", "alnum_dash", "hex", "base64", "base64url"]},
+        "min_len": {"type": "integer", "minimum": 8, "maximum": 1024},
+        "max_len": {"type": "integer", "minimum": 8, "maximum": 1024}
+      }
+    },
+    "toolRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {"$ref": "#/$defs/action"},
+        "deny_args": {"type": "array", "items": {"$ref": "#/$defs/denyEntry"}},
+        "allow_args": {"type": "array", "items": {"$ref": "#/$defs/allowEntry"}},
+        "other_args": {"enum": ["allow", "block"]},
+        "max_calls_per_minute": {"type": "integer", "minimum": 1},
+        "labels": {"$ref": "#/$defs/labels"},
+        "command": {"$ref": "#/$defs/command"},
+        "max_calls_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+        "max_distinct": {"$ref": "#/$defs/distinctLimits"},
+        "schema_checks": {"$ref": "#/$defs/schemaChecks"},
+        "sources": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
+          "description": "Where the call's MCP server may come from, as Claude Code names it: sdk, plugin, user, project, local, dynamic, managed, enterprise, claudeai, agent."
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arg": {"type": "string", "minLength": 1},
+        "shell": {"$ref": "#/$defs/shell"},
+        "deny_classes": {"$ref": "#/$defs/commandClasses"},
+        "ask_classes": {"$ref": "#/$defs/commandClasses"},
+        "allow_programs": {"type": "array", "maxItems": 100, "items": {"type": "string"}},
+        "labels_by_class": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/commandClass"},
+          "additionalProperties": {"$ref": "#/$defs/labels"}
+        },
+        "unreadable": {"enum": ["ask", "block"]}
+      }
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["after", "action"],
+      "properties": {
+        "after": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/label"}},
+        "then": {"$ref": "#/$defs/label"},
+        "action": {"enum": ["ask", "block"]},
+        "unless_args": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/allowEntry"}},
+        "other_args": {"enum": ["allow", "block"]},
+        "args_from_marked": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "denyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["arg"],
+      "description": "One argument rule of deny_args: \"arg\" and exactly one matcher.",
+      "properties": {
+        "arg": {"type": "string", "minLength": 1, "description": "The argument's name, or \"*\" for every argument."},
+        "pattern": {"type": "string"},
+        "contains": {"type": "string", "minLength": 1},
+        "one_of": {"$ref": "#/$defs/texts"},
+        "starts_with": {"type": "string", "minLength": 1},
+        "ends_with": {"type": "string", "minLength": 1},
+        "no_options": {"const": true},
+        "type": {"enum": ["path", "url", "email", "command"]},
+        "roots": {"$ref": "#/$defs/texts"},
+        "or_above": {"type": "boolean"},
+        "hosts": {"$ref": "#/$defs/texts"},
+        "domains": {"$ref": "#/$defs/texts"},
+        "max_label_length": {"type": "integer", "minimum": 1, "maximum": 63},
+        "max_path_segment_chars": {"type": "integer", "minimum": 1},
+        "max_query_chars": {"type": "integer", "minimum": 1},
+        "classes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/commandClass"}},
+        "shell": {"$ref": "#/$defs/shell"},
+        "action": {"enum": ["block", "ask"]}
+      }
+    },
+    "allowEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["arg"],
+      "description": "One argument rule of allow_args or unless_args: \"arg\" and exactly one matcher.",
+      "properties": {
+        "arg": {"type": "string", "minLength": 1},
+        "pattern": {"type": "string"},
+        "one_of": {"$ref": "#/$defs/texts"},
+        "starts_with": {"type": "string", "minLength": 1},
+        "ends_with": {"type": "string", "minLength": 1},
+        "no_options": {"const": true},
+        "type": {"enum": ["path", "url", "email", "command"]},
+        "roots": {"$ref": "#/$defs/texts"},
+        "hosts": {"$ref": "#/$defs/texts"},
+        "schemes": {"$ref": "#/$defs/texts"},
+        "domains": {"$ref": "#/$defs/texts"},
+        "max_label_length": {"type": "integer", "minimum": 1, "maximum": 63},
+        "max_path_segment_chars": {"type": "integer", "minimum": 1},
+        "max_query_chars": {"type": "integer", "minimum": 1},
+        "classes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/commandClass"}},
+        "shell": {"$ref": "#/$defs/shell"},
+        "optional": {"type": "boolean"}
+      }
+    }
+  }
+}

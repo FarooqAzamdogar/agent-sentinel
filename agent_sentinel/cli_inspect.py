@@ -28,7 +28,6 @@ not answer, or its package is known malware.
 from __future__ import annotations
 
 import argparse
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,6 +40,7 @@ from .cli_common import (
     EXIT_OK,
     CommandError,
     full_path,
+    json_document,
     load_policy,
     shown_command,
     shown_path,
@@ -128,7 +128,7 @@ def run(args: argparse.Namespace) -> int:
     if args.format == "json":
         data = as_json(result, policy)
         data["launch"] = [{"level": line.level, "text": line.text} for line in launch]
-        print(json.dumps(data, indent=2, ensure_ascii=True))
+        print(json_document(data))
     elif args.format == "sarif":
         from . import sarif  # here: only this output needs it
 

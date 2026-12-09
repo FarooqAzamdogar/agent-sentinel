@@ -31,12 +31,20 @@ be read or the options are wrong; the other files are still scanned.
 from __future__ import annotations
 
 import argparse
-import json
 from dataclasses import dataclass, field
 from typing import Callable
 
 from . import stderr_lines
-from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, load_policy, read_input, readings
+from .cli_common import (
+    EXIT_ERROR,
+    EXIT_FAIL,
+    EXIT_OK,
+    CommandError,
+    json_document,
+    load_policy,
+    read_input,
+    readings,
+)
 from .detector import METADATA, RESULT, SEVERITY_ORDER, Finding, scan_views
 from .firewall import Firewall, shown_excerpt
 from .policy import Policy
@@ -222,7 +230,7 @@ def _print_json(scanned: list[_Scanned], blocked: list[_Scanned], threshold: _Th
         "files": files,
     }
     # ASCII only: valid JSON whatever the console's encoding, and no raw control characters.
-    print(json.dumps(output, ensure_ascii=True, indent=2))
+    print(json_document(output))
 
 
 def sarif_findings(scanned: list[_Scanned], show: Callable[[str], str]) -> list[tuple[str, str, str, str | None, None]]:

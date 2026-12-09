@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -168,6 +169,25 @@ class Version(unittest.TestCase):
             other = cli(*words)
             self.assertEqual((other.returncode, other.stdout), (0, done.stdout), words)
 
+    def test_the_readme_names_the_version_once_and_its_sample_output_names_none(self):
+        # Until 0.14.0 the README showed "agent-sentinel 0.6.0" as what --version and the proxy print.
+        from agent_sentinel import __version__
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\*\*Status: early version \(([\d.]+), alpha\)\.\*\*", readme), [__version__])
+        shown = [line for line in readme.splitlines()
+                 if line.startswith("agent-sentinel --version ") or "proxy starting (" in line]
+        self.assertEqual(len(shown), 2)  # the search works
+        for line in shown:
+            with self.subTest(line=line):
+                self.assertNotRegex(line, r"\d+\.\d+")
+                self.assertIn("agent-sentinel VERSION", line)
+
+    def test_the_readme_says_how_to_install_one_commit(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        install = readme.split("\n## Install\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn('python -m pip install "git+https://github.com/FarooqAzamdogar/agent-sentinel.git'
+                      '@FULL_COMMIT_ID"\n', install)
 
 
 class PrintingAServerCommand(unittest.TestCase):

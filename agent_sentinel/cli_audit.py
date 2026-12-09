@@ -22,6 +22,10 @@ is part of a file that is no longer the log: one file is read again from its
 start; with several files the command stops with exit code 2, because the
 log has one more file now. Files given in another order than oldest first
 are broken as given; the command then prints the order their names give.
+
+--format json prints one JSON document: the state, the counts, the problems,
+the last seq and hash, and the lines the text output gives. The exit code is
+the same.
 """
 
 from __future__ import annotations
@@ -41,7 +45,18 @@ from .audit_chain import (
     check_files,
     read_key_file,
 )
-from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shown_path
+from typing import Any
+
+from .cli_common import (
+    EXIT_FAIL,
+    EXIT_OK,
+    CommandError,
+    add_format_option,
+    captured_lines,
+    full_path,
+    json_document,
+    shown_path,
+)
 from .textutil import printable
 
 HELP = "check an audit log's hash chain and MACs (audit verify FILE [--key-file K])"
@@ -93,6 +108,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="exit 0 for a partly checked log (lines from agent-sentinel 0.5 or earlier at its "
                              "start, or records from a process that could not read it): records removed where the "
                              "chain cannot reach are then not detected")
+    add_format_option(verify)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -112,10 +128,35 @@ def run(args: argparse.Namespace) -> int:
         raise CommandError(f"cannot read {shown_path(exc.filename or '')}: {exc.strerror or type(exc).__name__}"
                            ) from exc
     allowed = (INTACT, EMPTY, PARTIAL) if args.allow_unchecked else (INTACT, EMPTY)
-    print_report(report, [printable(path, limit=300) for path in args.files], args.allow_unchecked)
-    if report.state == BROKEN:
-        _print_order_hint(args.files)
+    names = [printable(path, limit=300) for path in args.files]
+
+    def show() -> None:
+        print_report(report, names, args.allow_unchecked)
+        if report.state == BROKEN:
+            _print_order_hint(args.files)
+
+    if args.format == "json":
+        print(json_document(_as_json(report, names, report.state in allowed, captured_lines(show))))
+    else:
+        show()
     return EXIT_OK if report.state in allowed else EXIT_FAIL
+
+
+def _as_json(report: ChainReport, names: list[str], passed: bool, text: list[str]) -> dict[str, Any]:
+    """The check, as JSON. `passed`: whether it exits 0; `text`: the lines the text output gives."""
+    if report.key_given:
+        macs = "checked"
+    else:
+        macs = "not checked" if report.macs_present else "none"
+    return {
+        "files": names, "state": report.state, "passed": passed, "lines": report.lines,
+        "chained_records": report.chained, "first_seq": report.first_seq, "last_seq": report.last_seq,
+        "last_hash": report.last_hash, "unchained_prefix": report.unchained_prefix,
+        "unlinked_restarts": report.unlinked, "macs": macs, "mac_mismatches": report.mac_mismatches,
+        "problem_count": report.problem_count,
+        "problems": [printable(problem, limit=500) for problem in report.problems[:1 + SHOWN_PROBLEMS]],
+        "notes": [printable(note, limit=500) for note in report.notes], "text": text,
+    }
 
 
 def oldest_first(names: list[str]) -> list[str] | None:

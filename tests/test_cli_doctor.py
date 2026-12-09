@@ -94,6 +94,8 @@ class DoctorTest(IsolatedHomeTest):
     def statuses(self, *paths):
         code, out, err = self.doctor(*paths, json_output=True)
         report = json.loads(out)
+        self.assertEqual(next(iter(report)), "format_version")
+        self.assertEqual(report["format_version"], 1)
         return code, {server["name"]: server for config in report["configs"] for server in config["servers"]}, report
 
 
@@ -915,13 +917,14 @@ class PackagesAndSecrets(DoctorTest):
         }
         for words, package in cases.items():
             with self.subTest(words=words):
-                self.assertEqual(launch.unpinned_package(list(words))[0], package)
+                self.assertEqual([found[0] for found in map(launch.unpinned_spec, launch.runner_packages(list(words)))
+                                  if found], [package])
         for words in (("npx", "-y", "@scope/pkg@1.2.3"), ("npx", "pkg@1.2.3-beta.1"), ("uvx", "pkg==1.2.3"),
                       ("uvx", "pkg@1.2.3"), ("uvx", "--from", "pkg==0.6.2", "pkg"), ("npx", "./local/server"),
                       ("npx", "github:user/repo"), ("uvx", "git+https://x/y"), ("node", "server.js"),
                       ("npx",), ("npx", "-y"), ("uvx", "--from")):
             with self.subTest(words=words):
-                self.assertIsNone(launch.unpinned_package(list(words)))
+                self.assertFalse(any(map(launch.unpinned_spec, launch.runner_packages(list(words)))))
 
     def test_an_unpinned_package_is_a_warning_with_the_fix(self):
         code, out, _ = self.doctor(self.config({"s": self.wrapped("s", server=["npx", "-y", "some-mcp"])}))
@@ -1025,6 +1028,56 @@ class Files(DoctorTest):
         self.assertIn("Claude Desktop:", out)
         self.assertIn("1 Desktop Extension(s), which cannot be wrapped, so NOT protected: ant.dir.x", out)
         self.assertIn("Policies:", out)
+
+    def test_copilots_files_are_found_and_checked_in_both_forms(self):
+        # GitHub's "Adding MCP servers to GitHub Copilot CLI": the user's ~/.copilot/mcp-config.json under
+        # "mcpServers", and a repository's .github/mcp.json, here in "the bare top-level format".
+        user = self.write("user/.copilot/mcp-config.json", {"mcpServers": {
+            "good": self.wrapped("good"),
+            "plain": {"type": "local", "command": "npx", "args": ["x@1.0.0"], "env": {}, "tools": ["*"]}}})
+        project = self.write("project/.github/mcp.json", {
+            "bare": {"type": "local", "command": "npx", "args": ["y@1.0.0"]}})
+        code, servers, report = self.statuses()
+        self.assertEqual(code, 1)
+        self.assertEqual({name: server["status"] for name, server in servers.items()},
+                         {"good": "protected", "plain": "unprotected", "bare": "unprotected"})
+        found = {(config["client"], config["scope"], config["path"]) for config in report["configs"]}
+        self.assertEqual(found, {("copilot", "user", str(user)), ("copilot", "project", str(project))})
+        code, out, _ = run_cli("doctor")
+        self.assertIn("GitHub Copilot:", out)
+        self.assertIn("To fix: agent-sentinel wrap --client copilot", out)
+
+    def test_a_schema_member_of_a_copilot_file_in_the_bare_form_is_no_server(self):
+        self.write("project/.github/mcp.json", {"$schema": "https://example.com/mcp.schema.json",
+                                                "good": self.wrapped("good")})
+        code, servers, _ = self.statuses()
+        self.assertEqual((code, servers.keys()), (0, {"good"}))
+        code, out, _ = run_cli("doctor")
+        self.assertNotIn("$schema", out)
+
+    def test_copilot_home_that_is_no_full_path_is_said_and_its_file_is_not_looked_at(self):
+        self.write("project/cfg/mcp-config.json", {"mcpServers": {"plain": {"command": "npx", "args": ["x@1.0.0"]}}})
+        for value in ("cfg", "~/cfg"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"COPILOT_HOME": value}):
+                code, out, _ = run_cli("doctor")
+                self.assertEqual(code, 0)
+                self.assertIn(f"[warn] COPILOT_HOME is set to \"{value}\", which is no full path, so GitHub Copilot's "
+                              "own MCP file (mcp-config.json) was not looked at", out)
+                code, out, _ = run_cli("doctor", "--format", "sarif")
+                self.assertIn("doctor.config-unreadable", out)
+        with mock.patch.dict(os.environ, {"COPILOT_HOME": str(self.project / "cfg")}):
+            code, out, _ = run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertNotIn("COPILOT_HOME", out)
+        code, out, _ = run_cli("doctor", "--config", str(self.project / "cfg" / "mcp-config.json"))
+        self.assertNotIn("COPILOT_HOME", out)
+
+    def test_copilot_servers_in_both_forms_fail_and_are_not_guessed(self):
+        self.write("project/.github/mcp.json", {"mcpServers": {"a": self.wrapped("a")}, "b": {"command": "npx"}})
+        code, out, _ = run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be read: it holds servers both under \"mcpServers\" and at its top level (\"b\")", out)
+        self.assertNotRegex(out, r"\[ok\]\s+a\s+protected")
 
     def test_nothing_found_is_not_a_failure(self):
         code, out, _ = run_cli("doctor")

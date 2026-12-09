@@ -206,6 +206,7 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
         "sources": ["tools.t.sources"],
     }
     TOP_LEVEL_KEYS = {
+        "$schema": [],  # for editors: the loader takes it and reads nothing from it
         "default": ["default"],
         "deny_args": ["deny_args[0]"],
         "tools": [],

@@ -111,11 +111,12 @@ class TheCommandLine(unittest.TestCase):
         entry = wrap_entry(bridge.bridged({"url": ADDRESS}, "claude-desktop"), SETTINGS, "web", "P")
         server = wrapping.proxy_command_of(entry).server
         self.assertEqual(server[:3], ["npx", "-y", bridge.SPEC])
-        self.assertIsNone(launch.unpinned_package(server))
+        self.assertEqual([launch.unpinned_spec(ref) for ref in launch.runner_packages(server)], [None])
         self.assertEqual(launch.launch_risks(server), [])
         for npx in ("npx", "npx.cmd", "C:\\Program Files\\nodejs\\npx.cmd", "/usr/bin/npx"):  # as doctor may find it
             with self.subTest(npx=npx):
-                self.assertIsNone(launch.unpinned_package([npx, *server[1:]]))
+                refs = launch.runner_packages([npx, *server[1:]])
+                self.assertEqual([launch.unpinned_spec(ref) for ref in refs], [None])
                 self.assertEqual(bridge.read_command([npx, *server[1:]]).address, ADDRESS)
 
     def test_an_address_cmd_exe_would_change_is_bridged_only_off_windows(self):

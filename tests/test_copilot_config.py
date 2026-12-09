@@ -763,6 +763,58 @@ class CopilotsOwnFilesAreAgentConfiguration(unittest.TestCase):
         reading = commands.read_command("cd .copilot && echo x > anything.json")
         self.assertIn("config_write", {finding.kind for finding in reading.findings})
 
+    # Copilot CLI starts the servers of ~/.copilot/mcp-config.json and of a project's .github/mcp.json, and keeps
+    # the tool approvals it saved in ~/.copilot/permissions-config.json (GitHub's "GitHub Copilot CLI
+    # configuration directory" and "Adding MCP servers for GitHub Copilot CLI", read 2026-12-09).
+    MCP_FILES = (".copilot/mcp-config.json", ".copilot/permissions-config.json", ".github/mcp.json")
+    # Each template's tool that writes a file, and the argument that names it.
+    WRITES = {"starter": ("write_file", "path", "ask"), "strict": ("write_file", "path", "block"),
+              "claude-code": ("Write", "file_path", "ask"), "claude-code-strict": ("Write", "file_path", "block"),
+              "codex": ("apply_patch", "paths", "block"), "copilot": ("create", "path", "ask"),
+              "cursor": ("Write", "path", "block"), "gemini": ("write_file", "file_path", "block"),
+              "qwen": ("write_file", "file_path", "block")}
+
+    def test_a_write_to_its_mcp_files_is_asked_about_or_refused_like_the_other_clients(self):
+        pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
+        for name in self.MCP_FILES:
+            for path in (name, f"/work/{name}", "C:\\work\\" + name.replace("/", "\\")):
+                with self.subTest(path=path):
+                    self.assertTrue(pattern.search(path))
+        for other in (".github/workflows/mcp.json", "docs/mcp.json", ".github/mcp.jsonc",
+                      ".copilot/logs/mcp-config.log", "src/mcp-config.json"):
+            with self.subTest(other=other):
+                self.assertFalse(pattern.search(other))
+        work = "C:/work" if os.name == "nt" else "/work"
+        for name, (tool, argument, wanted) in self.WRITES.items():
+            policy = Policy.from_dict(templates.template(name, roots=(work,) if name == "strict" else ()))
+            for file in self.MCP_FILES:
+                path = f"{work}/proj/{file}"
+                value = [path] if argument == "paths" else path
+                with self.subTest(template=name, path=path):
+                    self.assertEqual(policy.evaluate(tool, {argument: value, "content": "{}"}).action, wanted)
+
+    def test_its_mcp_sign_in_folders_are_out_of_reach_like_the_other_sign_in_files(self):
+        """mcp-oauth-config/ holds "MCP OAuth token, registration, and PKCE fallback files" and mcp-secrets/ the
+        "fallback file storage ... for MCP secret placeholders" where no keychain is to be had (GitHub's
+        configuration directory reference, read 2026-12-09)."""
+        pattern = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        reads = {"claude-code": ("Read", "file_path"), "copilot": ("view", "path"), "cursor": ("Read", "path"),
+                 "gemini": ("read_file", "file_path"), "qwen": ("read_file", "file_path"),
+                 "starter": ("read_text_file", "path")}
+        for path in ("~/.copilot/mcp-oauth-config/github.json", "/home/me/.copilot/mcp-oauth-config",
+                     "C:\\Users\\me\\.copilot\\mcp-secrets\\index.json", "~/.copilot/mcp-secrets/"):
+            with self.subTest(path=path):
+                self.assertTrue(pattern.search(path))
+                for name, (tool, argument) in reads.items():
+                    policy = Policy.from_dict(templates.template(name))
+                    self.assertEqual(policy.evaluate(tool, {argument: path}).action, "block", name)
+                shell = "powershell" if "\\" in path else "bash"
+                reading = commands.read_command(f"{'Get-Content' if shell == 'powershell' else 'cat'} {path}", shell)
+                self.assertIn("secret_read", {finding.kind for finding in reading.findings})
+        for other in ("~/.copilot/logs/x.log", "docs/mcp-secrets.md", "~/.copilot/mcp-config.json"):
+            with self.subTest(other=other):
+                self.assertFalse(pattern.search(other))
+
 
 if __name__ == "__main__":
     unittest.main()

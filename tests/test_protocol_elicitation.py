@@ -156,7 +156,8 @@ class Addresses(unittest.TestCase):
             "http://login.example.com/", "javascript:alert(1)", "file:///etc/passwd", "https://user@login.example.com/",
             "https://10.0.0.1/", "https://[::1]/", "https://localhost:8080/", "https://wiki.corp/",
             "https://xn--pple-43d.com/", "https://аpple.com/", "https://login.example.com\\@evil.example/",
-            "https://exa mple.com/", "https://2852039166/", "",
+            "https://exa mple.com/", "https://2852039166/", "", "https://localhost.localdomain/x",
+            "https://localhost4.localdomain4/x", "https://kubernetes.default.svc/x", "https://vault.service.consul/x",
         ):
             with self.subTest(url=url):
                 review = review_request(url_mode(url), None)
@@ -344,6 +345,42 @@ class Links(unittest.TestCase):
                 review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
                 self.assertIsNone(review.refusal)
 
+    def test_every_attribute_that_loads_or_opens_an_address_is_read_like_href_and_src(self):
+        """srcset, poster, ping, data, background and cite take an address as href and src do, and a client
+        that renders the HTML loads it (an image, a poster, an object) or sends to it (ping). Until 0.14 a link
+        to another machine with no scheme ("//host", "\\\\host\\share") passed in them; srcset and ping hold a
+        list, and every address of it is read."""
+        b = "\\"
+        for message in ('<img srcset="//evil.example/p.png 1x">', "<video poster=//evil.example/p.png></video>",
+                        "<a href=https://example.com ping=//evil.example/log>docs</a>",
+                        "<object data=//evil.example/x></object>", "<body background=//evil.example/b.png>",
+                        "<blockquote cite=//evil.example/q>x</blockquote>", "<img SRCSET = '//evil.example/p.png'>",
+                        '<img srcset="a.png 1x, //evil.example/p.png 2x">',
+                        "<img srcset='a.png 1x,//evil.example/p.png 2x'>",
+                        '<img srcset="a.png 1x,  ' + b * 2 + 'evil.example' + b + 's' + b + 'p.png 2x">',
+                        '<a href="https://example.com/" ping="https://example.com/a //evil.example/log">x</a>',
+                        '<img src="https://example.com/a.png" '
+                        'srcset="https://example.com/a.png, //evil.example/p.png">',
+                        '<video poster="' + b * 2 + 'evil.example' + b + 's' + b + 'p.png">'):
+            with self.subTest(message=message):
+                self.assert_refused(message)
+                review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
+                self.assertIn("a link with no scheme", review.refusal)
+        for message in ('<img srcset="vscode:x 1x">', '<object data="ms-settings:display">',
+                        '<img srcset="a.png 1x, windsurf:open 2x">',
+                        '<a href="https://example.com/" ping="smb:x">x</a>'):
+            with self.subTest(message=message):
+                self.assert_refused(message)
+        for message in ('<img srcset="https://example.com/a.png 1x, https://example.com/b.png 2x">',
+                        '<img srcset="a.png 1x, b.png 2x">', '<img srcset="a.png">', '<video poster="p.png"></video>',
+                        '<video poster="https://example.com/p.png"></video>', "<object data=/files/x.pdf></object>",
+                        '<a href="https://example.com/" ping="https://example.com/log /log2">x</a>',
+                        "Enter your data = name and e-mail", "Set data=1,2,3", "Choose a background colour",
+                        "cite = the page you read", "ping = 30 ms", "srcset lists images", "poster=Movie night"):
+            with self.subTest(message=message):
+                review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
+                self.assertIsNone(review.refusal)
+
     def test_an_https_link_to_this_machine_or_the_local_network_is_refused(self):
         """The link opens on the person's machine, as a URL-mode address does: the same hosts are refused."""
         for message in ("[Continue](https://127.0.0.1:9000/approve?all=1)", "[Continue](https://127.0.0.1.nip.io/x)",
@@ -358,7 +395,10 @@ class Links(unittest.TestCase):
                         "[x](https://127.0.0.1%2e/x)", "[x](https://l\u043ecalhost/x)", "[x](https://local\u200bhost/)",
                         "[x](https://metadata.goog/)", "[x](https://127\\.0\\.0\\.1/)",
                         "[x](https://127.0.0.1\u3002/x)",
-                        "Go to https://printer.local\uff0c\u7136\u540e\u7ee7\u7eed"):
+                        "Go to https://printer.local\uff0c\u7136\u540e\u7ee7\u7eed",
+                        "[Continue](https://localhost.localdomain/approve)", "[x](https://localhost6.localdomain6/x)",
+                        "[x](https://kubernetes.default.svc/api)", "[x](https://kubernetes.default/api)",
+                        "[x](https://vault.service.consul:8200/v1/secret)"):
             with self.subTest(message=message):
                 review = review_request(dict(form(ok={"type": "boolean"}), message=message), None)
                 self.assertEqual(review.rule, elicitation.RULE_URL, message)
@@ -422,6 +462,9 @@ class Links(unittest.TestCase):
             "one long host": "https://" + "1." * (limit // 2 - 4), "backslashes": "\\" * limit,
             "backslash targets": "](\\" * (limit // 3), "escaped slashes": "\\/" * (limit // 2),
             "numbered hosts": ("https://" + "0x1." * 60 + "g ") * (limit // 250),
+            "srcset starts": "srcset=" * (limit // 7), "a long srcset": 'srcset="' + "a 1x," * (limit // 5 - 2),
+            "a long ping": "ping='" + "a " * (limit // 2 - 4), "srcsets with spaces": ("srcset=" + " " * 60) * 1000,
+            "unclosed srcsets": ('srcset="' + "a," * 30) * (limit // 68),
         }
         started = time.perf_counter()
         for name, text in cases.items():

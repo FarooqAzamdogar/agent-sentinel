@@ -59,7 +59,7 @@ Module map:
     cli_<command>.py  each command (cli_check.py, cli_wrap.py, cli_pins.py, ...)
     cli_common.py     what the commands share: exit codes, reading input, printing
     shortened_options.py  the shortened options of 0.5.0 that later options made ambiguous, kept
-    auditlog.py       reading audit logs (report, explain, suggest)
+    auditlog.py       reading audit logs (report, explain, suggest, replay)
     fix_hints.py      how to allow a call that a rule blocked, or why no setting does (explain, report)
     home.py           the agent-sentinel home folder (~/.agent-sentinel)
     templates.py      the policies of `init --template`; the Claude Code tools the hook templates are held to
@@ -79,7 +79,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that

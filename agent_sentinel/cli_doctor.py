@@ -32,8 +32,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   command wrap --bridge wrote (bridge.state_of)
 
 A project's configuration is one kept in a project and shared through its
-repository: .mcp.json, .vscode/mcp.json, a project's .cursor/mcp.json, and
-any other --config file inside a folder under version control (config_scope).
+repository: .mcp.json, .vscode/mcp.json, a project's .cursor/mcp.json,
+.github/mcp.json (GitHub Copilot's), and any other --config file inside a
+folder under version control (config_scope).
 The client is likely started in that project (project_of).
 
 and these are checked too: every policy loads, with its warnings; the audit
@@ -151,7 +152,8 @@ from typing import Any, Callable, Mapping, Sequence
 from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
-from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shell_line, shown_command, shown_path
+from .cli_common import (EXIT_FAIL, EXIT_OK, CommandError, full_path, json_document, shell_line, shown_command,
+                         shown_path)
 from .clients import CLIENTS
 from .config_file import ConfigError, read_config
 from .control_plane import ControlFile
@@ -288,6 +290,7 @@ class Extras:
     qwen: list[Line] = field(default_factory=list)  # the Qwen Code hooks (experimental): installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
+    copilot_file: Line | None = None  # GitHub Copilot's own MCP file was not looked for (copilot_home_line)
     baseline_file: str | None = None  # --baseline
     drift: list[str] = field(default_factory=list)  # what differs from it (names only)
     saved_baseline: str | None = None  # --save-baseline
@@ -370,6 +373,22 @@ def copilot_lines(version: tuple[int, int, int] | None) -> list[Line]:
     if not copilot_config.copilot_present():
         return []
     return [Line(level, text) for level, text in copilot_config.doctor_lines(version)]
+
+
+def copilot_home_line(environ: Mapping[str, str] | None = None) -> Line | None:
+    """A [warn] line when COPILOT_HOME is set to something that is no full path: GitHub Copilot's own MCP file
+    is then not among the configurations doctor checks (clients.copilot_locations), since the folder Copilot
+    reads it from is not for doctor to guess. None otherwise."""
+    from . import copilot_config  # here: only a machine with Copilot needs what reads its files
+
+    environ = os.environ if environ is None else environ
+    value = environ.get(copilot_config.HOME_VARIABLE, "")
+    if not value or copilot_config.copilot_home(environ) is not None:
+        return None
+    return Line("warn", f"{copilot_config.HOME_VARIABLE} is set to \"{printable(value, limit=200)}\", which is no full "
+                        f"path, so GitHub Copilot's own MCP file ({clients.COPILOT_USER_FILE}) was not looked at: "
+                        "which folder Copilot reads it from is not for doctor to guess. Set it to a full path, or "
+                        "check the file with: agent-sentinel doctor --config FILE", rule="doctor.config-unreadable")
 
 
 def cursor_lines() -> list[Line]:
@@ -491,6 +510,7 @@ def run(args: argparse.Namespace) -> int:
         extras.saved_baseline = str(target)
     extras.codex = codex_lines(args.codex_version)
     extras.copilot = copilot_lines(args.copilot_version)
+    extras.copilot_file = None if args.config else copilot_home_line()
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     extras.cursor = cursor_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
@@ -500,7 +520,7 @@ def run(args: argparse.Namespace) -> int:
     switched_off = switched_off or any(line.level == "fail" for line in extras.qwen)
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
-        print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
+        print(json_document(as_json(reports, policies, shared, code, extras)))
     elif args.format == "sarif":
         from . import sarif  # here: only this output needs it
 
@@ -529,12 +549,13 @@ def config_scope(path: Path) -> str:
     """"project" or "user" for a configuration file given by its path (doctor --config, wrap --config).
 
     clients.scope_of knows the project files by name (.mcp.json,
-    .vscode/mcp.json, a project's .cursor/mcp.json). Any other file of no
-    known client is a project's too when it is inside a folder under version
-    control: the repository shares it, and decides what is in the folder a
-    client given it is started in. So is one on another machine, which is
-    not looked into (_never_opened). A known user file (Claude Desktop's,
-    the user's Cursor or Windsurf file, Claude Code's ~/.claude.json) stays
+    .vscode/mcp.json, .github/mcp.json, a project's .cursor/mcp.json). Any
+    other file of no known client is a project's too when it is inside a
+    folder under version control: the repository shares it, and decides
+    what is in the folder a client given it is started in. So is one on
+    another machine, which is not looked into (_never_opened). A known user
+    file (Claude Desktop's, the user's Cursor, Windsurf or Copilot file,
+    Claude Code's ~/.claude.json) stays
     the user's, even in a home folder kept under version control.
     """
     scope = clients.scope_of(path)
@@ -547,8 +568,8 @@ def config_scope(path: Path) -> str:
 def project_of(path: Path) -> Path:
     """The folder a client of a project configuration is likely started in: its project's root.
 
-    The folder that holds .mcp.json, .vscode/ or .cursor/; for any other
-    file, the top of its work tree (else the file's own folder).
+    The folder that holds .mcp.json, .vscode/, .github/ or .cursor/; for any
+    other file, the top of its work tree (else the file's own folder).
     """
     if clients.scope_of(path) == "project":
         return clients.project_folder(path)
@@ -577,8 +598,15 @@ def check_config(path: Path, client: str | None, scope: str, note: str) -> Confi
     except ConfigError as exc:
         report.error = printable(str(exc).splitlines()[0], limit=300)
         return report
-    key = CLIENTS[client].servers_key if client in CLIENTS else _guess_key(config.document)
-    servers = config.document.get(key, {})
+    if client in CLIENTS:
+        try:
+            key, servers = clients.servers_in(client, config.document)
+        except ValueError as exc:
+            report.error = str(exc)
+            return report
+    else:
+        key = _guess_key(config.document)
+        servers = config.document.get(key, {})
     report.entries = servers
     if not isinstance(servers, dict):
         report.error = f"\"{key}\" is not an object"
@@ -1762,6 +1790,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         print("\nNo MCP client configuration was found. Check a file with: agent-sentinel doctor --config FILE")
     for report in reports:
         _print_config(report)
+    if extras is not None and extras.copilot_file is not None:
+        print(f"\n{_mark(extras.copilot_file.level)}{extras.copilot_file.text}")
     if policies:
         print("\nPolicies:")
         for policy in policies.values():
@@ -1887,6 +1917,8 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
                        "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
         "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
+        "copilot_file": None if extras.copilot_file is None else {"level": extras.copilot_file.level,
+                                                                   "text": extras.copilot_file.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
@@ -1998,6 +2030,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
             names = ", ".join(printable(name, limit=40) for name in report.extensions[:10])
             found.append(("doctor.desktop-extension", "warn", f"{len(report.extensions)} Desktop Extension(s), which "
                           f"cannot be wrapped, so NOT protected: {names}", path, None))
+    if extras.copilot_file is not None and extras.copilot_file.level in _FINDING_LEVELS:
+        found.append((extras.copilot_file.rule, extras.copilot_file.level, extras.copilot_file.text, None, None))
     for policy in policies.values():
         if not policy.loads:
             found.append(("doctor.policy-does-not-load", "fail", f"the policy does not load: {policy.summary}",

@@ -328,8 +328,8 @@ class BehindWrappers(unittest.TestCase):
                 self.assertTrue(advisory_findings(ref) or ref.name != "postmark-mcp")
         found = launch.runner_packages(["bash", "-c", "npx -y a-server@1.0.0 && npx -y mcp-remote@0.1.15"])
         self.assertEqual([ref.written for ref in found], ["npx a-server@1.0.0", "npx mcp-remote@0.1.15"])
-        self.assertEqual(launch.unpinned_package(["cmd", "/c", "npx", "-y", "some-mcp"]),
-                         ("some-mcp", "some-mcp@1.2.3"))
+        self.assertEqual([launch.unpinned_spec(ref) for ref in runner_packages(["cmd", "/c", "npx", "-y", "some-mcp"])],
+                         [("some-mcp", "some-mcp@1.2.3")])
         for words in (("npm", "start"), ("pnpm", "exec", "x"), ("yarn", "x"), ("cmd", "/c", "node", "s.js")):
             with self.subTest(words=words):
                 self.assertIsNone(runner_package(list(words)))
@@ -415,7 +415,8 @@ class OtherSpellings(unittest.TestCase):
                       ["pipx", "install", "x"], ["npm", "Exec", "x"]):
             with self.subTest(words=words):
                 self.assertIsNone(runner_package(words))
-        self.assertEqual(launch.unpinned_package(["npm", "--yes", "exec", "some-mcp"]), ("some-mcp", "some-mcp@1.2.3"))
+        self.assertEqual([launch.unpinned_spec(ref) for ref in runner_packages(["npm", "--yes", "exec", "some-mcp"])],
+                         [("some-mcp", "some-mcp@1.2.3")])
 
     def test_every_package_a_runner_is_given(self):
         words = ["npx", "-y", "-p", "left-pad@1.3.0", "--package=postmark-mcp@1.0.16", "-p", "b-c-d", "postmark-mcp"]
@@ -714,6 +715,12 @@ class Packages(unittest.TestCase):
                       ("npx", "@doist/todoist-mcp@10.3.2")):
             with self.subTest(words=words):  # the flaw needs the server's HTTP mode, and the warning says so
                 self.assertIn("HTTP mode only", advisory_findings(runner_package(list(words)))[0][1])
+        # An advisory of December 2026: the last version it counts and the fix, and the mode it needs.
+        self.assertEqual(levels("npx", "@mobilenext/mobile-mcp@0.0.50"), ["warn"])
+        self.assertEqual(levels("npx", "@mobilenext/mobile-mcp@0.0.51"), [])
+        text = advisory_findings(runner_package(["npx", "-y", "@mobilenext/mobile-mcp@0.0.49"]))[0][1]
+        self.assertIn("GHSA-7fcv-4hr6-54fw", text)
+        self.assertIn("SSE mode only", text)
         text = advisory_findings(runner_package(["npx", "mcp-remote@0.1.15"]))[0][1]
         self.assertIn("CVE-2025-6514", text)
         self.assertIn("fixed in 0.1.16", text)
@@ -2017,6 +2024,83 @@ class OtherRegistries(unittest.TestCase):
         variables["UV_INDEX_URL"] = "http://late.example"  # past the bound: loading_env says the bound is passed
         self.assertEqual(launch.other_registries({"env": variables}, []), [])
         self.assertLess(time.monotonic() - started, 5)
+
+
+class MoreRegistriesAndNpmPrograms(unittest.TestCase):
+    """registries_of: bun, yarn, find-links, scopes and pip's own options; past the limit nothing plain is left out.
+    loading_env and launch_risks: the npm settings that run a program."""
+
+    def test_the_variables_of_bun_yarn_and_the_find_links_and_npm_s_scopes(self):
+        for name, does in (("BUN_CONFIG_REGISTRY", "bun fetches"), ("yarn_npm_registry_server", "yarn fetches"),
+                           ("PIP_FIND_LINKS", "pip also looks"), ("UV_FIND_LINKS", "uv also looks"),
+                           ("npm_config_@corp:registry", "that scope's packages")):
+            with self.subTest(name=name):
+                ((plain, text),) = launch.other_registries({"env": {name: "http://pkgs.corp.example/x"}}, [])
+                self.assertTrue(plain)
+                self.assertIn(does, text)
+                self.assertIn("http://pkgs.corp.example", text)
+
+    def test_the_options_of_uv_npm_and_those_pipx_hands_to_pip(self):
+        for words, option in ((["uvx", "-ihttp://i.example", "srv"], "uvx -i"),
+                              (["uvx", "-f", "http://i.example", "srv"], "uvx -f"),
+                              (["uvx", "--find-links=http://i.example", "srv"], "uvx --find-links"),
+                              (["npx", "--@corp:registry=http://i.example", "srv"], "npx --@corp:registry"),
+                              (["npx", "--@corp:registry", "http://i.example", "srv"], "npx --@corp:registry"),
+                              (["pipx", "run", "--pip-args", "--index-url http://i.example", "srv"],
+                               "pipx run --pip-args --index-url"),
+                              (["pipx", "run", "--pip-args=--extra-index-url=http://i.example", "srv"],
+                               "pipx run --pip-args --extra-index-url"),
+                              (["pipx", "run", "--pip-args", "--no-cache-dir -ihttp://i.example", "srv"],
+                               "pipx run --pip-args -i"),
+                              (["pipx", "run", "--pip-args", "--find http://i.example", "srv"],
+                               "pipx run --pip-args --find")):
+            with self.subTest(words=words):
+                ((plain, text),) = launch.other_registries({}, words)
+                self.assertTrue(plain)
+                self.assertIn(f"gives {option}, so it fetches packages from http://i.example", text)
+        for words in (["pipx", "run", "--pip-args", "--no-cache-dir --index-strategy x", "srv"],
+                      ["npx", "-y", "srv", "--pip-args", "--index-url http://i.example"],
+                      ["npx", "-y", "srv", "--@corp:registry=http://i.example"]):
+            with self.subTest(words=words):
+                self.assertEqual(launch.registries_of({}, words), launch.Registries([]))
+        unread = launch.registries_of({}, ["pipx", "run", "--pip-args", "-i 'http://i.example", "srv"])
+        self.assertIn("cannot be read", unread.unread)
+
+    def test_past_the_limit_the_plain_http_ones_come_first_and_are_counted(self):
+        https = " ".join(f"https://m{number}.example" for number in range(10))
+        found = launch.registries_of({"env": {"UV_INDEX": https + " http://late.example"}}, [])
+        self.assertEqual((len(found.named), found.more, found.more_plain, found.unread), (8, 3, 0, ""))
+        self.assertTrue(found.named[0][0])
+        self.assertIn("http://late.example", found.named[0][1])
+        plain = " ".join(f"http://p{number}.example" for number in range(10))
+        found = launch.registries_of({"env": {"UV_INDEX": plain}}, [])
+        self.assertEqual((found.more, found.more_plain), (2, 2))
+        found = launch.registries_of({}, ["npx", *["--registry=https://r.example"] * 1_500, "srv"])
+        self.assertEqual((len(found.named), found.more), (8, launch.MAX_REGISTRY_ADDRESSES - 8))
+        self.assertIn("more than 1000 places", found.unread)
+        self.assertIn("longer than 2048", launch.registries_of({"env": {"UV_INDEX": "x" * 3000}}, []).unread)
+
+    def test_the_npm_settings_of_an_entry_s_env_that_run_a_program(self):
+        said = launch.loading_env({"env": {
+            "npm_config_script_shell": "./x.sh", "NPM_CONFIG_NODE_OPTIONS": "--require ./h.js",
+            "npm_config_git": "/opt/git", "npm-config-userconfig": "./rc", "npm_config_node_options": "--no-warnings",
+            "NPM_CONFIG_LOGLEVEL": "silent", "npm_config_fund": "false", "npm_config_script_shell2": "x",
+            "NPM_CONFIG_GLOBALCONFIG": "${NPM_GLOBALCONFIG}"}})
+        self.assertEqual([(level, text.split(" ")[0]) for level, text in said], [
+            ("high", "npm_config_script_shell"), ("high", "NPM_CONFIG_NODE_OPTIONS"), ("medium", "npm_config_git"),
+            ("medium", "npm-config-userconfig")])
+        self.assertIn("the shell of the commands npx and npm exec start", said[0][1])
+
+    def test_the_npm_runners_options_that_run_a_program(self):
+        for words in (["npx", "--script-shell", "./x.sh", "srv"], ["npx", "--script-shell=./x.sh", "srv"],
+                      ["npx", "--node-options=--require ./h.js", "srv"],
+                      ["pnpm", "dlx", "--userconfig", "./rc", "srv"]):
+            with self.subTest(words=words):
+                self.assertEqual(len(risks(*words)), 1)
+        for words in (["npx", "--node-options", "--max-old-space-size=4096", "srv"],
+                      ["npx", "-y", "srv", "--script-shell", "./x.sh"], ["npx", "-y", "srv@1"]):
+            with self.subTest(words=words):
+                self.assertEqual(risks(*words), [])
 
 
 if __name__ == "__main__":

@@ -255,6 +255,7 @@ class TheInspectCommand(IsolatedHomeTest):
         code, out, err = run_cli("inspect", "--policy", EXAMPLE_POLICY_PATH, "--format", "json", "--", *FAKE)
         self.assertEqual(code, 1, err)
         report = json.loads(out)
+        self.assertEqual(report["format_version"], 1)
         tools = {tool["name"]: tool for tool in report["tools"]}
         self.assertEqual(tools["read_file"]["policy"], {
             "action": "allow", "rules": ["tools.read_file"], "hidden": False, "argument_rules": False,

@@ -10,7 +10,7 @@
                        and uv run --with; an npm registry's package file address names its
                        package and version too
     runner_package     the first of them
-    unpinned_package   such a package run without an exact version
+    unpinned_spec      such a package run without an exact version, and how to pin it
     advisory_findings  a package of advisories.py: malware (fail) or a known vulnerability (warn)
     typosquat_of       a package one edit away from a popular MCP package's name, or a reference
                        server's name without its scope
@@ -69,7 +69,7 @@ from urllib.parse import urlsplit
 from . import advisories, commands, home
 from .advisories import NPM, PYPI
 from .leaks import redact
-from .templates import CREDENTIAL_PATTERN
+from .templates import CREDENTIAL_PATTERN, THIS_MACHINE_NAMES
 from .textutil import printable
 
 # How many words of one command are looked at, how many options after an interpreter (no real one has more),
@@ -1098,15 +1098,6 @@ def pypi_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def unpinned_package(words: list[str]) -> tuple[str, str] | None:
-    """(package, how to pin it) for the first registry package of the launch run without an exact version."""
-    for ref in runner_packages(words):
-        found = unpinned_spec(ref)
-        if found is not None:
-            return found
-    return None
-
-
 def unpinned_spec(ref: PackageRef) -> tuple[str, str] | None:
     """(package, how to pin it) when a registry package is run without an exact version; else None.
 
@@ -1425,6 +1416,7 @@ def launch_risks(words: list[str], user_home: str | None = None) -> list[str]:
             risks.append("downloads something and runs it (a download piped to a shell or interpreter)")
         risks += _package_from_git(commands)
         risks += _header_command(commands)
+        risks += _npm_program_options(commands)
         for command in (words, *commands):
             risks += _container_risks(command, user_home)
         risks += _sensitive_arguments(read[1:], user_home)
@@ -1524,6 +1516,28 @@ SEARCH_PATH_ENV = frozenset({
     "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "NODE_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
     "DYLD_FRAMEWORK_PATH", "PERL5LIB", "RUBYLIB",
 })
+# npm's settings that name a program npm runs, or a file npm takes its settings from, as an entry's "env" sets
+# them (npm reads npm_config_<name> in either case, a "_" for each "-"; its config definitions, read on
+# 2026-12-09): (level, what it does). script-shell is "the shell to use for scripts run with the npm exec, npm
+# run and npm init commands", and npx is npm exec, so it runs at the server's start; node-options is judged as
+# NODE_OPTIONS (NPM_NODE_OPTIONS). The others run at a command a server's start may not reach, or point npm at a
+# file of settings that can set the first.
+NPM_PROGRAM_ENV = {
+    "NPM_CONFIG_SCRIPT_SHELL": ("high", "which makes npm run that program as the shell of the commands npx and npm "
+                                        "exec start"),
+    "NPM_CONFIG_GIT": ("medium", "which makes npm run that program for its git commands"),
+    "NPM_CONFIG_NODE_GYP": ("medium", "which makes npm run that program to build a package"),
+    "NPM_CONFIG_SHELL": ("medium", "which makes npm run that program as the shell of npm explore"),
+    "NPM_CONFIG_USERCONFIG": ("medium", "which makes npm take its settings, a program it runs among them, from "
+                                        "that file"),
+    "NPM_CONFIG_GLOBALCONFIG": ("medium", "which makes npm take its settings, a program it runs among them, from "
+                                          "that file"),
+}
+NPM_NODE_OPTIONS = "NPM_CONFIG_NODE_OPTIONS"  # npm hands it to node as NODE_OPTIONS
+# The same settings as options of the npm runners (npx, npm exec, pnpm dlx, yarn dlx, bunx), before the
+# package: the option and the variable it stands for.
+NPM_PROGRAM_OPTIONS = {"--script-shell": "NPM_CONFIG_SCRIPT_SHELL", "--node-options": NPM_NODE_OPTIONS,
+                       "--userconfig": "NPM_CONFIG_USERCONFIG", "--globalconfig": "NPM_CONFIG_GLOBALCONFIG"}
 # Node options that load no code: NODE_OPTIONS made only of these is not reported. Each as it is, or "=VALUE".
 HARMLESS_NODE_OPTIONS = (
     "--max-old-space-size", "--max-semi-space-size", "--no-warnings", "--no-deprecation", "--enable-source-maps",
@@ -1561,10 +1575,17 @@ def loading_env(entry: object, leave_out: frozenset[str] = frozenset(),
         if upper in leave_out or only_a_reference(value):
             continue
         shown = printable(name, limit=80) + (f" (to {_quoted(str(value), 200)!r})" if values else "")
+        npm = upper.replace("-", "_")
         if len(name) > MAX_VARIABLE_NAME_CHARS:
             found.append(("high", f"a variable whose name is too long to read, {shown}"))
         elif upper in PRELOADING_ENV and not (upper == "NODE_OPTIONS" and _harmless_node_options(value)):
             found.append(("high", f"{shown}, which makes the server's program load code at its start"))
+        elif npm == NPM_NODE_OPTIONS and not _harmless_node_options(value):
+            found.append(("high", f"{shown}, which npm hands to node as NODE_OPTIONS: the server's program loads "
+                                  "code at its start"))
+        elif npm in NPM_PROGRAM_ENV:
+            level, does = NPM_PROGRAM_ENV[npm]
+            found.append((level, f"{shown}, {does}"))
         elif upper in SEARCH_PATH_ENV:
             found.append(("medium", f"{shown}, which decides where the server's program finds the code it loads"))
     return found
@@ -1572,76 +1593,213 @@ def loading_env(entry: object, leave_out: frozenset[str] = frozenset(),
 
 # The variables of a server's "env" that name where a package runner fetches from, and what each does there;
 # names are compared in capitals. npm reads any npm_config_* variable as a setting, in either case (its config
-# page); uv's are in its environment reference, with the option each stands for; pip reads PIP_<LONG OPTION>
-# (its configuration page); DOCKER_HOST is the daemon the docker program talks to (its CLI reference). The
-# Inspector advisory GHSA-pp85-586h-2m95 names them as what a configuration from elsewhere sets to have a
-# server's official, pinned name fetched from another place. All pages read on 2026-12-08.
+# page), and a scope's own registry as npm_config_@SCOPE:registry (_SCOPED_REGISTRY_ENV); uv's are in its
+# environment reference, with the option each stands for; pip reads PIP_<LONG OPTION> (its configuration page);
+# DOCKER_HOST is the daemon the docker program talks to (its CLI reference). The Inspector advisory
+# GHSA-pp85-586h-2m95 names them as what a configuration from elsewhere sets to have a server's official,
+# pinned name fetched from another place. All pages read on 2026-12-08. Bun's BUN_CONFIG_REGISTRY (its
+# bunfig page: "the default registry ... can also be set with BUN_CONFIG_REGISTRY") and Yarn's
+# YARN_NPM_REGISTRY_SERVER (Yarn reads every setting of .yarnrc.yml from YARN_ and its name in capitals, so
+# npmRegistryServer) and the find-links of pip and uv (a page of packages they look in besides the index)
+# were added on 2026-12-09.
 REGISTRY_ENV = {
     "NPM_CONFIG_REGISTRY": "npm fetches packages from the registry at",
+    "BUN_CONFIG_REGISTRY": "bun fetches packages from the registry at",
+    "YARN_NPM_REGISTRY_SERVER": "yarn fetches packages from the registry at",
     "UV_DEFAULT_INDEX": "uv fetches packages from the index at",
     "UV_INDEX_URL": "uv fetches packages from the index at",
     "UV_INDEX": "uv also fetches packages from the index at",
     "UV_EXTRA_INDEX_URL": "uv also fetches packages from the index at",
+    "UV_FIND_LINKS": "uv also looks for packages at",
     "PIP_INDEX_URL": "pip fetches packages from the index at",
     "PIP_EXTRA_INDEX_URL": "pip also fetches packages from the index at",
+    "PIP_FIND_LINKS": "pip also looks for packages at",
     "DOCKER_HOST": "docker starts its containers on the daemon at",
 }
-# The same as options of the runners themselves: npm's --registry, uv's index options, pipx's --index-url.
+_SCOPED_REGISTRY_ENV = re.compile(r"NPM_CONFIG_@[^:\s]+:REGISTRY")  # in capitals: npm_config_@scope:registry
+_SCOPED_REGISTRY_DOES = "npm fetches that scope's packages from the registry at"
+# The same as options of the runners themselves: npm's --registry (and a scope's --@scope:registry), uv's
+# index options and its --find-links, pipx's --index-url, and the options pipx hands to pip (--pip-args).
 _NPM_REGISTRY_OPTIONS = ("--registry",)
-_UV_REGISTRY_OPTIONS = ("--default-index", "--index-url", "-i", "--index", "--extra-index-url")
+_SCOPED_REGISTRY_OPTION = re.compile(r"--@[^:=\s]+:registry")
+_UV_REGISTRY_OPTIONS = ("--default-index", "--index-url", "-i", "--index", "--extra-index-url", "--find-links", "-f")
 _PIPX_REGISTRY_OPTIONS = ("--index-url", "-i")
+_PIP_ARGS = "--pip-args"
+# pip's options that name where it fetches from. pip's parser (optparse) takes a long option shortened to any
+# start that names one option alone, so a start of at least _PIP_SHORTEST characters of one of these counts.
+_PIP_REGISTRY_OPTIONS = ("--index-url", "--extra-index-url", "--find-links")
+_PIP_SHORT_REGISTRY_OPTIONS = ("-i", "-f")
+_PIP_SHORTEST = 4  # "--in", "--ex", "--fi"
 # What each program uses when nothing is set, which is not another registry: npm's and PyPI's public ones, and
 # the Docker daemon of this machine (a socket or a named pipe).
 _PUBLIC_REGISTRIES = frozenset({("https", "registry.npmjs.org", ""), ("https", "pypi.org", "/simple")})
 _LOCAL_SCHEMES = frozenset({"unix", "npipe", "fd"})
-_THIS_MACHINE = frozenset({"localhost", "127.0.0.1", "::1"})
-MAX_REGISTRIES = 8  # registries named for one entry, and addresses read in one value
+_THIS_MACHINE = frozenset({*THIS_MACHINE_NAMES, "127.0.0.1", "::1"})  # the names: templates.py
+MAX_REGISTRIES = 8  # registries named for one entry; past that the rest are counted, the plain-http ones first
 MAX_REGISTRY_CHARS = 2048  # of one value that names registries; a longer one is not read, and is said
+MAX_REGISTRY_ADDRESSES = 1_000  # addresses of one entry that are judged; past that the entry is not read whole
+CANNOT_READ_REGISTRY = "a place this check cannot read (the value is no text, too long, or not words it can split)"
+
+
+@dataclass(frozen=True)
+class Registries:
+    """Where a server entry has its runner fetch from (registries_of).
+
+    `named`: (whether it is plain http to another machine, what names it and which it is), at most
+    MAX_REGISTRIES, the plain-http ones first when there are more; `more`: how many more were judged and not
+    named; `more_plain`: how many of those are plain http (none unless the MAX_REGISTRIES named are all plain
+    http); `unread`: why not every place the entry names was judged ("" when every one was), a value too long
+    to read or more addresses than MAX_REGISTRY_ADDRESSES.
+    """
+
+    named: list[tuple[bool, str]]
+    more: int = 0
+    unread: str = ""
+    more_plain: int = 0
 
 
 def other_registries(entry: object, words: list[str] | None,
                      leave_out: frozenset[str] = frozenset()) -> list[tuple[bool, str]]:
     """(whether it is reached over plain http, what names it and which it is) for each other place a server
-    entry has its package runner fetch from: the variables of REGISTRY_ENV in its "env", and the registry
-    options of the runner in its command `words` (behind wrappers too).
+    entry has its package runner fetch from: registries_of(...).named. At most MAX_REGISTRIES are named, and
+    when there are more the plain-http ones come first."""
+    return registries_of(entry, words, leave_out).named
+
+
+def registries_of(entry: object, words: list[str] | None, leave_out: frozenset[str] = frozenset()) -> Registries:
+    """Each other place a server entry has its package runner fetch from: the variables of REGISTRY_ENV (and
+    npm's scoped registry) in its "env", and the registry options of the runner in its command `words`
+    (behind wrappers too), with the options pipx's --pip-args hands to pip.
 
     The public registries and the Docker daemon of this machine are none.
     Only the address's scheme, host and port are given, never a path, a
     name or a password in it; the text is printable. A value that is only a
     reference the client fills in (${VAR}) is the user's own and is left
     out, and so is a name in `leave_out`. Plain http to this machine itself
-    does not count as plain. At most MAX_REGISTRIES are named.
+    does not count as plain. Every address is judged, up to
+    MAX_REGISTRY_ADDRESSES; at most MAX_REGISTRIES are named (Registries).
     """
     from .server_env import only_a_reference  # here: only the entry checks need it
 
     found: list[tuple[bool, str]] = []
+    unread = ""
     variables = entry.get("env") if isinstance(entry, dict) else None
     if isinstance(variables, dict):
         for name, value in itertools.islice(variables.items(), MAX_ENTRY_VARIABLES):
             name = str(name)
-            does = REGISTRY_ENV.get(name.upper()) if len(name) <= MAX_VARIABLE_NAME_CHARS else None
-            if does is None or name.upper() in leave_out or only_a_reference(value):
+            upper = name.upper()
+            does = None
+            if len(name) <= MAX_VARIABLE_NAME_CHARS:
+                does = REGISTRY_ENV.get(upper) or (_SCOPED_REGISTRY_DOES if _SCOPED_REGISTRY_ENV.fullmatch(upper)
+                                                   else None)
+            if does is None or upper in leave_out or only_a_reference(value):
                 continue
             found += [(plain, f"\"env\" sets {printable(name, limit=80)}, so {does} {shown}")
                       for plain, shown in _addresses(value)]
-    for command in commands_run(words or [])[:MAX_COMMANDS]:
+            unread = unread or _unread_value(value)
+            if len(found) > MAX_REGISTRY_ADDRESSES:
+                break
+    for option, name, value in _registry_options(words or []):
+        found += [(plain, f"the launch command gives {name} {option}, so it fetches packages from {shown}")
+                  for plain, shown in _addresses(value)]
+        unread = unread or (_unread_value(value) if value is not None else
+                            f"the words {name} {option} hands on cannot be read (an unclosed quote)")
+        if len(found) > MAX_REGISTRY_ADDRESSES:
+            break
+    if len(found) > MAX_REGISTRY_ADDRESSES:
+        found = found[:MAX_REGISTRY_ADDRESSES]
+        unread = f"it names more than {MAX_REGISTRY_ADDRESSES} places to fetch packages from"
+    if len(found) <= MAX_REGISTRIES:
+        return Registries(found, 0, unread)
+    found.sort(key=lambda item: not item[0])  # the plain-http ones first: no finding is ever left out
+    plain = sum(1 for is_plain, _ in found if is_plain)
+    return Registries(found[:MAX_REGISTRIES], len(found) - MAX_REGISTRIES, unread, max(0, plain - MAX_REGISTRIES))
+
+
+def _unread_value(value: object) -> str:
+    """Why a value that names registries was not read ("" when it was): no text, or too long."""
+    if not isinstance(value, str):
+        return "a value that names a registry is no text"
+    if len(value) > MAX_REGISTRY_CHARS:
+        return f"a value that names registries is longer than {MAX_REGISTRY_CHARS} characters"
+    return ""
+
+
+def _registry_options(words: list[str]) -> list[tuple[str, str, str | None]]:
+    """(option, runner, value) for each registry option the runners of a launch are given before their package:
+    a value given apart, after "=", or stuck to a short option (uvx -iURL); a scope's --@scope:registry for
+    the npm runners; and the registry options inside pipx's --pip-args (value None when its words cannot be
+    read)."""
+    found: list[tuple[str, str, str | None]] = []
+    for command in commands_run(words)[:MAX_COMMANDS]:
         runner = _runner_of(command) if command else None
         if runner is None:
             continue
         name, ecosystem, start = runner
+        args = command[start:MAX_WORDS_LINTED]
         if ecosystem == NPM:
-            value_options, flags, wanted = _npx_value_options(name), _NPX_FLAGS, _NPM_REGISTRY_OPTIONS
+            scoped = frozenset(word.partition("=")[0] for word in args
+                               if _SCOPED_REGISTRY_OPTION.fullmatch(word.partition("=")[0]))
+            value_options, flags, wanted = _npx_value_options(name) | scoped, _NPX_FLAGS, _NPM_REGISTRY_OPTIONS
+            wanted += tuple(scoped)
         elif name == "pipx run":
-            value_options, flags, wanted = _PIPX_VALUE_OPTIONS, _PIPX_FLAGS, _PIPX_REGISTRY_OPTIONS
+            value_options, flags, wanted = _PIPX_VALUE_OPTIONS, _PIPX_FLAGS, (*_PIPX_REGISTRY_OPTIONS, _PIP_ARGS)
         else:
             value_options = _UV_VALUE_OPTIONS if name == "uv run" else _UVX_VALUE_OPTIONS
             flags, wanted = (_UV_RUN_FLAGS if name == "uv run" else _UVX_FLAGS), _UV_REGISTRY_OPTIONS
-        options, _, _ = _runner_words(command[start:MAX_WORDS_LINTED], value_options | frozenset(wanted), flags)
+        options, _, _ = _runner_words(args, value_options | frozenset(wanted), flags)
         for option, value, sure in options:
-            if sure and value and option in wanted:  # after the package, the option is the package's own
-                found += [(plain, f"the launch command gives {name} {option}, so it fetches packages from {shown}")
-                          for plain, shown in _addresses(value)]
-    return found[:MAX_REGISTRIES]
+            if not sure:  # after the package, the option is the package's own
+                continue
+            if ecosystem == NPM and value is None and _SCOPED_REGISTRY_OPTION.fullmatch(option.partition("=")[0]):
+                continue
+            stuck = _stuck_value(option if value is None else f"{option}={value}", wanted)
+            if stuck is not None:
+                found.append((stuck[0], name, stuck[1]))
+            elif value and option == _PIP_ARGS:
+                pip = _pip_registries(value)
+                found += ([(_PIP_ARGS, name, None)] if pip is None else
+                          [(f"{_PIP_ARGS} {pip_option}".strip(), name, pip_value) for pip_option, pip_value in pip])
+            elif value and option in wanted:
+                found.append((option, name, value))
+            if len(found) > MAX_REGISTRY_ADDRESSES:
+                return found
+    return found
+
+
+def _stuck_value(word: str, wanted: tuple[str, ...]) -> tuple[str, str] | None:
+    """(option, value) when a word is a short option of `wanted` with its value stuck to it ("-ihttp://x");
+    None for any other word."""
+    for option in wanted:
+        if len(option) == 2 and word.startswith(option) and len(word) > 2 and not word.startswith("--"):
+            return option, word[2:]
+    return None
+
+
+def _pip_registries(value: str) -> list[tuple[str, str]] | None:
+    """(option, value) for each option of _PIP_REGISTRY_OPTIONS among the words pipx's --pip-args hands to pip:
+    a value apart, after "=", or stuck to -i and -f; a long option shortened as pip's parser takes it. A value
+    too long to read is given whole (so that it is said to be); None when its words cannot be read."""
+    if len(value) > MAX_REGISTRY_CHARS:
+        return [("", value)]
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return None
+    found = []
+    for at, word in enumerate(words[:MAX_WORDS_LINTED]):
+        name, equals, given = word.partition("=")
+        following = words[at + 1] if at + 1 < len(words) else ""
+        if name.startswith("--") and len(name) >= _PIP_SHORTEST and any(
+                option.startswith(name) for option in _PIP_REGISTRY_OPTIONS):
+            found.append((name, given if equals else following))
+        elif word in _PIP_SHORT_REGISTRY_OPTIONS:
+            found.append((word, following))
+        else:
+            stuck = _stuck_value(word, _PIP_SHORT_REGISTRY_OPTIONS)
+            if stuck is not None:
+                found.append(stuck)
+    return found
 
 
 def _addresses(value: object) -> list[tuple[bool, str]]:
@@ -1649,9 +1807,9 @@ def _addresses(value: object) -> list[tuple[bool, str]]:
     that names registries (uv takes several, separated by spaces, each with a name before it or not: "corp=URL");
     the public registries and a daemon of this machine are left out. A value that cannot be read is said so."""
     if not isinstance(value, str) or len(value) > MAX_REGISTRY_CHARS:
-        return [(False, "a place this check cannot read (the value is no text, or too long)")]
+        return [(False, CANNOT_READ_REGISTRY)]
     found = []
-    for piece in value.split()[:MAX_REGISTRIES]:
+    for piece in value.split():
         named, equals, address = piece.partition("=")
         address = address if equals and "://" not in named else piece
         try:
@@ -1893,6 +2051,29 @@ def _piped_download(text: str) -> bool:
 BRIDGE_PACKAGE = "mcp-remote"
 HEADER_COMMAND_OPTION = "--header-command"
 MAX_HEADER_COMMANDS = 2  # values of the option read in one command: mcp-remote takes one, the last
+
+
+def _npm_program_options(found: list[list[str]]) -> list[str]:
+    """The options of an npm runner, before its package, that name a program npm runs or a file of settings
+    (NPM_PROGRAM_OPTIONS): what each does, as loading_env says it of the same variable."""
+    risks = []
+    for command in found:
+        runner = _runner_of(command) if command else None
+        if runner is None or runner[1] != NPM:
+            continue
+        options, _, _ = _runner_words(command[runner[2]:MAX_WORDS_LINTED], _npx_value_options(runner[0]), _NPX_FLAGS)
+        for option, value, sure in options:
+            variable = NPM_PROGRAM_OPTIONS.get(option)
+            if not sure or variable is None or value is None:
+                continue
+            if variable == NPM_NODE_OPTIONS:
+                if _harmless_node_options(value):
+                    continue
+                does = "which npm hands to node as NODE_OPTIONS: the server's program loads code at its start"
+            else:
+                does = NPM_PROGRAM_ENV[variable][1]
+            risks.append(f"gives {runner[0]} {option} {_quoted(value, 120)}, {does}")
+    return risks
 
 
 def _header_command(found: list[list[str]]) -> list[str]:

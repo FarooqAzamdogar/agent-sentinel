@@ -1,0 +1,28 @@
+# Dependabot proposes new versions of the GitHub Actions this repository pins.
+#
+# "/" is where GitHub's Actions live for Dependabot: the workflows in
+# .github/workflows and the action.yml at the top of the repository. Each
+# action is pinned to a full commit id with its version in a comment, and a test
+# holds every file's pin of one action equal, so the one group below moves every
+# pin in one pull request. The README's examples pin actions/checkout too:
+# Dependabot does not read them, and they are moved by hand in the same pull
+# request (CONTRIBUTING.md, "A pull request from Dependabot").
+#
+# The cooldown waits seven days after a release before proposing it, so that a
+# release that is bad or hijacked has time to be noticed. It does not delay a
+# security update. This file is the only schedule: no workflow runs on one.
+#
+# Keep this file to the plain YAML that tests/test_integration.py reads.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns:
+          - "*"

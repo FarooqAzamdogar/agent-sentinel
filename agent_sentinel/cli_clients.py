@@ -105,8 +105,11 @@ def _print_location(location: Location) -> None:
     except ConfigError as exc:
         print(f"  {'':24} cannot be read: {printable(str(exc).splitlines()[0], limit=200)}")
         return
-    key = CLIENTS[location.client].servers_key
-    servers = config.document.get(key, {})
+    try:
+        key, servers = clients.servers_in(location.client, config.document)
+    except ValueError as exc:
+        print(f"  {'':24} cannot be read: {exc}")
+        return
     if not isinstance(servers, dict):
         print(f"  {'':24} \"{key}\" is not an object")
         return

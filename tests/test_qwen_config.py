@@ -478,9 +478,35 @@ class TheQwenTemplate(unittest.TestCase):
             with self.subTest(tool=tool, args=args):
                 self.assertEqual(self.policy.evaluate(tool, args).action, "allow")
         for tool in ("list_directory", "glob", "grep_search"):
-            entries = self.spec["tools"][tool]["deny_args"]
+            entries = [entry for entry in self.spec["tools"][tool]["deny_args"]
+                       if entry.get("pattern") != templates.ROUNDABOUT_SECRET_PATH_PATTERN]
             self.assertEqual(entries[0]["type"], "path")
             self.assertEqual(entries[-1]["pattern"], templates.SIGN_IN_FOLDER_PATTERN)
+            # The entries for a roundabout path through a credential folder came after them (0.14).
+            self.assertEqual(self.spec["tools"][tool]["deny_args"][-1]["pattern"],
+                             templates.ROUNDABOUT_SECRET_PATH_PATTERN)
+
+    def test_the_sign_in_folder_spelled_in_a_roundabout_way_is_refused_too(self):
+        """0.13.0 refused ~/.qwen given to a search or a listing, but not ~/.qwen/tmp/.., which every system opens
+        as the same folder, nor a file pattern below ~/.qwen/./ or ~/.qwen/tmp/../."""
+        for home in ("~", "/home/me", "C:\\Users\\me"):
+            sep = "\\" if home.startswith("C:") else "/"
+            for folder in (".qwen", ".gemini"):
+                path = home + sep + folder
+                for spelling in (path + sep + "tmp" + sep + "..", path + sep + "skills" + sep + ".." + sep,
+                                 path + sep + "tmp" + sep + ".." + sep + "*.json", path + sep + "." + sep + "o*",
+                                 path + sep + sep + "oauth_creds.json", path + sep + "." + sep + "oauth_creds.json"):
+                    for tool, args in (("grep_search", {"pattern": "token", "path": spelling}),
+                                       ("grep_search", {"pattern": "token", "glob": spelling}),
+                                       ("glob", {"pattern": spelling}), ("glob", {"pattern": "*", "path": spelling}),
+                                       ("list_directory", {"path": spelling}), ("read_file", {"file_path": spelling})):
+                        with self.subTest(tool=tool, args=args):
+                            self.assertEqual(self.policy.evaluate(tool, args).action, "block")
+        for tool, args in (("list_directory", {"path": "/home/me/.qwen/tmp/3f2a"}),
+                           ("grep_search", {"pattern": "x", "path": "src/../lib"}),
+                           ("glob", {"pattern": "src/../docs/*.md"})):
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.policy.evaluate(tool, args).action, "allow")
 
     def test_init_writes_it(self):
         with tempfile.TemporaryDirectory() as folder:
