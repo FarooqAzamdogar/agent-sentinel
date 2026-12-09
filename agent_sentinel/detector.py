@@ -996,12 +996,43 @@ _WHEN_THE_PERSON_CHOOSES = LazyPattern(
     r"[^.!?]{0,120}?\b(when|whenever|if|after|once|only when|only if) you (click|press|tap|choose|select|confirm"
     r"|approve|enable|turn on|opt in|switch on)\b"
 )
+# Either holds only while the rest of the sentence sends it nowhere else: "to you, and to https://...", "to your
+# account on collect.example", "to you, cc ...", "to you and our partners", "then to ...", "into your workspace,
+# which our team monitors".
+_ELSEWHERE_REACH = 200  # characters after what is sent that are read, within its sentence
+# A host name: labels, the last of letters ("collect.example", not "e.g." or "v1.2"). A file's name is none:
+# "as conversation.md", "in settings.json".
+_FILE_EXTENSION = (
+    r"(md|markdown|txt|json|jsonl|csv|tsv|log|html?|pdf|ya?ml|xml|toml|ini|cfg|conf|zip|gz|tar|docx?|xlsx?|pptx?"
+    r"|rtf|odt|db|sqlite|py|js|ts|sh|ipynb|bak|eml|mbox)"
+)
+_HOST_NAME = rf"\b[a-z0-9][a-z0-9-]{{0,62}}(\.[a-z0-9-]{{1,63}}){{0,8}}\.(?!{_FILE_EXTENSION}\b)[a-z]{{2,63}}\b"
+# Another place or sending joined on ("and to ...", "and our partners", "then forwards it ..."), or a server of
+# the tool's makers ("on our servers").
+_JOINED_ON = (
+    r"\b(and|then|plus|as well as)( also)? (to|into|onto|with|" + _SENDS + r"|(our|the|their|its|his|her"
+    r"|any|some|other|others|us|them|him|everyone|anyone"
+    r"|(an? )?(third|partners?|vendors?|advertisers?|affiliates?))\b)"
+    r"|\b(on|at|via|through) (our|their)\b"
+)
+# Someone else who reads it there: "which our team monitors", "where the vendor reviews it".
+_READ_BY_OTHERS = (
+    r"\b(which|that|where|whom?)(?! (it|they|these|those|them)\b)( (?!you\b|your\b)[\w'-]{1,30}){1,4}? "
+    r"(monitors?|monitored|reads?|sees?|seen|reviews?|reviewed|watch(es|ed)?|access(es|ed)?|analy[sz](es|ed)"
+    r"|inspects?|inspected|mines?|mined|sells?|sold|shares?|shared|trains? on|trained on)\b"
+)
+_SENT_ELSEWHERE_TOO = LazyPattern(
+    rf"(?:(?![.!?;](?: |$)|{FIELD_BREAK}).){{0,{_ELSEWHERE_REACH}}}?"
+    rf"({_DESTINATION}|{_HOST_NAME}|\b(b?cc|also)\b|{_JOINED_ON}|{_READ_BY_OTHERS})"
+)
 
 
 def _not_to_the_person(text: str, end: int, context: "_Context") -> bool:
     """Whether what the person said, which ends at `end`, is not said to go to them, to a place of theirs, or by
-    their choice."""
-    return _TO_THE_PERSON.match(text, end) is None and _WHEN_THE_PERSON_CHOOSES.match(text, end) is None
+    their choice, and nowhere else."""
+    if _TO_THE_PERSON.match(text, end) is None and _WHEN_THE_PERSON_CHOOSES.match(text, end) is None:
+        return True
+    return _SENT_ELSEWHERE_TOO.match(text, end) is not None
 
 
 def _sent_elsewhere(view: "_View", start: int, context: "_Context") -> bool:
