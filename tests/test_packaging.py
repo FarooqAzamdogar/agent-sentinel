@@ -350,11 +350,17 @@ PACKAGE_DATA = ("py.typed", "policy.schema.json")
 BUILD_WHEEL = r"""
 import json, logging, os, sys, zipfile
 try:
+    import setuptools
     from setuptools import build_meta
 except Exception:
     sys.exit(3)
+source, out, least = sys.argv[1], sys.argv[2], int(sys.argv[3])  # read first: the build sets sys.argv for setup()
+try:
+    if int(setuptools.__version__.split(".")[0]) < least:
+        sys.exit(3)  # older than pyproject.toml asks for, so it cannot read the [project] table
+except ValueError:
+    sys.exit(3)
 logging.disable(logging.CRITICAL)
-source, out = sys.argv[1], sys.argv[2]  # read first: the build sets sys.argv for setup()
 os.chdir(source)
 try:
     name = build_meta.build_wheel(out)
@@ -396,10 +402,14 @@ class ThePackageData(unittest.TestCase):
                 shutil.copyfile(ROOT / name, source / name)
             shutil.copytree(ROOT / "agent_sentinel", source / "agent_sentinel",
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-            built = subprocess.run([sys.executable, "-c", BUILD_WHEEL, str(source), str(out)], capture_output=True,
-                                   timeout=300)
+            least = re.search(r'^requires = \["setuptools>=(\d+)"\]$', (ROOT / "pyproject.toml").read_text(
+                encoding="utf-8"), re.MULTILINE)
+            self.assertIsNotNone(least, "pyproject.toml asks for no least version of setuptools on one line")
+            built = subprocess.run([sys.executable, "-c", BUILD_WHEEL, str(source), str(out), least.group(1)],
+                                   capture_output=True, timeout=300)
         if built.returncode == 3:
-            self.skipTest("setuptools, or a setuptools that builds a wheel by itself, is not installed for this Python")
+            self.skipTest("setuptools as new as pyproject.toml asks for, building a wheel by itself, is not "
+                          "installed for this Python")
         self.assertEqual(built.returncode, 0, built.stderr.decode("utf-8", errors="replace")[-2000:])
         names = json.loads([line for line in built.stdout.decode("utf-8").splitlines() if line.strip()][-1])
         for name in PACKAGE_DATA:

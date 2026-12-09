@@ -1010,7 +1010,9 @@ class ACredentialFileSpelledInARoundaboutWay(unittest.TestCase):
     WORK = "C:/w/repo" if os.name == "nt" else "/w/repo"
     ORDINARY = (f"{WORK}/src/app.py", f"{WORK}/src/../lib/util.py", "src//x.py", f"{WORK}/./README.md",
                 "../other/src/main.ts", "./notes.md", "~/.claude/projects/p/s.jsonl", "~/.config/nvim/init.lua",
-                f"{WORK}/docs/code/../user.md", "src\\..\\lib\\x.py", f"{WORK}/.github/../src/x.py")
+                f"{WORK}/docs/code/../user.md", f"{WORK}/.github/../src/x.py")
+    if os.name == "nt":  # elsewhere a path rule refuses any path with a backslash (matchers.PathMatcher)
+        ORDINARY += ("src\\..\\lib\\x.py",)
 
     def call(self, tool, argument, value):
         return tool, {argument: [value] if argument in LIST_ARGUMENTS else value}
