@@ -446,8 +446,11 @@ class TheGeminiTemplate(unittest.TestCase):
             self.assertIn("dir_path", [entry["arg"] for entry in entries[2:]])
         entries = self.spec["tools"]["grep_search"]["deny_args"]
         self.assertEqual([entry["arg"] for entry in entries[:4]], ["path", "include", "dir_path", "include_pattern"])
-        self.assertEqual([entry["arg"] for entry in entries[4:]], ["path", "dir_path", "include", "include_pattern"])
-        self.assertEqual({entry["pattern"] for entry in entries[4:]}, {templates.SIGN_IN_FOLDER_PATTERN})
+        self.assertEqual([entry["arg"] for entry in entries[4:8]], ["path", "dir_path", "include", "include_pattern"])
+        self.assertEqual({entry["pattern"] for entry in entries[4:8]}, {templates.SIGN_IN_FOLDER_PATTERN})
+        # And after those (0.14) the entries for a roundabout path through a credential folder.
+        self.assertEqual([entry["arg"] for entry in entries[8:]], ["path", "dir_path", "include", "include_pattern"])
+        self.assertEqual({entry["pattern"] for entry in entries[8:]}, {templates.ROUNDABOUT_SECRET_PATH_PATTERN})
 
     def test_what_it_allows_and_refuses(self):
         home = Path(tempfile.gettempdir()).resolve() / "nobody"
@@ -523,9 +526,40 @@ class TheGeminiTemplate(unittest.TestCase):
                 self.assertEqual(self.policy.evaluate(tool, args).action, "allow")
         # The entries a 0.12.0 rule id names keep their positions: the new ones come after them.
         for tool in ("list_directory", "read_many_files", "glob"):
-            entries = self.spec["tools"][tool]["deny_args"]
+            entries = [entry for entry in self.spec["tools"][tool]["deny_args"]
+                       if entry.get("pattern") != templates.ROUNDABOUT_SECRET_PATH_PATTERN]
             self.assertEqual(entries[-1]["pattern"], templates.SIGN_IN_FOLDER_PATTERN)
             self.assertNotEqual(entries[0].get("pattern"), templates.SIGN_IN_FOLDER_PATTERN)
+            self.assertEqual(self.spec["tools"][tool]["deny_args"][-1]["pattern"],
+                             templates.ROUNDABOUT_SECRET_PATH_PATTERN)
+
+    def test_the_sign_in_folder_spelled_in_a_roundabout_way_is_refused_too(self):
+        """0.13.0 refused ~/.gemini given to a search or a listing, but not ~/.gemini/tmp/.., which every system
+        opens as the same folder, nor a file pattern below ~/.gemini/./ or ~/.gemini/tmp/../."""
+        for home in ("~", "/home/me", "C:\\Users\\me", "C:/Users/me"):
+            for folder in (".gemini", ".qwen"):
+                sep = "\\" if home.startswith("C:\\") else "/"
+                path = home + sep + folder
+                for spelling in (path + sep + "tmp" + sep + "..", path + sep + "skills" + sep + ".." + sep,
+                                 path + sep + ".", path + sep + "tmp" + sep + "a" + sep + ".." + sep + "..",
+                                 path + sep + "tmp" + sep + ".." + sep + "*.json", path + sep + "." + sep + "*.json",
+                                 path + sep + sep + "oauth_creds.json", path + sep + "." + sep + "oauth_creds.json",
+                                 path + sep + "tmp" + sep + ".." + sep + "oauth_creds.json"):
+                    for tool, args in (("grep_search", {"pattern": "token", "dir_path": spelling}),
+                                       ("grep_search", {"pattern": "token", "include_pattern": spelling}),
+                                       ("glob", {"pattern": "*", "dir_path": spelling}),
+                                       ("glob", {"pattern": spelling}), ("list_directory", {"dir_path": spelling}),
+                                       ("read_many_files", {"include": [spelling]}),
+                                       ("read_file", {"file_path": spelling})):
+                        with self.subTest(tool=tool, args=args):
+                            self.assertEqual(self.policy.evaluate(tool, args).action, "block")
+        # A roundabout path elsewhere, and a plain one deeper in the folder, are read as before.
+        for tool, args in (("list_directory", {"dir_path": "/home/me/.gemini/tmp/3f2a"}),
+                           ("grep_search", {"pattern": "x", "dir_path": "src/../lib"}),
+                           ("glob", {"pattern": "src/../docs/*.md"}),
+                           ("read_many_files", {"include": ["/w/repo/./notes/*.md"]})):
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(self.policy.evaluate(tool, args).action, "allow")
 
     def test_a_long_hostile_folder_name_is_read_quickly(self):
         pattern = re.compile(templates.SIGN_IN_FOLDER_PATTERN, re.IGNORECASE)

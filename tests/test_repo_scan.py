@@ -182,7 +182,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",
-            *system, ".config/devin/", "AppData/Roaming/devin/"]))
+            *system, ".config/devin/", "AppData/Roaming/devin/",
+            # The Copilot CLI's MCP files joined the templates in 0.14.0; the scan does not read them (yet).
+            ".copilot/mcp-config.json", ".copilot/permissions-config.json", ".github/mcp.json"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 

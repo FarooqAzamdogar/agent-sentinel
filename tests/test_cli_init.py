@@ -373,6 +373,7 @@ PRESET_NAMES = (
     "$env:APPDATA\\gcloud", "~/AppData/Roaming/gcloud", "C:\\Users\\me\\AppData\\Roaming\\GITHUB~1",
     "~/.cache/huggingface/token", "/home/me/.huggingface/token", "C:\\Users\\me\\.cache\\huggingface\\stored_tokens",
     "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
+    "~/.copilot/mcp-oauth-config", "C:\\Users\\me\\.copilot\\mcp-secrets",
 )
 
 
@@ -453,8 +454,6 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         "pub", "known", "hosts", "authorized", "keys2",
         # "oauth_creds" and "stored_tokens", as the detector writes them.
         "oauth", "creds", "stored", "tokens",
-        # 0.14.0: Copilot CLI's two folders of MCP tokens and secrets. Take these out once the preset names them.
-        "mcp-oauth-config", "mcp-secrets",
     })
     # Names of PRESET_NAMES the detector does not read as they are written there: the folders it knows by the
     # file in them, given as that file, and the names it leaves out, with the reason.

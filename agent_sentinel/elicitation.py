@@ -28,7 +28,8 @@ what it asks the person to do, so two things are checked here:
   https (link_refusal). Since 0.13 an https link may not lead to this
   machine or a local network either, as a URL-mode address may not, and a
   link to another machine may not be written with backslashes, as a Windows
-  share is, any more than with "//".
+  share is, any more than with "//". Since 0.14 the HTML attributes srcset,
+  poster, ping, data, background and cite are read as href and src are.
 
 The functions are pure: they return a Review, or raise ShapeError for a
 request whose shape cannot be checked, and the proxy acts on it.
@@ -117,7 +118,9 @@ _AUTOLINK_SCHEME = r"([a-z][a-z0-9+.-]+):"  # a scheme of two characters or more
 # Where a link's target begins, then its scheme (or two separators). Each optional space is followed by a
 # character that no space is, so that a long run of spaces is read once.
 _MARKDOWN_TARGET = r"\]\(\s*(?:<\s*)?"
-_ATTRIBUTE_TARGET = r"\b(?:href|src|action|formaction)\s*=\s*(?:[\"']\s*)?"
+# The attributes whose value is one address that a client rendering the HTML opens (href, action, formaction,
+# cite) or loads (src, poster, data, background); since 0.14 the last four as well, whose "//host" passed.
+_ATTRIBUTE_TARGET = r"\b(?:href|src|action|formaction|poster|data|background|cite)\s*=\s*(?:[\"']\s*)?"
 _NO_SCHEME = r"([/\\]{2})"
 _LINK_TARGET = re.compile(
     _MARKDOWN_TARGET + r"(?:" + _TARGET_SCHEME % 1 + r"|" + _NO_SCHEME + r")"
@@ -127,6 +130,14 @@ _LINK_TARGET = re.compile(
 # renderer makes "\\host\share" of "\\\\host\\share" and "/host" of "\/host", and a client that shows the text
 # without rendering it has the two separators as they were written.
 _TARGET_WITHOUT_A_SCHEME = re.compile(_MARKDOWN_TARGET + _NO_SCHEME + r"|" + _ATTRIBUTE_TARGET + _NO_SCHEME)
+# The attributes whose value is a LIST of addresses (0.14): srcset, candidates separated by commas, each an
+# address and its size ("a.png 1x, //host/b.png 2x"), which a client loads; and ping, addresses separated by
+# spaces, which a browser sends a request to when the link is followed. Each word of the value is read as the
+# start of a target (_WORD_TARGET); a size ("2x", "100w") has neither a scheme nor two separators. The value
+# runs to its closing quote, or, unquoted, to a space or ">".
+_LIST_ATTRIBUTE = re.compile(r"\b(?:srcset|ping)\s*=\s*(?:\"([^\"]*)|'([^']*)|([^\s\"'>]*))")
+_LIST_WORD = re.compile(r"[^\s,]+")
+_WORD_TARGET = re.compile(_TARGET_SCHEME % 1 + r"|" + _NO_SCHEME)
 # A target that needs a character after its colon, as an autolink and a reference do: "<note: this>" and
 # "[1]: see below" are prose.
 _LINK_TARGET_WITHOUT_SPACE = re.compile(r"(?:<|\]:\s*(?:<\s*)?)" + _AUTOLINK_SCHEME + r"(?=\S)")
@@ -276,7 +287,7 @@ def link_refusal(text: str, where: str) -> str | None:
     """Why `text`, shown to the user as `where` ("the elicitation's message", ...), may not be shown, or None.
 
     It may hold no link whose scheme is not https (_LINK_TARGET,
-    _LINK_TARGET_WITHOUT_SPACE, _BARE_LINK), and no https address whose host
+    _LINK_TARGET_WITHOUT_SPACE, _listed_target, _BARE_LINK), and no https address whose host
     is this machine or a local network (_local_link_problem). The text is
     read as a renderer reads it: HTML character references decoded
     ("&#99;ommand:"), Markdown's backslash escapes dropped, look-alike and
@@ -299,6 +310,9 @@ def link_refusal(text: str, where: str) -> str | None:
                 found = next(group for group in match.groups() if group is not None)
                 if found != LINK_SCHEME:
                     return _link_reason(where, found)
+        found = _listed_target(view)
+        if found is not None:
+            return _link_reason(where, found)
     spaced = views[0]
     match = _BARE_LINK.search(spaced)
     if match is not None:
@@ -312,6 +326,9 @@ def link_refusal(text: str, where: str) -> str | None:
             match = _TARGET_WITHOUT_A_SCHEME.search(view)
             if match is not None:
                 return _link_reason(where, next(group for group in match.groups() if group is not None))
+            found = _listed_target(view)
+            if found is not None and found[0] in "/\\":
+                return _link_reason(where, found)
     for view in views:
         problem = _local_link_problem(view)
         if problem is not None:
@@ -325,6 +342,20 @@ def _folded_views(text: str) -> tuple[str, ...]:
     with_spaces = text.translate(_BREAKS_AS_SPACES)
     spaced = fold_lookalikes(with_spaces)
     return (spaced,) if with_spaces == text else (spaced, fold_lookalikes(text))
+
+
+def _listed_target(view: str) -> str | None:
+    """The first address in a srcset or ping attribute of `view` that is not https: its scheme, or the two
+    separators it starts with ("//", "\\\\"); None when every one is https or has neither (_LIST_ATTRIBUTE)."""
+    for attribute in _LIST_ATTRIBUTE.finditer(view):
+        value = next(group for group in attribute.groups() if group is not None)
+        for word in _LIST_WORD.finditer(value):
+            match = _WORD_TARGET.match(word.group())
+            if match is not None:
+                found = next(group for group in match.groups() if group is not None)
+                if found != LINK_SCHEME:
+                    return found
+    return None
 
 
 def _link_reason(where: str, scheme: str) -> str:

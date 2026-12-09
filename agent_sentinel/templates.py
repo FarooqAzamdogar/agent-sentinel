@@ -66,6 +66,26 @@ _EXAMPLE_FILE = r"(?!\.(example|sample|template|dist)" + _NAME_END + r")"
 # named. The command reader puts the same text after the folders it tells that way: commands.py.)
 FOLDER_STREAM = r"(:[^\\/\s]{0,40})?"
 
+# The folders CREDENTIAL_PATTERN tells a credential file by, together with a name after them (".config" with
+# "gh" after it), each declared once here: the preset below is made of them, and so is the rule that refuses a
+# path through one of them spelled in a roundabout way (ROUNDABOUT_SECRET_PATH_PATTERN), which the preset, a text
+# pattern, does not see through. A folder whose every entry counts (".ssh", ".env") needs neither.
+_CONFIG_FOLDER = r"(\.config|config~[0-9]+)"
+_GEM_FOLDER = r"(\.gem|gem~[0-9]+)"
+_PROC_FOLDER = r"proc"
+_EDITOR_FOLDER = r"\.(cursor|vscode)"
+_CODE_USER_FOLDER = r"code" + FOLDER_STREAM + r"[\\/]user"
+# Each agent's folder, and the names of its sign-in files in it (the sources are below, with the preset).
+_AGENT_SIGN_IN_FILES = (
+    (r"\.claude", r"\.credentials"), (r"\.codex", r"auth"),
+    (r"\.gemini", r"(oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials)"),
+    (r"\.qwen", r"(oauth_creds|mcp-oauth-tokens)"), (r"\.copilot", r"config"),
+)
+_APPDATA_FOLDER = r"(appdata" + FOLDER_STREAM + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)"
+_HUGGINGFACE_FOLDER = r"((\.cache|cache~[0-9]+)" + FOLDER_STREAM + r"[\\/]huggingface|\.huggingface|huggin~[0-9]+)"
+_CREDENTIAL_FOLDERS = (_CONFIG_FOLDER, _GEM_FOLDER, _PROC_FOLDER, _EDITOR_FOLDER, _CODE_USER_FOLDER,
+                       *(folder for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER)
+
 # The credential preset of policy.example.json (a test keeps the two the same).
 # Every alternative ends with _EXAMPLE_FILE, so no name is refused in its
 # committed-example spelling.
@@ -75,15 +95,15 @@ CREDENTIAL_PATTERN = (
     + r"|id_(rsa|dsa|ecdsa|ed25519)" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9]"
     + _EXAMPLE_FILE
-    + r"|" + _NAME_START + r"(\.config|config~[0-9]+)" + FOLDER_STREAM + r"[\\/](gh|gcloud|github-copilot)\b"
+    + r"|" + _NAME_START + _CONFIG_FOLDER + FOLDER_STREAM + r"[\\/](gh|gcloud|github-copilot)\b"
     + _EXAMPLE_FILE
     # RubyGems' API key: "The push command will use ~/.gem/credentials" (guides.rubygems.org, read 2026-12-07).
-    + r"|" + _NAME_START + r"(\.gem|gem~[0-9]+)" + FOLDER_STREAM + r"[\\/]credentials\b" + _EXAMPLE_FILE
-    + r"|(^|[\\/])proc[\\/][^\\/]+[\\/]environ\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + _GEM_FOLDER + FOLDER_STREAM + r"[\\/]credentials\b" + _EXAMPLE_FILE
+    + r"|(^|[\\/])" + _PROC_FOLDER + r"[\\/][^\\/]+[\\/]environ\b" + _EXAMPLE_FILE
     + r"|claude_desktop_config\.json" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"\.claude\.json\b" + _EXAMPLE_FILE
-    + r"|" + _NAME_START + r"\.(cursor|vscode)" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
-    + r"|[\\/]code" + FOLDER_STREAM + r"[\\/]user" + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + _EDITOR_FOLDER + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
+    + r"|[\\/]" + _CODE_USER_FOLDER + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
     # Where an agent keeps its own sign-in: Claude Code's ".claude/.credentials.json" (on Linux and Windows;
     # macOS keeps it in the keychain) and Codex's ".codex/auth.json". A tool of one agent has no reason to
     # read another's, or its own. Since 0.12 also Gemini CLI's sign-in and the tokens it keeps, as its source
@@ -97,9 +117,8 @@ CREDENTIAL_PATTERN = (
     # has no keychain: "the CLI prompts you to store the token in a plaintext configuration file, by default at
     # ~/.copilot/config.json" (docs.github.com, "Authenticating GitHub Copilot CLI", read 2026-12-08). That
     # file holds Copilot's ordinary settings too; no tool of an agent needs to read them.
-    + r"|" + _NAME_START + r"(\.claude" + FOLDER_STREAM + r"[\\/]\.credentials|\.codex" + FOLDER_STREAM + r"[\\/]auth"
-    + r"|\.gemini" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials)"
-    + r"|\.qwen" + FOLDER_STREAM + r"[\\/](oauth_creds|mcp-oauth-tokens)|\.copilot" + FOLDER_STREAM + r"[\\/]config)"
+    + r"|" + _NAME_START + r"(" + "|".join(folder + FOLDER_STREAM + r"[\\/]" + files
+                                           for folder, files in _AGENT_SIGN_IN_FILES) + r")"
     + r"\.json\b" + _EXAMPLE_FILE
     # Since 0.13, in one alternative so that a long text is passed over once for them:
     #   * "_netrc", which curl reads on Windows beside ".netrc" ("two filenames in the home directory are
@@ -117,10 +136,13 @@ CREDENTIAL_PATTERN = (
     #     (HF_STORED_TOKENS_PATH in constants.py), and "~/.huggingface/token", the older place that a
     #     published credential stealer also reads (Socket, 2026-11-17).
     + r"|" + _NAME_START + r"(_netrc\b"
-    + r"|(appdata" + FOLDER_STREAM + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)" + FOLDER_STREAM
-    + r"[\\/](github\\? cli|github~[0-9]+|gcloud)\b"
-    + r"|((\.cache|cache~[0-9]+)" + FOLDER_STREAM + r"[\\/]huggingface|\.huggingface|huggin~[0-9]+)" + FOLDER_STREAM
-    + r"[\\/](token|stored_tokens)\b)" + _EXAMPLE_FILE
+    + r"|" + _APPDATA_FOLDER + FOLDER_STREAM + r"[\\/](github\\? cli|github~[0-9]+|gcloud)\b"
+    + r"|" + _HUGGINGFACE_FOLDER + FOLDER_STREAM + r"[\\/](token|stored_tokens)\b"
+    # Since 0.14, in the same alternative: the two folders GitHub Copilot CLI keeps an MCP server's sign-in in
+    # where the system has no keychain, "mcp-oauth-config/" ("MCP OAuth token, registration, and PKCE fallback
+    # files") and "mcp-secrets/" ("fallback file storage and an index for MCP secret placeholders"), each whole
+    # (docs.github.com, "GitHub Copilot CLI configuration directory", read 2026-12-09).
+    + r"|\.copilot" + FOLDER_STREAM + r"[\\/](mcp-oauth-config|mcp-secrets)\b)" + _EXAMPLE_FILE
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -167,9 +189,14 @@ AGENT_CONFIG_PATTERN = (
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
     r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI|QWEN)\.md\b"
+    # GitHub Copilot CLI's MCP servers: a project's ".github/mcp.json" and the user's "~/.copilot/mcp-config.json";
+    # and "permissions-config.json", where it keeps the tool approvals a person gave so as not to ask again
+    # (docs.github.com, "Adding MCP servers for GitHub Copilot CLI" and "GitHub Copilot CLI configuration
+    # directory", read 2026-12-09).
     r"|(^|[\\/:])\.github" + FOLDER_STREAM
-    + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes)\b"
-    r"|(^|[\\/:])\.copilot" + FOLDER_STREAM + r"[\\/](hooks|settings\.json|config\.json)\b"
+    + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes|mcp\.json)\b"
+    r"|(^|[\\/:])\.copilot" + FOLDER_STREAM
+    + r"[\\/](hooks|settings\.json|config\.json|mcp-config\.json|permissions-config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
     r"|(^|[\\/:])\.cursor" + FOLDER_STREAM + r"[\\/](rules|cli\.json|hooks\.json|skills|commands)\b"
     # Cursor's enterprise hooks: /etc/cursor, /Library/Application Support/Cursor, C:\ProgramData\Cursor. In the
@@ -202,6 +229,20 @@ AGENT_CONFIG_PATTERN = (
 ROUNDABOUT_PATH_PATTERN = (
     r"[^\\/:][\\/]{2,}"
     r"|(^|[\\/:])(?!\.\.?[\\/])[^\\/:]+[\\/]+\.\.?([\\/]|$)"
+)
+# The same spellings on the read side (0.14), for a path that goes through a folder CREDENTIAL_PATTERN tells a
+# credential file by (_CREDENTIAL_FOLDERS: ".claude", ".config", ".gemini" ...): "~/.claude/./.credentials.json",
+# "~/.claude/x/../.credentials.json" and "~/.codex//auth.json" open the sign-in file the preset names, and the
+# preset, a text pattern, does not see it there. Nor could a text pattern follow every such spelling: a path
+# that goes down any number of folders and back up as many ("a/b/../../") cannot be counted by one. So a read,
+# search or listing tool is not given a path through such a folder that is spelled in a roundabout way at all,
+# whatever it names, as a write tool is given no roundabout path. A roundabout path through no such folder
+# ("src/../lib/x.py"), and a plain one through such a folder ("~/.claude/projects/x.jsonl"), are read as before.
+# Tested from the start of the value only: the lookahead finds the folder, then the roundabout part is looked
+# for, each once, so that a long text is passed over twice and not once for every folder name in it.
+ROUNDABOUT_SECRET_PATH_PATTERN = (
+    r"^(?=[\s\S]*?" + _NAME_START + r"(" + "|".join(_CREDENTIAL_FOLDERS) + r")" + FOLDER_STREAM + r"[\\/])"
+    r"[\s\S]*?(?:" + ROUNDABOUT_PATH_PATTERN + r")"
 )
 # The code agent-sentinel itself runs from, and what Python runs at every start from the folder that
 # holds it. An agent that may write there can rewrite the firewall, or have every later run of it
@@ -468,10 +509,25 @@ STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_
 #
 # Top-level names that only ever mean this machine or a private network: a host under one of them is never a
 # public web site, whatever DNS says. "arpa" covers "home.arpa", the name for a home network, and no web site
-# lives under the rest of it.
-LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private")
-# A name that means a cloud metadata service and has no local-only suffix (Google's).
-LOCAL_NAMES = ("metadata.goog",)
+# lives under the rest of it. Since 0.14, names that none of those covered (none is a top-level name of the public
+# DNS root zone):
+#   * "localdomain", "localdomain4" and "localdomain6": the default /etc/hosts of Fedora, RHEL and their kin names
+#     this machine "localhost.localdomain", "localhost4.localdomain4" and "localhost6.localdomain6" (the "hosts"
+#     file of Fedora's setup package, https://src.fedoraproject.org/rpms/setup/blob/rawhide/f/hosts; that site
+#     refused an automated reader on 2026-12-09, so the names are as commonly documented, not read there);
+#   * "svc": a Kubernetes Service is "my-svc.my-namespace.svc.cluster-domain.example", and a pod's search list
+#     makes "my-svc.my-namespace.svc" of it (kubernetes.io, "DNS for Services and Pods"; the cluster domain is
+#     usually "cluster.local", under "local" already);
+#   * "consul": Consul's DNS names, "<service>.service[.<datacenter>.dc].consul" and "<node>.node.consul" ("By
+#     default, the domain is consul": developer.hashicorp.com, "Perform static DNS lookups"). These two read
+#     2026-12-09.
+LOCAL_SUFFIXES = ("localhost", "local", "internal", "arpa", "lan", "home", "corp", "intranet", "private",
+                  "localdomain", "localdomain4", "localdomain6", "svc", "consul")
+# A name that means a cloud metadata service and has no local-only suffix (Google's); and (0.14) the Kubernetes
+# API server as a pod reaches it, "kubernetes.default" ("pods may reference kubernetes.default.svc as a DNS name
+# for the local API server", kubernetes.io, "Accessing the Kubernetes API from a Pod", read 2026-12-09), which
+# the search list of a pod in any namespace answers. "localhost4" and "localhost6" have no dot: local already.
+LOCAL_NAMES = ("metadata.goog", "kubernetes.default")
 # Public names that public DNS answers with the address written into the name, or with this machine's, so that a
 # fetch of one reaches what the address would: every name under nip.io and sslip.io, one service
 # ("10.0.0.1.nip.io", "127-0-0-1.sslip.io", "a9fea9fe.nip.io", as https://nip.io/ gives them), and localtest.me
@@ -604,6 +660,27 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
     return entries
 
 
+def read_protection(arguments: tuple[str, ...]) -> list[dict[str, Any]]:
+    """deny_args for a tool that reads, searches or lists files: none of the arguments that name a file, a
+    folder or a file pattern ("*" where their names are not known) may be a path through a credential folder
+    spelled in a roundabout way (ROUNDABOUT_SECRET_PATH_PATTERN), which the credential preset of every call
+    does not see through. Refused, as a credential file is. They come after a tool's other entries, so that
+    those keep the positions their rule ids name (0.14)."""
+    return [{"arg": argument, "pattern": ROUNDABOUT_SECRET_PATH_PATTERN} for argument in arguments]
+
+
+def _protect_reads(tools: dict[str, Any], calls: dict[str, tuple[str, ...]]) -> None:
+    """Add read_protection to each named tool's rule, after the entries it has."""
+    for name, arguments in calls.items():
+        if isinstance(tools[name], str):
+            tools[name] = {"action": tools[name]}
+        tools[name].setdefault("deny_args", []).extend(read_protection(arguments))
+
+
+# The reference servers' tools that read, search or list, and the arguments that name what they read.
+_READ_PATH_ARGUMENTS = {name: arguments for name, arguments in _PATH_ARGUMENTS.items() if name not in FILE_WRITE_TOOLS}
+
+
 def fetch_denies(limits: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """A fetch tool's url argument: never this machine, the local network or a cloud metadata service."""
     return [
@@ -617,6 +694,7 @@ def _starter() -> dict[str, Any]:
     tools = policy["tools"]
     tools.update(_rules(FILE_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
     tools.update(_rules(GIT_READ_TOOLS, {"action": "allow", "labels": ["private"], "deny_args": [NO_OPTIONS]}))
+    _protect_reads(tools, _READ_PATH_ARGUMENTS)
     tools.update(_rules(MEMORY_READ_TOOLS, {"action": "allow", "labels": ["private"]}))
     tools["fetch"] = {"action": "allow", "labels": ["untrusted", "sink"], "deny_args": fetch_denies()}
     for name in FILE_WRITE_TOOLS:
@@ -654,6 +732,8 @@ def _strict(roots: tuple[str, ...] = (STRICT_ROOT,)) -> dict[str, Any]:
             tools[name]["deny_args"] = write_protection(arguments, "block")
         else:
             tools[name]["labels"] = ["private"]
+    # Inside a root too: a root may hold a credential folder (the home folder, given to --root).
+    _protect_reads(tools, _READ_PATH_ARGUMENTS)
     tools["list_allowed_directories"] = {"action": "allow", "labels": ["private"]}
     # Prompts are checked like tool calls once client_requests exists; none is allowed.
     tools["prompts/get"] = "block"
@@ -680,6 +760,7 @@ def _readonly() -> dict[str, Any]:
     tools = policy["tools"]
     tools.update(_rules(FILE_READ_TOOLS, "allow"))
     tools.update(_rules(GIT_READ_TOOLS, {"action": "allow", "deny_args": [NO_OPTIONS]}))
+    _protect_reads(tools, _READ_PATH_ARGUMENTS)
     tools.update(_rules(MEMORY_READ_TOOLS, "allow"))
     policy["secrets"]["in_results"] = "redact"
     return policy
@@ -709,6 +790,8 @@ def _claude_code(strict: bool) -> dict[str, Any]:
         # folder above one (the home folder), and its file pattern may not spell a hidden name with wildcards.
         tools[name]["deny_args"][0]["or_above"] = True
         tools[name]["deny_args"].append({"arg": argument, "pattern": HIDDEN_GLOB_PATTERN})
+    _protect_reads(tools, {name: (argument, *((CLAUDE_CODE_SEARCH_TOOLS[name],) if name in CLAUDE_CODE_SEARCH_TOOLS
+                                              else ())) for name, argument in CLAUDE_CODE_READ_TOOLS.items()})
     for name, argument in CLAUDE_CODE_WRITE_TOOLS.items():
         tools[name] = {
             "action": "allow",
@@ -842,6 +925,7 @@ def _copilot() -> dict[str, Any]:
     tools.update(_rules(COPILOT_SEARCH_TOOLS, {
         "action": "allow", "labels": ["private"],
         "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN, "action": "ask"}]}))
+    _protect_reads(tools, {name: ("*",) for name in (*COPILOT_READ_TOOLS, *COPILOT_SEARCH_TOOLS)})
     tools.update(_rules(COPILOT_WRITE_TOOLS, {
         "action": "ask", "labels": [], "deny_args": [{"arg": "*", "pattern": OWN_INSTALL_PATTERN}]}))
     tools["web_fetch"] = {"action": "ask", "labels": ["untrusted", "sink"],
@@ -1011,6 +1095,7 @@ def _cursor() -> dict[str, Any]:
     tools["Read"] = {"action": "allow", "labels": ["private"]}
     tools["Grep"] = {"action": "allow", "labels": ["private"],
                      "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN}]}
+    _protect_reads(tools, {"Read": ("*",), "Grep": ("*",)})
     tools.update(_rules(CURSOR_WRITE_TOOLS, {
         "action": "allow", "labels": [],
         "deny_args": [{"arg": "*", "pattern": AGENT_CONFIG_PATTERN}, {"arg": "*", "pattern": CONTROL_SETTING_PATTERN},
@@ -1190,6 +1275,11 @@ def _gemini() -> dict[str, Any]:
     tools["read_many_files"] = {"action": "allow", "labels": ["private"],
                                 "deny_args": [{"arg": "*", "pattern": HIDDEN_GLOB_PATTERN},
                                               {"arg": "*", "pattern": SIGN_IN_FOLDER_PATTERN}]}
+    # Last (0.14): no roundabout path through a credential folder, the sign-in folders among them
+    # ("~/.gemini/tmp/..", "~/.gemini/./*.json"), which neither the preset nor the pattern above sees through.
+    _protect_reads(tools, {**{name: (argument,) for name, argument in GEMINI_READ_TOOLS.items()},
+                           **{name: (*folders, *files) for name, (folders, files) in GEMINI_SEARCH_TOOLS.items()},
+                           "read_many_files": ("*",)})
     # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS): a call that names its
     # file so is held to the same folders, and doctor finds no write of a client's settings these rules allow.
     for name, argument in GEMINI_WRITE_TOOLS.items():
@@ -1331,6 +1421,9 @@ def _qwen() -> dict[str, Any]:
                                      {"arg": files, "pattern": HIDDEN_GLOB_PATTERN},
                                      {"arg": folder, "pattern": SIGN_IN_FOLDER_PATTERN},
                                      {"arg": files, "pattern": SIGN_IN_FOLDER_PATTERN}]}
+    # Last (0.14): no roundabout path through a credential folder, the sign-in folders among them.
+    _protect_reads(tools, {**{name: (argument,) for name, argument in QWEN_READ_TOOLS.items()},
+                           **{name: (folder, files) for name, (folder, files) in QWEN_SEARCH_TOOLS.items()}})
     # `path` too, the name other write tools give the file (control_plane.WRITE_CALLS).
     for name, argument in QWEN_WRITE_TOOLS.items():
         arguments = (argument, "path")
