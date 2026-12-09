@@ -2837,6 +2837,83 @@ class GitCommonDir(RepositoryTest):
             self.assertIn("in place of this repository's own, was not checked", reason)
         self.assertEqual(scan.findings, [])
 
+    def test_a_commondir_that_names_a_share_or_a_device_is_never_opened(self):
+        # On Windows, resolving a share (//host/share, written with backslashes) opens it, and the connection can hand
+        # the user's credentials to that host: the scan must not resolve such a path at all.
+        def windows(path):
+            return path.replace("/", chr(92))
+
+        cases = {".git": windows("//attacker.example/share/repo"), "a/.git": "//attacker.example/share/repo",
+                 "b/.git": windows("//?/UNC/attacker.example/share"), "c/.git": windows("/??/UNC/attacker.example/s"),
+                 "d/.git": windows("//./pipe/x")}
+        for folder, content in cases.items():
+            self.put(f"{folder}/HEAD", "x")
+            self.put(f"{folder}/commondir", content + chr(10))
+        resolved = []
+        real = os.path.realpath
+
+        def realpath(path, *args, **kwargs):
+            resolved.append(str(path))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(repo_scan.os.path, "realpath", realpath):
+            scan = self.scan()
+        self.assertEqual([path for path in resolved if "attacker" in path or "pipe" in path], [])
+        why = {skipped.file: skipped.why for skipped in scan.not_read}
+        self.assertEqual(sorted(why), sorted(f"{folder}/commondir" for folder in cases))
+        for reason in why.values():
+            self.assertIn("names a network share or a device, not opened", reason)
+        self.assertEqual(scan.findings, [])
+
+    def test_a_link_that_leads_to_a_share_is_never_followed(self):
+        share = "//attacker.example/share/CLAUDE.md".replace("/", chr(92))
+        self.link(share, "CLAUDE.md")
+        resolved = []
+        real = os.path.realpath
+
+        def realpath(path, *args, **kwargs):
+            resolved.append(str(path))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(repo_scan.os.path, "realpath", realpath):
+            scan = self.scan()
+        self.assertEqual([path for path in resolved if "CLAUDE.md" in path], [])
+        self.assertIn("CLAUDE.md", {skipped.file for skipped in scan.not_read})
+
+    @staticmethod
+    def links_read_from(links):
+        """Paths that are links, and what each names, as the scan reads them (no file is made)."""
+        import contextlib
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(repo_scan.os.path, "islink", lambda path: path in links))
+        stack.enter_context(mock.patch.object(repo_scan.os, "readlink", lambda path: links[path]))
+        return stack
+
+    def test_links_are_read_never_followed_to_tell_whether_a_path_leads_to_a_share(self):
+        root = os.path.abspath(self.project)
+
+        def windows(path):
+            return path.replace("/", chr(92))
+
+        links = {os.path.join(root, "a"): "b", os.path.join(root, "b"): windows("//attacker.example/s"),
+                 os.path.join(root, "c"): windows("//?/") + os.path.join(root, "d"),
+                 os.path.join(root, "loop"): "loop2", os.path.join(root, "loop2"): "loop"}
+        with self.links_read_from(links):
+            with mock.patch.object(repo_scan.os.path, "realpath", side_effect=AssertionError("followed")):
+                self.assertTrue(repo_scan._through_a_share(os.path.join(root, "a", "x")))
+                self.assertTrue(repo_scan._through_a_share(os.path.join(root, "loop", "x")))
+                self.assertTrue(repo_scan._through_a_share(windows("//./pipe/x")))
+                self.assertFalse(repo_scan._through_a_share(os.path.join(root, "d", "x")))
+                self.assertFalse(repo_scan._through_a_share(os.path.join(root, "x", "..", "d")))
+                with self.assertRaises(ValueError):
+                    repo_scan._real_path(os.path.join(root, "a"))
+        self.assertFalse(repo_scan._names_a_share(windows("//?/C:/x")))
+        self.assertTrue(repo_scan._names_a_share(windows("//?/UNC/host/share")))
+        if sys.platform == "win32":  # a long local path a link names is no share
+            with self.links_read_from(links):
+                self.assertFalse(repo_scan._through_a_share(os.path.join(root, "c", "x")))
+
     def test_a_commondir_of_a_submodule_and_of_a_linked_working_tree_is_followed(self):
         self.put(".git/HEAD", "x")
         self.put(".git/modules/lib/HEAD", "x")

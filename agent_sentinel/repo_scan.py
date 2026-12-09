@@ -920,6 +920,56 @@ def _is_link_path(path: str | Path) -> bool:
     return stat.S_ISLNK(found.st_mode) or (junction is not None and getattr(found, "st_reparse_tag", 0) == junction)
 
 
+_MAX_LINK_HOPS = 40  # as many links in a row as Linux follows
+
+
+def _names_a_share(path: str) -> bool:
+    """Whether a path names a network share or a device (//host/share, //./pipe/x, //?/UNC/host/share, with
+    either slash): on Windows, resolving one opens a connection to its host, which can hand it the user's
+    credentials. A long local path (//?/C:/x) is no share."""
+    forward = path.replace("\\", "/")
+    if forward.startswith(("//?/", "/??/")) and forward[5:6] == ":" and forward[4:5].isalpha():
+        return False
+    return forward.startswith(("//", "/??/"))
+
+
+def _through_a_share(path: str) -> bool:
+    """Whether resolving a path would go to a network share or a device: the path names one, or a link on
+    its way leads to one. Each link is read, never followed, so nothing is opened to tell; too many links
+    in a row count as leading to one."""
+    if _names_a_share(path):
+        return True
+    drive, rest = os.path.splitdrive(os.path.abspath(path))
+    names, current, hops = [name for name in rest.replace(os.sep, "/").split("/") if name], drive + os.sep, 0
+    while names:
+        name = names.pop(0)
+        step = os.path.dirname(current) if name == ".." else current if name == "." else os.path.join(current, name)
+        try:
+            if name in (".", "..") or not os.path.islink(step):
+                current = step
+                continue
+            target = os.readlink(step)
+        except (OSError, ValueError):
+            return False  # nothing there: resolving it opens nothing either
+        hops += 1
+        if hops > _MAX_LINK_HOPS or _names_a_share(target):
+            return True
+        if target.replace("\\", "/").startswith(("//?/", "/??/")):
+            target = target[4:]  # a long local path
+        drive, rest = os.path.splitdrive(os.path.abspath(os.path.join(os.path.dirname(step), target)))
+        names = [name for name in rest.replace(os.sep, "/").split("/") if name] + names
+        current = drive + os.sep
+    return False
+
+
+def _real_path(path: str) -> str:
+    """os.path.realpath, but never through a network share or a device (ValueError then, as for a path
+    realpath cannot take)."""
+    if _through_a_share(path):
+        raise ValueError("the path leads to a network share or a device")
+    return os.path.realpath(path)
+
+
 class _Run:
     """One run of the scan: the result so far and what is left of each limit."""
 
@@ -1084,7 +1134,7 @@ class _Run:
         """Whether a git configuration is met for the first time (by its real path): a commondir can lead to a
         folder the scan reads anyway, and each file is read once."""
         try:
-            real = os.path.normcase(os.path.realpath(path))
+            real = os.path.normcase(_real_path(path))
         except (OSError, ValueError):
             return True
         if real in self.git_files:
@@ -1116,8 +1166,11 @@ class _Run:
         if len(data) > MAX_COMMONDIR_BYTES or "\0" in named:
             self.not_read(inner, f"longer than {MAX_COMMONDIR_BYTES} bytes or not a path, {unread}")
             return None
+        if _names_a_share(named):
+            self.not_read(inner, f"it names a network share or a device, not opened, {unread}")
+            return None
         try:
-            common = os.path.realpath(os.path.join(folder, named))  # a full path stays itself
+            common = _real_path(os.path.join(folder, named))  # a full path stays itself
         except (OSError, ValueError):
             common = ""
         if not common or not clients.inside_folder(common, self.real_root):
@@ -1186,7 +1239,7 @@ class _Run:
         """
         kind, named = _kind_in(parts, in_skill)
         try:
-            target = os.path.realpath(entry.path)
+            target = _real_path(entry.path)
             is_folder = os.path.isdir(target)
         except (OSError, ValueError):
             target, is_folder = "", False
@@ -1650,11 +1703,11 @@ def _index_path(folder: str) -> str | None:
     named = text[len(_GITFILE_START):].rstrip("\r\n")
     if len(data) > MAX_GITFILE_BYTES or not text.startswith(_GITFILE_START) or not named.strip() or \
             any(character in named for character in "\0\r\n") or \
-            named.replace("\\", "/").startswith(("//", "/??/")):
+            _names_a_share(named):
         return None
     gitdir = os.path.join(folder, named)  # a full path stays itself
     try:
-        return os.path.join(gitdir, GIT_INDEX[-1]) if os.path.isdir(gitdir) else None
+        return os.path.join(gitdir, GIT_INDEX[-1]) if not _through_a_share(gitdir) and os.path.isdir(gitdir) else None
     except (OSError, ValueError):
         return None
 
