@@ -1689,7 +1689,8 @@ def _mod_lines(mods: tuple[str, list[str], str | None], settings: list[SettingsF
     plugins = list(dict.fromkeys(name for found in [*settings, *sources] for name in enabled_plugins(found.document)))
     if plugins:
         lines.append(("info", f"enabled plugins ({_named(plugins)}): a plugin can bring a mod and hooks of its own. "
-                              "doctor does not open plugins, so it cannot tell which of them do"))
+                              "The hooks and servers of installed plugins are listed under \"Plugins and "
+                              "extensions\"; doctor does not open a plugin's mod, so it cannot tell which brings one"))
     return lines
 
 
