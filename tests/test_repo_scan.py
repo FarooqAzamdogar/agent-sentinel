@@ -183,8 +183,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",
             *system, ".config/devin/", "AppData/Roaming/devin/",
-            # The Copilot CLI's MCP files joined the templates in 0.14.0; the scan does not read them (yet).
-            ".copilot/mcp-config.json", ".copilot/permissions-config.json", ".github/mcp.json"]))
+            # The Copilot CLI's user files joined the templates in 0.14.0; the scan does not read them (yet). A
+            # repository's .github/mcp.json is read as an MCP configuration.
+            ".copilot/mcp-config.json", ".copilot/permissions-config.json"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 
