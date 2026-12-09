@@ -65,26 +65,54 @@ _EXAMPLE_FILE = r"(?!\.(example|sample|template|dist)" + _NAME_END + r")"
 # (A folder whose every entry counts needs none of this: ".ssh" and ".env" are refused wherever they are
 # named. The command reader puts the same text after the folders it tells that way: commands.py.)
 FOLDER_STREAM = r"(:[^\\/\s]{0,40})?"
+# Windows opens a folder by its name with dots and blanks after it too (".claude.\x", ".claude .\x"): Win32
+# drops them. So what may stand between a folder's name and the separator after it, in the patterns that tell
+# a credential file by its folder: those dots and blanks, then a stream (FOLDER_STREAM).
+_FOLDER_END = r"[. ]*" + FOLDER_STREAM
+
+
+def _short_name(name: str) -> str:
+    """The Windows short (8.3) names of a file or folder `name` (letters, digits, "-", "_" and dots), as a
+    pattern: the name without its leading dots, its other dots but the last and its blanks, cut to six
+    characters, then "~" and a number, and the first three characters after the last dot ("CLAUDE~1" for
+    ".claude", "CREDEN~1.JSO" for ".credentials.json"); and, as Windows names the fifth and later names that
+    start alike, the first two characters and four hexadecimal digits of a hash before the "~" ("CL59A6~1").
+    Each spelling as `dir /x` showed it on an NTFS volume (2026-12-10). Windows opens the long name by it,
+    which a pattern that names the long one does not see."""
+    stem, dot, ending = name.lstrip(".").rpartition(".")
+    if not dot:
+        stem, ending = ending, ""
+    stem = stem.replace(".", "").replace(" ", "")
+    extension = r"\." + ending[:3] if ending else ""
+    return "(" + stem[:6] + "|" + stem[:2] + r"[0-9a-f]{4})~[0-9]+" + extension
+
+
+def _spelled(*names: str) -> str:
+    """Names of files or folders as one group, each also by its Windows short names (_short_name)."""
+    return "(" + "|".join([*(name.replace(".", r"\.") for name in names), *map(_short_name, names)]) + ")"
+
 
 # The folders CREDENTIAL_PATTERN tells a credential file by, together with a name after them (".config" with
 # "gh" after it), each declared once here: the preset below is made of them, and so is the rule that refuses a
 # path through one of them spelled in a roundabout way (ROUNDABOUT_SECRET_PATH_PATTERN), which the preset, a text
-# pattern, does not see through. A folder whose every entry counts (".ssh", ".env") needs neither.
-_CONFIG_FOLDER = r"(\.config|config~[0-9]+)"
-_GEM_FOLDER = r"(\.gem|gem~[0-9]+)"
+# pattern, does not see through. A folder whose every entry counts (".ssh", ".env") needs neither. Each by its
+# short names too, and with the dots and blanks Windows drops after it (_FOLDER_END), since 0.14.
+_CONFIG_FOLDER = _spelled(".config")
+_GEM_FOLDER = _spelled(".gem")
 _PROC_FOLDER = r"proc"
-_EDITOR_FOLDER = r"\.(cursor|vscode)"
-_CODE_USER_FOLDER = r"code" + FOLDER_STREAM + r"[\\/]user"
+_EDITOR_FOLDER = _spelled(".cursor", ".vscode")
+_CODE_USER_FOLDER = r"code" + _FOLDER_END + r"[\\/]user"
 # Each agent's folder, and the names of its sign-in files in it (the sources are below, with the preset).
 _AGENT_SIGN_IN_FILES = (
-    (r"\.claude", r"\.credentials"), (r"\.codex", r"auth"),
-    (r"\.gemini", r"(oauth_creds|mcp-oauth-tokens|a2a-oauth-tokens|gemini-credentials)"),
-    (r"\.qwen", r"(oauth_creds|mcp-oauth-tokens)"), (r"\.copilot", r"config"),
+    (".claude", (".credentials.json",)), (".codex", ("auth.json",)),
+    (".gemini", ("oauth_creds.json", "mcp-oauth-tokens.json", "a2a-oauth-tokens.json", "gemini-credentials.json")),
+    (".qwen", ("oauth_creds.json", "mcp-oauth-tokens.json")), (".copilot", ("config.json",)),
 )
-_APPDATA_FOLDER = r"(appdata" + FOLDER_STREAM + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)"
-_HUGGINGFACE_FOLDER = r"((\.cache|cache~[0-9]+)" + FOLDER_STREAM + r"[\\/]huggingface|\.huggingface|huggin~[0-9]+)"
+_APPDATA_FOLDER = r"(appdata" + _FOLDER_END + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)"
+_HUGGINGFACE_FOLDER = ("(" + _spelled(".cache") + _FOLDER_END + r"[\\/]" + _spelled("huggingface") + "|"
+                       + _spelled(".huggingface") + ")")
 _CREDENTIAL_FOLDERS = (_CONFIG_FOLDER, _GEM_FOLDER, _PROC_FOLDER, _EDITOR_FOLDER, _CODE_USER_FOLDER,
-                       *(folder for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER)
+                       *(_spelled(folder) for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER)
 
 # The credential preset of policy.example.json (a test keeps the two the same).
 # Every alternative ends with _EXAMPLE_FILE, so no name is refused in its
@@ -95,15 +123,16 @@ CREDENTIAL_PATTERN = (
     + r"|id_(rsa|dsa|ecdsa|ed25519)" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9]"
     + _EXAMPLE_FILE
-    + r"|" + _NAME_START + _CONFIG_FOLDER + FOLDER_STREAM + r"[\\/](gh|gcloud|github-copilot)\b"
+    + r"|" + _NAME_START + _CONFIG_FOLDER + _FOLDER_END + r"[\\/](gh|gcloud|" + _spelled("github-copilot") + r")\b"
     + _EXAMPLE_FILE
     # RubyGems' API key: "The push command will use ~/.gem/credentials" (guides.rubygems.org, read 2026-12-07).
-    + r"|" + _NAME_START + _GEM_FOLDER + FOLDER_STREAM + r"[\\/]credentials\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + _GEM_FOLDER + _FOLDER_END + r"[\\/]" + _spelled("credentials") + r"\b" + _EXAMPLE_FILE
     + r"|(^|[\\/])" + _PROC_FOLDER + r"[\\/][^\\/]+[\\/]environ\b" + _EXAMPLE_FILE
     + r"|claude_desktop_config\.json" + _EXAMPLE_FILE
-    + r"|" + _NAME_START + r"\.claude\.json\b" + _EXAMPLE_FILE
-    + r"|" + _NAME_START + _EDITOR_FOLDER + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
-    + r"|[\\/]" + _CODE_USER_FOLDER + FOLDER_STREAM + r"[\\/]mcp\.json\b" + _EXAMPLE_FILE
+    # The short names of ".claude.json" are those of "claude_desktop_config.json" too ("CLAUDE~1.JSO").
+    + r"|" + _NAME_START + _spelled(".claude.json") + r"\b" + _EXAMPLE_FILE
+    + r"|" + _NAME_START + _EDITOR_FOLDER + _FOLDER_END + r"[\\/]" + _spelled("mcp.json") + r"\b" + _EXAMPLE_FILE
+    + r"|[\\/]" + _CODE_USER_FOLDER + _FOLDER_END + r"[\\/]" + _spelled("mcp.json") + r"\b" + _EXAMPLE_FILE
     # Where an agent keeps its own sign-in: Claude Code's ".claude/.credentials.json" (on Linux and Windows;
     # macOS keeps it in the keychain) and Codex's ".codex/auth.json". A tool of one agent has no reason to
     # read another's, or its own. Since 0.12 also Gemini CLI's sign-in and the tokens it keeps, as its source
@@ -117,9 +146,9 @@ CREDENTIAL_PATTERN = (
     # has no keychain: "the CLI prompts you to store the token in a plaintext configuration file, by default at
     # ~/.copilot/config.json" (docs.github.com, "Authenticating GitHub Copilot CLI", read 2026-12-08). That
     # file holds Copilot's ordinary settings too; no tool of an agent needs to read them.
-    + r"|" + _NAME_START + r"(" + "|".join(folder + FOLDER_STREAM + r"[\\/]" + files
+    + r"|" + _NAME_START + r"(" + "|".join(_spelled(folder) + _FOLDER_END + r"[\\/]" + _spelled(*files)
                                            for folder, files in _AGENT_SIGN_IN_FILES) + r")"
-    + r"\.json\b" + _EXAMPLE_FILE
+    + r"\b" + _EXAMPLE_FILE
     # Since 0.13, in one alternative so that a long text is passed over once for them:
     #   * "_netrc", which curl reads on Windows beside ".netrc" ("two filenames in the home directory are
     #     checked: .netrc and _netrc", curl's --netrc, read 2026-12-08);
@@ -136,13 +165,16 @@ CREDENTIAL_PATTERN = (
     #     (HF_STORED_TOKENS_PATH in constants.py), and "~/.huggingface/token", the older place that a
     #     published credential stealer also reads (Socket, 2026-11-17).
     + r"|" + _NAME_START + r"(_netrc\b"
-    + r"|" + _APPDATA_FOLDER + FOLDER_STREAM + r"[\\/](github\\? cli|github~[0-9]+|gcloud)\b"
-    + r"|" + _HUGGINGFACE_FOLDER + FOLDER_STREAM + r"[\\/](token|stored_tokens)\b"
+    + r"|" + _APPDATA_FOLDER + _FOLDER_END + r"[\\/](github\\? cli|" + _short_name("github cli") + r"|gcloud)\b"
+    + r"|" + _HUGGINGFACE_FOLDER + _FOLDER_END + r"[\\/](token|" + _spelled("stored_tokens") + r")\b"
     # Since 0.14, in the same alternative: the two folders GitHub Copilot CLI keeps an MCP server's sign-in in
     # where the system has no keychain, "mcp-oauth-config/" ("MCP OAuth token, registration, and PKCE fallback
     # files") and "mcp-secrets/" ("fallback file storage and an index for MCP secret placeholders"), each whole
     # (docs.github.com, "GitHub Copilot CLI configuration directory", read 2026-12-09).
-    + r"|\.copilot" + FOLDER_STREAM + r"[\\/](mcp-oauth-config|mcp-secrets)\b)" + _EXAMPLE_FILE
+    + r"|" + _spelled(".copilot") + _FOLDER_END + r"[\\/]" + _spelled("mcp-oauth-config", "mcp-secrets") + r"\b)"
+    + _EXAMPLE_FILE
+    # Since 0.14's fix pass, each folder and file above that has a Windows short name is named by it too
+    # (_spelled, _short_name), and a folder with the dots and blanks after it that Windows drops (_FOLDER_END).
 )
 
 # Deny rules for every call. The second and third keep an agent away from
@@ -241,7 +273,7 @@ ROUNDABOUT_PATH_PATTERN = (
 # Tested from the start of the value only: the lookahead finds the folder, then the roundabout part is looked
 # for, each once, so that a long text is passed over twice and not once for every folder name in it.
 ROUNDABOUT_SECRET_PATH_PATTERN = (
-    r"^(?=[\s\S]*?" + _NAME_START + r"(" + "|".join(_CREDENTIAL_FOLDERS) + r")" + FOLDER_STREAM + r"[\\/])"
+    r"^(?=[\s\S]*?" + _NAME_START + r"(" + "|".join(_CREDENTIAL_FOLDERS) + r")" + _FOLDER_END + r"[\\/])"
     r"[\s\S]*?(?:" + ROUNDABOUT_PATH_PATTERN + r")"
 )
 # The code agent-sentinel itself runs from, and what Python runs at every start from the folder that
@@ -488,9 +520,13 @@ HIDDEN_GLOB_PATTERN = r"(^|[\\/{,])(\.[^\\/]*[*?\[{]|\[[^\]\\/]*\.)"
 # token file's name. What lies deeper ("~/.gemini/tmp/3f2a/x.txt", ".qwen/skills") is ordinary reading: both
 # agents keep their own notes, skills and long results there. A text pattern cannot tell the folder in the
 # home folder from a project's own ".gemini" or ".qwen", so that one is refused to such a tool as well. Used
-# on the folder and the file pattern of the gemini and qwen templates' search and listing tools (0.13).
+# on the folder and the file pattern of the gemini and qwen templates' search and listing tools (0.13). Since
+# 0.14's fix pass also by the folder's short names ("GEMINI~1"), and with the dots and blanks after its name that
+# Windows drops (".gemini./*.json"): before a stream and a separator only, so that the two runs of dots that may
+# end the value are not tried against each other.
 SIGN_IN_FOLDER_PATTERN = (
-    r"(^|[\\/:])\.(gemini|qwen)" + FOLDER_STREAM + r"([\\/. ]*$|[\\/]+[^\\/]*[*?\[{])"
+    r"(^|[\\/:])" + _spelled(".gemini", ".qwen")
+    + r"(" + FOLDER_STREAM + r"[\\/. ]*$|" + _FOLDER_END + r"[\\/]+[^\\/]*[*?\[{])"
 )
 # The strict hook template keeps the parts of a fetched URL that can carry data short.
 STRICT_URL_LIMITS = {"max_label_length": 30, "max_path_segment_chars": 80, "max_query_chars": 128}
