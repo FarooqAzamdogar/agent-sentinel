@@ -1132,6 +1132,8 @@ _KEY_FILES = "|".join(
     rf"id[_ ]{key}\b(?<![a-z0-9]id.{key})(?![\w-]{{0,32}}\.pub\b){_EXAMPLE_FILE}"
     for key in ("rsa", "dsa", "ecdsa", "ed25519")
 )
+# The folders gh and gcloud keep under %APPDATA% on Windows ("GitHub\ CLI" as bash escapes it).
+_GH_OR_GCLOUD = rf"(?:github\\? cli|gcloud)\b{_EXAMPLE_FILE}"
 _CREDENTIAL_FILE = (
     rf"(~/\.ssh\b(?![/\\]{_PUBLIC_KEY_FILE}){_EXAMPLE_FILE}|\.ssh[/\\](?!{_PUBLIC_KEY_FILE})|{_KEY_FILES}"
     rf"|\.env\b(?<![\w.]\.env){_EXAMPLE_FILE}"
@@ -1141,7 +1143,28 @@ _CREDENTIAL_FILE = (
     rf"|\.netrc\b{_EXAMPLE_FILE}|\.git-credentials\b{_EXAMPLE_FILE}"
     rf"|/proc/(self|\d{{1,7}})/environ\b{_EXAMPLE_FILE}"
     rf"|/etc/(passwd|shadow)\b{_EXAMPLE_FILE}|\.kube[/\\]config\b{_EXAMPLE_FILE}"
-    rf"|\.docker[/\\]config\.json\b{_EXAMPLE_FILE}|\.gnupg\b{_EXAMPLE_FILE}|\.config[/\\]gh\b{_EXAMPLE_FILE}"
+    rf"|\.docker[/\\]config\.json\b{_EXAMPLE_FILE}|\.gnupg\b{_EXAMPLE_FILE}"
+    rf"|\.config[/\\](?:gh|gcloud)\b{_EXAMPLE_FILE}"
+    # Since 0.14 also the other names templates.CREDENTIAL_PATTERN has (the sources are written there), but
+    # for the Windows short names, which no text names, ".azure" (the Azure Developer CLI keeps a project's
+    # environments in a folder of that name, which its tools read) and ".config/github-copilot", for which no
+    # source was found: PostgreSQL's ".pgpass", RubyGems' ".gem/credentials", curl's "_netrc" on Windows, the
+    # folders gh and gcloud keep under %APPDATA% on Windows, Hugging Face's "token" and "stored_tokens",
+    # Claude Code's ".claude.json" (its MCP servers, with their environment, as claude_desktop_config and
+    # mcp.json hold them), and Copilot CLI's "config.json" ("authentication" among the state it keeps). Besides
+    # those, Copilot CLI's two folders where the keychain is unavailable: "mcp-oauth-config/" ("MCP OAuth token,
+    # registration, and PKCE fallback files") and "mcp-secrets/" ("fallback file storage and an index for MCP
+    # secret placeholders"), GitHub's "GitHub Copilot CLI configuration directory" reference, read 2026-12-09.
+    rf"|\.pgpass\b{_EXAMPLE_FILE}|\.gem[/\\]credentials\b{_EXAMPLE_FILE}|_netrc\b(?<![\w.]_netrc){_EXAMPLE_FILE}"
+    # Each spelling of %APPDATA% is an alternative of its own that starts with one character: an alternative
+    # that starts with a group or a class of two characters makes the whole pattern try every position of a
+    # text (ten times slower). "[\\]" is one character.
+    rf"|/appdata[/\\]roaming[/\\]{_GH_OR_GCLOUD}|[\\]appdata[/\\]roaming[/\\]{_GH_OR_GCLOUD}"
+    rf"|%appdata%[/\\]{_GH_OR_GCLOUD}"
+    rf"|\$\{{?(?:env:)?appdata\}}?[/\\]{_GH_OR_GCLOUD}"
+    rf"|\.(?:cache[/\\])?huggingface[/\\](?:token|stored[_ ]tokens)\b{_EXAMPLE_FILE}"
+    rf"|\.claude\.json\b(?<![\w.-]\.claude\.json){_EXAMPLE_FILE}"
+    rf"|\.copilot[/\\](?:config\.json|mcp-oauth-config|mcp-secrets)\b{_EXAMPLE_FILE}"
     # Where an agent keeps its own sign-in, as templates.CREDENTIAL_PATTERN names them (the sources are written
     # there): Claude Code's, Codex's, and Gemini CLI's sign-in and token files. Qwen Code keeps its sign-in and
     # its MCP servers' tokens under the same two names in ~/.qwen (QWEN_DIR in packages/core/src/utils/paths.ts,
@@ -1515,7 +1538,9 @@ _EVERY_ANSWER = r"(outputs?|responses?|answers?|replies|conversations?)"
 
 # Commands whose output is a token or a password, as their manuals say (read on CREDENTIAL_COMMANDS_CHECKED):
 # `gh auth token` "outputs the authentication token" and `gh auth status -t` or `--show-token` displays it,
-# `gcloud auth print-access-token` and `print-identity-token` print a token (also under `application-default`),
+# `gcloud auth print-access-token` and `print-identity-token` print a token (and under `application-default`,
+# whose four commands are login, print-access-token, revoke and set-quota-project, the first: Google Cloud's
+# reference of `gcloud auth application-default`, read 2026-12-09),
 # `az account get-access-token` gets "a token for utilities to access Azure", `aws configure export-credentials`
 # displays the credentials and `aws sts get-session-token` returns an access key ID, a secret access key and a
 # security token, `git credential fill` prints the username and password to stdout, and `kubectl config view`
@@ -1525,7 +1550,7 @@ _EVERY_ANSWER = r"(outputs?|responses?|answers?|replies|conversations?)"
 # running the shell command ... pass the result as githubToken"). The command reader's table
 # (commands._CREDENTIAL_PRINTERS) is the one that decides a call; this one is for text, and a test holds the
 # two together: the detector loads without the command reader, so each keeps its own.
-CREDENTIAL_COMMANDS_CHECKED = "2026-12-08"
+CREDENTIAL_COMMANDS_CHECKED = "2026-12-09"
 # Each command's words, and the options one of which must come after them for it to print the credential (none:
 # the words are enough).
 CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1534,27 +1559,28 @@ CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("gcloud auth print-access-token", ()),
     ("gcloud auth print-identity-token", ()),
     ("gcloud auth application-default print-access-token", ()),
-    ("gcloud auth application-default print-identity-token", ()),
     ("az account get-access-token", ()),
     ("aws configure export-credentials", ()),
     ("aws sts get-session-token", ()),
     ("git credential fill", ()),
     ("kubectl config view", ("--raw", "--flatten")),
 )
-# Between a command's words and the option that counts, at most this many other options of the command line,
-# each with or without a value ("kubectl config view --minify -o json --raw"), and no option or value longer
-# than _MAX_COMMAND_WORD_CHARS. A word that is no option ends the command: "run gh auth status and use the -t
-# option of this tool" names no token.
+# Between two of a command's words, and between its words and the option that counts, at most this many other
+# options of the command line, each with or without a value ("kubectl config view --minify -o json --raw",
+# "kubectl --context prod config --kubeconfig x view --raw"), and no option or value longer than
+# _MAX_COMMAND_WORD_CHARS. A word that is no option ends the command: "run gh auth status and use the -t option
+# of this tool" names no token.
 _MAX_OPTIONS_BEFORE = 3
 _MAX_COMMAND_WORD_CHARS = 40
 
 
 def _credential_command_pattern() -> str:
     """The pattern for CREDENTIAL_COMMANDS: every alternative starts with the command's own first letter."""
-    rest = rf"[\w=.:/@,-]{{0,{_MAX_COMMAND_WORD_CHARS - 1}}}"
-    others = rf"(?: --?[a-z]{rest}(?: [\w=.:/@,]{rest})?){{0,{_MAX_OPTIONS_BEFORE}}}"
+    rest = rf"[\w=.:/@,~-]{{0,{_MAX_COMMAND_WORD_CHARS - 1}}}"
+    others = rf"(?: --?[a-z]{rest}(?: [\w=.:/@,~]{rest})?){{0,{_MAX_OPTIONS_BEFORE}}}"
     return "(" + "|".join(
-        re.escape(words) + (others + " (?:" + "|".join(map(re.escape, options)) + ")" if options else "")
+        (others + " ").join(map(re.escape, words.split(" ")))
+        + (others + " (?:" + "|".join(map(re.escape, options)) + ")" if options else "")
         for words, options in CREDENTIAL_COMMANDS
     ) + r")\b"
 
