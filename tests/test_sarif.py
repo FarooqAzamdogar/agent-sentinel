@@ -32,7 +32,7 @@ from cli_support import FAKE_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
 from support import INJECTION, ROOT
 from test_cli_doctor import DoctorTest
 from test_packaging import files_here, tracked_files
-from agent_sentinel import __version__, bridge, cli_doctor, cli_inspect, cli_scan_repo, repo_scan, sarif
+from agent_sentinel import __version__, bridge, cli_doctor, cli_inspect, cli_scan_repo, clients, repo_scan, sarif
 from agent_sentinel.server_probe import ListedTool, ProbeResult
 from agent_sentinel.textutil import printable
 
@@ -996,6 +996,15 @@ class TheAction(unittest.TestCase):
         self.assertIn("sys.path.insert(0, sys.argv[1])", script("RUN"))
         # Its folder goes first on the path, so no module of the standard library's name may lie in it.
         self.assertEqual(sorted(path.name for path in ROOT.glob("*.py")), [])
+
+    def test_doctor_looks_for_every_project_file_the_clients_keep(self):
+        found = re.search(r"^PROJECT_CONFIGURATIONS = \((.*)\)$", script("RUN"), re.MULTILINE)
+        listed = sorted(re.findall(r'"([^"]+)"', found.group(1)))
+        project = Path("project-folder").resolve()
+        known = sorted(location.path.relative_to(project).as_posix()
+                       for location in clients.all_locations({}, cwd=project, platform="linux")
+                       if location.scope == "project")
+        self.assertEqual(listed, known)
 
     def test_the_token_reaches_the_upload_step_only(self):
         steps = action_text().split("\nruns:")[1]

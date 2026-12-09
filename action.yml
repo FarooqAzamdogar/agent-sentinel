@@ -81,8 +81,8 @@ inputs:
   files:
     description: >-
       The files to check, one per line, relative to the repository's root. For doctor: configuration
-      files (default: those of .mcp.json, .vscode/mcp.json and .cursor/mcp.json that exist). For scan:
-      the text files to scan (required). scan-repo finds its files itself and takes none.
+      files (default: those of .mcp.json, .vscode/mcp.json, .cursor/mcp.json and .github/mcp.json that
+      exist). For scan: the text files to scan (required). scan-repo finds its files itself and takes none.
     required: false
     default: ""
   fail-on:
@@ -155,7 +155,7 @@ runs:
         import sys
 
         COMMANDS = ("scan-repo", "doctor", "scan")
-        PROJECT_CONFIGURATIONS = (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json")
+        PROJECT_CONFIGURATIONS = (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json", ".github/mcp.json")
         MAX_FILES = 1000
         MAX_PRINTED = 200  # findings, and things the run has to say, printed in the step's log
         MAX_PRINTED_CHARS = 400  # of one of them

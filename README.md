@@ -2323,7 +2323,7 @@ jobs:
 | Input | Default | Meaning |
 |---|---|---|
 | `command` | `scan-repo` | `scan-repo`, `doctor` or `scan`. `scan-repo` is the default because it needs no list of files and has something to read in any repository that has agent files; `doctor` stops when the repository has no MCP configuration. `inspect` starts the server it is given, so the action does not offer it. |
-| `files` | for `doctor`: `.mcp.json`, `.vscode/mcp.json` and `.cursor/mcp.json`, where they exist | The files, one per line: configurations for `doctor`, text files for `scan` (required there). `scan-repo` finds its files itself and takes none. |
+| `files` | for `doctor`: `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json` and `.github/mcp.json`, where they exist | The files, one per line: configurations for `doctor`, text files for `scan` (required there). `scan-repo` finds its files itself and takes none. |
 | `fail-on` | any finding | `scan-repo` and `scan`: `low`, `medium` or `high`. |
 | `policy` | none | `scan` only: a policy file whose `injection.block_severity` judges the findings. Not together with `fail-on`. |
 | `accept-file` | none | `scan-repo` only: the file that names accepted findings. Empty: none is read, and the repository's own `.agent-sentinel-accept.json` is ignored (`--no-accept`). See "Accepted findings" below. |
