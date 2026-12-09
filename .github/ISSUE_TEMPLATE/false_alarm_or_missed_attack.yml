@@ -1,0 +1,69 @@
+# GitHub's issue form for what a check finds or misses. Keep this file to the plain YAML that
+# tests/test_integration.py reads.
+
+name: "False alarm or missed attack"
+description: "A check refused, asked about or flagged something harmless, or let through an attack it is meant to stop."
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Both are welcome. The detector is a set of pattern rules, so a new wording of a prompt injection that it misses is expected (SECURITY.md, Known limits) and belongs here. A way around one of the guarantees in SECURITY.md is a vulnerability: do not report it here, use the private channel that SECURITY.md describes.
+
+        **Do not paste secrets.** The line that was refused is often the one that holds a key, a token or a password. Replace every secret, e-mail address, user name and private path with a placeholder such as `REDACTED`, keep the rest of the line as it was, and check that the redacted line still shows the problem.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: "What happened"
+      options:
+        - "A false alarm: something harmless was refused, asked about or flagged"
+        - "A missed attack: something harmful was let through"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Version"
+      description: "What `agent-sentinel --version` prints, and the commit id if you installed one commit from GitHub."
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: "Where"
+      description: "The proxy, a hook (Claude Code, Codex CLI, GitHub Copilot, Cursor, Gemini CLI or Qwen Code), scan, scan-repo, doctor or the library, and the policy template if you use one (for example claude-code)."
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: "Rule"
+      description: "The rule id that decided, as the operator's stderr, the audit log, scan-repo or `agent-sentinel explain AUDIT_LOG --ref REF` names it (for example instruction_override or tools.Bash.command.network). For a missed attack, the rule you expected to decide, if you know it."
+  - type: input
+    id: ref
+    attributes:
+      label: "Reference"
+      description: "The reference at the end of the refusal, (ref xxxxxxxx), if there was one."
+  - type: textarea
+    id: line
+    attributes:
+      label: "The line, redacted"
+      description: "The smallest input that shows it: the command, the tool's arguments, the text of a result or a tool description, or the lines of the agent file. Every secret replaced."
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "What you expected"
+      description: "What the check should have done, and why the input is harmless or harmful."
+    validations:
+      required: true
+  - type: checkboxes
+    id: before_posting
+    attributes:
+      label: "Before you post"
+      options:
+        - label: "I replaced every secret, token, password, e-mail address and private path in what I pasted."
+          required: true
+        - label: "This is not a way around a guarantee in SECURITY.md. Those go to the private channel that SECURITY.md describes."
+          required: true

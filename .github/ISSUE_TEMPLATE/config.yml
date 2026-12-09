@@ -1,0 +1,8 @@
+# What GitHub offers beside the issue forms when someone opens an issue.
+# Keep this file to the plain YAML that tests/test_integration.py reads.
+
+blank_issues_enabled: true
+contact_links:
+  - name: "Report a security problem privately"
+    url: "https://github.com/FarooqAzamdogar/agent-sentinel/security/advisories/new"
+    about: "A way around one of the guarantees in SECURITY.md, or anything that should stay private until it is fixed. Do not open a public issue for it: SECURITY.md says what to send."

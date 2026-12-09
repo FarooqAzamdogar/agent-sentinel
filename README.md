@@ -2977,7 +2977,7 @@ They go to the client's MCP log: Claude Desktop writes `mcp-server-<name>.log` i
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CONTRIBUTING.md) for how the code is organized, how a message flows through it, and how to add a matcher, a detector rule or a command. To report a security problem, see [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md). Changes between versions are in [CHANGELOG.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CONTRIBUTING.md) for how the code is organized, how a message flows through it, and how to add a matcher, a detector rule or a command. To report a security problem, see [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md). Changes between versions are in [CHANGELOG.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md). A false alarm or a missed attack has an issue form of its own, which asks for the rule, the ref and the line with its secrets taken out; CONTRIBUTING.md also says what a release may change and how a key is removed.
 
 ```bash
 python -m unittest discover tests -v

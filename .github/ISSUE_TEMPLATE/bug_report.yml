@@ -1,0 +1,69 @@
+# GitHub's issue form for a bug. Keep this file to the plain YAML that tests/test_integration.py reads.
+
+name: "Bug report"
+description: "Something agent-sentinel does wrong: a crash, a wrong message, a command that fails. For what a rule finds or misses, use the other form."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report.
+
+        A security problem does not go here: a way around one of the guarantees in SECURITY.md, or anything that should stay private until it is fixed, goes to the private channel that SECURITY.md describes.
+
+        **Do not paste secrets.** Commands, policies, audit logs, client settings and the output of `doctor` can hold keys, tokens, passwords, e-mail addresses, user names and private paths. Replace each one with a placeholder such as `REDACTED` before you post.
+  - type: input
+    id: version
+    attributes:
+      label: "Version"
+      description: "What `agent-sentinel --version` prints, and the commit id if you installed one commit from GitHub."
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: "Operating system"
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - "Another system (say which below)"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: "Python"
+      description: "What `python --version` prints for the Python that runs agent-sentinel."
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: "Where it runs"
+      description: "The proxy and the MCP client in front of which it runs, a hook (Claude Code, Codex CLI, GitHub Copilot, Cursor, Gemini CLI or Qwen Code, with its version), the library, the GitHub Action, the pre-commit hook, or the command you ran."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "What you did"
+      description: "The command or the steps, and the smallest policy that shows the problem. Redact secrets."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: "What you expected, and what happened"
+      description: "The output and the exit code. Redact secrets."
+    validations:
+      required: true
+  - type: checkboxes
+    id: before_posting
+    attributes:
+      label: "Before you post"
+      options:
+        - label: "I replaced every secret, token, password, e-mail address and private path in what I pasted."
+          required: true
+        - label: "This is not a security problem. Those go to the private channel that SECURITY.md describes."
+          required: true
