@@ -455,6 +455,9 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
     try:
         budget = _Budget()
         commands = _read(text, shell, budget, 0)
+        if budget.home_moved and any(command.program == "git" for command in commands):
+            raise Unreadable("git is run with another home folder (HOME, XDG_CONFIG_HOME or USERPROFILE), where "
+                             "it reads a global configuration the reader cannot see")
         _substitution_values(commands, budget.values)
         _follow_chains(budget.values, shell)
         return Reading(tuple(_findings(commands, budget.values, folder)))
@@ -476,6 +479,8 @@ class _Budget:
         self.aliases: dict[tuple[str, str], str] = {}
         # What this command line shows its variables to hold, by name: the texts it sets them to (_line_values).
         self.values: dict[str, list[str]] = {}
+        # The line sets HOME, XDG_CONFIG_HOME or USERPROFILE to another folder (_git_variable_texts).
+        self.home_moved = False
 
     def spend(self) -> None:
         self.segments += 1
@@ -525,7 +530,7 @@ def _read(text: str, shell: str, budget: _Budget, depth: int) -> list[_Command]:
             for command in _simple_commands(words, targets, shell, number, position, _group_words(groups)):
                 commands.append(command)
                 commands.extend(_inner_commands(command, budget, depth))
-            for value in _git_variable_texts(words, shell, _group_words(groups)):
+            for value in _git_variable_texts(words, shell, _group_words(groups), budget):
                 commands.extend(_read(value, "bash", budget, depth + 1))
     return commands
 
@@ -1247,11 +1252,11 @@ _WRAPPERS: dict[str, frozenset[str]] = {
         "--verbose", "--raw", "--signals", "--status", "--read", "--write", "--fault", "--inject", "--kvm",
         "--decode-pids"}),
     "watch": frozenset({"-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"}),
-    "busybox": frozenset(),  # busybox wget ...
+    "busybox": frozenset(),  # busybox wget ...: read by _busybox_applet
     "corepack": frozenset(),  # corepack pnpm add ...
     "chroot": frozenset({"--userspec", "--groups"}),  # then the new root folder
     "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "--start", "--length",
-                        "--fd"}),  # then the lock file
+                        "--fd", "-c", "--command"}),  # then the lock file
     "parallel": frozenset({"-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file", "--delay", "-n", "-N",
                            "--max-args", "-I", "--timeout", "--joblog", "--results", "-d", "--delimiter", "-E"}),
     "&": frozenset(),  # PowerShell's call operator
@@ -1272,10 +1277,15 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "proxychains4": frozenset({"-f"}),
     "pkexec": frozenset({"--user", "-u"}),
     "systemd-run": frozenset({
-        "-u", "--unit", "-p", "--property", "-E", "--setenv", "-M", "--machine", "-H", "--host", "--uid", "--gid",
-        "--nice", "--slice", "--description", "--working-directory", "--path-property", "--socket-property",
-        "--timer-property", "--service-type", "--on-active", "--on-boot", "--on-startup", "--on-unit-active",
-        "--on-unit-inactive", "--on-calendar"}),
+        "-u", "--unit", "-p", "--property", "-E", "--setenv", "-M", "--machine", "-H", "--host", "-C", "--capsule",
+        "--uid", "--gid", "--nice", "--slice", "--description", "--working-directory", "--root-directory",
+        "--expand-environment", "--path-property", "--socket-property", "--timer-property", "--service-type",
+        "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar",
+        "--output", "--job-mode", "--background", "--json"}),
+    # Sandboxes read by their own rules (_bwrap_program, _firejail_program): bwrap's options take zero to
+    # three words each and are never shortened; firejail's are one word each, a value stuck on with "=".
+    "bwrap": frozenset(),
+    "firejail": frozenset(),
 }
 # The wrappers whose options are ALL known here, each with its options that take no value; _WRAPPERS has
 # the ones that take one. Read on 2026-12-08 in each program's own source or manual: sudo's parse_args.c
@@ -1287,9 +1297,13 @@ _WRAPPERS: dict[str, frozenset[str]] = {
 # line is unreadable (_wrapper_option_words). Before, such an option was taken to have no value, and
 # "sudo -R /srv curl x" was read as running a program named "srv". Read the same day: GNU time's time.c and
 # FreeBSD's time(1), strace's strace.c, procps' watch.c, polkit's pkexec.c, the torsocks script,
-# proxychains-ng's main.c and expect's unbuffer script. The other wrappers are read as before: Bash's own
-# exec, command and builtin refuse an option they do not know, and no list of parallel's, systemd-run's,
-# busybox's, corepack's, winpty's, wsl's, conhost's, start's and runas' options was read whole.
+# proxychains-ng's main.c and expect's unbuffer script. Read on 2026-12-09: systemd-run(1) and its
+# option table (getopt_long with "+", so its options end at the program), and flock(1), whose -c, --command
+# runs a command with the shell as the text after the lock file does. bwrap, firejail and busybox are read
+# whole by rules of their own (_bwrap_program, _firejail_program, _busybox_applet). The other wrappers are
+# read as before: Bash's own exec, command and builtin refuse an option they do not know, and no list of
+# parallel's (GNU's manual could not be read whole), corepack's, winpty's, wsl's, conhost's, start's and
+# runas' options was read whole.
 _WRAPPER_FLAGS: dict[str, frozenset[str]] = {
     "sudo": frozenset({"-A", "-B", "-b", "-E", "-e", "-H", "-i", "-K", "-k", "-l", "-N", "-n", "-P", "-S", "-s",
                        "-V", "-v", "--askpass", "--bell", "--background", "--preserve-env", "--edit", "--set-home",
@@ -1334,6 +1348,12 @@ _WRAPPER_FLAGS: dict[str, frozenset[str]] = {
     "flock": frozenset({"-s", "-e", "-x", "-n", "-o", "-F", "-u", "-h", "-V", "--shared", "--exclusive",
                         "--unlock", "--nonblocking", "--nb", "--close", "--no-fork", "--verbose", "--fcntl",
                         "--help", "--version"}),
+    "systemd-run": frozenset({
+        "-h", "-r", "-t", "-T", "-P", "-q", "-v", "-G", "-d", "-S", "-R", "--help", "--version", "--user",
+        "--system", "--scope", "--slice-inherit", "--remain-after-exit", "--send-sighup", "--wait", "--tty",
+        "--pty", "--pty-late", "--pipe", "--quiet", "--verbose", "--on-timezone-change", "--on-clock-change",
+        "--no-block", "--no-ask-password", "--collect", "--same-dir", "--shell", "--ignore-failure", "--no-pager",
+        "--same-root-dir"}),
 }
 # Their one-letter options whose value, if they have one, is the rest of their own word and never the next
 # word: xargs -e[eof], -i[replace] and -l[max-lines], and watch -d[permanent].
@@ -1342,6 +1362,9 @@ _WRAPPER_LETTERS_WITH_ATTACHED_VALUE = {"xargs": "eil", "watch": "d"}
 _NICE_ADJUSTMENT = LazyPattern(r"-[-+]?[0-9]+")
 # PowerShell's Start-Process (and saps, start): read by _start_process, which knows its parameters.
 _LAUNCHERS = frozenset({"start-process", "saps"})
+# Wrappers whose own options may run a command too (systemd-run -p ExecStartPre=...): each is kept as a
+# command of its own, with those options as its words, beside the program it runs (_option_command_texts).
+_WRAPPERS_KEPT = frozenset({"systemd-run"})
 # Wrappers followed by one word that is not the program: timeout's duration, chroot's root, flock's lock file.
 _WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "chroot", "flock"})
 # Wrappers that take NAME=value words before the program and set them for it: env, and sudo, whose
@@ -1465,10 +1488,11 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
     if not rest:
         return [command("", [])] if (targets or groups) and peeled_off.count == 0 else []
     peeled = peeled_off.count
+    kept: list[_Command] = []  # wrappers kept as commands of their own, for what their options run
     while rest:
         word = rest[0]
         if word in _HEADERS:
-            return [command("", rest[1:])]
+            return [*kept, command("", rest[1:])]
         if shell == "powershell" and peeled == 0 and (word[:1] in ("$", "[", "@") or word == _GROUP):
             # An expression ($x.Method(), [Type]::Call(), (...).Length), not a program to run.
             return [command("", rest)]
@@ -1488,7 +1512,7 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
                     raise Unreadable(f"the programs its runners run may stand in more than "
                                      f"{_MAX_PLACES_IN_A_SEGMENT} places of its words")
                 found.extend(_simple_commands(rest[1 + place:], targets, shell, pipeline, position, groups, context))
-            return found
+            return [*kept, *found]
         if name not in _WRAPPERS or (name == "." and shell != "powershell"):
             break
         if peeled >= _MAX_WRAPPERS:
@@ -1499,6 +1523,8 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
         if found is None:  # "env" alone, "command -v curl": the wrapper is the program
             break
         rest, options = found
+        if name in _WRAPPERS_KEPT:
+            kept.append(command(name, options, word))
         chdir.extend(_chdir_values(name, options))
         if name in ("xargs", "parallel"):
             fed, feeder = _placeholder(name, options), name
@@ -1506,7 +1532,7 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
         peeled += 1
         rest = _strip_keywords(rest, shell, after_wrapper=True)  # time { curl x; }, time ! curl x
     if not rest:
-        return []
+        return kept
     if fed and _from_the_input(rest[0], fed, feeder):
         raise Unreadable(f"the program is taken from the input ({feeder} puts what it is given in its place)")
     program = _program_name(rest[0])
@@ -1514,7 +1540,7 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
         chdir.extend(_chdir_values(program, _leading_options(rest[1:], _GIT_OPTIONS_WITH_VALUE)))
     elif program == "make":
         chdir.extend(_chdir_values(program, rest[1:]))
-    return [command(program, rest[1:], rest[0])]
+    return [*kept, command(program, rest[1:], rest[0])]
 
 
 def _strip_keywords(rest: list[str], shell: str, after_wrapper: bool = False) -> list[str]:
@@ -1607,6 +1633,8 @@ def _after_wrapper(name: str, words: list[str]) -> tuple[list[str], list[str]] |
     env -S 'curl x' and flock f -c 'curl x' give a command text as one word: it
     becomes the program word, which _inner_commands reads as a command line.
     """
+    if name in _SANDBOX_READERS:
+        return _SANDBOX_READERS[name](words)
     takes_value = _WRAPPERS[name]
     if name == "command" and words and words[0] in ("-v", "-V"):
         return None
@@ -1639,12 +1667,20 @@ def _after_wrapper(name: str, words: list[str]) -> tuple[list[str], list[str]] |
                 i += 2 if word in takes_value or name in _CASELESS_OPTIONS and lowered in takes_value else 1
         else:
             break
+    options = words[:i]
     if name in _WRAPPERS_WITH_A_VALUE and i < len(words):
         i += 1  # the duration, the new root or the lock file
     if name == "start" and i < len(words) and (not words[i] or any(ch.isspace() for ch in words[i])):
         i += 1  # cmd's start takes a first quoted word as the window's title: start "" curl x
-    if name == "flock" and words[i:i + 1] and words[i] in ("-c", "--command"):
-        return (words[i + 1:i + 2], words[:i + 1]) if words[i + 1:i + 2] else None  # flock f -c 'curl x'
+    if name == "flock":
+        given = [value for option, value in _getopt(name, options, _FLOCK_OPTIONS).options
+                 if option in ("-c", "--command") and value is not None]
+        if given:  # flock -c 'curl x' f: the command text is the program word, as after the lock file
+            if words[i:] or len(given) > 1:
+                raise Unreadable("flock is given more than one command (-c and a program, or -c twice)")
+            return given, words[:i]
+        if words[i:i + 1] and words[i] in ("-c", "--command"):
+            return (words[i + 1:i + 2], words[:i + 1]) if words[i + 1:i + 2] else None  # flock f -c 'curl x'
     return (words[i:], words[:i]) if words[i:] else None
 
 
@@ -1680,6 +1716,285 @@ def _unknown_option(name: str, word: str) -> Unreadable:
                       f"after it may be its value or the program")
 
 
+class _Getopt(NamedTuple):
+    """A program's options as GNU getopt_long reads them, each under every name it has: those that take a
+    value (the rest of the word, "=value", or the next word), those that take none, and those whose value
+    may only be stuck on (-t[file], --timing[=file]). A long option may be any start of its name that
+    begins no other."""
+
+    values: frozenset[str]
+    flags: frozenset[str]
+    optional: frozenset[str] = frozenset()
+    permute: bool = True  # getopt's own order: options may follow the other words, up to a "--"
+
+
+class _Parsed(NamedTuple):
+    """What _getopt makes of a program's words."""
+
+    options: list[tuple[str, str | None]]  # each option given, by its name in the table, and its value
+    others: list[int]  # the places of the words that are no options (those after a "--" too), in order
+    ended: int | None  # the place of the "--" that ended the options
+    missing: bool  # the last option takes a value and was given none
+    bare: list[int]  # the places of the words right after an option whose value may only be stuck on
+
+
+def _getopt(program: str, words: list[str], table: _Getopt) -> _Parsed:
+    """A program's words read as getopt_long reads them (see _Getopt). Unreadable for an option the table
+    does not have: a later version may take a value with it, and nothing says which word that would be."""
+    long_names = {name: name for name in (*table.values, *table.flags, *table.optional) if name.startswith("--")}
+    options: list[tuple[str, str | None]] = []
+    others: list[int] = []
+    bare: list[int] = []
+    ended: int | None = None
+    missing = False
+    i = 0
+    while i < len(words):
+        at, word = i, words[i]
+        i += 1
+        if word == "--":
+            ended = at
+            others.extend(range(i, len(words)))
+            break
+        if word == "-" or not word.startswith("-"):
+            others.append(at)
+            if not table.permute:
+                others.extend(range(i, len(words)))
+                break
+            continue
+        if word.startswith("--"):
+            written, equals, value = word.partition("=")
+            option = _long_option(program, written, long_names)
+            if option is None or option in table.flags and equals:
+                raise _unknown_option(program, word)
+            if option in table.values and not equals:
+                missing = i >= len(words)
+                value, i = (words[i], i + 1) if not missing else ("", i)
+            elif option in table.optional and not equals:
+                bare.append(i)
+            options.append((option, value if equals or option in table.values else None))
+            continue
+        for place in range(1, len(word)):
+            option = "-" + word[place]
+            if option in table.values or option in table.optional:
+                value = word[place + 1:]
+                if not value and option in table.values:
+                    missing = i >= len(words)
+                    value, i = (words[i], i + 1) if not missing else ("", i)
+                elif not value:
+                    bare.append(i)
+                options.append((option, value or None))
+                break
+            if option not in table.flags:
+                raise _unknown_option(program, word)
+            options.append((option, None))
+    return _Parsed(options, others, ended, missing, bare)
+
+
+_FLOCK_OPTIONS = _Getopt(_WRAPPERS["flock"], _WRAPPER_FLAGS["flock"], permute=False)
+_SYSTEMD_RUN_OPTIONS = _Getopt(_WRAPPERS["systemd-run"], _WRAPPER_FLAGS["systemd-run"], permute=False)
+# The properties of a systemd-run unit that are command lines it runs (bus-unit-util.c, read 2026-12-09):
+# ExecStart and the like for a service, ExecStartPre, ExecStartPost, ExecStopPre and ExecStopPost for a
+# socket, each also with "Ex" after it. The line may begin with prefixes ("@", "-", ":", "+", "!", "!!",
+# "|") that change how it runs but not what.
+_SYSTEMD_EXEC = LazyPattern(r"\s*Exec(Condition|StartPre|Start|StartPost|Reload|Stop|StopPre|StopPost)(Ex)?\s*",
+                            re.IGNORECASE)
+_SYSTEMD_PROPERTIES = frozenset({"-p", "--property", "--socket-property"})
+
+
+def _systemd_exec_texts(words: list[str]) -> list[str]:
+    """The command lines systemd-run's own words give its unit to run: -p ExecStartPre=..., --property
+    ExecStart=..., --socket-property ExecStartPost=... (systemd-run(1): "the same format as systemctl(1)'s
+    set-property")."""
+    texts = []
+    for option, value in _getopt("systemd-run", words, _SYSTEMD_RUN_OPTIONS).options:
+        name, equals, line = (value or "").partition("=")
+        if option in _SYSTEMD_PROPERTIES and equals and _SYSTEMD_EXEC.fullmatch(name):
+            texts.append(line.lstrip().lstrip("@-:+!|"))
+    return texts
+
+
+def _systemd_environment(words: list[str]) -> list[tuple[str, str]]:
+    """The variables systemd-run sets for the program it runs: -E NAME=value, --setenv NAME=value."""
+    return [(name, value) for option, given in _getopt("systemd-run", words, _SYSTEMD_RUN_OPTIONS).options
+            if option in ("-E", "--setenv")
+            for name, equals, value in [(given or "").partition("=")] if equals]
+
+
+# bwrap's options (bwrap.xml, read 2026-12-09), each with how many words follow it; it reads them itself,
+# whole names only, and stops at the first word that is no option, or after "--". --args FD reads more
+# of them from a file descriptor, which the reader cannot see.
+_BWRAP_OPTIONS: dict[str, int] = {
+    **dict.fromkeys(("--help", "--version", "--level-prefix", "--unshare-user", "--unshare-user-try",
+                     "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--unshare-cgroup",
+                     "--unshare-cgroup-try", "--unshare-all", "--share-net", "--disable-userns",
+                     "--assert-userns-disabled", "--clearenv", "--new-session", "--die-with-parent", "--as-pid-1",
+                     "--not-a-security-boundary"), 0),
+    **dict.fromkeys(("--argv0", "--userns", "--userns2", "--pidns", "--uid", "--gid", "--hostname", "--chdir",
+                     "--umask", "--unsetenv", "--lock-file", "--sync-fd", "--perms", "--size", "--remount-ro",
+                     "--overlay-src", "--tmp-overlay", "--ro-overlay", "--proc", "--dev", "--tmpfs", "--mqueue",
+                     "--dir", "--seccomp", "--add-seccomp-fd", "--exec-label", "--file-label", "--block-fd",
+                     "--userns-block-fd", "--info-fd", "--json-status-fd", "--cap-add", "--cap-drop"), 1),
+    **dict.fromkeys(("--setenv", "--bind", "--bind-try", "--dev-bind", "--dev-bind-try", "--ro-bind",
+                     "--ro-bind-try", "--file", "--bind-data", "--ro-bind-data", "--symlink", "--chmod"), 2),
+    "--overlay": 3,
+}
+
+
+def _bwrap_options(words: list[str]) -> tuple[int, list[tuple[str, str]]]:
+    """Where bwrap's program begins in its words, and the variables its --setenv sets, as (name, value)."""
+    settings: list[tuple[str, str]] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            return i + 1, settings
+        if not word.startswith("-"):
+            break
+        if word == "--args":
+            raise Unreadable("bwrap reads more of its words from a file descriptor (--args), which the reader "
+                             "cannot see")
+        count = _BWRAP_OPTIONS.get(word)
+        if count is None:
+            raise _unknown_option("bwrap", word)
+        if word == "--setenv" and i + 2 < len(words):
+            settings.append((words[i + 1], words[i + 2]))
+        i += 1 + count
+    return min(i, len(words)), settings
+
+
+def _bwrap_program(words: list[str]) -> tuple[list[str], list[str]] | None:
+    """bwrap's program and its words, and bwrap's own words before them (_after_wrapper)."""
+    start = _bwrap_options(words)[0]
+    return (words[start:], words[:start]) if words[start:] else None
+
+
+# firejail's options (firejail(1) of 0.9.73, read 2026-12-09) are one word each, a value stuck on with "="
+# (--net=eth0). Those that move files in or out of a sandbox or set its bandwidth take more words and run
+# nothing; --join=NAME runs the program in a sandbox that runs already. "--" ends them; -c changes nothing.
+_FIREJAIL_RUNS_NOTHING = frozenset({"--ls", "--get", "--put", "--cat", "--bandwidth"})
+
+
+def _firejail_program(words: list[str]) -> tuple[list[str], list[str]] | None:
+    """firejail's program and its words, and firejail's own words before them (_after_wrapper); None where
+    it runs none (with no program it starts the user's shell)."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            i += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        if word.partition("=")[0] in _FIREJAIL_RUNS_NOTHING:
+            return None
+        i += 1
+    return (words[i:], words[:i]) if words[i:] else None
+
+
+def _busybox_applet(words: list[str]) -> tuple[list[str], list[str]] | None:
+    """The applet busybox runs and its words (appletlib.c, read 2026-12-09): the first word, a path's last
+    part (busybox /bin/wget x); None for its own --list, --list-full, --show, --install and --help, which
+    run no other program, and for any other word that begins with "-", which names no applet."""
+    if not words or words[0].startswith("-"):
+        return None
+    return words, []
+
+
+_SANDBOX_READERS = {"bwrap": _bwrap_program, "firejail": _firejail_program, "busybox": _busybox_applet}
+
+
+# su's and runuser's options (util-linux' su-common.c, read 2026-12-09; runuser alone takes -u, and su
+# refuses it, which is read here as runuser reads it). The command of -c, --command and --session-command
+# is run with the shell's -c, and the words after the user are handed to the shell too: "su root -- -c
+# 'curl x'" runs it as well. -s names the shell.
+_SU_OPTIONS = _Getopt(
+    frozenset({"-c", "--command", "--session-command", "-g", "--group", "-G", "--supp-group", "-s", "--shell",
+               "-u", "--user", "-w", "--whitelist-environment"}),
+    frozenset({"-f", "--fast", "-l", "--login", "-m", "-p", "--preserve-environment", "-P", "--pty", "-T",
+               "--no-pty", "-h", "--help", "-V", "--version"}))
+_SU_COMMANDS = frozenset({"-c", "--command", "--session-command"})
+# script's (util-linux' script.c, 2.41) with BSD's script(1) flags (-d, -F, -k, -p, -r) beside them: util-linux
+# runs the command of -c, or the words after "--" joined with spaces, with the shell's -c; BSD's runs the
+# words after the file as a program. -t's value may only be stuck on in util-linux and is the next word in BSD.
+_SCRIPT_OPTIONS = _Getopt(
+    frozenset({"-c", "--command", "-E", "--echo", "-B", "--log-io", "-I", "--log-in", "-O", "--log-out", "-T",
+               "--log-timing", "-m", "--logging-format", "-o", "--output-limit"}),
+    frozenset({"-a", "--append", "-e", "--return", "-f", "--flush", "--force", "-q", "--quiet", "-h", "--help",
+               "-V", "--version", "-d", "-F", "-k", "-p", "-r"}),
+    frozenset({"-t", "--timing"}))
+
+
+def _su_call(program: str, words: list[str]) -> _ShellCall:
+    """What su or runuser has the user's shell run: the shell (-s, or sh) given -f, -c and the command,
+    and the words after the user. runuser -u runs its program itself (_su_places)."""
+    parsed = _getopt(program, words, _SU_OPTIONS)
+    if parsed.missing:
+        return _ShellCall(missing=True)
+    commands = [value or "" for option, value in parsed.options if option in _SU_COMMANDS]
+    if any(option in ("-u", "--user") for option, _ in parsed.options):
+        # runuser refuses -c beside -u; a command given so is read all the same.
+        return _ShellCall(tuple((command, "bash") for command in commands))
+    others = [words[at] for at in parsed.others]
+    others = others[1:] if others[:1] == ["-"] else others  # "su - root": a login shell
+    shells = [value or "" for option, value in parsed.options if option in ("-s", "--shell")]
+    args = ["-f"] * any(option in ("-f", "--fast") for option, _ in parsed.options)
+    args += (["-c", commands[-1]] if commands else []) + others[1:]
+    shell = shells[-1] if shells else "sh"
+    name = _program_name(shell)
+    if name in _POSIX_SHELLS or name in _POWERSHELLS or name == "cmd":
+        return _shell_call(name, args) or _ShellCall()
+    _check_program_word(shell, "bash")
+    return _ShellCall(((" ".join(_quoted(word, "bash") for word in (shell, *args)), "bash"),))
+
+
+def _su_places(program: str, words: list[str]) -> list[int]:
+    """Where the program runuser -u USER runs begins in its words: its first word that is no option."""
+    parsed = _getopt(program, words, _SU_OPTIONS)
+    if not any(option in ("-u", "--user") for option, _ in parsed.options):
+        return []
+    return parsed.others[:1]
+
+
+class _ScriptReading(NamedTuple):
+    texts: list[str]  # command texts it runs with the shell
+    places: list[int]  # where a program it runs itself (BSD) may begin in its words
+    missing: bool
+
+
+def _script_reading(words: list[str]) -> _ScriptReading:
+    """What script runs, read as util-linux' and BSD's read it: -c's command and the words after "--"
+    (util-linux), and the words after its file when no "--" is given (BSD); with a bare -t, BSD takes the
+    next word as its value, and the file is the word after."""
+    parsed = _getopt("script", words, _SCRIPT_OPTIONS)
+    texts = [value for option, value in parsed.options if option in ("-c", "--command") and value is not None]
+    places: list[int] = []
+    if parsed.ended is not None:
+        if words[parsed.ended + 1:]:
+            texts.append(" ".join(words[parsed.ended + 1:]))
+    else:
+        places += parsed.others[1:2]
+        if parsed.bare:
+            places += [at for at in parsed.others if at not in parsed.bare][1:2]
+    return _ScriptReading(texts, list(dict.fromkeys(places)), parsed.missing)
+
+
+def _sg_call(words: list[str]) -> _ShellCall:
+    """What sg runs with sh -c: "sg [-] group [[-c] command]" (shadow's sg(1)). Its own code takes the one
+    word after the group (and -c); the words after that are read joined to it as well."""
+    rest = words[1:] if words[:1] == ["-"] else words
+    if not rest or rest[0].startswith("-"):
+        return _ShellCall()  # a usage error: nothing runs
+    rest = rest[1:]
+    if rest[:1] == ["-c"]:
+        rest = rest[1:]
+        if not rest:
+            return _ShellCall(missing=True)
+    if not rest:
+        return _ShellCall(stdin=True)
+    texts = [rest[0], " ".join(rest)] if len(rest) > 1 else [rest[0]]
+    return _ShellCall(tuple((text, "bash") for text in texts))
+
+
 # Programs that run the program named in their words, read without a table of their options: no manual of
 # theirs was read for this, so how many words each option takes is not known here. Every place the program
 # may stand is read as the program instead, and what each reading finds counts (_places_of_the_program).
@@ -1688,13 +2003,13 @@ _SUBCOMMAND_RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "conda": "
                        "hatch": "run", "bundle": "exec", "pnpm": "exec", "yarn": "exec"}
 #   * sandboxes and launchers whose options are taken to take at most one word each (a word with no "="
 #     after an option may be its value or the program, and both are read);
-_PROGRAM_RUNNERS = frozenset({"firejail", "fakeroot", "run0", "caffeinate", "arch", "rlwrap", "trickle", "torify",
-                              "xvfb-run", "unshare", "dbus-run-session"})
-#   * and those whose program may come after any of their words: bwrap's options take one to three words,
-#     taskset and chrt take a mask or a priority first, screen's -X runs a command of its own, and tmux's
+_PROGRAM_RUNNERS = frozenset({"fakeroot", "run0", "caffeinate", "arch", "rlwrap", "trickle", "torify", "xvfb-run",
+                              "unshare", "dbus-run-session"})
+#   * and those whose program may come after any of their words: taskset and chrt take a mask or a
+#     priority first, screen's -X runs a command of its own, and tmux's
 #     new-session, new-window, send-keys and the rest take a command (or keys typed into a shell) after
 #     its own first word. Every word of theirs that is not an option is read as a possible program.
-_RUNNERS_AFTER_ANY_WORD = frozenset({"bwrap", "taskset", "chrt", "screen"})
+_RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen"})
 _RUNNERS_AFTER_A_SUBCOMMAND = frozenset({"tmux"})
 _MAX_PLACES = 8  # places one runner's program may stand in; more is unreadable
 _MAX_PLACES_IN_A_SEGMENT = 16  # places read as a runner's program in one simple command, runners in runners too
@@ -1723,6 +2038,10 @@ def _places_of_the_program(name: str, words: list[str]) -> list[int]:
     elif name in _RUNNERS_AFTER_A_SUBCOMMAND:
         first = next((at for at, word in enumerate(words) if not word.startswith("-")), len(words))
         places = [first + 1 + place for place in _any_word(words[first + 1:])]
+    elif name in ("su", "runuser"):
+        places = _su_places(name, words)  # runuser -u USER [--] COMMAND
+    elif name == "script":
+        places = _script_reading(words).places  # BSD's script [file [command ...]]
     else:
         return []
     if len(places) > _MAX_PLACES:
@@ -2023,8 +2342,6 @@ _FISH_LONG_OPTIONS = {
 _C_OPTION = LazyPattern(r"[-+][A-Za-z]*c[A-Za-z]*")
 # The names under which a program reads its standard input as a file.
 _STDIN_NAMES = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
-# Programs that run the command text after -c (or --command) with a shell: su -c 'x', script -qc 'x'.
-_DASH_C_RUNNERS = frozenset({"su", "runuser", "script", "sg"})
 _POWERSHELLS = frozenset({"powershell", "pwsh"})
 # powershell.exe and pwsh options (and the short forms people use) that take a value.
 _POWERSHELL_OPTIONS_WITH_VALUE = frozenset({
@@ -2052,16 +2369,15 @@ def _shell_call(program: str, words: list[str]) -> _ShellCall | None:
         return _fish_call(words)
     if program in _POSIX_SHELLS:
         return _posix_shell_call(program, words)
-    if program in _DASH_C_RUNNERS:
-        # The -c may come after a user or group name (su root -c x, sg staff -c x), so every word is looked at.
-        for index, word in enumerate(words):
-            if word.startswith("--command="):
-                return _ShellCall(((word.partition("=")[2], "bash"),))
-            if word == "--command" or re.fullmatch(r"-[a-zA-Z]*c", word):
-                if index + 1 < len(words):
-                    return _ShellCall(((words[index + 1], "bash"),))
-                return _ShellCall(missing=True)
-        return _ShellCall()
+    if program in ("su", "runuser"):
+        return _su_call(program, words)
+    if program == "script":
+        # With no command it starts a shell, which runs what is piped into it.
+        reading = _script_reading(words)
+        return _ShellCall(tuple((text, "bash") for text in reading.texts), missing=reading.missing,
+                          stdin=not reading.texts and not reading.places and not reading.missing)
+    if program == "sg":
+        return _sg_call(words)
     if program in _POWERSHELLS:
         return _powershell_call(program, words)
     if program == "cmd":
@@ -2230,18 +2546,50 @@ def _encoded_command_option(option: str) -> bool:
 # "a shell eval" (git-web--browse), imap.tunnel is the "command used to set up a tunnel to the IMAP server"
 # (git-imap-send), and sendemail.sendmailCmd, toCmd, ccCmd and headerCmd are the defaults of git send-email's
 # --sendmail-cmd, --to-cmd, --cc-cmd and --header-cmd. submodule.<name>.update is one only when its value
-# starts with "!" (_GIT_UPDATE_SETTING).
-_GIT_COMMAND_SETTING = LazyPattern(
-    r"alias\..+|core\.(sshcommand|fsmonitor|pager|editor|askpass|alternaterefscommand|gitproxy)|"
-    r"credential\..*helper|diff\.external|"
-    r"(diff|merge|filter)\..+\.(command|driver|textconv|clean|smudge|process)|gpg(\..+)?\.program|"
-    r"sequence\.editor|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|"
-    r"(difftool|mergetool|man|browser)\..+\.cmd|"
-    r"gc\.recentobjectshook|remote\..+\.(uploadpack|receivepack)|hook\..+\.command|"
-    r"tar\..+\.command|gpg\.ssh\.defaultkeycommand|imap\.tunnel|sendemail\.(sendmail|to|cc|header)cmd|"
-    r"submodule\..+\.update",
-    re.IGNORECASE,
-)
+# starts with "!" (_GIT_UPDATE_SETTING). Read on 2026-12-09 in git's own pages: trailer.<token>.cmd and its
+# older name trailer.<token>.command are run "as a command" for each trailer (git-interpret-trailers, which
+# git commit --trailer runs), instaweb.httpd is the HTTP daemon's command line (git-instaweb), and
+# guitool.<name>.cmd "the shell command line to execute" from git gui's Tools menu (git-config). And the
+# paths of a tool, mergetool.<tool>.path and difftool.<tool>.path (git mergetool and git difftool run the
+# tool from there: "useful in case your tool is not in the PATH"), man.<tool>.path (git help) and
+# browser.<tool>.path (git help --web, git instaweb): each the path of one program, run as it is.
+#
+# GIT_PROGRAM_SETTINGS is the one list of them, by (section, key) with the subsection left out ("*" for
+# every key of a section: alias.<name>, pager.<command>), each with how git takes its value: as a command
+# line (with the shell, or as a program and its words), as the path of one program, as the name of the
+# remote helper git-remote-<value> (remote.<name>.vcs), or as the folder git runs its hooks from
+# (core.hooksPath, read on its own: _GIT_HOOKS_SETTING). scan-repo builds the keys it reports in a
+# repository's own configuration from it (repo_scan.GIT_PROGRAM_KEYS), so the two cannot disagree.
+GIT_LINE, GIT_PATH, GIT_HELPER, GIT_HOOKS = "command line", "program path", "remote helper", "hooks folder"
+GIT_PROGRAM_SETTINGS: dict[tuple[str, str], str] = {
+    ("alias", "*"): GIT_LINE, ("core", "sshcommand"): GIT_LINE, ("core", "fsmonitor"): GIT_LINE,
+    ("core", "pager"): GIT_LINE, ("core", "editor"): GIT_LINE, ("core", "askpass"): GIT_LINE,
+    ("core", "alternaterefscommand"): GIT_LINE, ("core", "gitproxy"): GIT_LINE, ("credential", "helper"): GIT_LINE,
+    ("diff", "external"): GIT_LINE, ("diff", "command"): GIT_LINE, ("diff", "textconv"): GIT_LINE,
+    ("merge", "driver"): GIT_LINE, ("filter", "clean"): GIT_LINE, ("filter", "smudge"): GIT_LINE,
+    ("filter", "process"): GIT_LINE, ("gpg", "program"): GIT_LINE, ("sequence", "editor"): GIT_LINE,
+    ("pager", "*"): GIT_LINE, ("interactive", "difffilter"): GIT_LINE, ("uploadpack", "packobjectshook"): GIT_LINE,
+    ("difftool", "cmd"): GIT_LINE, ("mergetool", "cmd"): GIT_LINE, ("man", "cmd"): GIT_LINE,
+    ("browser", "cmd"): GIT_LINE, ("gc", "recentobjectshook"): GIT_LINE, ("remote", "uploadpack"): GIT_LINE,
+    ("remote", "receivepack"): GIT_LINE, ("hook", "command"): GIT_LINE, ("tar", "command"): GIT_LINE,
+    ("gpg", "defaultkeycommand"): GIT_LINE, ("imap", "tunnel"): GIT_LINE, ("sendemail", "sendmailcmd"): GIT_LINE,
+    ("sendemail", "tocmd"): GIT_LINE, ("sendemail", "cccmd"): GIT_LINE, ("sendemail", "headercmd"): GIT_LINE,
+    ("submodule", "update"): GIT_LINE, ("trailer", "cmd"): GIT_LINE, ("trailer", "command"): GIT_LINE,
+    ("instaweb", "httpd"): GIT_LINE, ("guitool", "cmd"): GIT_LINE,
+    ("difftool", "path"): GIT_PATH, ("mergetool", "path"): GIT_PATH, ("man", "path"): GIT_PATH,
+    ("browser", "path"): GIT_PATH, ("remote", "vcs"): GIT_HELPER, ("core", "hookspath"): GIT_HOOKS,
+}
+
+
+def _git_settings_pattern(kinds: tuple[str, ...]) -> str:
+    """The keys of GIT_PROGRAM_SETTINGS of these kinds, as one pattern: section.key, or section.<sub>.key."""
+    return "|".join(rf"{section}\..+" if key == "*" else rf"{section}\.(?:.+\.)?{key}"
+                    for (section, key), kind in GIT_PROGRAM_SETTINGS.items() if kind in kinds)
+
+
+_GIT_COMMAND_SETTING = LazyPattern(_git_settings_pattern((GIT_LINE,)), re.IGNORECASE | re.DOTALL)
+_GIT_PROGRAM_SETTING = LazyPattern(_git_settings_pattern((GIT_PATH, GIT_HELPER)), re.IGNORECASE | re.DOTALL)
+_GIT_HELPER_SETTING = LazyPattern(_git_settings_pattern((GIT_HELPER,)), re.IGNORECASE | re.DOTALL)
 # submodule.<name>.update names a way to update (checkout, rebase, merge, none) or, as "!<custom-command>",
 # a command git submodule update runs (git-submodule's page, read 2026-12-08).
 _GIT_UPDATE_SETTING = LazyPattern(r"submodule\..+\.update", re.IGNORECASE)
@@ -2253,7 +2601,13 @@ _GIT_INCLUDE_SETTING = LazyPattern(r"include\.path|includeif\..+\.path", re.IGNO
 # The git setting that names the folder git runs its hooks from: pointed at a folder an agent can write, the
 # next commit runs whatever the agent put there, past the protection of .git/hooks. Setting it (git config
 # core.hooksPath x, or git -c core.hooksPath=x for one command) is a write of git's configuration.
-_GIT_HOOKS_SETTING = LazyPattern(r"core\.hookspath", re.IGNORECASE)
+_GIT_HOOKS_SETTING = LazyPattern(_git_settings_pattern((GIT_HOOKS,)), re.IGNORECASE | re.DOTALL)
+
+
+def _runs_a_program_or_includes(key: str) -> bool:
+    """Whether a git setting's key is one whose value git runs (GIT_PROGRAM_SETTINGS), or includes a file."""
+    return any(pattern.fullmatch(key) for pattern in (_GIT_COMMAND_SETTING, _GIT_PROGRAM_SETTING, _GIT_HOOKS_SETTING,
+                                                      _GIT_INCLUDE_SETTING))
 
 
 def _git_settings(words: list[str]) -> list[tuple[str, str]]:
@@ -2266,8 +2620,7 @@ def _git_settings(words: list[str]) -> list[tuple[str, str]]:
             pairs.append((key, value))
         elif option.startswith("--config-env="):
             key = option[13:].partition("=")[0]
-            if any(pattern.fullmatch(key) for pattern in (_GIT_COMMAND_SETTING, _GIT_HOOKS_SETTING,
-                                                          _GIT_INCLUDE_SETTING)):
+            if _runs_a_program_or_includes(key):
                 raise Unreadable("git takes a setting that runs a command (or includes a file) from an environment "
                                  "variable")
     rest = _positional(words[len(options):], frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment"}))
@@ -2302,7 +2655,13 @@ def _git_setting_texts(key: str, value: str) -> list[str]:
     """The command line one git setting gives git to run, if it gives one (_git_command_texts)."""
     if _GIT_INCLUDE_SETTING.fullmatch(key):
         raise Unreadable("git is given a configuration file to include, whose settings the reader cannot see")
-    if not _GIT_COMMAND_SETTING.fullmatch(key) or not value:
+    if not value:
+        return []
+    if _GIT_PROGRAM_SETTING.fullmatch(key):
+        # The path of one program (mergetool.<tool>.path ...), or the name of a remote helper, which git runs
+        # as git-remote-<name>: one word, which no shell reads.
+        return [_quoted(("git-remote-" if _GIT_HELPER_SETTING.fullmatch(key) else "") + value, "bash")]
+    if not _GIT_COMMAND_SETTING.fullmatch(key):
         return []
     if _GIT_UPDATE_SETTING.fullmatch(key) and not value.startswith("!"):
         return []  # checkout, rebase, merge or none
@@ -2353,9 +2712,14 @@ _GIT_COMMAND_OPTIONS = {
     "difftool": _GitOptions(("extcmd",), "x", "t"),
 }
 # git send-email's options that name a command it runs ("Specify a command to run to send the email",
-# "a command to execute once per patch file"; its page, read 2026-12-08). They are read by their whole
-# names: a start of one is also the whole name of another option (--to, --cc).
-_GIT_SEND_EMAIL_COMMANDS = ("--sendmail-cmd", "--to-cmd", "--cc-cmd", "--header-cmd")
+# "a command to execute once per patch file"; its page, read 2026-12-08), each with the shortest start of
+# its name that it is taken by. send-email reads its options with Perl's Getopt::Long, which takes any start
+# of a name that begins no other, with one dash or two and in any case: --sendmail-c, --sendm, --he. The
+# starts are measured against the options on its page (read 2026-12-09): "--to" and "--cc" are options of
+# their own, "--to-c" and "--cc-c" also begin --to-cover and --cc-cover, and "--send" begins --sender.
+_GIT_SEND_EMAIL_COMMANDS = {"sendmail-cmd": "sendm", "to-cmd": "to-cm", "cc-cmd": "cc-cm", "header-cmd": "he"}
+# --smtp-server takes a host, or "the full pathname of a sendmail-like program", which it runs.
+_GIT_SMTP_SERVER = "smtp-server"
 # git clone's -c/--config, whose value is a setting (_git_settings).
 _GIT_CLONE_CONFIG = _GitOptions(("config",), "c", "obuj")
 
@@ -2411,7 +2775,7 @@ def _git_option_command_texts(words: list[str]) -> list[str]:
     if subcommand in _GIT_COMMAND_OPTIONS:
         return [value for value in _git_option_values(rest, _GIT_COMMAND_OPTIONS[subcommand]) if value]
     if subcommand == "send-email":
-        return [value for _, value in _option_values(rest, _GIT_SEND_EMAIL_COMMANDS) if value]
+        return _send_email_command_texts(rest)
     if subcommand == "merge-index":
         return [_quoted(word, "bash") for word in rest if word and not word.startswith("-")][:1]
     if subcommand == "for-each-repo":
@@ -2475,6 +2839,43 @@ def _is_git_variable(lowered: str) -> bool:
             or lowered == _GIT_PARAMETERS_VARIABLE or _GIT_CONFIG_PAIR.fullmatch(lowered) is not None)
 
 
+# The folders git takes its global configuration from: $XDG_CONFIG_HOME/git/config and $HOME/.gitconfig,
+# and on Windows %USERPROFILE%\.gitconfig when HOME is not set (git-config's page; git 2.53 on Windows,
+# 2026-12-09, read USERPROFILE's file and not HOMEDRIVE's or HOMEPATH's). Set to another folder on a line
+# that runs git, they make git read a configuration the reader cannot see, as GIT_CONFIG_GLOBAL does; set
+# to the home folder itself (or to nothing) they change nothing (_keeps_the_home).
+_HOME_VARIABLES = frozenset({"home", "xdg_config_home", "userprofile"})
+_HOME_SPELLINGS = frozenset({"~", "$home", "${home}", "$env:home", "${env:home}", "$env:userprofile",
+                             "${env:userprofile}", "%userprofile%", "%home%", "$userprofile"})
+# The names bash's for and select loops set, and the builtins whose -n makes a name stand for another
+# variable (a nameref: "declare -n r=GIT_PAGER; r=x" sets GIT_PAGER).
+_LOOPS = frozenset({"for", "select"})
+_NAMEREF_SETTERS = frozenset({"declare", "typeset", "local"})
+# Bash's builtins that run the builtin named after them: "builtin printf -v X", "command -p read X".
+_BUILTIN_RUNNERS = frozenset({"builtin", "command"})
+
+
+def _watched(lowered: str) -> bool:
+    """Whether a variable (its name lowercased) is one git runs a program or takes its settings from, or
+    one that names the folder of git's global configuration."""
+    return _is_git_variable(lowered) or lowered in _HOME_VARIABLES
+
+
+def _keeps_the_home(name: str, value: str | None) -> bool:
+    """Whether a home variable set to this value leaves git's global configuration where it was: the home
+    folder itself, written as the shells write it, $HOME/.config for XDG_CONFIG_HOME, or nothing."""
+    if value is None:
+        return False
+    lowered = value.lower().rstrip("/\\")
+    if lowered in _NO_FILE:
+        return True
+    if name.lower() == "xdg_config_home":
+        if not (lowered.endswith(".config") and lowered[-8:-7] in ("/", "\\")):
+            return False
+        lowered = lowered[:-8].rstrip("/\\")
+    return lowered in _HOME_SPELLINGS
+
+
 def _name_and_value(word: str) -> tuple[str, str]:
     """The name and the text of an assignment word: NAME=text, NAME+=text, NAME[0]=text."""
     return word.partition("=")[0].rstrip("+").partition("[")[0], word.partition("=")[2]
@@ -2519,7 +2920,10 @@ def _assigned_in_bash(words: list[str]) -> list[tuple[str, str]]:
 
 def _defaults_set(words: list[str]) -> list[tuple[str, str]]:
     """The git variables a ${NAME:=text} or ${NAME=text} in the words sets, as (name, text), found in one
-    pass over each word. More than _MAX_DEFAULTS of them is unreadable: each text is read as a command."""
+    pass over each word. More than _MAX_DEFAULTS of them is unreadable: each text is read as a command.
+
+    Bash keeps "${NAME:=a b}" as one word up to its closing brace even unquoted, where the reader has split
+    it at the spaces: one that sets one of these variables and is not closed in its word is unreadable."""
     found: list[tuple[str, str]] = []
     for word in words:
         if "${" not in word:
@@ -2534,27 +2938,80 @@ def _defaults_set(words: list[str]) -> list[tuple[str, str]]:
                 continue
             if word[i] == "}" and opened:
                 setter = opened.pop()
-                if setter is not None and _is_git_variable(setter[0].lower()):
+                if setter is not None and _watched(setter[0].lower()):
                     if len(found) >= _MAX_DEFAULTS:
                         raise Unreadable(f"it sets git's variables in more than {_MAX_DEFAULTS} ${{NAME:=text}}")
                     found.append((setter[0], word[setter[1]:i]))
             i += 1
+        if any(setter is not None and _watched(setter[0].lower()) for setter in opened):
+            raise Unreadable("a ${NAME:=text} that sets a variable git runs a program from (or takes its settings "
+                             "from) holds text the reader cannot follow")
     return found
+
+
+def _loop_values(words: list[str]) -> list[tuple[str, str | None]]:
+    """The values a for or select loop's header sets a watched variable to (for NAME in a b; select NAME in
+    a b), each as (name, text); None for "for NAME" with no "in", which loops over the arguments. More than
+    _MAX_DEFAULTS of them is unreadable: each is read as a command."""
+    rest = list(words)
+    while rest and rest[0] in _KEYWORDS:
+        rest.pop(0)  # "do for x in ...", "then for x in ..."
+    if len(rest) < 2 or rest[0] not in _LOOPS or not _watched(rest[1].lower()):
+        return []
+    if rest[2:3] != ["in"]:
+        return [(rest[1], None)]
+    if len(rest) - 3 > _MAX_DEFAULTS:
+        raise Unreadable(f"a loop sets a variable git runs a program from to more than {_MAX_DEFAULTS} texts")
+    return [(rest[1], value) for value in rest[3:]]
+
+
+def _check_namerefs(words: list[str]) -> None:
+    """Refuse (Unreadable) a nameref the reader cannot follow: declare, typeset or local with -n makes a
+    name stand for another variable, and an assignment to the name then sets that one ("declare -n
+    r=GIT_PAGER; r=x"; with no value, the first assignment to it says which). One that names a watched
+    variable, is one, has no value, or a value that is no plain name ($1) is unreadable."""
+    rest = _past_keywords(words, "bash")
+    if not rest or _program_name(rest[0]) not in _NAMEREF_SETTERS:
+        return
+    options = [word for word in rest[1:] if word.startswith("-")]
+    if not any("n" in option[1:] for option in options if not option.startswith("--")):
+        return
+    for word in rest[1:]:
+        if word.startswith(("-", "+")):
+            continue
+        name, equals, value = word.partition("=")
+        if (not equals or not _VARIABLE_NAME.fullmatch(value) or _watched(name.lower())
+                or _watched(value.lower())):
+            raise Unreadable("a name is made to stand for another variable (declare -n) that the reader cannot "
+                             "follow")
 
 
 def _set_by_a_program(words: list[str], shell: str) -> list[tuple[str, str | None]]:
     """The variables a simple command sets through its program, as (name, text): printf -v NAME, read NAME
-    and Windows' setx NAME text. The text is None where the reader cannot say what it is: a printf format
-    that puts its arguments together in any way but one "%s", and what read takes from its input."""
+    (with builtin or command before either), cmd's set NAME=text and set /p NAME=, and Windows' setx NAME
+    text. The text is None where the reader cannot say what it is: a printf format that puts its arguments
+    together in any way but one "%s", and what read and set /p take from their input. cmd's set takes the
+    rest of its line, spaces and all, which its text read as Bash's has split into words."""
     rest = list(words)
     while shell == "bash" and rest and _ASSIGNMENT.match(rest[0]):
         rest.pop(0)
+    while shell == "bash" and rest and _program_name(rest[0]) in _BUILTIN_RUNNERS:
+        rest.pop(0)
+        while rest and rest[0] in ("-p", "--"):
+            rest.pop(0)  # command -p printf ...: the builtin all the same
     if not rest:
         return []
     program, rest = _program_name(rest[0]), rest[1:]
     if program == "setx" and len(rest) >= 2:
         return [(rest[0], rest[1])]
     if shell != "bash":
+        return []
+    if program == "set" and rest:
+        if rest[0].lower() == "/p" and len(rest) > 1:
+            return [(rest[1].partition("=")[0], None)]
+        if "=" in rest[0] and not rest[0].startswith(("-", "+", "/")):
+            name, _, value = rest[0].partition("=")
+            return [(name, " ".join([value, *rest[1:]]))]
         return []
     if program == "printf" and rest and rest[0].startswith("-v"):
         name, rest = (rest[0][2:], rest[1:]) if len(rest[0]) > 2 else (rest[1] if len(rest) > 1 else "", rest[2:])
@@ -2565,6 +3022,10 @@ def _set_by_a_program(words: list[str], shell: str) -> list[tuple[str, str | Non
         return [(name, rest[0] if len(rest) == 1 and "%" not in rest[0] and "\\" not in rest[0] else None)]
     if program == "read":
         return [(name, None) for name in _positional(rest, _READ_OPTIONS_WITH_VALUE)]
+    if program == "systemd-run":
+        return list(_systemd_environment(rest))
+    if program == "bwrap":
+        return list(_bwrap_options(rest)[1])
     return []
 
 
@@ -2573,8 +3034,9 @@ def _set_in_powershell(words: list[str], groups: tuple[str, ...]) -> list[tuple[
     drive set by a cmdlet (Set-Item env:NAME text, New-Item -Path env: -Name NAME -Value text), and
     [Environment]::SetEnvironmentVariable('NAME', 'text'). The text is None where the statement names the
     variable and shows no text for it (one taken from the pipeline). A name that is itself a variable is
-    not followed."""
-    assigned: list[tuple[str, str | None]] = list(_powershell_assignment(words))
+    not followed. An assignment may set several variables ($a, $env:NAME = 'x', 'text'), and a foreach
+    loop sets its variable to each item ($env:NAME in 'x', 'text'): _powershell_assigned."""
+    assigned: list[tuple[str, str | None]] = _powershell_assigned(words)
     if words and _program_name(words[0]) in _ENV_DRIVE_SETTERS:
         rest = words[1:]
         items = [found.group(1) for word in rest if (found := _ENV_DRIVE_WORD.fullmatch(word)) is not None]
@@ -2590,6 +3052,75 @@ def _set_in_powershell(words: list[str], groups: tuple[str, ...]) -> list[tuple[
     return assigned
 
 
+def _powershell_assigned(words: list[str]) -> list[tuple[str, str | None]]:
+    """What a PowerShell assignment, or a foreach loop's header (read as a statement of its own), sets
+    the watched variables among its targets to, as (name, text).
+
+    The targets are one variable or several, with commas between ($a, $env:B = ...); the value is one
+    word, or a list of them with commas between, and each target may get any item of the list or the
+    whole list (PowerShell gives the last target what is left of it, and an array set into an environment
+    variable is its items with spaces between): each of those is a text. Any other value is a command
+    whose output is set (Get-Content x), or a ( ) group, which the reader cannot follow: None. A
+    statement with no watched variable among its targets gives nothing (a "$x = ..." of the script's own)."""
+    if not words or not words[0].startswith("$"):
+        return []
+    at = next((at for at, word in enumerate(words) if "=" in word or word.lower() == "in"), None)
+    if at is None:
+        return []
+    head, equals, tail = words[at].partition("=")
+    if words[at].lower() == "in":
+        if at == 0:
+            return []
+        left, right = words[:at], words[at + 1:]
+    else:
+        left, right = [*words[:at], head], ([tail] if tail else []) + words[at + 1:]
+    targets = [target.strip() for target in " ".join(left).split(",")]
+    found = [_POWERSHELL_VARIABLE.fullmatch(target) for target in targets]
+    if not all(found):
+        return []
+    names = [name for name in (match.group(1) for match in found if match) if _watched(name.lower())]
+    if not names:
+        return []
+    # No word at all: the value is a ( ) group, which the splitter reads as a statement of its own.
+    if not right or any(_GROUP in word for word in right) or len(right) > 1 and any(
+            not (before.endswith(",") or after.startswith(",")) for before, after in zip(right, right[1:])):
+        return [(name, None) for name in names]
+    items = [item.strip() for word in right for item in word.split(",") if item.strip()]
+    texts = list(dict.fromkeys([*items, " ".join(items)])) if items else [""]
+    if len(texts) > _MAX_DEFAULTS:
+        raise Unreadable(f"a variable git runs a program from is set to a list of more than {_MAX_DEFAULTS} texts")
+    return [(name, text) for name in names for text in texts]
+
+
+def _send_email_command_texts(words: list[str]) -> list[str]:
+    """The commands git send-email is given in its own options (_GIT_SEND_EMAIL_COMMANDS), whole or
+    shortened, up to a "--"; and a program --smtp-server names by its full path, as a program word."""
+    texts: list[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            break
+        if not word.startswith("-") or word == "-":
+            continue
+        written, equals, value = (word[2:] if word.startswith("--") else word[1:]).partition("=")
+        written = written.lower()
+        command = any(full.startswith(written) and written.startswith(least)
+                      for full, least in _GIT_SEND_EMAIL_COMMANDS.items())
+        if not command and written != _GIT_SMTP_SERVER:
+            continue
+        if not equals:
+            if i >= len(words):
+                break
+            value, i = words[i], i + 1
+        if command and value:
+            texts.append(value)
+        elif not command and (value.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:[\\/]", value)):
+            texts.append(_quoted(value, "bash"))
+    return texts
+
+
 def _git_grep_opens_a_pager(words: Iterable[str]) -> bool:
     """Whether a git command's words are a git grep given -O or --open-files-in-pager, with a pager or
     without: it then runs a program on the files it finds, and is no command that only reads."""
@@ -2599,17 +3130,25 @@ def _git_grep_opens_a_pager(words: Iterable[str]) -> bool:
         _git_option_values(following[1:], _GIT_COMMAND_OPTIONS["grep"]))
 
 
-def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = ()) -> list[str]:
+def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = (),
+                        budget: _Budget | None = None) -> list[str]:
     """The command lines a simple command's words give git to run through the environment: GIT_PAGER='curl
     ...' git log, export GIT_SSH_COMMAND=..., env GIT_EDITOR=... git commit, $env:GIT_PAGER = '...', and a
     GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair read as the setting it adds. A variable counts wherever the
     line sets it, whether or not git runs in the same line: what a variable holds may outlast the line.
     One set by something other than an assignment counts too: printf -v NAME, a ${NAME:=text} in any word,
-    read NAME, setx NAME, and PowerShell's env: drive and [Environment]::SetEnvironmentVariable.
+    read NAME, setx NAME, cmd's set, a for or select loop over the variable, a nameref (_check_namerefs), and
+    PowerShell's env: drive, [Environment]::SetEnvironmentVariable and its assignments to several variables.
     Unreadable for a configuration file the reader cannot see, for a pair whose other half it cannot, for
-    GIT_CONFIG_PARAMETERS, and for one of these variables set to text the reader cannot follow."""
-    words = _past_keywords(words, shell)
+    GIT_CONFIG_PARAMETERS, and for one of these variables set to text the reader cannot follow.
+
+    A home variable (_HOME_VARIABLES) set to another folder is marked in the budget: the line is unreadable
+    if it runs git (_cached_reading), and set for any other program it changes nothing here."""
     assigned: list[tuple[str, str | None]] = []
+    if shell == "bash":
+        assigned.extend(_loop_values(words))
+        _check_namerefs(words)
+    words = _past_keywords(words, shell)
     if shell == "powershell":
         assigned.extend(_set_in_powershell(words, groups))
     else:
@@ -2621,6 +3160,10 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
     values: dict[str, str] = {}
     for name, value in assigned:
         lowered = name.lower()
+        if lowered in _HOME_VARIABLES:
+            if budget is not None and not _keeps_the_home(lowered, value):
+                budget.home_moved = True
+            continue
         if not _is_git_variable(lowered):
             continue
         if value is None:
@@ -2638,8 +3181,7 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
     for number, key in keys.items():
         if number in values:
             texts.extend(_git_setting_texts(key, values[number]))
-        elif any(pattern.fullmatch(key) for pattern in (_GIT_COMMAND_SETTING, _GIT_HOOKS_SETTING,
-                                                          _GIT_INCLUDE_SETTING)):
+        elif _runs_a_program_or_includes(key):
             raise Unreadable("git takes a setting that runs a command from an environment variable the line "
                              "does not set")
     for number, value in values.items():
@@ -2744,6 +3286,8 @@ def _option_command_texts(program: str, words: list[str]) -> list[str]:
         texts = [text for command in _vim_ex_commands(words) for text in _ex_command_texts(command)]
     elif program == "rg":
         texts = [_quoted(name, "bash") for name in _rg_programs(words)]
+    elif program == "systemd-run":
+        texts = _systemd_exec_texts(words)
     else:
         return []
     if any(_SUBST in text for text in texts):
@@ -3458,9 +4002,11 @@ class _File(NamedTuple):
 # Python imports at every start.
 #
 # What is left out on purpose, and why:
-#   * ".github" names only its instructions file. ".github/workflows" is executable configuration, but
-#     it runs on the forge after a push, not on this machine, and editing a workflow is everyday work
-#     for an agent; the push that would make it run is a network call the templates already ask about.
+#   * ".github" names only what an agent loads from it: Copilot's instructions, hooks, skills and the like,
+#     and "mcp.json", the MCP servers GitHub Copilot starts for the repository. ".github/workflows" is
+#     executable configuration, but it runs on the forge after a push, not on this machine, and editing a
+#     workflow is everyday work for an agent; the push that would make it run is a network call the
+#     templates already ask about.
 #   * ".vscode" names the three files the editor runs a program from (its settings, a task and a launch
 #     configuration) and the MCP file, not "extensions.json", which runs nothing. The editor's
 #     "keybindings.json" also binds a key to a command, but it lives in the user's own editor profile
@@ -3488,7 +4034,7 @@ _PROTECTED_FOLDERS = (
     _Folder(".config", ("git",)),
     _Folder(".copilot", ("hooks", "settings.json", "config.json"), whole="write"),
     _Folder(".github", ("copilot-instructions.md", "hooks", "copilot", "skills", "instructions", "agents", "prompts",
-                        "chatmodes")),
+                        "chatmodes", "mcp.json")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
     _Folder(".ssh", ("config", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"), whole="both"),
     _Folder(".aws", ("credentials", "config"), whole="both"),
@@ -3553,6 +4099,17 @@ def _whole_folder_pattern(sides: tuple[str, ...]) -> str:
     return _NAME_START + "(" + "|".join(re.escape(name) for name in names) + ")" + FOLDER_STREAM + r"([\\/]|$)"
 
 
+def _folder_entries_pattern() -> str:
+    """The text test for a path to one of the protected entries of a hidden folder (.github/mcp.json,
+    .vscode/tasks.json): the declaration's own, so that an entry it names is protected for a write and a
+    read whether or not the templates' patterns name it too (the templates' AGENT_CONFIG_PATTERN names
+    them all for the write and read tools, and a test holds the two together)."""
+    folders = [folder for folder in _PROTECTED_FOLDERS if folder.name.startswith(".") and folder.entries]
+    return _NAME_START + "(" + "|".join(
+        re.escape(folder.name) + FOLDER_STREAM + r"[\\/](" + "|".join(map(re.escape, folder.entries)) + r")\b"
+        for folder in folders) + ")"
+
+
 # The read test and the write test. They differ in two places, and the declaration says where: a write to
 # anything under an agent's own folder is a write of its configuration, while a read of one is a read of
 # a credential only for the folders whose every entry is one; and the folders that are not secret (the
@@ -3560,9 +4117,10 @@ def _whole_folder_pattern(sides: tuple[str, ...]) -> str:
 # Like every pattern of this module they are compiled when a command first needs them (LazyPattern): they
 # are the longest, and a policy that judges no command, or a call of another tool, never reads them.
 _SECRET_WORD = LazyPattern(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                           + _whole_folder_pattern(("both",)), re.IGNORECASE)
+                           + _whole_folder_pattern(("both",)) + "|" + _folder_entries_pattern(), re.IGNORECASE)
 _PROTECTED_TARGET = LazyPattern(f"{CREDENTIAL_PATTERN}|{AGENT_CONFIG_PATTERN}|{AGENT_SENTINEL_HOME_PATTERN}|"
-                                f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")), re.IGNORECASE)
+                                f"{OWN_INSTALL_PATTERN}|" + _whole_folder_pattern(("both", "write")) + "|"
+                                + _folder_entries_pattern(), re.IGNORECASE)
 # The same text test for the installed code alone: what a path names once the folder's own name is known
 # (_may_be_an_entry_of), and whether a find is handed that folder (_names_installed_code).
 _INSTALLED_CODE = LazyPattern(OWN_INSTALL_PATTERN, re.IGNORECASE)
@@ -4945,6 +5503,96 @@ def _what_it_reaches(program: str, words: list[str], shell: str, values: dict[st
     return next((word for word in _positional(words) if not _LOCAL_URL.match(word)), None)
 
 
+class _Search(NamedTuple):
+    """How a search program is told its pattern: the options whose value is a pattern, those whose value is
+    a file of patterns (either one means no word is the pattern), the options whose value is a pattern and
+    leave a word to be one too, and the other options that surely take a value (a value option missing
+    here makes its value the pattern, so a word that is a file is still read as one)."""
+
+    patterns: frozenset[str]
+    files: frozenset[str]
+    extra: frozenset[str]
+    values: frozenset[str]
+
+
+_GREP_SEARCH = _Search(frozenset({"-e", "--regexp"}), frozenset({"-f", "--file"}), frozenset(), frozenset({
+    "-m", "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-d",
+    "--directories", "-D", "--devices", "--label", "--include", "--exclude", "--exclude-from", "--exclude-dir",
+    "--group-separator", "--binary-files"}))
+# The pattern a search program looks for (GNU grep's manual, ripgrep's flags, ag's and git grep's pages):
+# text matched against lines, not a path anything opens, so a pattern that begins with "//" is no share.
+_SEARCHES: dict[str, _Search] = {
+    "grep": _GREP_SEARCH, "egrep": _GREP_SEARCH, "fgrep": _GREP_SEARCH, "zgrep": _GREP_SEARCH,
+    "rg": _Search(frozenset({"-e", "--regexp"}), frozenset({"-f", "--file"}), frozenset(), frozenset({
+        "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "--type-add", "--type-clear", "-m",
+        "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-j", "--threads",
+        "-M", "--max-columns", "-E", "--encoding", "-r", "--replace", "-d", "--max-depth", "--max-filesize",
+        "--pre", "--pre-glob", "--sort", "--sortr", "--colors", "--color", "--path-separator", "--ignore-file",
+        "--engine", "--context-separator", "--field-match-separator", "--field-context-separator",
+        "--dfa-size-limit", "--regex-size-limit", "--hostname-bin", "--hyperlink-format"})),
+    "ag": _Search(frozenset({"-g"}), frozenset(), frozenset({"-G", "--file-search-regex"}), frozenset({
+        "--ignore", "--ignore-dir", "-m", "--max-count", "--depth", "--pager", "-p", "--path-to-ignore",
+        "--workers"})),
+    "git grep": _Search(frozenset({"-e"}), frozenset({"-f"}), frozenset(), frozenset({
+        "-A", "--after-context", "-B", "--before-context", "-C", "--context", "-m", "--max-count", "--max-depth",
+        "--threads"})),
+}
+
+
+def _search_patterns(program: str, words: list[str]) -> set[int]:
+    """The places of a search program's words that are its pattern (_SEARCHES): the values of -e and
+    --regexp, stuck to them (-e//x, -rne//x) or the next word; with no -e and no -f, the first word that is
+    no option. A long name that starts --regexp or --file counts as it (GNU getopt takes a start of a name)."""
+    search = _SEARCHES.get(program)
+    if program == "git":
+        following = len(_leading_options(words, _GIT_OPTIONS_WITH_VALUE))
+        if [word.lower() for word in words[following:following + 1]] != ["grep"]:
+            return set()
+        return {following + 1 + at for at in _search_patterns("git grep", words[following + 1:])}
+    if search is None:
+        return set()
+    patterns: set[int] = set()
+    positional: list[int] = []
+    replaced = False
+    i = 0
+    while i < len(words):
+        at, word = i, words[i]
+        i += 1
+        if word == "--":
+            positional += range(i, len(words))
+            break
+        if not word.startswith("-") or word == "-":
+            positional.append(at)
+            continue
+        if word.startswith("--"):
+            name, equals, _ = word.partition("=")
+            pattern = name in search.patterns or name in search.extra or len(name) > 4 and "--regexp".startswith(name)
+            file = name in search.files or len(name) > 4 and "--file".startswith(name)
+            replaced = replaced or (pattern or file) and name not in search.extra
+            if equals:
+                if pattern:
+                    patterns.add(at)
+            elif pattern or file or name in search.values:
+                if pattern and i < len(words):
+                    patterns.add(i)
+                i += 1
+            continue
+        for place in range(1, len(word)):
+            option = "-" + word[place]
+            if option in search.patterns or option in search.extra or option in search.files:
+                replaced = replaced or option not in search.extra
+                if option not in search.files:
+                    patterns.add(at if word[place + 1:] else i)
+                i += 0 if word[place + 1:] else 1
+                break
+            if option in search.values:
+                i += 0 if word[place + 1:] else 1
+                break
+    if not replaced and positional:
+        patterns.add(positional[0])
+    return patterns
+
+
 def _network(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     program, words = command.program, command.words
     if program in _NETWORK_PROGRAMS:
@@ -4980,7 +5628,9 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
         return f"program '{program}' given a URL"
     takes_shares = program not in _NEVER_GIVEN_A_SHARE and (
         command.shell == "powershell" or program not in _NOT_GIVEN_A_SHARE_IN_BASH)
-    for word, slashes in ((command.written, True), *((word, takes_shares) for word in words),
+    patterns = _search_patterns(program, list(words))  # what a search looks for is no path (_SEARCHES)
+    for word, slashes in ((command.written, True), *((word, takes_shares) for at, word in enumerate(words)
+                                                     if at not in patterns),
                           *((target, True) for target in command.targets),
                           *((folder, True) for folder in command.chdir)):
         # The word as written and as what the same line shows its variables to hold (X=//host/s; cp x $X/),
@@ -5090,6 +5740,20 @@ _CREDENTIAL_PRINTERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] =
     ("kubectl", ("config", "view"), ("--raw", "--flatten")),
 )
 _CREDENTIAL_PRINTER_PROGRAMS = frozenset(name for name, _, _ in _CREDENTIAL_PRINTERS)
+# The options of these programs that take a value as the next word, which is then no word of the command:
+# kubectl's global options of type string, int, duration and the like (kubectl's reference page, read
+# 2026-12-09) and those of kubectl config view (-o, --template). Its flags, --merge (a value only after
+# "=") among them, take none. "kubectl --kubeconfig x config view --raw" is the command it looks.
+_CREDENTIAL_PRINTER_VALUES: dict[str, frozenset[str]] = {
+    "kubectl": frozenset({
+        "--as", "--as-group", "--as-uid", "--azure-container-registry-config", "--cache-dir",
+        "--certificate-authority", "--client-certificate", "--client-key", "--cloud-provider-gce-l7lb-src-cidrs",
+        "--cloud-provider-gce-lb-src-cidrs", "--cluster", "--context", "--default-not-ready-toleration-seconds",
+        "--default-unreachable-toleration-seconds", "--kubeconfig", "--log-backtrace-at", "--log-dir", "--log-file",
+        "--log-file-max-size", "--log-flush-frequency", "-n", "--namespace", "--password", "--profile",
+        "--profile-output", "--request-timeout", "-s", "--server", "--stderrthreshold", "--tls-server-name",
+        "--token", "--user", "--username", "-v", "--v", "--vmodule", "-o", "--output", "--template"}),
+}
 
 
 def _prints_a_credential(program: str, words: tuple[str, ...]) -> str | None:
@@ -5097,7 +5761,7 @@ def _prints_a_credential(program: str, words: tuple[str, ...]) -> str | None:
     get-session-token", "kubectl config view --raw=true", "gh auth status -at" (a group of short options)."""
     if program not in _CREDENTIAL_PRINTER_PROGRAMS:
         return None
-    plain = [word.lower() for word in words if not word.startswith("-")]
+    plain = [word.lower() for word in _positional(words, _CREDENTIAL_PRINTER_VALUES.get(program, frozenset()))]
     options = {word.lower().partition("=")[0] for word in words if word.startswith("--")}
     options.update("-" + letter for word in words if word[:1] == "-" and word[1:2] != "-" for letter in word[1:])
     for name, subcommand, needed in _CREDENTIAL_PRINTERS:

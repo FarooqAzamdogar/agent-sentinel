@@ -2087,7 +2087,7 @@ def _check_code_line(add: Callable[[str, int, str], None], number: int, line: st
 # mcp-server-git (GHSA-h2g3-rwxm-xfm3, GHSA-9vjp-x34c-xg6v), 2026-12-04; the hooks a configuration defines
 # from git-hook(1) and GHSA-j4hr-p3xr-v32q, and the promisor fetch from GHSA-33p6-82cm-6c2c, 2026-12-07.
 MAX_GIT_ENTRIES = 10_000  # keys of one git configuration that are looked at
-GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
+_GIT_PROGRAM_WHEN: dict[tuple[str, str], tuple[str, str]] = {
     ("hook", "command"): ("high", "with Git 2.54 or later, at the git events its hook.<name>.event names, before "
                                   "the hooks folder's own hook"),
     ("core", "fsmonitor"): ("high", "at every git status, to ask which files changed"),
@@ -2135,6 +2135,15 @@ GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
     ("imap", "tunnel"): ("medium", "at git imap-send, to reach the mail server"),
     ("instaweb", "httpd"): ("medium", "at git instaweb, as the web server"),
     ("guitool", "cmd"): ("medium", "from the Tools menu of git gui"),
+}
+# The keys themselves are the command reader's list (commands.GIT_PROGRAM_SETTINGS), so that the two cannot
+# disagree: a key added there without a level and a time here fails at import. Three of its keys are not
+# reported here: alias.<name> and submodule.<name>.update run a command only for some values, which
+# _check_git_entry reads on their own, and git takes uploadpack.packObjectsHook only from a configuration
+# a repository cannot hold.
+_GIT_KEYS_READ_BY_VALUE = frozenset({("alias", "*"), ("submodule", "update"), ("uploadpack", "packobjectshook")})
+GIT_PROGRAM_KEYS: dict[tuple[str, str], tuple[str, str]] = {
+    key: _GIT_PROGRAM_WHEN[key] for key in commands.GIT_PROGRAM_SETTINGS if key not in _GIT_KEYS_READ_BY_VALUE
 }
 GIT_SWITCHES = frozenset({("core", "fsmonitor"), ("pager", "*")})  # keys that may also be true or false
 # A remote git fetches missing objects from by itself, at any command that meets one (partial clone): then
