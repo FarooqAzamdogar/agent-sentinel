@@ -751,13 +751,6 @@ _ON_THE_WIRE = {
 }
 
 
-def era_of(version: str) -> str | None:
-    """The era of a protocol revision: LEGACY, MODERN, or None for a revision the proxy does not know."""
-    if version in LEGACY_VERSIONS:
-        return LEGACY
-    return MODERN if version in MODERN_VERSIONS else None
-
-
 def in_method_table(method: str, sender: str, is_request: bool, era: str | None) -> bool:
     """Whether `sender` may send this request (or notification) as a message of its own in a session of `era`.
 
