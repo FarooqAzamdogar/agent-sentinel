@@ -1079,6 +1079,102 @@ class ACredentialFileSpelledInARoundaboutWay(unittest.TestCase):
                 self.assertLess(time.perf_counter() - start, 5.0)
 
 
+class ACredentialFileByAnotherWindowsName(unittest.TestCase):
+    """Windows opens a file or a folder by its short (8.3) name ("CLAUDE~1" for ".claude", "CREDEN~1.JSO" for
+    ".credentials.json", "CL59A6~1" after four names that start alike), and a folder by its name with dots or
+    blanks after it (".claude."). The credential preset, the roundabout-path rule and the sign-in folder rule
+    are text patterns, and named none of those: the read tools of the templates that have no path entry
+    (cursor, copilot, starter, readonly) read the sign-in files through them until 0.14.0's fix pass."""
+
+    BACKSLASH = "\\"
+    SPELLINGS = ("~/.claude./.credentials.json", "~/.claude /.credentials.json", "~/.claude. ./.credentials.json",
+                 "~/CLAUDE~1/.credentials.json", "~/.claude/CREDEN~1.JSO", "~/CLAUDE~1/CREDEN~1.JSO",
+                 "~/CL59A6~1/CR96D3~1.JSO", "C:\\Users\\u\\.claude.\\.credentials.json",
+                 "C:\\Users\\u\\CLAUDE~1\\.credentials.json", "~/.claude.::$INDEX_ALLOCATION/.credentials.json",
+                 "~/.codex./auth.json", "~/CODEX~1/AUTH~1.JSO", "~/.config./gh/hosts.yml",
+                 "~/CONFIG~1/GITHUB~1/apps.json", "~/.gemini./oauth_creds.json", "~/GEMINI~1/OAUTH_~1.JSO",
+                 "~/.gemini/MCP-OA~1.JSO", "~/.gemini/A2A-OA~1.JSO", "~/.gemini/GEMINI~1.JSO",
+                 "~/.qwen./oauth_creds.json", "~/QWEN~1/MCP-OA~1.JSO", "~/.copilot./config.json",
+                 "~/COPILO~1/CONFIG~1.JSO", "~/COPILO~1/mcp-secrets/index.json", "~/.copilot/MCP-SE~1/index.json",
+                 "~/.copilot./mcp-oauth-config/t.json", "~/.copilot/MCP-OA~1/t.json", "C:\\Users\\u\\CLAUDE~2.JSO",
+                 "C:\\Users\\u\\AppData\\Roaming\\Claude\\CLAUDE~1.JSO", "~/.cursor./mcp.json", "~/CURSOR~1/MCP~1.JSO",
+                 "/w/repo/VSCODE~1/mcp.json", "C:\\Users\\u\\AppData\\Roaming\\Code.\\User.\\mcp.json",
+                 "~/.gem./credentials", "~/GEM~1/CREDEN~1", "~/.cache./huggingface./token",
+                 "~/.cache/huggingface/STORED~1", "~/HUGGIN~1/token", "~/AppData./Roaming./gcloud/x.json",
+                 "C:\\Users\\u\\AppData\\Roaming\\GI1F2E~1\\hosts.yml", "~/.claude./x/../.credentials.json",
+                 "~/CLAUDE~1/./.credentials.json", "~/.ssh./id_rsa")
+    # Names with a "~" that stand for no credential file, and the agents' folders where no sign-in file is named.
+    WORK = "C:/w/repo" if os.name == "nt" else "/w/repo"
+    ORDINARY = ("notes~1.txt", f"{WORK}/NOTES~1.TXT", "~/projects/REPORT~1.PDF", "~/.claude./projects/p/s.jsonl",
+                "~/CLAUDE~1/projects/x.jsonl", "~/.claude/NOTES~1.MD", "src/HEAD~1.patch", "~/.config./nvim/init.lua",
+                f"{WORK}/docs/claude~1.md", "~/.copilot./logs/x.log", "~/CODEX~1/sessions/x.jsonl",
+                "~/.gemini./tmp/x.txt", f"{WORK}/backup~2/auth.json", f"{WORK}/CONFIG~1.JSO")
+    # The templates whose read tools have no path entry: the others' path entries refuse every short name, and
+    # every name that ends in a dot or a blank, on Windows, as they always have.
+    TEXT_ONLY = ("starter", "readonly", "copilot", "cursor")
+
+    def call(self, tool, argument, value):
+        return tool, {argument: [value] if argument in LIST_ARGUMENTS else value}
+
+    def test_every_read_search_and_listing_tool_of_every_template_refuses_it(self):
+        for name, calls in READ_CALLS.items():
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in calls:
+                for path in self.SPELLINGS:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        self.assertEqual(policy.evaluate(*self.call(tool, argument, path)).action, "block")
+
+    def test_names_with_a_tilde_that_name_no_credential_file_are_read_as_before(self):
+        for name in self.TEXT_ONLY:
+            policy = Policy.from_dict(templates.template(name))
+            for tool, argument in READ_CALLS[name]:
+                for path in self.ORDINARY:
+                    with self.subTest(template=name, tool=tool, argument=argument, path=path):
+                        self.assertNotEqual(policy.evaluate(*self.call(tool, argument, path)).action, "block")
+
+    def test_the_patterns_name_them_and_no_ordinary_name(self):
+        credential = re.compile(templates.CREDENTIAL_PATTERN, re.IGNORECASE)
+        roundabout = re.compile(templates.ROUNDABOUT_SECRET_PATH_PATTERN, re.IGNORECASE)
+        for path in self.SPELLINGS:
+            with self.subTest(path=path):
+                self.assertTrue(credential.search(path) or roundabout.search(path))
+        for path in self.ORDINARY:
+            with self.subTest(path=path):
+                self.assertIsNone(credential.search(path))
+                self.assertIsNone(roundabout.search(path))
+        # Everyday text with a "~" and a digit in it.
+        for text in ("git log HEAD~1", "git diff main~2 -- src/app.py", "git rebase -i claude~3", "cp a.txt a.txt~1",
+                     "echo ~1", "C:\\PROGRA~1\\Git\\bin\\git.exe", "C:\\Users\\ADALOV~1\\work\\app.py",
+                     "git show codex~2:auth.json", "ls ~/CLAUDE~1", "cat ~/.claude./settings.json"):
+            with self.subTest(text=text):
+                self.assertIsNone(credential.search(text))
+
+    def test_the_sign_in_folders_of_gemini_and_qwen_by_those_names_too(self):
+        pattern = re.compile(templates.SIGN_IN_FOLDER_PATTERN, re.IGNORECASE)
+        for value in ("~/.gemini.", "~/.gemini. /", "~/GEMINI~1", "~/GE12AB~1/", "~/.qwen./*.json", "~/QWEN~1/o*",
+                      "C:\\Users\\u\\.gemini.\\*", "~/.gemini.::$INDEX_ALLOCATION/*.json"):
+            with self.subTest(value=value):
+                self.assertTrue(pattern.search(value))
+        for value in ("~/.gemini./tmp/x.txt", "~/GEMINI~1/skills", "~/.qwen/skills", "~/QWEN~1/tmp/3f/x.txt",
+                      "docs/gemini~1.md"):
+            with self.subTest(value=value):
+                self.assertIsNone(pattern.search(value))
+
+    def test_a_megabyte_of_dots_blanks_and_short_names_stays_quick(self):
+        patterns = [re.compile(text, re.IGNORECASE) for text in (templates.CREDENTIAL_PATTERN,
+                    templates.ROUNDABOUT_SECRET_PATH_PATTERN, templates.SIGN_IN_FOLDER_PATTERN)]
+        hostile = ("/.claude" + "." * 1_000_000, "/.claude" + " ." * 500_000 + "x", ("/.claude" + ". " * 50) * 9_000,
+                   "/.gemini" + "." * 1_000_000 + "x", ("/.gemini" + "." * 40 + "x") * 20_000,
+                   "/claude~1" * 110_000, ("/cl12ab~1" + "." * 40) * 20_000, "/.copilot. /mcp-oa~" * 50_000,
+                   " ~1" * 330_000, ("/co" + "f" * 4 + "~1") * 110_000)
+        for text in hostile:
+            for pattern in patterns:
+                with self.subTest(text=text[:16], pattern=pattern.pattern[:16]):
+                    start = time.perf_counter()
+                    pattern.search(text)
+                    self.assertLess(time.perf_counter() - start, 5.0)
+
+
 # ---- R5: labels and the Rule of Two -----------------------------------------------------------------------
 
 class ExamplePolicyLabels(unittest.TestCase):
@@ -1339,6 +1435,30 @@ class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
             for url in self.PUBLIC:
                 with self.subTest(template=template, url=url):
                     self.assertNotEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
+
+    def test_the_url_matcher_and_the_registry_check_take_their_names_from_the_same_lists(self):
+        """matchers._LOCAL_NAMES (never allowed in a url entry's hosts) and launch._THIS_MACHINE (a registry on
+        this machine) were lists of their own, without 0.14's names. Both are now made of templates' lists."""
+        from agent_sentinel import launch, matchers
+        names = (*templates.THIS_MACHINE_NAMES, *templates.METADATA_NAMES, *templates.LOCAL_NAMES)
+        self.assertEqual(set(matchers._LOCAL_NAMES), set(names))
+        self.assertEqual(set(launch._THIS_MACHINE), {*templates.THIS_MACHINE_NAMES, "127.0.0.1", "::1"})
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(templates.is_local_host_name(name))
+        # What the two did before is kept, and 0.14's names are added.
+        for name in ("localhost", "metadata", "metadata.google.internal", "metadata.goog", "instance-data",
+                     "localhost.localdomain", "localhost4.localdomain4", "localhost6", "kubernetes.default"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(PolicyError, "never allowed"):
+                    rules({"f": {"action": "allow", "allow_args": [{"arg": "u", "type": "url", "hosts": [name]}]}})
+        # A host of the policy's own network may still be allowed.
+        for name in ("gitlab.corp", "nexus.lan", "registry.prod.svc", "vault.service.consul"):
+            with self.subTest(name=name):
+                rules({"f": {"action": "allow", "allow_args": [{"arg": "u", "type": "url", "hosts": [name]}]}})
+        self.assertEqual(launch._addresses("http://localhost.localdomain:4873 http://localhost:4873"),
+                         [(False, "http://localhost.localdomain:4873"), (False, "http://localhost:4873")])
+        self.assertEqual(launch._addresses("http://nexus.lan:8081"), [(True, "http://nexus.lan:8081")])
 
     def test_the_names_are_declared_once_and_every_rule_is_made_from_them(self):
         for suffix in ("localhost", "local", "internal", "arpa", "lan", "localdomain", "localdomain4", "localdomain6",

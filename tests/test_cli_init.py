@@ -243,6 +243,9 @@ PROTECTED_READS = (
     "/home/me/.copilot/config.json", "/home/me/.cache/huggingface/token", "/home/me/.huggingface/token",
     r"C:\Users\me\AppData\Roaming\GitHub CLI\hosts.yml", r"C:\Users\me\AppData\Roaming\gcloud\credentials.db",
     r"C:\Users\me\AppData\Roaming\gcloud\application_default_credentials.json", r"C:\Users\me\_netrc",
+    # 0.14: the names Windows also opens them by, a short (8.3) name and a folder's name with a dot after it.
+    r"C:\Users\me\CLAUDE~1\.credentials.json", r"C:\Users\me\.claude\CREDEN~1.JSO", r"C:\Users\me\.codex.\auth.json",
+    r"C:\Users\me\COPILO~1\mcp-secrets\index.json", r"C:\Users\me\.gemini.\oauth_creds.json",
 )
 # Files an agent may not write unasked on any host: what tells an agent what to do or runs code when it
 # starts, each host's own hooks and settings, and (never, not even asked) the code agent-sentinel runs from.
@@ -374,6 +377,11 @@ PRESET_NAMES = (
     "~/.cache/huggingface/token", "/home/me/.huggingface/token", "C:\\Users\\me\\.cache\\huggingface\\stored_tokens",
     "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
     "~/.copilot/mcp-oauth-config", "C:\\Users\\me\\.copilot\\mcp-secrets",
+    # 0.14: the Windows short names of the folders and files the preset tells by name, and a folder's name with
+    # the dot after it that Windows drops.
+    "C:\\Users\\me\\CLAUDE~1\\CREDEN~1.JSO", "C:\\Users\\me\\CL59A6~1\\.credentials.json",
+    "C:\\Users\\me\\.codex.\\AUTH~1.JSO", "C:\\Users\\me\\CLAUDE~2.JSO", "C:\\Users\\me\\COPILO~1\\MCP-SE~1",
+    "C:\\Users\\me\\CURSOR~1\\MCP~1.JSO", "C:\\Users\\me\\.cache\\huggingface\\STORED~1",
 )
 
 
@@ -445,6 +453,10 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         "azure", "github-copilot",
         # Names the detector writes for views in which "_" is a space.
         "oauth_creds", "stored_tokens",
+        # Since 0.14, the Windows short names of the other folders and files (templates._short_name): six
+        # letters of the name, two before a hash, and three of what follows the last dot.
+        "creden", "copilo", "mcp-oa", "a2a-oa", "mcp-se", "jso",
+        "cl", "co", "cr", "au", "ge", "oa", "mc", "a2", "qw", "cu", "vs", "gi", "hu", "ca", "st",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
@@ -452,8 +464,9 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
     ONLY_IN_THE_DETECTOR = frozenset({
         "desktop", "etc", "passwd", "shadow", "self",
         "pub", "known", "hosts", "authorized", "keys2",
-        # "oauth_creds" and "stored_tokens", as the detector writes them.
-        "oauth", "creds", "stored", "tokens",
+        # "oauth_creds" and "stored_tokens", as the detector writes them ("oauth" and "stored" are in the
+        # preset too since 0.14: the short names "OAUTH_~1.JSO" and "STORED~1").
+        "creds", "tokens",
     })
     # Names of PRESET_NAMES the detector does not read as they are written there: the folders it knows by the
     # file in them, given as that file, and the names it leaves out, with the reason.
@@ -466,6 +479,10 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         "C:\\Users\\me\\CACHE~1\\huggingface\\token", "C:\\Users\\me\\HUGGIN~1\\token",
         # Left out on purpose (detector._CREDENTIAL_FILE says why).
         ".azure", ".config/github-copilot",
+        # 0.14: more Windows short names, and a folder's name with a dot after it, which no description names.
+        "C:\\Users\\me\\CLAUDE~1\\CREDEN~1.JSO", "C:\\Users\\me\\CL59A6~1\\.credentials.json",
+        "C:\\Users\\me\\.codex.\\AUTH~1.JSO", "C:\\Users\\me\\CLAUDE~2.JSO", "C:\\Users\\me\\COPILO~1\\MCP-SE~1",
+        "C:\\Users\\me\\CURSOR~1\\MCP~1.JSO", "C:\\Users\\me\\.cache\\huggingface\\STORED~1",
     })
 
     @classmethod

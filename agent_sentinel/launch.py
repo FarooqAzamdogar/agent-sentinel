@@ -69,7 +69,7 @@ from urllib.parse import urlsplit
 from . import advisories, commands, home
 from .advisories import NPM, PYPI
 from .leaks import redact
-from .templates import CREDENTIAL_PATTERN
+from .templates import CREDENTIAL_PATTERN, THIS_MACHINE_NAMES
 from .textutil import printable
 
 # How many words of one command are looked at, how many options after an interpreter (no real one has more),
@@ -1634,7 +1634,7 @@ _PIP_SHORTEST = 4  # "--in", "--ex", "--fi"
 # the Docker daemon of this machine (a socket or a named pipe).
 _PUBLIC_REGISTRIES = frozenset({("https", "registry.npmjs.org", ""), ("https", "pypi.org", "/simple")})
 _LOCAL_SCHEMES = frozenset({"unix", "npipe", "fd"})
-_THIS_MACHINE = frozenset({"localhost", "127.0.0.1", "::1"})
+_THIS_MACHINE = frozenset({*THIS_MACHINE_NAMES, "127.0.0.1", "::1"})  # the names: templates.py
 MAX_REGISTRIES = 8  # registries named for one entry; past that the rest are counted, the plain-http ones first
 MAX_REGISTRY_CHARS = 2048  # of one value that names registries; a longer one is not read, and is said
 MAX_REGISTRY_ADDRESSES = 1_000  # addresses of one entry that are judged; past that the entry is not read whole

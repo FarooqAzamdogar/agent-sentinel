@@ -48,6 +48,7 @@ from urllib.parse import urlsplit
 
 from . import commands
 from .policy_errors import PolicyError, did_you_mean, listed, quoted, type_name
+from .templates import LOCAL_NAMES, METADATA_NAMES, THIS_MACHINE_NAMES
 from .textutil import LazyPattern, percent_decoded
 
 # The keys that choose a matcher. An entry has exactly one of them.
@@ -947,9 +948,10 @@ class PathMatcher(Matcher):
 MAX_URL_CHARS = 8192
 MAX_EMAIL_CHARS = 254
 _DNS_LABEL = LazyPattern(r"[a-z0-9_-]{1,63}")
-# Host names that always mean this machine or a cloud metadata service. The
-# url matcher never accepts them, whatever the hosts list says.
-_LOCAL_NAMES = ("localhost", "metadata", "metadata.google.internal", "metadata.goog", "instance-data")
+# Host names that always mean this machine or a cloud metadata service, and every name under "localhost". The
+# url matcher never accepts them, whatever the hosts list says. Declared in templates.py, with the rest of what
+# is local.
+_LOCAL_NAMES = tuple(dict.fromkeys((*THIS_MACHINE_NAMES, *METADATA_NAMES, *LOCAL_NAMES)))
 _SCHEMES_WITHOUT_HOST = ("mailto", "file", "data", "javascript", "about", "blob", "tel", "sms", "urn")
 _SCHEME = LazyPattern(r"[a-z][a-z0-9+.-]{0,31}")
 # A conservative local part: what real mailboxes use. Quoted local parts and
