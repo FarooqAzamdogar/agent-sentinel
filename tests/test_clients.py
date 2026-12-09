@@ -253,6 +253,12 @@ class WhereAFileKeepsItsServers(unittest.TestCase):
         self.assertEqual(clients.servers_in("copilot", document), (None, document))
         self.assertEqual(clients.servers_in("copilot", {}), (None, {}))
 
+    def test_a_member_of_the_bare_form_that_is_no_object_is_no_server(self):
+        # A "$schema" string, a list of "inputs" or a stray value: Copilot starts no server from it.
+        document = {"$schema": "https://example.com/mcp.schema.json", "inputs": [{"id": "token"}], "note": 1,
+                    "fs": self.SERVER}
+        self.assertEqual(clients.servers_in("copilot", document), (None, {"fs": self.SERVER}))
+
     def test_copilot_servers_in_both_forms_are_refused(self):
         # Which of them Copilot starts is not documented, so no answer is guessed.
         for document in ({"mcpServers": {"a": self.SERVER}, "b": self.SERVER},

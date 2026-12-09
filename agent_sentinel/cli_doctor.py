@@ -290,6 +290,7 @@ class Extras:
     qwen: list[Line] = field(default_factory=list)  # the Qwen Code hooks (experimental): installed, switched off
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
+    copilot_file: Line | None = None  # GitHub Copilot's own MCP file was not looked for (copilot_home_line)
     baseline_file: str | None = None  # --baseline
     drift: list[str] = field(default_factory=list)  # what differs from it (names only)
     saved_baseline: str | None = None  # --save-baseline
@@ -372,6 +373,22 @@ def copilot_lines(version: tuple[int, int, int] | None) -> list[Line]:
     if not copilot_config.copilot_present():
         return []
     return [Line(level, text) for level, text in copilot_config.doctor_lines(version)]
+
+
+def copilot_home_line(environ: Mapping[str, str] | None = None) -> Line | None:
+    """A [warn] line when COPILOT_HOME is set to something that is no full path: GitHub Copilot's own MCP file
+    is then not among the configurations doctor checks (clients.copilot_locations), since the folder Copilot
+    reads it from is not for doctor to guess. None otherwise."""
+    from . import copilot_config  # here: only a machine with Copilot needs what reads its files
+
+    environ = os.environ if environ is None else environ
+    value = environ.get(copilot_config.HOME_VARIABLE, "")
+    if not value or copilot_config.copilot_home(environ) is not None:
+        return None
+    return Line("warn", f"{copilot_config.HOME_VARIABLE} is set to \"{printable(value, limit=200)}\", which is no full "
+                        f"path, so GitHub Copilot's own MCP file ({clients.COPILOT_USER_FILE}) was not looked at: "
+                        "which folder Copilot reads it from is not for doctor to guess. Set it to a full path, or "
+                        "check the file with: agent-sentinel doctor --config FILE", rule="doctor.config-unreadable")
 
 
 def cursor_lines() -> list[Line]:
@@ -493,6 +510,7 @@ def run(args: argparse.Namespace) -> int:
         extras.saved_baseline = str(target)
     extras.codex = codex_lines(args.codex_version)
     extras.copilot = copilot_lines(args.copilot_version)
+    extras.copilot_file = None if args.config else copilot_home_line()
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     extras.cursor = cursor_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
@@ -1772,6 +1790,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         print("\nNo MCP client configuration was found. Check a file with: agent-sentinel doctor --config FILE")
     for report in reports:
         _print_config(report)
+    if extras is not None and extras.copilot_file is not None:
+        print(f"\n{_mark(extras.copilot_file.level)}{extras.copilot_file.text}")
     if policies:
         print("\nPolicies:")
         for policy in policies.values():
@@ -1897,6 +1917,8 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
                        "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
         "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
+        "copilot_file": None if extras.copilot_file is None else {"level": extras.copilot_file.level,
+                                                                   "text": extras.copilot_file.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
@@ -2008,6 +2030,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
             names = ", ".join(printable(name, limit=40) for name in report.extensions[:10])
             found.append(("doctor.desktop-extension", "warn", f"{len(report.extensions)} Desktop Extension(s), which "
                           f"cannot be wrapped, so NOT protected: {names}", path, None))
+    if extras.copilot_file is not None and extras.copilot_file.level in _FINDING_LEVELS:
+        found.append((extras.copilot_file.rule, extras.copilot_file.level, extras.copilot_file.text, None, None))
     for policy in policies.values():
         if not policy.loads:
             found.append(("doctor.policy-does-not-load", "fail", f"the policy does not load: {policy.summary}",

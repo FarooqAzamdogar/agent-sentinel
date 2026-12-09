@@ -10,7 +10,7 @@
                        and uv run --with; an npm registry's package file address names its
                        package and version too
     runner_package     the first of them
-    unpinned_package   such a package run without an exact version
+    unpinned_spec      such a package run without an exact version, and how to pin it
     advisory_findings  a package of advisories.py: malware (fail) or a known vulnerability (warn)
     typosquat_of       a package one edit away from a popular MCP package's name, or a reference
                        server's name without its scope
@@ -1096,15 +1096,6 @@ def _pypi_ref(runner: str, spec: str, role: str = "run") -> PackageRef:
 def pypi_name(name: str) -> str:
     """A PyPI name as the index compares it (PEP 503): lowercase, each run of "-", "_" and "." one "-"."""
     return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def unpinned_package(words: list[str]) -> tuple[str, str] | None:
-    """(package, how to pin it) for the first registry package of the launch run without an exact version."""
-    for ref in runner_packages(words):
-        found = unpinned_spec(ref)
-        if found is not None:
-            return found
-    return None
 
 
 def unpinned_spec(ref: PackageRef) -> tuple[str, str] | None:

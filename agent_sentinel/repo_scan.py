@@ -21,8 +21,8 @@ for Claude Code's settings come from control_plane.PROJECT_SETTINGS and the
 MCP configurations from the project locations of clients.py, Codex's two
 files from codex_config.py; the rest is declared here. Most of those names
 are the ones the templates protect from being written
-(templates.AGENT_CONFIG_PATTERN); `beyond_the_templates` gives the rows
-that pattern does not cover, and a test holds that list. The other way
+(templates.AGENT_CONFIG_PATTERN); a test holds the list of the rows that
+pattern does not cover. The other way
 round, a file that pattern protects and no row names is an agent file too,
 of the kind OTHER: it is reported as one this scan does not read
 ("file.not-read"), never passed over. The few protected names a repository
@@ -254,10 +254,16 @@ MAX_CHAT_LOG_TOTAL_BYTES = 64 * 1024 * 1024
 # not used, and the .gitignore files of the folders below are not read. A log git's index lists is in the
 # repository all the same (it was committed before the pattern, or added with --force): the index is looked
 # in for the log's path, and one that cannot be looked in (too large, unreadable, version 4, which shortens
-# the paths it holds) counts as listing it. Each bound below, when passed, counts as "not ignored".
+# the paths it holds) counts as listing it. Each bound below, when passed, counts as "not ignored". A log in a
+# repository inside the scanned folder (a folder below it that holds a `.git`: a submodule's checkout, a clone)
+# is judged by that repository's .gitignore and index; where `.git` is a file (a linked working tree's, a
+# submodule's), the index is the one in the folder it names (_index_path), and one that cannot be followed
+# counts as listing the log.
 GITIGNORE = ".gitignore"
 GIT_EXCLUDE = (".git", "info", "exclude")
 GIT_INDEX = (".git", "index")
+_GITFILE_START = "gitdir: "  # a `.git` file's one line: "gitdir: " and the path of the repository's folder
+MAX_GITFILE_BYTES = 4096  # of a `.git` file; git's are one path
 MAX_IGNORE_BYTES = 256 * 1024  # of each file of patterns
 MAX_IGNORE_PATTERNS = 2_000  # patterns of both together
 MAX_INDEX_BYTES = 64 * 1024 * 1024  # of git's index
@@ -553,12 +559,6 @@ def _protected(lowered: tuple[str, ...]) -> bool:
         if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
             return True
     return False
-
-
-def beyond_the_templates() -> list[str]:
-    """The rows of AGENT_FILES that templates.AGENT_CONFIG_PATTERN does not protect from being written."""
-    return [row.where for row in AGENT_FILES
-            if not _AGENT_CONFIG.search("repo/" + row.where + ("x" + row.ending if row.folder else ""))]
 
 
 def row_of(parts: tuple[str, ...]) -> AgentFiles | None:
@@ -938,7 +938,9 @@ class _Run:
         self.code_chars_left = MAX_CODE_CHARS
         self.git_files: set[str] = set()  # the git configurations given, by real path: each is read once
         self.chat_bytes_left = MAX_CHAT_LOG_TOTAL_BYTES
-        self.ignore: _GitIgnore | None = None  # read at the first chat log
+        # The patterns and the index of each repository a chat log is in (_repository_of), read at its first log.
+        self.ignores: dict[tuple[str, ...], _GitIgnore] = {}
+        self.repositories: dict[tuple[str, ...], bool] = {}  # whether a folder holds a `.git` of its own
         self.stopped = False  # the entry limit was reached: nothing more is listed
 
     # -- what was not read ------------------------------------------------------------------------
@@ -1491,9 +1493,10 @@ def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:
     read as instructions. A log git ignores is no finding (said in RepoScan.ignored_chat_logs). Whether the
     log was read and noted among the files (the caller counts it against MAX_FILES)."""
     tool = chat_log_of(parts) or "an agent"
-    if run.ignore is None:
-        run.ignore = _GitIgnore(run.root)
-    tracked = run.ignore.tracked_although_ignored(parts)
+    top = _repository_of(run, parts)
+    if top not in run.ignores:
+        run.ignores[top] = _GitIgnore(os.path.join(run.root, *top))
+    tracked = run.ignores[top].tracked_although_ignored(parts[len(top):])
     if tracked is None:
         run.scan.ignored_chat_logs_count += 1
         if len(run.scan.ignored_chat_logs) < MAX_NAMED:
@@ -1532,6 +1535,19 @@ def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:
             f"whoever can read the repository once it is committed. {found}; a password or a key in another form "
             f"is not told. Keep such a file out of the repository (.gitignore).{unread}", None, "low")
     return True
+
+
+def _repository_of(run: _Run, parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The folder (its parts) of the repository a file of the scanned folder is in, as git tells it: the nearest
+    folder above the file that holds a `.git` of its own (a submodule's checkout, a repository cloned inside the
+    scanned one), else the scanned folder. Its .gitignore and its index decide whether git ignores the file."""
+    for count in range(len(parts) - 1, 0, -1):
+        folder = parts[:count]
+        if folder not in run.repositories:
+            run.repositories[folder] = os.path.lexists(os.path.join(run.root, *folder, VERSION_CONTROL_FOLDER))
+        if run.repositories[folder]:
+            return folder
+    return ()
 
 
 def _start_and_digest(path: str, limit: int) -> tuple[bytes, str, bool]:
@@ -1586,7 +1602,8 @@ class _GitIgnore:
             return False
         if not self.index_read:
             self.index_read = True
-            self.index = _git_index(os.path.join(self.root, *GIT_INDEX))
+            path = _index_path(self.root)
+            self.index = None if path is None else _git_index(path)
         if self.index is None:
             return True
         return True if _index_lists(self.index, "/".join(parts).encode("utf-8", "surrogateescape")) else None
@@ -1606,6 +1623,40 @@ def _small_text(path: str, limit: int) -> str | None:
 
 _GIT_INDEX_SIGNATURE = b"DIRC"
 _GIT_INDEX_VERSIONS = (2, 3)  # version 4 shortens each path against the one before it: not looked in
+
+
+def _index_path(folder: str) -> str | None:
+    """Where git keeps the index of the working tree at `folder`: `.git/index`, or, where `.git` is a file (a
+    linked working tree's, a submodule's checkout), the `index` in the folder its "gitdir: PATH" names, as git
+    reads it (setup.c, read_gitfile_gently: the line ends taken off the end, a relative path read from the
+    working tree). None when that cannot be told: a `.git` that is a link or neither folder nor file, a file
+    longer than MAX_GITFILE_BYTES, not UTF-8 or of another form, or one that names a folder that is not there or
+    a network share (never opened, so that no name of this machine's user is sent to it)."""
+    dot_git = os.path.join(folder, VERSION_CONTROL_FOLDER)
+    try:
+        mode = os.lstat(dot_git).st_mode
+    except OSError:
+        return os.path.join(folder, *GIT_INDEX)  # no repository here: _git_index finds nothing tracked
+    if stat.S_ISDIR(mode):
+        return os.path.join(folder, *GIT_INDEX)
+    if not stat.S_ISREG(mode):
+        return None
+    try:
+        with open(dot_git, "rb") as handle:
+            data = handle.read(MAX_GITFILE_BYTES + 1)
+        text = data.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    named = text[len(_GITFILE_START):].rstrip("\r\n")
+    if len(data) > MAX_GITFILE_BYTES or not text.startswith(_GITFILE_START) or not named.strip() or \
+            any(character in named for character in "\0\r\n") or \
+            named.replace("\\", "/").startswith(("//", "/??/")):
+        return None
+    gitdir = os.path.join(folder, named)  # a full path stays itself
+    try:
+        return os.path.join(gitdir, GIT_INDEX[-1]) if os.path.isdir(gitdir) else None
+    except (OSError, ValueError):
+        return None
 
 
 def _git_index(path: str) -> bytes | None:
@@ -3109,12 +3160,31 @@ NPMRC_PROGRAMS = {
     "userconfig": "another file npm takes its settings from",
     "globalconfig": "another file npm takes its settings from",
 }
+# The settings of NPMRC_PROGRAMS that npm starts as a program. One that names a program of the system is no
+# finding (_system_program), as teams pin npm's shell on Windows (script-shell=C:\Program Files\git\bin\bash.exe)
+# and name their git and editor: a bare name npm finds on PATH, or a full path. npm starts the value of
+# NPMRC_ONE_PATH as one program, spaces and all, and splits the others into words at white space, so those may
+# have options after the program ("code --wait"), unless it is a program that runs code it is given (CODE_RUNNERS),
+# and `env` before it. A script, a relative path, a network share, shell text, and a bare name of a program in the
+# .npmrc's folder (Windows looks in the current folder before PATH) are still reported.
+NPMRC_STARTED = frozenset({"script-shell", "git", "shell", "editor", "browser", "viewer", "node-gyp"})
+NPMRC_ONE_PATH = frozenset({"script-shell", "git", "shell", "node-gyp"})
+_SCRIPT_ENDINGS = (".sh", ".bash", ".zsh", ".ksh", ".fish", ".js", ".cjs", ".mjs", ".ts", ".py", ".pyw", ".pl",
+                   ".rb", ".php", ".lua", ".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".vbe", ".wsf", ".hta")
+_PLAIN_OPTION = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*")  # an option without a value: --wait, -w
+_SHELL_TEXT = frozenset("\"'`$;&|<>(){}[]*?!%^#=\r\n")  # what makes a value more than a program's name
+_WINDOWS_PATH_TEXT = _SHELL_TEXT - frozenset("()")  # "C:\Program Files (x86)\..." is one path
+MAX_FOLDER_NAMES = 10_000  # entries of the .npmrc's folder compared with a bare program name; past it, reported
 NPMRC_REGISTRY = "registry"
 _NPMRC_SCOPED_REGISTRY = re.compile(r"@[^:\s]+:registry")
 NPMRC_CREDENTIALS = frozenset({"_authtoken", "_auth", "_password"})
 MAX_PACKAGE_CONFIG_LINES = 10_000  # lines of one such file that are read
-# (file, section or None for any, key, what it does), for the files read line by line. A key "under" a section
-# is one after that [section] line (TOML); for YAML only a key at the start of a line (no indent) counts.
+# (file, section or None for any, key, what it does), for the files read line by line. In TOML a key is under
+# a section when it follows that [section] line (one with a comment after it, or a quoted name, too), or when
+# its dotted name says so (run.shell = at the top), or when the line gives the section, or the key holding it,
+# an inline table on one line (run = { shell = ... }, registry = { url = ... }, index = [{ url = ... }]); a
+# section "*" key is any key directly under the section. For YAML "" is a key at the start of a line (no
+# indent), and None a key at any depth (npmScopes: NAME: npmRegistryServer:).
 PACKAGE_SETTINGS = (
     ("bunfig.toml", "", "preload", "makes bun run these scripts before every file or script it runs"),
     ("bunfig.toml", "run", "preload", "makes bun run these scripts before every file or script it runs"),
@@ -3123,13 +3193,25 @@ PACKAGE_SETTINGS = (
     (".yarnrc.yml", "", "injectEnvironmentFiles", "makes yarn put the variables of these files into every "
                                                   "program it starts"),
 )
-PACKAGE_REGISTRIES = (("bunfig.toml", "install", "registry"), (".yarnrc.yml", "", "npmRegistryServer"),
+PACKAGE_REGISTRIES = (("bunfig.toml", "install", "registry"), ("bunfig.toml", "install.scopes", "*"),
+                      (".yarnrc.yml", None, "npmRegistryServer"),
                       ("uv.toml", None, "index-url"), ("uv.toml", None, "extra-index-url"),
                       ("uv.toml", None, "find-links"), ("uv.toml", "index", "url"))
+# Yarn's plugins: each "path" of the list under the top-level "plugins" is a file yarn loads at every command.
+YARN_PLUGINS = ("plugins", "path", "makes yarn load that file as a plugin, at every yarn command")
 _BUN_OWN_SHELLS = frozenset({"system", "bun"})  # [run] shell's own values: the system's shell, or bun's
 _STANDARD_YARN_PATH = re.compile(r"""["']?\.yarn/releases/yarn-[0-9A-Za-z.+-]+\.c?js["']?""")
-_TOML_SECTION = re.compile(r"\[\[?\s*([A-Za-z0-9_.-]+)\s*\]\]?")
+# What `yarn plugin import` writes: .yarn/plugins/@yarnpkg/plugin-NAME.cjs (a plugin of another scope too).
+_STANDARD_YARN_PLUGIN = re.compile(r"""["']?\.yarn/plugins/(@[A-Za-z0-9_-][A-Za-z0-9._-]*/)?"""
+                                   r"""[A-Za-z0-9_-][A-Za-z0-9._-]*\.c?js["']?""")
+_TOML_KEY = r"""(?:[A-Za-z0-9_-]+|"[^"\\]*"|'[^']*')"""  # a bare or quoted key (no escape in a quoted one)
+_TOML_KEY_PATH = re.compile(rf"{_TOML_KEY}(?:\s*\.\s*{_TOML_KEY})*")
+_TOML_SECTION = re.compile(rf"\[\[?\s*({_TOML_KEY_PATH.pattern})\s*\]\]?\s*(?:#.*)?")
 _PLAIN_HTTP_VALUE = re.compile(r"""["']?(http://[^"'\s,\]]+)""", re.IGNORECASE)
+# The value of one member of an inline table, the first MAX_INLINE_CHARS of the value read: a quoted string, a
+# list on the same line, or a bare word.
+_INLINE_VALUE = r"""("(?:[^"\\]|\\.)*"|'[^']*'|\[[^\]]*\]|[^,}\s]+)"""
+MAX_INLINE_CHARS = 4096
 
 
 def _check_package_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
@@ -3159,6 +3241,10 @@ def _npmrc_value(value: str) -> str:
 
 def _check_npmrc(run: _Run, parts: tuple[str, ...], lines: list[str]) -> None:
     """The settings of an .npmrc that run a program, fetch from elsewhere or hold a credential."""
+    # The names in the .npmrc's folder, lowercase, listed once a bare program name needs them; None when it cannot
+    # be listed, or holds more than MAX_FOLDER_NAMES entries, so that such a name is reported.
+    programs: frozenset[str] | None = None
+    listed = False
     for number, line in enumerate(lines, 1):
         stripped = line.strip()
         if not stripped or stripped[0] in "#;[":
@@ -3182,8 +3268,14 @@ def _check_npmrc(run: _Run, parts: tuple[str, ...], lines: list[str]) -> None:
         if setting in NPMRC_PROGRAMS:
             if setting == "node-options" and launch._harmless_node_options(value):
                 continue
+            plain = _system_program(value, setting) if setting in NPMRC_STARTED else None
+            if plain and not listed:
+                programs, listed = _folder_names(os.path.join(run.root, *parts[:-1])), True
+            if plain == "" or plain and programs is not None and not any(
+                    plain + ending in programs for ending in ("", *launch._ENDINGS)):
+                continue  # a program of the system
             ours = setting == "node-options" or _INTO_REPOSITORY.match(value) is not None or (
-                ("/" in value or "\\" in value) and not _full_path(value) and not value.startswith("$"))
+                ("/" in value or "\\" in value) and not _full_path(value) and not value.startswith("$")) or bool(plain)
             run.add("npm.runs-program", parts,
                     f"the setting \"{shown}\" names {NPMRC_PROGRAMS[setting]}, when npm runs in this folder: "
                     f"{_shown_command(value)}" + (". It is a program or code of the repository" if ours and
@@ -3200,41 +3292,143 @@ def _check_npmrc(run: _Run, parts: tuple[str, ...], lines: list[str]) -> None:
                     run.registry(parts, said)
 
 
+def _system_program(value: str, setting: str) -> str | None:
+    """What a setting of NPMRC_STARTED names when it is only a program of the system (see NPMRC_STARTED): ""
+    for a full path or a program after `env`, the bare name (lowercase) of one npm finds on PATH, which the caller
+    looks for in the .npmrc's folder; None for anything else, which is reported."""
+    if len(value) > launch.MAX_PATH_CHARS:
+        return None
+    if setting in NPMRC_ONE_PATH:
+        if _SHELL_TEXT.intersection(value) and not (
+                home.is_absolute(value, "win32") and not _WINDOWS_PATH_TEXT.intersection(value)):
+            return None
+        words = [value]
+    elif _SHELL_TEXT.intersection(value):
+        return None
+    else:
+        words = value.split()
+    after_env = len(words) > 1 and launch.program_name(words[0]) == "env"
+    if after_env and _outside_the_repository(words[0]) is None:
+        return None
+    program, options = (words[1], words[2:]) if after_env else (words[0], words[1:])
+    name = launch.program_name(program)
+    if options and (name in CODE_RUNNERS or launch._PYTHON.fullmatch(name) or
+                    not all(_PLAIN_OPTION.fullmatch(option) for option in options)):
+        return None
+    found = _outside_the_repository(program)
+    return "" if after_env and found is not None else found
+
+
+def _outside_the_repository(word: str) -> str | None:
+    """"" for a program by its full path, the name (lowercase) of one by a bare name; None for a script, an
+    option, a relative path or a path on a network share."""
+    if not word or word.startswith(("-", "\\\\", "//")) or word.lower().endswith(_SCRIPT_ENDINGS) or \
+            word.strip() != word:
+        return None
+    if "/" in word or "\\" in word:
+        return "" if home.is_absolute(word, "win32") or home.is_absolute(word, "linux") else None
+    return None if any(space.isspace() for space in word) else word.lower()
+
+
+def _folder_names(folder: str) -> frozenset[str] | None:
+    """The names in a folder, lowercase; None when it cannot be listed or holds more than MAX_FOLDER_NAMES."""
+    try:
+        with os.scandir(folder) as listing:
+            names = [entry.name.lower() for entry in itertools.islice(listing, MAX_FOLDER_NAMES + 1)]
+    except OSError:
+        return None
+    return frozenset(names) if len(names) <= MAX_FOLDER_NAMES else None
+
+
 def _check_package_lines(run: _Run, parts: tuple[str, ...], lines: list[str]) -> None:
     """The keys of PACKAGE_SETTINGS and PACKAGE_REGISTRIES in a TOML or YAML file, matched line by line."""
     file = parts[-1].lower()
     yaml = file.endswith(".yml")
-    section = ""
+    unparsed = f"; this file is {'YAML' if yaml else 'TOML'}, which this check does not parse: read it yourself"
+    section = ""  # TOML: the [section] of the lines that follow; YAML: the top-level key above them
     for number, line in enumerate(lines, 1):
-        header = _TOML_SECTION.fullmatch(line.strip()) if not yaml else None
-        if header is not None:
-            section = header.group(1).lower()
-            continue
-        if yaml and line[:1] in (" ", "\t"):
-            continue
-        key, separator, value = line.strip().partition(":" if yaml else "=")
-        key = key.strip().strip("\"'")
+        if yaml:
+            if line.strip()[:1] in ("", "#"):
+                continue  # a comment ends no block
+            nested = line[:1] in (" ", "\t")
+            key, separator, value = line.strip().removeprefix("- ").partition(":")
+            key = key.strip().strip("\"'")
+            if not nested:
+                section = key
+            path = "" if nested else key  # a nested key is matched only where its depth does not matter
+        else:
+            header = _TOML_SECTION.fullmatch(line.strip())
+            if header is not None:
+                section = _toml_path(header.group(1))
+                continue
+            key, separator, value = line.strip().partition("=")
+            key = key.strip()
+            path = _toml_path(key) if _TOML_KEY_PATH.fullmatch(key) else ""
+            path = f"{section}.{path}" if section and path else path
         if not separator or not key:
             continue
         value = value.strip()
-        unparsed = f"; this file is {'YAML' if yaml else 'TOML'}, which this check does not parse: read it yourself"
         for name, wanted, setting, does in PACKAGE_SETTINGS:
-            if name == file and setting == key and wanted == section:
-                if setting == "yarnPath" and _STANDARD_YARN_PATH.fullmatch(value) or (
-                        setting == "shell" and value.strip("\"'") in _BUN_OWN_SHELLS):
-                    continue
-                run.add("package.setting", parts,
-                        f"\"{printable(key, limit=60)}\" {does}: {_shown_command(value)}{unparsed}", number)
+            given = _given(yaml, key, path, value, wanted, setting)[:1] if name == file else []
+            if not given or setting == "yarnPath" and _STANDARD_YARN_PATH.fullmatch(given[0]) or (
+                    setting == "shell" and given[0].strip("\"'") in _BUN_OWN_SHELLS):
+                continue
+            run.add("package.setting", parts,
+                    f"\"{printable(key, limit=60)}\" {does}: {_shown_command(given[0])}{unparsed}", number)
+        if yaml and nested and section == YARN_PLUGINS[0] and key == YARN_PLUGINS[1] and \
+                not _STANDARD_YARN_PLUGIN.fullmatch(value):
+            run.add("package.setting", parts, f"a \"{YARN_PLUGINS[1]}\" under \"{YARN_PLUGINS[0]}\" "
+                                              f"{YARN_PLUGINS[2]}: {_shown_command(value)}{unparsed}", number)
         for name, wanted, setting in PACKAGE_REGISTRIES:
-            if name == file and setting == key and wanted in (None, section):
-                found = _PLAIN_HTTP_VALUE.match(value)
-                plain = [shown for is_plain, shown in launch._addresses(found.group(1))
-                         if is_plain] if found else []
-                if plain:
-                    run.add("package.setting", parts,
-                            f"\"{printable(key, limit=60)}\" names a registry over plain http, {plain[0]}: whoever "
-                            "stands between this machine and that address can hand over another package under the "
-                            f"same name and version{unparsed}", number)
+            given = _given(yaml, key, path, value, wanted, setting) if name == file else []
+            # bun's form of a registry: registry = { url = "...", token = "..." }
+            addresses = [url for each in given for url in (_inline_members(each, "url") if each.startswith("{")
+                                                           else [each])]
+            found = [_PLAIN_HTTP_VALUE.match(address) for address in addresses]
+            plain = [shown for match in found if match for is_plain, shown in launch._addresses(match.group(1))
+                     if is_plain]
+            if plain:
+                run.add("package.setting", parts,
+                        f"\"{printable(key, limit=60)}\" names a registry over plain http, {plain[0]}: whoever "
+                        "stands between this machine and that address can hand over another package under the "
+                        f"same name and version{unparsed}", number)
+
+
+def _toml_path(text: str) -> str:
+    """A TOML key path as one dotted name, lowercase, without its quotes: '"run" . shell' -> "run.shell"."""
+    return ".".join(part.strip("\"'") for part in re.findall(_TOML_KEY, text)).lower()
+
+
+def _given(yaml: bool, key: str, path: str, value: str, wanted: str | None, setting: str) -> list[str]:
+    """The values a line gives a setting of PACKAGE_SETTINGS or PACKAGE_REGISTRIES (see above): the line's own
+    value when its key is the setting's, the member's values when the line gives an inline table, or a list of
+    them, that holds it; [] when the line does not give it. `path` is the line's key with its section (TOML),
+    or "" for a nested YAML key."""
+    if yaml:
+        if wanted is None:
+            return [value] if key == setting else []
+        return [value] if path and path == setting and wanted == "" else []
+    if not path:
+        return []
+    if wanted is None:
+        return [value] if path == setting or path.endswith("." + setting) else []
+    if setting == "*":
+        return [value] if path.startswith(wanted + ".") and "." not in path[len(wanted) + 1:] else []
+    full = f"{wanted}.{setting}" if wanted else setting
+    if path == full:
+        return [value]
+    rest = full[len(path) + 1:] if full.startswith(path + ".") else ""
+    if rest and "." not in rest and value.lstrip("[ \t").startswith("{"):
+        return _inline_members(value, rest)
+    return []
+
+
+def _inline_members(value: str, member: str) -> list[str]:
+    """The values of `member` in an inline TOML table, or in a list of them, as they are written, in the first
+    MAX_INLINE_CHARS of the value (a member of a table nested in the table counts too)."""
+    named = "|".join((re.escape(member), f'"{re.escape(member)}"', f"'{re.escape(member)}'"))
+    pattern = rf"[{{,]\s*(?:{named})\s*=\s*{_INLINE_VALUE}"
+    return [found.group(1) for found in re.finditer(pattern, value[:MAX_INLINE_CHARS])]
 
 
 # ---- MCP configurations ----------------------------------------------------------------------------------

@@ -315,16 +315,18 @@ def servers_in(client: str, document: Mapping[str, Any]) -> tuple[str | None, An
     GitHub's page says a Copilot project file "can use either the mcpServers
     top-level object or the bare top-level format", so a Copilot file without
     "mcpServers" is read in the bare form (the user's file too: a server
-    there that Copilot might start is checked rather than missed). A file
-    that has "mcpServers" and another member that is an object could be
-    either, and which servers Copilot starts then is not documented:
-    ValueError, so that nothing is said about servers that were guessed.
+    there that Copilot might start is checked rather than missed). In that
+    form a member that is no object (a "$schema" string, a list of "inputs")
+    is no server. A file that has "mcpServers" and another member that is an
+    object could be either, and which servers Copilot starts then is not
+    documented: ValueError, so that nothing is said about servers that were
+    guessed.
     """
     info = CLIENTS[client]
     if not info.bare_form:
         return info.servers_key, document.get(info.servers_key, {})
     if info.servers_key not in document:
-        return None, document
+        return None, {name: value for name, value in document.items() if isinstance(value, dict)}
     others = [name for name, value in document.items() if name != info.servers_key and isinstance(value, dict)]
     if others:
         raise ValueError(f"it holds servers both under \"{info.servers_key}\" and at its top level "
