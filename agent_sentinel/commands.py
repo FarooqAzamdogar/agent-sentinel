@@ -207,7 +207,10 @@ Command texts kept for later are read as commands too: the text trap runs
 and what an alias set in the same line stands for (Set-Alias x iwr; x ...,
 alias x='curl -s'), both where it is set and where it is used. A word with a
 Windows short name in it (CLAUDE~1, MCP~1.JSO) counts as a protected file when a
-command writes to it or changes into it.
+command writes to it or changes into it; a command that reads it counts as
+reading a protected file when the short name may stand for one
+(.claude\\CREDEN~1.JSO, CLAUDE~1\\settings.json). Dots and blanks at the end of
+a part of a path are read as left out, as Windows opens it (.claude.\\x).
 
 A command that cannot be read with certainty is "unreadable": an unclosed
 quote or $( ), a heredoc or here-string, ANSI-C quoting ($'...'), a program
@@ -531,16 +534,17 @@ def _read(text: str, shell: str, budget: _Budget, depth: int) -> list[_Command]:
             for command in _simple_commands(words, targets, shell, number, position, _group_words(groups)):
                 commands.append(command)
                 commands.extend(_inner_commands(command, budget, depth))
-            for value in _git_variable_texts(words, shell, _group_words(groups), budget):
+            for value in _git_variable_texts(words, shell, _group_words(groups), budget, (segment, groups)):
                 commands.extend(_read(value, "bash", budget, depth + 1))
     return commands
 
 
-def _group_words(groups: tuple[str, ...]) -> tuple[str, ...]:
-    """The words inside a command's PowerShell groups, split at commas and brackets too ('a','b' is a list)."""
+def _group_words(groups: tuple[str, ...], quoting: bool = False) -> tuple[str, ...]:
+    """The words inside a command's PowerShell groups, split at commas and brackets too ('a','b' is a list).
+    quoting: as for _powershell_words."""
     found: list[str] = []
     for body in groups:
-        words, targets = _powershell_words(body)
+        words, targets = _powershell_words(body, quoting)
         for word in (*words, *targets):
             found.extend(part for part in re.split(r"[(),]+", word) if part)
     return tuple(found)
@@ -1064,18 +1068,69 @@ def _powershell_skip_double_quoted(text: str, start: int, depth: int) -> int:
 _REDIRECT = LazyPattern(r"([0-9]*|\*|&)>>?[|&]?|[0-9]*<>")
 
 
-def _bash_words(segment: str) -> tuple[list[str], list[str]]:
-    """The words of one Bash simple command (quotes removed, by shlex), and its output targets."""
+def _bash_words(segment: str, quoting: bool = False) -> tuple[list[str], list[str]]:
+    """The words of one Bash simple command (quotes removed, by shlex), and its output targets.
+
+    quoting: each character that was quoted or escaped keeps a mark of how (_quoting_marked), for the one
+    reading that needs to know it (_home_is_moved); its wildcards are not marked then.
+    """
     import shlex  # here, not at the top: importing the library must not load it (the hook starts often)
 
-    lexer = shlex.shlex(_quoted_globs_marked(segment), posix=True, punctuation_chars=True)
+    marked = _quoting_marked(segment) if quoting else _quoted_globs_marked(segment)
+    lexer = shlex.shlex(marked, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
         tokens = list(lexer)
     except ValueError as exc:  # "No closing quotation", "No escaped character"
         raise Unreadable(f"it cannot be split into words ({exc})") from None
-    return _redirections([_unmarked(token) for token in tokens], attached=False)
+    return _redirections(tokens if quoting else [_unmarked(token) for token in tokens], attached=False)
+
+
+# In the words read for a home folder (_home_is_moved), the marks put before a character that was quoted:
+# _LITERAL before one in single quotes or escaped, which every shell hands on as it is written, and
+# _DOUBLE_QUOTED before one in double quotes, where Bash and PowerShell expand a variable and no shell
+# expands "~". Control characters, like _SUBST, so that they cannot come from the command itself.
+_LITERAL, _DOUBLE_QUOTED = "\x07", "\x08"
+
+
+def _quoting_marked(segment: str) -> str:
+    """The segment with each quoted or escaped character marked by how it was quoted (_LITERAL,
+    _DOUBLE_QUOTED). The marks are characters of the word to shlex, which removes the quotes and keeps
+    them. Quotes are read as shlex reads them, as in _quoted_globs_marked."""
+    parts: list[str] = []
+    quote = ""
+    i, n = 0, len(segment)
+    while i < n:
+        c = segment[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            parts.append(c if c == "'" else _LITERAL + c)
+        elif c == "\\" and i + 1 < n:
+            parts.append(_LITERAL + c + segment[i + 1])
+            i += 1
+        elif quote:
+            quote = "" if c == '"' else quote
+            parts.append(c if c == '"' else _DOUBLE_QUOTED + c)
+        else:
+            quote = c if c in "'\"" else ""
+            parts.append(c)
+        i += 1
+    return "".join(parts)
+
+
+def _quoting_of(word: str) -> list[tuple[str, str]]:
+    """The characters of a word read with its marks (_quoting_marked), each with how it was quoted: "",
+    _LITERAL or _DOUBLE_QUOTED."""
+    pairs: list[tuple[str, str]] = []
+    mark = ""
+    for ch in word:
+        if ch in (_LITERAL, _DOUBLE_QUOTED):
+            mark = ch
+            continue
+        pairs.append((ch, mark))
+        mark = ""
+    return pairs
 
 
 def _quoted_globs_marked(segment: str) -> str:
@@ -1161,13 +1216,18 @@ def _escaped_character(digits: str) -> str:
     return "" if value < 0x20 or 0x7F <= value < 0xA0 else character
 
 
-def _powershell_words(segment: str) -> tuple[list[str], list[str]]:
-    """The words of one PowerShell simple command (quotes and backtick escapes removed), and its targets."""
-    return _redirections(_powershell_word_list(segment), attached=True)
+def _powershell_words(segment: str, quoting: bool = False) -> tuple[list[str], list[str]]:
+    """The words of one PowerShell simple command (quotes and backtick escapes removed), and its targets.
+    quoting: as for _bash_words."""
+    return _redirections(_powershell_word_list(segment, quoting), attached=True)
 
 
-def _powershell_word_list(segment: str) -> list[str]:
-    """The words of a PowerShell text, quotes and backtick escapes removed (redirection operators kept)."""
+def _powershell_word_list(segment: str, quoting: bool = False) -> list[str]:
+    """The words of a PowerShell text, quotes and backtick escapes removed (redirection operators kept).
+    quoting: each character that was quoted or escaped keeps a mark of how (_LITERAL, _DOUBLE_QUOTED)."""
+    def marked(text: str, mark: str) -> str:
+        return "".join(mark + ch for ch in text) if quoting else text
+
     words: list[str] = []
     current: list[str] = []
     started = False
@@ -1182,11 +1242,11 @@ def _powershell_word_list(segment: str) -> list[str]:
             continue
         started = True
         if c == "`" and i + 1 < n:
-            current.append(segment[i + 1])
+            current.append(marked(segment[i + 1], _LITERAL))
             i += 2
         elif c == "'":
             end = _powershell_single_quote_end(segment, i)
-            current.append(segment[i + 1:end - 1].replace("''", "'"))
+            current.append(marked(segment[i + 1:end - 1].replace("''", "'"), _LITERAL))
             i = end
         elif c == '"':
             i += 1
@@ -1194,13 +1254,13 @@ def _powershell_word_list(segment: str) -> list[str]:
                 escape = _UNICODE_ESCAPE.match(segment, i) if segment[i] == "`" else None
                 character = _escaped_character(escape.group(1)) if escape else ""
                 if character:
-                    current.append(character)  # "`u{69}wr" is iwr to PowerShell 6 and later
+                    current.append(marked(character, _LITERAL))  # "`u{69}wr" is iwr to PowerShell 6 and later
                     i = escape.end()
                 elif segment[i] in '`"' and i + 1 < n:
-                    current.append(segment[i + 1])
+                    current.append(marked(segment[i + 1], _LITERAL))
                     i += 2
                 else:
-                    current.append(segment[i])
+                    current.append(marked(segment[i], _DOUBLE_QUOTED))
                     i += 1
             i += 1
         else:
@@ -1923,6 +1983,10 @@ _SCRIPT_OPTIONS = _Getopt(
     frozenset({"-a", "--append", "-e", "--return", "-f", "--flush", "--force", "-q", "--quiet", "-h", "--help",
                "-V", "--version", "-d", "-F", "-k", "-p", "-r"}),
     frozenset({"-t", "--timing"}))
+# BSD's script alone ("script [-aeFfkqrw] [-t time] [file [command ...]]" and "script -p [-deq] [-T fmt]
+# [file]", FreeBSD's and macOS' script(1), read 2026-12-10), read when util-linux' table refuses a word.
+_BSD_SCRIPT_OPTIONS = _Getopt(frozenset({"-t", "-T"}), frozenset({"-a", "-d", "-e", "-F", "-f", "-k", "-p", "-q",
+                                                                  "-r", "-w"}), permute=False)
 
 
 def _su_call(program: str, words: list[str]) -> _ShellCall:
@@ -1966,7 +2030,12 @@ def _script_reading(words: list[str]) -> _ScriptReading:
     """What script runs, read as util-linux' and BSD's read it: -c's command and the words after "--"
     (util-linux), and the words after its file when no "--" is given (BSD); with a bare -t, BSD takes the
     next word as its value, and the file is the word after."""
-    parsed = _getopt("script", words, _SCRIPT_OPTIONS)
+    try:
+        parsed = _getopt("script", words, _SCRIPT_OPTIONS)
+    except Unreadable:
+        # util-linux' script refuses an option it does not know and runs nothing; BSD's reads its own options
+        # only up to the file, and the words after the file are the command's ("script -q out.txt ls -la").
+        parsed = _getopt("script", words, _BSD_SCRIPT_OPTIONS)
     texts = [value for option, value in parsed.options if option in ("-c", "--command") and value is not None]
     places: list[int] = []
     if parsed.ended is not None:
@@ -2004,13 +2073,15 @@ _SUBCOMMAND_RUNNERS = {"uv": "run", "poetry": "run", "pipenv": "run", "conda": "
                        "hatch": "run", "bundle": "exec", "pnpm": "exec", "yarn": "exec"}
 #   * sandboxes and launchers whose options are taken to take at most one word each (a word with no "="
 #     after an option may be its value or the program, and both are read);
+#     runit's chpst (busybox has it too) runs its program after options such as -u user and -n inc;
 _PROGRAM_RUNNERS = frozenset({"fakeroot", "run0", "caffeinate", "arch", "rlwrap", "trickle", "torify", "xvfb-run",
-                              "unshare", "dbus-run-session"})
+                              "unshare", "dbus-run-session", "chpst"})
 #   * and those whose program may come after any of their words: taskset and chrt take a mask or a
 #     priority first, screen's -X runs a command of its own, and tmux's
 #     new-session, new-window, send-keys and the rest take a command (or keys typed into a shell) after
-#     its own first word. Every word of theirs that is not an option is read as a possible program.
-_RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen"})
+#     its own first word; start-stop-daemon (Debian's and busybox') runs the program of -x/--exec or
+#     -a/--startas. Every word of theirs that is not an option is read as a possible program.
+_RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen", "start-stop-daemon"})
 _RUNNERS_AFTER_A_SUBCOMMAND = frozenset({"tmux"})
 _MAX_PLACES = 8  # places one runner's program may stand in; more is unreadable
 _MAX_PLACES_IN_A_SEGMENT = 16  # places read as a runner's program in one simple command, runners in runners too
@@ -2323,7 +2394,9 @@ def _alias_definitions(command: _Command) -> list[tuple[str, str]]:
 _BASH_FAMILY = frozenset({"bash", "sh", "rbash"})
 _CSH_FAMILY = frozenset({"csh", "tcsh"})
 _KSH_FAMILY = frozenset({"ksh", "ksh93", "mksh", "pdksh", "oksh", "loksh"})
-_POSIX_SHELLS = _BASH_FAMILY | _CSH_FAMILY | _KSH_FAMILY | frozenset({"zsh", "dash", "ash", "yash", "posh", "fish"})
+# hush is busybox' other shell (busybox.net's BusyBox command list, read 2026-12-10), run as "busybox hush".
+_POSIX_SHELLS = _BASH_FAMILY | _CSH_FAMILY | _KSH_FAMILY | frozenset({"zsh", "dash", "ash", "yash", "posh", "fish",
+                                                                     "hush"})
 # bash's long options, which it reads before its one-letter ones, with two dashes or one (--rcfile f, -norc).
 _BASH_LONG_OPTIONS = frozenset({
     "debug", "debugger", "dump-po-strings", "dump-strings", "help", "init-file", "login", "noediting", "noprofile",
@@ -2646,10 +2719,28 @@ def _git_hooks_folder_set(words: list[str]) -> str | None:
 def _git_command_texts(words: list[str]) -> list[str]:
     """The command lines in git's settings: git -c alias.x='!curl ...' x, git config alias.x '!curl ...'.
     Unreadable for a setting that includes another configuration file (_GIT_INCLUDE_SETTING)."""
+    for folder in _git_folder_options(words):
+        if not _a_git_folder(folder):
+            raise Unreadable("git is given another git folder (--git-dir or --separate-git-dir), whose "
+                             "configuration the reader cannot see")
     texts = []
     for key, value in _git_settings(words):
         texts.extend(_git_setting_texts(key, value))
     return texts + _git_option_command_texts(words)
+
+
+def _git_folder_options(words: list[str]) -> list[str]:
+    """The git folders a git command line names in its options (_GIT_FOLDER_VARIABLES): git's own
+    --git-dir=<path> or --git-dir <path> before the subcommand (git's page: whole names only), and the
+    --separate-git-dir of git init and git clone, which git takes by any start of its name."""
+    options = _leading_options(words, _GIT_OPTIONS_WITH_VALUE)
+    folders = [options[at + 1] if at + 1 < len(options) else "" for at, option in enumerate(options)
+               if option == "--git-dir"]
+    folders += [option[len("--git-dir="):] for option in options if option.startswith("--git-dir=")]
+    following = words[len(options):]
+    if [word.lower() for word in following[:1]] in (["init"], ["clone"]):
+        folders += _git_option_values(following[1:], _GIT_SEPARATE_FOLDER)
+    return folders
 
 
 def _git_setting_texts(key: str, value: str) -> list[str]:
@@ -2723,6 +2814,8 @@ _GIT_SEND_EMAIL_COMMANDS = {"sendmail-cmd": "sendm", "to-cmd": "to-cm", "cc-cmd"
 _GIT_SMTP_SERVER = "smtp-server"
 # git clone's -c/--config, whose value is a setting (_git_settings).
 _GIT_CLONE_CONFIG = _GitOptions(("config",), "c", "obuj")
+# git init's and git clone's option that puts the git folder elsewhere, leaving a ".git" file that names it.
+_GIT_SEPARATE_FOLDER = _GitOptions(("separate-git-dir",))
 
 
 def _git_option_values(words: list[str], options: _GitOptions) -> list[str]:
@@ -2818,6 +2911,12 @@ _GIT_PROGRAM_VARIABLES = frozenset({
 _GIT_CONFIG_PAIR = LazyPattern(r"git_config_(key|value)_(\d{1,9})", re.IGNORECASE)
 _GIT_CONFIG_FILE_VARIABLES = frozenset({"git_config_global", "git_config_system"})
 _NO_FILE = frozenset({"", "/dev/null", "nul"})  # a configuration file that holds nothing
+# GIT_DIR names the git folder git works in, and GIT_COMMON_DIR the one a linked worktree shares; git reads
+# the configuration in it (git's page and gitrepository-layout, read 2026-12-10). One named ".git" is
+# protected wherever it stands (.git/config, .git/hooks); any other one holds a configuration the agent may
+# have written, which the reader cannot see: GIT_DIR=cfg, and git --git-dir=cfg (_git_folder_options), ran
+# the core.fsmonitor of a cfg/config written in the same session under git 2.53 (2026-12-09).
+_GIT_FOLDER_VARIABLES = frozenset({"git_dir", "git_common_dir"})
 # GIT_CONFIG_PARAMETERS is how git hands the settings of its -c options to the git commands it starts: a
 # git that finds it set takes those settings as its own ("GIT_CONFIG_PARAMETERS=\"'alias.x=!id'\" git x"
 # ran id under git 2.53 on 2026-12-08). Its quoting is git's own, so a line that sets it is unreadable.
@@ -2837,7 +2936,15 @@ _DOTNET_SET_VARIABLE = LazyPattern(r"\[(system\.)?environment\]::setenvironmentv
 def _is_git_variable(lowered: str) -> bool:
     """Whether a variable (its name lowercased) is one git runs a program or takes its settings from."""
     return (lowered in _GIT_PROGRAM_VARIABLES or lowered in _GIT_CONFIG_FILE_VARIABLES
-            or lowered == _GIT_PARAMETERS_VARIABLE or _GIT_CONFIG_PAIR.fullmatch(lowered) is not None)
+            or lowered in _GIT_FOLDER_VARIABLES or lowered == _GIT_PARAMETERS_VARIABLE
+            or _GIT_CONFIG_PAIR.fullmatch(lowered) is not None)
+
+
+def _a_git_folder(value: str) -> bool:
+    """Whether a folder git is told to work in is one named ".git" (its last part, a separator, dots or
+    blanks after it left out, as Windows leaves them out), or nothing (GIT_DIR=)."""
+    last = re.split(r"[\\/]", value.rstrip("\\/"))[-1]
+    return not value or last.rstrip(". ").lower() == ".git"
 
 
 # The folders git takes its global configuration from: $XDG_CONFIG_HOME/git/config and $HOME/.gitconfig,
@@ -2846,8 +2953,20 @@ def _is_git_variable(lowered: str) -> bool:
 # that runs git, they make git read a configuration the reader cannot see, as GIT_CONFIG_GLOBAL does; set
 # to the home folder itself (or to nothing) they change nothing (_keeps_the_home).
 _HOME_VARIABLES = frozenset({"home", "xdg_config_home", "userprofile"})
-_HOME_SPELLINGS = frozenset({"~", "$home", "${home}", "$env:home", "${env:home}", "$env:userprofile",
-                             "${env:userprofile}", "%userprofile%", "%home%", "$userprofile"})
+# The home folder as each shell expands it, and only as the shell that reads the line expands it: git is
+# handed any other spelling as it is written, and takes it for a folder of that name in the project
+# ("HOME='~' git log" read ./~/.gitconfig under git 2.53, 2026-12-09). Bash's "~" counts only where the
+# shell expands it (_tildes_left_as_written); PowerShell expands no "~" and cmd no "~" or "$HOME", and
+# cmd's "%HOME%" stays as it is written where HOME is not set, which on Windows it usually is not. cmd's
+# lines are read as Bash's, so no spelling of cmd's counts.
+_HOME_SPELLINGS = {
+    "bash": frozenset({"~", "$home", "${home}", "$userprofile", "${userprofile}"}),
+    "powershell": frozenset({"$home", "${home}", "$env:home", "${env:home}", "$env:userprofile",
+                             "${env:userprofile}"}),
+}
+# The builtins whose NAME=value words are assignments, where bash, zsh and sh expand a "~" after the "=".
+# After env, sudo or any other program such a word is an argument, where zsh and sh leave the "~" as it is.
+_DECLARATIONS = frozenset({"export", "readonly", "declare", "typeset", "local"})
 # The names bash's for and select loops set, and the builtins whose -n makes a name stand for another
 # variable (a nameref: "declare -n r=GIT_PAGER; r=x" sets GIT_PAGER).
 _LOOPS = frozenset({"for", "select"})
@@ -2862,19 +2981,37 @@ def _watched(lowered: str) -> bool:
     return _is_git_variable(lowered) or lowered in _HOME_VARIABLES
 
 
-def _keeps_the_home(name: str, value: str | None) -> bool:
+def _keeps_the_home(name: str, value: str | None, shell: str) -> bool:
     """Whether a home variable set to this value leaves git's global configuration where it was: the home
-    folder itself, written as the shells write it, $HOME/.config for XDG_CONFIG_HOME, or nothing."""
+    folder itself, as the shell expands it, $HOME/.config for XDG_CONFIG_HOME, or nothing.
+
+    The value is read with the marks of how it was quoted (_quoting_marked). The variable that names the
+    home must be written unquoted, or wholly inside double quotes ("$HOME"); a "~" unquoted, with nothing
+    quoted right after it ("~'/'" is no home: the shell expands a "~" only up to an unquoted "/")."""
     if value is None:
         return False
-    lowered = value.lower().rstrip("/\\")
-    if lowered in _NO_FILE:
+    pairs = _quoting_of(value)
+    plain = "".join(ch for ch, _ in pairs).lower()
+    if plain.rstrip("/\\") in _NO_FILE:
         return True
+    following = None  # the separator right after the home's spelling, if there is one
+    while pairs and pairs[-1][0] in "/\\":
+        following = pairs.pop()
     if name.lower() == "xdg_config_home":
-        if not (lowered.endswith(".config") and lowered[-8:-7] in ("/", "\\")):
+        tail = "".join(ch for ch, _ in pairs[-8:]).lower()
+        if len(pairs) < 9 or tail[1:] != ".config" or tail[:1] not in ("/", "\\"):
             return False
-        lowered = lowered[:-8].rstrip("/\\")
-    return lowered in _HOME_SPELLINGS
+        following = pairs[-8]
+        del pairs[-8:]
+        while pairs and pairs[-1][0] in "/\\":
+            following = pairs.pop()
+    spelled = "".join(ch for ch, _ in pairs).lower()
+    marks = {mark for _, mark in pairs}
+    if spelled not in _HOME_SPELLINGS[shell]:
+        return False
+    if spelled == "~":
+        return marks == {""} and (following is None or following[1] == "")
+    return marks in ({""}, {_DOUBLE_QUOTED})
 
 
 def _name_and_value(word: str) -> tuple[str, str]:
@@ -3023,11 +3160,40 @@ def _set_by_a_program(words: list[str], shell: str) -> list[tuple[str, str | Non
         return [(name, rest[0] if len(rest) == 1 and "%" not in rest[0] and "\\" not in rest[0] else None)]
     if program == "read":
         return [(name, None) for name in _positional(rest, _READ_OPTIONS_WITH_VALUE)]
-    if program == "systemd-run":
-        return list(_systemd_environment(rest))
-    if program == "bwrap":
-        return list(_bwrap_options(rest)[1])
-    return []
+    return _set_by_a_sandbox([program, *rest])
+
+
+def _set_by_a_sandbox(words: list[str]) -> list[tuple[str, str | None]]:
+    """The variables the launchers that set them for the program they run set, wherever one stands among
+    the words (nice bwrap ..., sudo systemd-run ...), as env's and sudo's are read: systemd-run -E NAME=value,
+    bwrap --setenv NAME value, firejail --env=NAME=value. Where a word that names one is followed by words
+    it would refuse, it is no launcher that runs (that would have made the line unreadable already)."""
+    found: list[tuple[str, str | None]] = []
+    for at, word in enumerate(words):
+        reader = _ENVIRONMENT_READERS.get(_program_name(word))
+        if reader is not None:
+            try:
+                found.extend(reader(words[at + 1:]))
+            except Unreadable:
+                continue
+    return found
+
+
+def _firejail_environment(words: list[str]) -> list[tuple[str, str]]:
+    """The variables firejail sets for the program it runs: --env=NAME=value among its own options."""
+    found = []
+    for word in words:
+        if word == "--" or not word.startswith("-") or word == "-":
+            break
+        option, _, setting = word.partition("=")
+        name, equals, value = setting.partition("=")
+        if option == "--env" and equals:
+            found.append((name, value))
+    return found
+
+
+_ENVIRONMENT_READERS = {"systemd-run": _systemd_environment, "bwrap": lambda words: _bwrap_options(words)[1],
+                        "firejail": _firejail_environment}
 
 
 def _set_in_powershell(words: list[str], groups: tuple[str, ...]) -> list[tuple[str, str | None]]:
@@ -3131,8 +3297,60 @@ def _git_grep_opens_a_pager(words: Iterable[str]) -> bool:
         _git_option_values(following[1:], _GIT_COMMAND_OPTIONS["grep"]))
 
 
+def _assignments(words: list[str], shell: str, groups: tuple[str, ...]) -> list[tuple[str, str | None]]:
+    """Every variable a simple command's words set, by any of the ways _git_variable_texts reads, as (name,
+    text); the text None where the reader cannot say what it is."""
+    assigned: list[tuple[str, str | None]] = []
+    if shell == "bash":
+        assigned.extend(_loop_values(words))
+    words = _past_keywords(words, shell)
+    if shell == "powershell":
+        assigned.extend(_set_in_powershell(words, groups))
+    else:
+        assigned.extend(_assigned_in_bash(words))
+        assigned.extend(_defaults_set(words))
+    assigned.extend(_set_by_a_program(words, shell))
+    return assigned
+
+
+def _tildes_left_as_written(words: list[str]) -> list[str]:
+    """A Bash command's words (read with their quoting marked) with the "~" after the "=" of each NAME=value
+    word that is no assignment marked as left as it is (_LITERAL): bash, zsh and sh expand it in an
+    assignment before the program and after the builtins of _DECLARATIONS (HOME=~ git, export HOME=~);
+    zsh and sh leave it in the words of env, sudo and every other program (env HOME=~ git)."""
+    found: list[str] = []
+    before_the_program, declaring = True, False
+    for word in words:
+        if before_the_program and word in _BEFORE_ASSIGNMENT:
+            pass  # if, then, do, { ... before an assignment
+        elif _ASSIGNMENT.match(word):
+            if not (before_the_program or declaring):
+                name, _, value = word.partition("=")
+                word = f"{name}={_LITERAL}{value}" if value.startswith("~") else word
+        elif before_the_program:
+            before_the_program = False
+            declaring = _program_name(word) in _DECLARATIONS
+        found.append(word)
+    return found
+
+
+def _home_is_moved(home_set: int, written: tuple[str, tuple[str, ...]], shell: str) -> bool:
+    """Whether a simple command sets a home variable (_HOME_VARIABLES) to another folder than the home
+    folder itself, read from its text as written (`written`: the segment and its PowerShell groups), where
+    the quotes say what the shell expands (_keeps_the_home). home_set is how many such settings the
+    ordinary reading found: a reading of the quotes that finds fewer could not follow one, which counts."""
+    segment, groups = written
+    if shell == "bash":
+        words = _tildes_left_as_written(_bash_words(segment, quoting=True)[0])
+    else:
+        words = _powershell_words(segment, quoting=True)[0]
+    found = [(name, value) for name, value in _assignments(words, shell, _group_words(groups, quoting=True))
+             if name.lower() in _HOME_VARIABLES]
+    return len(found) < home_set or not all(_keeps_the_home(name, value, shell) for name, value in found)
+
+
 def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = (),
-                        budget: _Budget | None = None) -> list[str]:
+                        budget: _Budget | None = None, written: tuple[str, tuple[str, ...]] = ("", ())) -> list[str]:
     """The command lines a simple command's words give git to run through the environment: GIT_PAGER='curl
     ...' git log, export GIT_SSH_COMMAND=..., env GIT_EDITOR=... git commit, $env:GIT_PAGER = '...', and a
     GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair read as the setting it adds. A variable counts wherever the
@@ -3144,27 +3362,20 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
     GIT_CONFIG_PARAMETERS, and for one of these variables set to text the reader cannot follow.
 
     A home variable (_HOME_VARIABLES) set to another folder is marked in the budget: the line is unreadable
-    if it runs git (_cached_reading), and set for any other program it changes nothing here."""
-    assigned: list[tuple[str, str | None]] = []
+    if it runs git (_cached_reading), and set for any other program it changes nothing here. Whether it is
+    another folder is read from the command as written (`written`: _home_is_moved), whose quotes say what
+    the shell expands."""
     if shell == "bash":
-        assigned.extend(_loop_values(words))
         _check_namerefs(words)
-    words = _past_keywords(words, shell)
-    if shell == "powershell":
-        assigned.extend(_set_in_powershell(words, groups))
-    else:
-        assigned.extend(_assigned_in_bash(words))
-        assigned.extend(_defaults_set(words))
-    assigned.extend(_set_by_a_program(words, shell))
+    assigned = _assignments(words, shell, groups)
+    home_set = sum(name.lower() in _HOME_VARIABLES for name, _ in assigned)
+    if home_set and budget is not None and _home_is_moved(home_set, written, shell):
+        budget.home_moved = True
     texts: list[str] = []
     keys: dict[str, str] = {}
     values: dict[str, str] = {}
     for name, value in assigned:
         lowered = name.lower()
-        if lowered in _HOME_VARIABLES:
-            if budget is not None and not _keeps_the_home(lowered, value):
-                budget.home_moved = True
-            continue
         if not _is_git_variable(lowered):
             continue
         if value is None:
@@ -3177,6 +3388,9 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
             texts.append(value)
         elif lowered in _GIT_CONFIG_FILE_VARIABLES and value.lower() not in _NO_FILE:
             raise Unreadable("git is given a configuration file, whose settings the reader cannot see")
+        elif lowered in _GIT_FOLDER_VARIABLES and not _a_git_folder(value):
+            raise Unreadable("git is given another git folder (GIT_DIR or GIT_COMMON_DIR), whose configuration "
+                             "the reader cannot see")
         elif pair is not None:
             (keys if pair.group(1) == "key" else values)[pair.group(2)] = value
     for number, key in keys.items():
@@ -3644,6 +3858,9 @@ _NETWORK_PROGRAMS = frozenset({
     "ftp", "tftp", "lftp", "ping", "ping6", "nslookup", "dig", "host", "drill", "whois", "traceroute", "tracert",
     "resolve-dnsname", "test-netconnection", "tnc", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
     "start-bitstransfer", "bitsadmin", "send-mailmessage", "gh", "http", "https", "xh",
+    # busybox' own network applets (busybox.net's BusyBox command list, read 2026-12-10), run alone or as
+    # "busybox ftpget": ftpget and ftpput copy a file from or to an FTP server, ssl_client opens a TLS link.
+    "ftpget", "ftpput", "ssl_client",
 })
 # Of those, the ones that reach another machine only when the line gives them one to reach. A copy
 # between two paths of this machine is a copy, not a network call, and reading it as one made the strict
@@ -4105,7 +4322,9 @@ def _folder_entries_pattern() -> str:
     .vscode/tasks.json): the declaration's own, so that an entry it names is protected for a write and a
     read whether or not the templates' patterns name it too (the templates' AGENT_CONFIG_PATTERN names
     them all for the write and read tools, and a test holds the two together). The example committed beside
-    one (".github/mcp.json.example"), which holds placeholders, is left out, as the templates leave it out."""
+    one (".vscode/mcp.json.example"), which holds placeholders, is left out here, as the templates leave it
+    out. ".github/mcp.json.example" still counts, for a write and a read: its path ends in
+    ".mcp.json.example", which the templates' pattern for a project's own .mcp.json names."""
     folders = [folder for folder in _PROTECTED_FOLDERS if folder.name.startswith(".") and folder.entries]
     return _NAME_START + "(" + "|".join(
         re.escape(folder.name) + FOLDER_STREAM + r"[\\/](" + "|".join(map(re.escape, folder.entries)) + r")\b"
@@ -5702,7 +5921,9 @@ def _install(command: _Command, earlier: list[_Command], values: dict[str, list[
 
 def _spellings(word: str) -> Iterator[str]:
     """A word, and what a file check must also see in it: its comma-separated parts (a PowerShell list,
-    'a','b') and the plain form of a path written in a roundabout way (.claude/./settings.json)."""
+    'a','b'), the plain form of a path written in a roundabout way (.claude/./settings.json), and the path
+    as Windows opens it, with the dots and blanks at the end of each part left out (".claude./x" opens
+    ".claude/x")."""
     yield word
     parts = [part for part in word.split(",") if part] if "," in word else [word]
     for part in parts:
@@ -5710,6 +5931,13 @@ def _spellings(word: str) -> Iterator[str]:
             yield part
         if _ROUNDABOUT_PATH.search(part):
             yield posixpath.normpath(part.replace("\\", "/"))
+        if _TRAILING_DOTS.search(part):
+            yield _TRAILING_DOTS.sub("", part)
+
+
+# Dots and blanks at the end of a part of a path, after a character that is neither: Windows leaves them out
+# when it opens the path (".claude." is ".claude", "auth.json " is "auth.json"); ".." and "." stay.
+_TRAILING_DOTS = LazyPattern(r"(?<=[^\\/:.\s])[. ]+(?=[\\/:]|$)")
 
 
 def _named_files(command: _Command) -> Iterator[str]:
@@ -5758,16 +5986,42 @@ _CREDENTIAL_PRINTER_VALUES: dict[str, frozenset[str]] = {
 }
 
 
+# Programs that are kubectl under another name: OpenShift's oc (kubectl's commands, config view --raw among
+# them, with its own beside them), and the kubectl that microk8s and k3s ship ("microk8s kubectl", the snap's
+# "microk8s.kubectl", "k3s kubectl"; their own pages, read 2026-12-10).
+_KUBECTL_NAMES = frozenset({"oc", "microk8s.kubectl"})
+_KUBECTL_CARRIERS = frozenset({"microk8s", "k3s"})
+# The values that turn a flag of these Go programs off ("--raw=false"): the false ones of Go's
+# strconv.ParseBool, which their flag library reads a flag's value with; any other value leaves it on.
+_FLAG_OFF = frozenset({"false", "0", "f"})
+
+
 def _prints_a_credential(program: str, words: tuple[str, ...]) -> str | None:
     """The command of _CREDENTIAL_PRINTERS a command is, if it is one: "gh auth token", "aws --profile p sts
-    get-session-token", "kubectl config view --raw=true", "gh auth status -at" (a group of short options)."""
+    get-session-token", "kubectl config view --raw=true", "gh auth status -at" (a group of short options).
+    An option given a false value ("--raw=false") is not given, unless it is given again after; oc and the
+    kubectl of microk8s and k3s are read as kubectl."""
+    if program in _KUBECTL_CARRIERS:
+        first = next((at for at, word in enumerate(words) if not word.startswith("-")), None)
+        if first is None or words[first].lower() != "kubectl":
+            return None
+        program, words = "kubectl", words[first + 1:]
+    elif program in _KUBECTL_NAMES:
+        program = "kubectl"
     if program not in _CREDENTIAL_PRINTER_PROGRAMS:
         return None
     plain = [word.lower() for word in _positional(words, _CREDENTIAL_PRINTER_VALUES.get(program, frozenset()))]
-    options = {word.lower().partition("=")[0] for word in words if word.startswith("--")}
-    options.update("-" + letter for word in words if word[:1] == "-" and word[1:2] != "-" for letter in word[1:])
+    options: dict[str, bool] = {}
+    for word in words:
+        if word.startswith("--"):
+            name, equals, value = word.lower().partition("=")
+            options[name] = not (equals and value in _FLAG_OFF)
+        elif word[:1] == "-" and word[2:3] == "=":
+            options[word[:2]] = word[3:].lower() not in _FLAG_OFF
+        elif word[:1] == "-":
+            options.update(("-" + letter, True) for letter in word[1:])
     for name, subcommand, needed in _CREDENTIAL_PRINTERS:
-        given = [option for option in needed if option in options]
+        given = [option for option in needed if options.get(option)]
         if program != name or needed and not given:
             continue
         length = len(subcommand)
@@ -5776,11 +6030,66 @@ def _prints_a_credential(program: str, words: tuple[str, ...]) -> str | None:
     return None
 
 
+# A whole part of a path that is a Windows short (8.3) name: what _SHORT_NAME finds in a word.
+_SHORT_PART = LazyPattern(r"([^\\/:.~\s]{1,8})~[0-9]{1,6}(?:\.([^\\/:.~\s]{1,3}))?")
+_MAX_SHORT_PARTS = 4  # short names read in one word; a word with more counts as naming a protected file
+# The hidden folders, lowercased: a short name inside one may stand for any of its entries.
+_HIDDEN_FOLDERS_LOWERED = frozenset(name.lower() for name in _HIDDEN_FOLDERS)
+
+
+def _short_name_of(part: str, name: str) -> bool:
+    """Whether Windows may have given a file or folder of this long name the short name `part`: the long
+    name's leading dots left out, its letters before the "~" are how its base starts (at least three of
+    them), and its extension starts as the short one's (none for none). A short name made from a hash of
+    the long one, as Windows makes after four that start alike, is not seen, as in
+    _short_for_a_protected_folder."""
+    found = _SHORT_PART.fullmatch(part)
+    if found is None or len(found.group(1)) < 3:
+        return False
+    base, dot, extension = name.lstrip(".").lower().rpartition(".")
+    base, extension = (base, extension) if dot else (extension, "")
+    return (base.replace(".", "").replace(" ", "").startswith(found.group(1).lower())
+            and extension[:3] == (found.group(2) or "").lower())
+
+
+def _read_through_short_names(word: str) -> bool:
+    """Whether a word a command reads may name a protected file through Windows short names (CLAUDE~1,
+    CREDEN~1.JSO), which the text tests cannot see: each short name is read as each protected folder (or,
+    for the last part, protected file) it may stand for, and the word so spelled is tested; a short name
+    that is the last part of a path inside a protected hidden folder may stand for any of its entries
+    (.claude/CREDEN~1.JSO), and counts. More than _MAX_SHORT_PARTS short names count too. Each short name
+    is also kept as it is, so the readings are at most (1 + the protected names that start alike) to the
+    power of _MAX_SHORT_PARTS."""
+    if "~" not in word:
+        return False
+    parts = re.split(r"([\\/:])", word)
+    places = [at for at in range(0, len(parts), 2) if _SHORT_PART.fullmatch(parts[at])]
+    if not places:
+        return False
+    if len(places) > _MAX_SHORT_PARTS:
+        return True
+    last = len(parts) - 1
+    spelled = [parts]
+    for at in places:
+        names = [*_HIDDEN_FOLDERS, *((file.name for file in _PROTECTED_FILES) if at == last else ())]
+        following: list[list[str]] = []
+        for spelling in spelled:
+            if at == last and at >= 2 and spelling[at - 2].rstrip(". ").lower() in _HIDDEN_FOLDERS_LOWERED:
+                return True
+            following.append(spelling)  # the short name of an ordinary file, as it may well be
+            following.extend([*spelling[:at], name, *spelling[at + 1:]] for name in names
+                             if _short_name_of(spelling[at], name))
+        spelled = following
+    return any(_SECRET_WORD.search("".join(spelling)) for spelling in spelled)
+
+
 def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     program, words = command.program, command.words
     for word in _named_files(command):
         if _SECRET_WORD.search(word):
             return f"word '{word}'"
+        if _read_through_short_names(word):
+            return f"word '{_shortened(word)}' (a Windows short name, which may stand for a protected file)"
     found = _expanded_word(command, values)
     if found is not None:
         expanded, past_a_bound = found
@@ -5858,12 +6167,51 @@ def _renamed_to(words: Iterable[str]) -> Iterator[str]:
             yield _Literal(folder + name) if quoted else folder + name
 
 
+# A file named ".git" in a folder (a "gitfile") holds "gitdir: <path>", and git run in that folder (git -C sub
+# status) takes the folder named there for its own and reads the configuration in it, which the agent may
+# have written (gitrepository-layout, read 2026-12-10; git 2.53 ran its core.fsmonitor on 2026-12-09); a
+# link named ".git" does the same. So writing one, copying, moving or linking one into place, is a write of
+# git's configuration. Removing one, or changing its mode, makes none: those programs are left out.
+_LEAVE_NO_GIT_FILE = frozenset({"rm", "unlink", "remove-item", "ri", "del", "erase", "chmod", "chown"})
+# PowerShell's cmdlets that write text to the path they are given: their first word that is no option is
+# the path, and the words after it, and after -Value, are the text (".git" added to a .dockerignore).
+_CONTENT_CMDLETS = frozenset({"set-content", "sc", "add-content", "ac", "out-file"})
+
+
+def _a_git_file(word: str) -> bool:
+    """Whether a path's last part is ".git", as Windows opens it: in any case, with dots or blanks after it
+    or a stream of it (".git::$DATA") left out."""
+    last = re.split(r"[\\/]", word)[-1].partition(":")[0]
+    return last.rstrip(". ").lower() == ".git"
+
+
+def _a_git_file_written(command: _Command) -> str | None:
+    """The ".git" file a command writes, if it writes one: a redirection to one, or a word of a program that
+    writes (_PROGRAM_WRITERS) naming one, but for _LEAVE_NO_GIT_FILE and the text a content cmdlet writes."""
+    for target in command.targets:
+        if _a_git_file(target):
+            return target
+    program, words = command.program, list(command.words)
+    if program not in _PROGRAM_WRITERS or program in _LEAVE_NO_GIT_FILE:
+        return None
+    if program in _CONTENT_CMDLETS:
+        if not any(word.startswith("-") for word in words):
+            words = words[:1]
+        else:
+            words = [word for at, word in enumerate(words) if not (
+                at and len(words[at - 1]) > 2 and "-value".startswith(words[at - 1].lower()))]
+    return next((word for word in _write_targets(words) if _a_git_file(word)), None)
+
+
 def _config_write(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     shell = command.shell
     for target in command.targets:
         if _protected(target, shell, values):
             return f"a redirection to '{target}'{_short_note(target)}"
     program, words = command.program, command.words
+    git_file = _a_git_file_written(command)
+    if git_file is not None:
+        return f"a write to '{_shortened(git_file)}', a '.git' file, which tells git where its folder is"
     if program == "find" and _find_changes_what_it_finds(command):
         if _find_may_reach_protected(words):
             return "program 'find' changes the files it finds, and its tests do not rule out protected ones"
