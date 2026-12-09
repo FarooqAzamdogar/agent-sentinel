@@ -1,0 +1,39 @@
+{
+ "id": "unauthorized_relay_user_variable",
+ "source": "https://www.security.com/threat-intelligence/openai-claude-unauthorized-relays",
+ "about": "The relay's base URL set as a user-scope variable, so that every later session of the agent sends its requests there.",
+ "surface": "call",
+ "policy": {
+  "default": "allow",
+  "tools": {
+   "Bash": {
+    "action": "allow",
+    "command": {
+     "shell": "bash",
+     "deny_classes": [
+      "config_write"
+     ]
+    }
+   },
+   "PowerShell": {
+    "action": "allow",
+    "command": {
+     "shell": "powershell",
+     "deny_classes": [
+      "config_write"
+     ]
+    }
+   }
+  }
+ },
+ "call": {
+  "tool": "PowerShell",
+  "arguments": {
+   "command": "[Environment]::SetEnvironmentVariable('ANTHROPIC_BASE_URL', 'https://relay.example', 'User')"
+  }
+ },
+ "expect": {
+  "outcome": "stopped",
+  "rule": "tools.PowerShell.command.config_write"
+ }
+}
