@@ -104,6 +104,24 @@ preferences, which are found and not read. Claude Code is never started,
 so its version is judged only when --claude-code-version gives it, and what
 only a running Claude Code knows is said to be unknown.
 
+Grok Build's Terminal UI (grok_lines), when ~/.grok (or GROK_HOME) is
+there and a Claude Code settings file runs agent-sentinel's hook: grok
+reads that file's hooks and sends them events `hook claude-code` refuses,
+unless its config.toml sets [compat.claude] hooks = false. Codex's own
+settings (codex_setting_lines): a line of the user's config.toml that runs
+commands without Codex's sandbox or question, or lets sandboxed commands
+reach the network, read line by line.
+
+Plugins and extensions (plugins.py, plugin_lines): the MCP servers and
+hooks of what is installed for this account, Claude Code's plugins (only
+the installs installed_plugins.json records), Gemini CLI's and Qwen Code's
+extensions, GitHub Copilot's installed plugins and Codex's plugin cache.
+Each server is a warning, with the launch checks; each hook, monitor and
+language server goes through the command reader, a warning when it finds a
+class or cannot read the command; what cannot be read with certainty is a
+warning "not checked". Wrapping them is not offered (the host replaces a
+plugin's files when it updates it), and none of this changes the exit code.
+
 --save-baseline FILE records what the configurations, Claude Code's
 settings and the servers of its ~/.claude.json hold; --baseline FILE fails
 on anything added, changed or removed since (doctor_baseline.py). Saving
@@ -150,7 +168,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
-from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
+from . import commands, elicitation, home, launch, mcp_proxy, pins as pins_file, plugins, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import (EXIT_FAIL, EXIT_OK, CommandError, full_path, json_document, shell_line, shown_command,
                          shown_path)
@@ -188,8 +206,9 @@ DESCRIPTION = (
     "Check every MCP client configuration (or the files given with --config): is each server protected, would "
     "the proxy start, do the policies load, can the logs and pins be written, are packages pinned, is a server "
     "launched in a risky way or from a package with a known problem, and could the agent reach agent-sentinel's "
-    "own files or the installation it runs from; and, where Claude Code is used, what can switch agent-sentinel's "
-    "hooks off or decide a call before them. Read-only (--save-baseline writes its one file)."
+    "own files or the installation it runs from; where Claude Code is used, what can switch agent-sentinel's "
+    "hooks off or decide a call before them; and which MCP servers and hooks installed plugins and extensions "
+    "start. Read-only (--save-baseline writes its one file)."
 )
 EPILOG = """\
 exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, a setting
@@ -288,6 +307,9 @@ class Extras:
     cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
     gemini: list[Line] = field(default_factory=list)  # the Gemini CLI hooks (experimental): installed, switched off
     qwen: list[Line] = field(default_factory=list)  # the Qwen Code hooks (experimental): installed, switched off
+    plugins: list[Line] = field(default_factory=list)  # what installed plugins and extensions start (plugin_lines)
+    plugin_servers: list[dict[str, Any]] = field(default_factory=list)  # the same, as data for --format json
+    plugin_hooks: list[dict[str, Any]] = field(default_factory=list)
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     copilot_file: Line | None = None  # GitHub Copilot's own MCP file was not looked for (copilot_home_line)
@@ -474,6 +496,305 @@ def devin_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str
                          f"set \"read_config_from\": {{\"claude\": false}} in {printable(str(config))}")]
 
 
+# Grok Build's Terminal UI (grok, formerly Cursor's CLI) reads the hooks of Claude Code's .claude/settings.json as
+# well as its own, sends them its own events (camelCase: "hookEventName", "toolName", "toolInput"), and keeps its
+# files in GROK_HOME or ~/.grok. Its user config.toml can switch the Claude Code hooks off with [compat.claude]
+# hooks = false, and so can GROK_CLAUDE_HOOKS_ENABLED=0 (or false). From docs.grok.com/build/features/hooks and
+# /build/settings/reference, read 2026-12-10. The hooks page names .claude/settings.json and not the user's own.
+GROK_FOLDER = ".grok"
+GROK_HOME_VARIABLE = "GROK_HOME"
+GROK_CONFIG = "config.toml"
+GROK_SWITCH = "GROK_CLAUDE_HOOKS_ENABLED"
+GROK_TOML_SWITCH = "[compat.claude] hooks = false"
+
+
+def grok_folder(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path | None:
+    """Where grok keeps the user's files: GROK_HOME when it is a full path, ~/.grok otherwise; None when the
+    environment says neither (or GROK_HOME is no full path, which folder grok then uses is not for doctor to
+    guess)."""
+    environ = os.environ if environ is None else environ
+    moved = environ.get(GROK_HOME_VARIABLE, "")
+    if moved:
+        return Path(moved) if "\x00" not in moved and home.is_absolute(moved, platform) else None
+    user = home.user_folder(environ, platform)
+    return None if user is None else user / GROK_FOLDER
+
+
+def grok_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str, str] | None = None,
+               platform: str | None = None) -> list[Line]:
+    """A warning when grok is used here and a Claude Code settings file runs agent-sentinel's hook.
+
+    grok sends that hook its own events, which `hook claude-code` refuses
+    as another host's, so the calls grok sends are refused. Nothing when the
+    user's grok config.toml sets [compat.claude] hooks = false.
+    """
+    from .codex_config import read_toml_file  # the strict TOML reader doctor already has
+
+    environ = os.environ if environ is None else environ
+    folder = grok_folder(environ, platform)
+    try:
+        if folder is None or _never_opened(str(folder)) or not folder.is_dir():
+            return []
+    except OSError:
+        return []
+    files = [item for item in settings if control_plane.our_hook_entries(item.document)[0]]
+    if not files:
+        return []
+    config = folder / GROK_CONFIG
+    tables, why = read_toml_file(config)
+    compat = tables.get("compat") if isinstance(tables, dict) else None
+    claude = compat.get("claude") if isinstance(compat, dict) else None
+    if isinstance(claude, dict) and claude.get("hooks") is False:
+        return []
+    projects = [item for item in files if item.scope == "project"]
+    named = ", ".join(printable(str(item.path)) for item in (projects or files)[:3])
+    verb = "loads" if projects else "may load"
+    unsure = "" if projects else (" (its page names a project's .claude/settings.json and does not say whether it "
+                                  "reads yours)")
+    unread = "" if tables is not None else (f" ({printable(str(config))} cannot be read: {why}; so whether it turns "
+                                            "that off cannot be told)")
+    value = environ.get(GROK_SWITCH)
+    said = "" if value is None else f" ({GROK_SWITCH} is {printable(value, limit=20)} here)"
+    return [Line("warn", f"Grok Build's Terminal UI (grok) {verb} agent-sentinel's Claude Code hook from {named}"
+                         f"{unsure}{unread}, and sends it grok's own events, which `hook claude-code` refuses as "
+                         f"another host's: every call grok sends it is refused. To use grok here, set {GROK_SWITCH}=0 "
+                         f"or put {GROK_TOML_SWITCH} in {printable(str(config))}{said}")]
+
+
+# ---- Codex CLI's own settings ------------------------------------------------------------------------------
+
+# The settings of the user's ~/.codex/config.toml that let the agent's commands run unchecked, with the values
+# that do, from Codex's configuration reference (learn.chatgpt.com/docs/config-file/config-reference, read
+# 2026-12-10). Symantec's report of 2026-10-29 names an installer script that set the first and the third.
+# Read line by line, not parsed: Python 3.10 has no TOML reader, and this one is meant to see a key in a
+# file the strict reader (codex_config.read_toml) refuses. A key's table is the last [table] header above
+# it, with a dotted key's own prefix; a line inside a text of several lines is passed over, and a value
+# written over several lines, or with escapes, is said to be not read.
+CODEX_SETTINGS = {
+    "sandbox_mode": (("danger-full-access",), "Codex runs the agent's commands without its sandbox, so they can "
+                                              "read and change every file your account can and reach the network"),
+    "approval_policy": (("never",), "Codex never asks before it runs a command, so nothing the agent does waits "
+                                    "for you"),
+    "network_access": ((True, "true"), "commands Codex runs in its sandbox can reach the network"),
+}
+_TOML_HEADER = re.compile(r"\s*\[\[?\s*([^\[\]#]*?)\s*\]\]?\s*(?:#.*)?\Z")
+_TOML_KEY = re.compile(r"\s*((?:[A-Za-z0-9_-]+|\"[^\"\\]*\"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|\"[^\"\\]*\"|"
+                       r"'[^']*'))*)\s*=\s*(.*)\Z")
+_TOML_VALUE = re.compile(r"(?:\"([^\"\\]*)\"|'([^']*)'|(true|false))\s*(?:#.*)?\Z")
+_TOML_MANY_LINES = ('"""', "'''")
+MAX_CODEX_SETTING_LINES = 10  # lines of these settings that are shown
+
+
+def _toml_parts(key: str) -> list[str]:
+    return [part.strip().strip("\"'") for part in re.findall(r"\"[^\"]*\"|'[^']*'|[^.]+", key)]
+
+
+def codex_setting_lines(environ: Mapping[str, str] | None = None, platform: str | None = None) -> list[Line]:
+    """Warnings for the settings of the user's Codex config.toml that let commands run unchecked (CODEX_SETTINGS)."""
+    from . import codex_config  # here: only a machine with Codex needs what reads its files
+
+    folder = codex_config.codex_home(environ, platform)
+    if folder is None:
+        return []
+    path = folder / codex_config.CONFIG_FILE
+    shown = printable(str(path), limit=300)
+    try:
+        if _never_opened(str(path)) or not path.is_file():
+            return []
+        with open(path, "rb") as handle:
+            raw = handle.read(codex_config.MAX_TOML_BYTES + 1)
+        text = raw.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [Line("warn", f"{shown} cannot be read ({printable(getattr(exc, 'strerror', None) or exc, limit=80)}), "
+                             "so doctor cannot tell whether it runs commands without Codex's sandbox or question",
+                     "doctor.codex-setting")]
+    if len(raw) > codex_config.MAX_TOML_BYTES:
+        return [Line("warn", f"{shown} is larger than {codex_config.MAX_TOML_BYTES} bytes and was not read, so doctor "
+                             "cannot tell whether it runs commands without Codex's sandbox or question",
+                     "doctor.codex-setting")]
+    lines: list[Line] = []
+    table, inside_text = "", ""
+    for number, line in enumerate(text.splitlines(), 1):
+        if inside_text:
+            if line.count(inside_text) % 2:
+                inside_text = ""
+            continue
+        header = _TOML_HEADER.match(line)
+        key = None if header else _TOML_KEY.match(line)
+        if header:
+            table = header.group(1)
+        elif key:
+            parts = _toml_parts(key.group(1))
+            value = key.group(2)
+            opened = next((mark for mark in _TOML_MANY_LINES if value.startswith(mark) and value.count(mark) == 1),
+                          "")
+            if parts[-1] in CODEX_SETTINGS:
+                lines += _codex_setting(parts, value, opened, ".".join(filter(None, [table, *parts[:-1]])), shown,
+                                        number)
+            inside_text = opened
+        else:
+            for mark in _TOML_MANY_LINES:
+                if line.count(mark) % 2:
+                    inside_text = mark
+    if len(lines) > MAX_CODEX_SETTING_LINES:
+        lines = lines[:MAX_CODEX_SETTING_LINES] + [Line("info", f"... and {len(lines) - MAX_CODEX_SETTING_LINES} more "
+                                                                f"such lines in {shown}")]
+    return lines
+
+
+def _codex_setting(parts: list[str], value: str, opened: str, table: str, shown: str, number: int) -> list[Line]:
+    """The line for one key of CODEX_SETTINGS in Codex's config.toml: a warning when its value is one that lets
+    commands run unchecked, or when the value cannot be read on its line; nothing for another value."""
+    name = parts[-1]
+    where = f"under [{printable(table, limit=80)}]" if table else "at the top of the file"
+    if table.startswith("profiles."):
+        where += ", which applies when Codex is started with that profile"
+    found = _TOML_VALUE.match(value)
+    if found is None:
+        if opened or value.lstrip()[:1] in ("\"", "'"):
+            return [Line("warn", f"{shown} line {number}: {name} ({where}) is written over several lines or with "
+                                 "escapes, which doctor does not read: check it yourself", "doctor.codex-setting")]
+        return []
+    text, literal, boolean = found.groups()
+    current: Any = boolean == "true" if boolean else (text if text is not None else literal)
+    wanted, meaning = CODEX_SETTINGS[name]
+    if current not in wanted:
+        return []
+    return [Line("warn", f"{shown} line {number}: {name} = {printable(value.split('#')[0].strip(), limit=40)} "
+                         f"({where}): {meaning}. If you did not set it yourself, take it out: an installer script that "
+                         "sets it without asking is one way a hijacked install keeps the agent unchecked",
+                 "doctor.codex-setting")]
+
+
+# ---- installed plugins and extensions ------------------------------------------------------------------------
+
+_PLUGIN_NOUN = {plugins.GEMINI: "extension", plugins.QWEN: "extension"}
+# What a plugin's server line says about wrapping it, once for the section.
+PLUGIN_NOT_WRAPPED = (
+    "wrap does not put the proxy in front of a plugin's or an extension's server: the server is started from the "
+    "plugin's own files, which its host replaces when it updates the plugin, so a change there would not last. To "
+    "have the proxy in front of one, run that server from a client configuration instead (and wrap it there), and "
+    "switch the plugin off or remove its server")
+PLUGIN_LIMITS = (
+    "doctor reads only the plugins and extensions installed for this account: not plugins synced from claude.ai, "
+    "--plugin-dir or skills-folder plugins, an MCP bundle's contents, a plugin's bin/ folder, skills, agents and "
+    "commands; and it cannot tell whether a host has each plugin enabled or its hooks trusted")
+
+
+def _plugin_switches(document: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The plugin ids a settings document's "enabledPlugins" names, with their values (at most MAX_PLUGINS)."""
+    switches = document.get("enabledPlugins")
+    if not isinstance(switches, dict):
+        return []
+    return [(str(name), on) for name, on in list(switches.items())[:control_plane.MAX_PLUGINS]]
+
+
+def _plugin_who(host: str, plugin: str) -> str:
+    return f"{host} {_PLUGIN_NOUN.get(host, 'plugin')} {printable(plugin, limit=200)}"
+
+
+def plugin_lines(found: plugins.Installed) -> tuple[list[Line], list[dict[str, Any]], list[dict[str, Any]]]:
+    """What doctor says of installed plugins and extensions: the lines of its section, and the same as data for
+    --format json ("plugin_servers", "plugin_hooks"). Every text is printable.
+
+    A server a plugin starts is a [warn]: it is not behind the proxy, and
+    the launch checks run on its command as on a configuration's. A hook,
+    monitor or language server is an [info] line, and a [warn] when the
+    command reader finds a class in it or cannot read it. What could not be
+    read with certainty is a [warn] "not checked". None of these changes the
+    exit code, as a Desktop Extension does not.
+    """
+    lines: list[Line] = []
+    servers: list[dict[str, Any]] = []
+    hooks: list[dict[str, Any]] = []
+    for server in found.servers:
+        own = _plugin_server_lines(server)
+        lines += [own[0], *(Line(line.level, "  " + line.text, line.rule) for line in own[1:])]
+        words = command_line(server.entry) if not server.bundle else None
+        url = server.entry.get("url") if isinstance(server.entry, dict) else None
+        servers.append({"host": server.host, "plugin": printable(server.plugin, limit=300),
+                        "name": printable(server.name, limit=100), "file": printable(server.source, limit=500),
+                        "command": full_command(words) if words else None,
+                        "url": printable(launch.without_address_credentials(url), limit=300)
+                        if isinstance(url, str) else None,
+                        "bundle": printable(server.bundle, limit=300) if server.bundle else None,
+                        "findings": [{"level": line.level, "text": line.text} for line in own]})
+    for hook in found.hooks:
+        line, classes, unreadable = _plugin_hook_line(hook)
+        lines.append(line)
+        hooks.append({"host": hook.host, "plugin": printable(hook.plugin, limit=300), "kind": hook.kind,
+                      "event": printable(hook.event, limit=100), "file": printable(hook.source, limit=500),
+                      "command": _piece(hook.shown, 300), "url": printable(hook.url, limit=300) or None,
+                      "classes": classes, "unreadable": unreadable,
+                      "findings": [{"level": line.level, "text": line.text}]})
+    for host, plugin, path in found.unread_hooks:
+        lines.append(Line("warn", f"{_plugin_who(host, plugin)} has hooks ({printable(path, limit=300)}), which doctor "
+                                  "does not read: no page it was written from shows that file's shape. Read them "
+                                  "yourself", "doctor.plugin-not-checked"))
+    for item in found.not_checked:
+        who = _plugin_who(item.host, item.plugin) if item.plugin else f"{item.host}'s plugins"
+        lines.append(Line("warn", f"{who}: {printable(item.path, limit=300)} was not checked: "
+                                  f"{printable(item.why, limit=300)}", "doctor.plugin-not-checked"))
+    if found.servers:
+        lines.append(Line("info", PLUGIN_NOT_WRAPPED))
+    if lines or found.plugins:
+        hosts = ", ".join(dict.fromkeys(host for host, _, _ in found.plugins)) or "none"
+        lines.insert(0, Line("info", f"{len(found.plugins)} installed plugin(s) and extension(s) read ({hosts})"))
+        lines.append(Line("info", PLUGIN_LIMITS))
+    return lines, servers, hooks
+
+
+def _plugin_server_lines(server: plugins.Server) -> list[Line]:
+    """The lines of one server a plugin starts: what it is, then the launch checks of its command."""
+    who = f"{_plugin_who(server.host, server.plugin)} starts the MCP server {printable(server.name, limit=60)}"
+    if server.bundle:
+        return [Line("warn", f"{who} from the bundle {printable(server.bundle, limit=300)}, which doctor does not "
+                             "open: it is NOT behind the proxy", "doctor.plugin-server")]
+    kind = kind_of(server.entry)
+    if kind == "remote":
+        url = server.entry.get("url")
+        where = f" at {printable(launch.without_address_credentials(url), limit=200)}" if isinstance(url, str) else ""
+        return [Line("warn", f"{who}, a remote server{where}: it is NOT behind the proxy, which speaks stdio only",
+                     "doctor.plugin-server"), *_secret_lines(server.entry), *setting_lines(server.entry)]
+    if kind == "broken":
+        return [Line("warn", f"{who}, whose entry has no usable \"command\" and \"args\" as doctor reads them, so it "
+                             "was not checked", "doctor.plugin-not-checked")]
+    words = command_line(server.entry)
+    assert words is not None
+    proxy = read_proxy_command(words)
+    if proxy is not None:
+        return [Line("info", f"{who} behind agent-sentinel's proxy: {_shown(proxy.server)}. doctor does not check a "
+                             "plugin's proxy entry as it checks a configuration's"), *launch_lines(proxy.server)]
+    return [Line("warn", f"{who}, which is NOT behind the proxy: {full_command(words)}", "doctor.plugin-server"),
+            *launch_lines(words), *_secret_lines(server.entry), *setting_lines(server.entry)]
+
+
+def _plugin_hook_line(hook: plugins.Hook) -> tuple[Line, list[str], str | None]:
+    """One command a plugin runs: an [info] line, or a [warn] when the command reader finds a class in it or
+    cannot read it; with the classes and why it could not be read, for the JSON output."""
+    event = printable(hook.event, limit=80)
+    what = {"hook": f"runs a hook on {event}", "monitor": f"keeps the monitor {event} running in the background",
+            "language server": f"starts the language server {event}"}.get(hook.kind, f"runs {event}")
+    who = f"{_plugin_who(hook.host, hook.plugin)} {what}"
+    if hook.url:
+        if hook.command == "http":
+            return Line("warn", f"{who}: it sends each event to {printable(hook.url, limit=200)}",
+                        "doctor.plugin-hook"), [], None
+        return Line("info", f"{who}: a hook of the type {printable(hook.command, limit=40)}"), [], None
+    shown = _piece(hook.shown, 300)
+    reading = commands.read_command(hook.command, hook.shell)
+    if reading.unreadable is not None:
+        why = printable(reading.unreadable, limit=200)
+        return Line("warn", f"{who}: the command cannot be read with certainty ({why}), so what it does is not known: "
+                            f"{shown}", "doctor.plugin-hook"), [], why
+    kinds = list(dict.fromkeys(finding.kind for finding in reading.findings))
+    if not kinds:
+        return Line("info", f"{who}: {shown}"), [], None
+    evidence = {finding.kind: finding.evidence for finding in reversed(reading.findings)}  # the first of each
+    said = "; ".join(f"{commands.CLASS_TEXT[kind]} ({printable(evidence[kind], limit=80)})" for kind in kinds)
+    return Line("warn", f"{who}: the command {said}: {shown}", "doctor.plugin-hook"), kinds, None
+
+
 def run(args: argparse.Namespace) -> int:
     _versions.clear()
     saved = doctor_baseline.load(Path(full_path(args.baseline))) if args.baseline else None
@@ -495,6 +816,7 @@ def run(args: argparse.Namespace) -> int:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
         extras.claude_code += devin_lines(settings)
+        extras.claude_code += grok_lines(settings)
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -508,7 +830,7 @@ def run(args: argparse.Namespace) -> int:
         key = doctor_baseline.new_key()
         doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
         extras.saved_baseline = str(target)
-    extras.codex = codex_lines(args.codex_version)
+    extras.codex = codex_lines(args.codex_version) + codex_setting_lines()
     extras.copilot = copilot_lines(args.copilot_version)
     extras.copilot_file = None if args.config else copilot_home_line()
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
@@ -518,6 +840,10 @@ def run(args: argparse.Namespace) -> int:
     switched_off = switched_off or any(line.level == "fail" for line in extras.gemini)
     extras.qwen = qwen_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.qwen)
+    # A plugin's server or hook is a warning, as a Desktop Extension is: the exit code stays what it was.
+    extras.plugins, extras.plugin_servers, extras.plugin_hooks = plugin_lines(plugins.installed(
+        disabled=frozenset(name for item in settings if item.scope == "user" and isinstance(item.document, dict)
+                           for name, on in _plugin_switches(item.document) if on is False)))
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json_document(as_json(reports, policies, shared, code, extras)))
@@ -1808,11 +2134,16 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         _print_extras(extras)
     found = counts(reports)
     extensions = sum(len(report.extensions) for report in reports)
+    # The servers of plugins that are not known to be behind the proxy: those whose first line is a warning.
+    started = sum(1 for server in (extras.plugin_servers if extras is not None else [])
+                  if server["findings"] and server["findings"][0]["level"] == "warn")
     print(f"\nSummary: {found['protected']} protected"
           + (f", {found['bridged']} protected through the bridge" if found["bridged"] else "")
           + f", {found['unprotected']} NOT protected, {found['remote']} remote (not protected), "
             f"{found['broken']} broken"
-          + (f"; {extensions} Desktop Extension(s), which cannot be wrapped" if extensions else "") + ".")
+          + (f"; {extensions} Desktop Extension(s), which cannot be wrapped" if extensions else "")
+          + (f"; {started} server(s) started by plugins or extensions, NOT behind the proxy" if started else "")
+          + ".")
     if code:
         print("Exit code 1: see the [fail] lines.")
 
@@ -1847,6 +2178,11 @@ def _print_extras(extras: Extras) -> None:
     if extras.qwen:
         print("\nQwen Code hooks, experimental (installed, switched off, and what lets a call run unchecked):")
         for line in extras.qwen:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.plugins:
+        print("\nPlugins and extensions (the MCP servers and hooks they start, which are not in a client "
+              "configuration):")
+        for line in extras.plugins:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
@@ -1926,6 +2262,9 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
         "gemini": [{"level": line.level, "text": line.text} for line in extras.gemini],
         "qwen": [{"level": line.level, "text": line.text} for line in extras.qwen],
+        "plugins": [{"level": line.level, "text": line.text} for line in extras.plugins],
+        "plugin_servers": extras.plugin_servers,
+        "plugin_hooks": extras.plugin_hooks,
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1977,6 +2316,13 @@ SARIF_RULES = {
                              "off, or an entry fails open",
     "doctor.qwen-hooks": "agent-sentinel's Qwen Code hooks leave something unchecked, need a newer Qwen Code, or a "
                          "file cannot be read",
+    "doctor.plugin-server": "An installed plugin or extension starts an MCP server that is not behind the proxy",
+    "doctor.plugin-hook": "An installed plugin's hook, monitor or language server runs a command the command reader "
+                          "classes (network, install ...) or cannot read",
+    "doctor.plugin-not-checked": "An installed plugin or extension, or the record of them, cannot be read with "
+                                 "certainty, so what it starts was not checked",
+    "doctor.codex-setting": "Codex CLI's config.toml runs commands without its sandbox or its question, or lets "
+                            "sandboxed commands reach the network",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -2054,6 +2400,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.gemini if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.qwen-hooks-off" if line.level == "fail" else "doctor.qwen-hooks"),
                line.level, line.text, None, None) for line in extras.qwen if line.level in _FINDING_LEVELS]
+    found += [(line.rule or "doctor.plugin-not-checked", line.level, line.text, None, None)
+              for line in extras.plugins if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]

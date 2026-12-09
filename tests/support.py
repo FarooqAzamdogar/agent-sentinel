@@ -25,6 +25,10 @@ os.environ.pop("CODEX_HOME", None)
 os.environ.pop("COPILOT_HOME", None)
 # And the variable that switches the grok Terminal UI's Cursor hooks off, which `doctor` names.
 os.environ.pop("GROK_CURSOR_HOOKS_ENABLED", None)
+# And the variables that move the folders `doctor` reads installed plugins and grok's settings from, and the
+# one that switches grok's Claude Code hooks off, which `doctor` names.
+for _name in ("CLAUDE_CODE_PLUGIN_CACHE_DIR", "GROK_HOME", "GROK_CLAUDE_HOOKS_ENABLED"):
+    os.environ.pop(_name, None)
 # And the variables that switch Qwen Code's hooks off, which `doctor` names.
 for _name in ("QWEN_CODE_SAFE_MODE", "QWEN_CODE_SIMPLE"):
     os.environ.pop(_name, None)
