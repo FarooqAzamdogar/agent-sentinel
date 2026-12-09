@@ -131,6 +131,46 @@ class ExplainingARealLog(TempFolderTest):
         self.assertIn('"unknown_tool": "allow"', out)
 
 
+class JsonOutput(TempFolderTest):
+    def setUp(self):
+        super().setUp()
+        self.audit = self.folder / "audit.jsonl"
+        self.firewall = Firewall(POLICY, audit_path=self.audit, server_name="files")
+
+    def test_each_record_explained_is_in_the_document(self):
+        decision = self.firewall.check_call("read_file", {"path": "/home/me/.ssh/id_rsa"})
+        code, out, err = run_cli("explain", self.audit, "--ref", decision.ref, "--policy", EXAMPLE_POLICY_PATH,
+                                 "--format", "json")
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        self.assertEqual(data["format_version"], 1)
+        self.assertEqual(data["integrity"]["state"], "intact")
+        self.assertEqual(data["unreadable_lines"], 0)
+        (record,) = data["records"]
+        self.assertEqual((record["ref"], record["action"], record["rule"], record["matched_arg"], record["tool"],
+                          record["server"]), (decision.ref, "block", "deny_args[0]", "path", "read_file", "files"))
+        self.assertTrue(any(line.startswith("to allow:") for line in record["text"]))
+        self.assertTrue(any(line.startswith("policy now:") for line in record["text"]))
+
+    def test_nothing_found_exits_1_with_an_empty_list_and_the_reason(self):
+        self.firewall.check_call("read_file", {"path": "fine.txt"})
+        code, out, _ = run_cli("explain", self.audit, "--format", "json")
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        self.assertEqual(data["records"], [])
+        self.assertIn("no blocked calls", " ".join(data["notes"]))
+        code, out, _ = run_cli("explain", self.audit, "--ref", "00000000", "--format", "json")
+        self.assertEqual(code, 1)
+        self.assertIn("No record in the log has ref 00000000", " ".join(json.loads(out)["notes"]))
+
+    def test_hostile_text_in_the_log_is_made_printable(self):
+        self.firewall.check_call("delete\x1b[2J_file", {"path": "\x07bell"})
+        _, out, _ = run_cli("explain", self.audit, "--format", "json")
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+        self.assertEqual(len(json.loads(out)["records"]), 1)
+
+
 class FindingNothing(TempFolderTest):
     def test_an_unknown_ref_exits_1(self):
         code, out, _ = run_cli("explain", self.write_log("a.jsonl", []), "--ref", "12345678")

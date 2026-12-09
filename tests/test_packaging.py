@@ -33,8 +33,10 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -336,6 +338,74 @@ class TheSourceArchive(unittest.TestCase):
                           + asked.stderr.decode("utf-8", errors="replace").strip()[-300:])
         answer = [line for line in asked.stdout.decode("utf-8").splitlines() if line.strip()][-1]
         self.assertEqual(sorted(taken_in(rules_of(self.text), files_here())), json.loads(answer))
+
+
+# The files besides the modules that the package itself must hold: what an installed copy reads (the schema
+# `agent-sentinel schema policy` prints) or what tells a type checker that the package has types (py.typed, PEP 561).
+PACKAGE_DATA = ("py.typed", "policy.schema.json")
+
+# Asked in a process of its own, in a copy of the project's build files: build the wheel with setuptools as it is
+# installed (no download: the build backend is called directly), and print the names in it. Exit code 3: there is
+# no setuptools, or it cannot build a wheel without something more.
+BUILD_WHEEL = r"""
+import json, logging, os, sys, zipfile
+try:
+    from setuptools import build_meta
+except Exception:
+    sys.exit(3)
+logging.disable(logging.CRITICAL)
+source, out = sys.argv[1], sys.argv[2]  # read first: the build sets sys.argv for setup()
+os.chdir(source)
+try:
+    name = build_meta.build_wheel(out)
+except ImportError:  # an older setuptools that needs the wheel package
+    sys.exit(3)
+with zipfile.ZipFile(os.path.join(out, name)) as wheel:
+    print(json.dumps(sorted(wheel.namelist())))
+"""
+
+
+class ThePackageData(unittest.TestCase):
+    """py.typed and the policy's JSON Schema are in the package: in pyproject.toml's package-data, in the source
+    archive by a rule of MANIFEST.in, and in a wheel built from them."""
+
+    def test_pyproject_names_each_file_and_each_is_there(self):
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        found = re.search(r'^\[tool\.setuptools\.package-data\]\nagent_sentinel = \[(.*)\]$', text, re.MULTILINE)
+        self.assertIsNotNone(found, "pyproject.toml has no package-data for agent_sentinel on one line")
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', found.group(1))), sorted(PACKAGE_DATA))
+        for name in PACKAGE_DATA:
+            with self.subTest(file=name):
+                self.assertTrue((ROOT / "agent_sentinel" / name).is_file())
+
+    def test_py_typed_is_empty_and_the_schema_is_json(self):
+        self.assertEqual((ROOT / "agent_sentinel" / "py.typed").read_bytes(), b"")
+        json.loads((ROOT / "agent_sentinel" / "policy.schema.json").read_text(encoding="utf-8"))
+
+    def test_a_rule_of_the_manifest_takes_each_file_into_the_source_archive(self):
+        rules = rules_of(MANIFEST.read_text(encoding="utf-8"))
+        paths = [f"agent_sentinel/{name}" for name in PACKAGE_DATA]
+        self.assertEqual(sorted(taken_in(rules, paths)), sorted(paths))
+
+    def test_a_wheel_built_from_the_project_holds_each_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp) / "source", Path(tmp) / "dist"
+            out.mkdir()
+            for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE"):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, source / name)
+            shutil.copytree(ROOT / "agent_sentinel", source / "agent_sentinel",
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            built = subprocess.run([sys.executable, "-c", BUILD_WHEEL, str(source), str(out)], capture_output=True,
+                                   timeout=300)
+        if built.returncode == 3:
+            self.skipTest("setuptools, or a setuptools that builds a wheel by itself, is not installed for this Python")
+        self.assertEqual(built.returncode, 0, built.stderr.decode("utf-8", errors="replace")[-2000:])
+        names = json.loads([line for line in built.stdout.decode("utf-8").splitlines() if line.strip()][-1])
+        for name in PACKAGE_DATA:
+            with self.subTest(file=name):
+                self.assertIn(f"agent_sentinel/{name}", names)
+        self.assertIn("agent_sentinel/cli_schema.py", names)
 
 
 class TheProjectPage(unittest.TestCase):

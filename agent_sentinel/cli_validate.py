@@ -4,13 +4,28 @@ Loading is strict (see policy.py), so this prints either the first mistake,
 with where it is and what was probably meant, or a summary of the policy and
 any warnings: settings that are valid but probably not what the author meant.
 A valid policy ends with a pointer to `check`, which tries calls against it.
+
+--format json prints one JSON document: "valid", the main settings, the
+tool rules, the warnings, and the lines of the summary; for a policy that
+cannot be loaded, "valid": false and the "error" (exit code 2 all the same).
 """
 
 from __future__ import annotations
 
 import argparse
 
-from .cli_common import EXIT_ERROR, EXIT_OK, load_policy, shown_path
+from typing import Any
+
+from .cli_common import (
+    EXIT_ERROR,
+    EXIT_OK,
+    add_format_option,
+    captured_lines,
+    json_document,
+    load_policy,
+    policy_or_error,
+    shown_path,
+)
 from .policy import (
     DEFAULT_MAX_REFUSALS_PER_TOOL,
     DEFAULT_REFUSAL_WINDOW_SECONDS,
@@ -27,12 +42,43 @@ DESCRIPTION = "Check that a policy file is well formed, print a summary of it, a
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("policy", help="the policy JSON file")
+    add_format_option(parser)
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.format == "json":
+        return _run_json(args.policy)
     policy = load_policy(args.policy)
     if policy is None:
         return EXIT_ERROR
+    _print_summary(policy)
+    for warning in policy.warnings():
+        print(f"Warning: {printable(warning)}")
+    print(f"Next: try a call against it: agent-sentinel check {shown_path(args.policy)} TOOL [name=value ...]")
+    return EXIT_OK
+
+
+def _run_json(path: str) -> int:
+    """validate --format json: the document for a policy that loads, or the error of one that does not."""
+    policy, error = policy_or_error(path)
+    document: dict[str, Any] = {"policy": printable(path, limit=500), "valid": policy is not None,
+                                "error": printable(error, limit=2000) if error is not None else None}
+    if policy is not None:
+        document.update({
+            "default": policy.default,
+            "block_severity": policy.block_severity,
+            "secrets_in_arguments": policy.secrets_in_arguments,
+            "tools": [{"name": printable(rule.name, limit=200), "action": rule.action} for rule in policy.tools],
+            "flows": len(policy.flows),
+            "warnings": [printable(warning) for warning in policy.warnings()],
+            "summary": captured_lines(lambda: _print_summary(policy)),
+        })
+    print(json_document(document))
+    return EXIT_OK if policy is not None else EXIT_ERROR
+
+
+def _print_summary(policy: Policy) -> None:
+    """What the text output says of a valid policy, before its warnings."""
     print(f"Policy is valid. Default action: {policy.default}. Blocks injection findings at: {policy.block_severity}.")
     print(f"Secrets in tool arguments: {policy.secrets_in_arguments}.", end=" ")
     print(f"Policy-wide deny rules: {len(policy.deny_args)}{_asking(policy.deny_args)}.", end=" ")
@@ -61,10 +107,6 @@ def run(args: argparse.Namespace) -> int:
             described = printable(rule.command.describe(), limit=400)
             print(f"    tools.{printable(rule.name, limit=120)}.command  {described}")
     _print_new_settings(policy)
-    for warning in policy.warnings():
-        print(f"Warning: {printable(warning)}")
-    print(f"Next: try a call against it: agent-sentinel check {shown_path(args.policy)} TOOL [name=value ...]")
-    return EXIT_OK
 
 
 def _print_new_settings(policy: Policy) -> None:

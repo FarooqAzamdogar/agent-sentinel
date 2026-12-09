@@ -12,11 +12,13 @@
     agent-sentinel check POLICY TOOL [name=value ...]   try one call against a policy
     agent-sentinel test POLICY CASES.json               run a policy's test cases (for CI)
     agent-sentinel validate POLICY                      check that a policy file is well formed
+    agent-sentinel schema policy                        print the policy file's JSON Schema, for an editor
     agent-sentinel scan [FILE ...]                      scan text (or stdin) for prompt injection
     agent-sentinel scan-repo [FOLDER]                   check a repository's agent files (a hygiene check)
     agent-sentinel report AUDIT_LOG                     summarize an audit log
     agent-sentinel explain AUDIT_LOG [--ref REF]        say why calls were blocked, and how to allow them
     agent-sentinel suggest AUDIT_LOG --policy POLICY    draft rules from a monitor-mode log
+    agent-sentinel replay AUDIT_LOG --policy NEW        which logged calls a changed policy decides otherwise
     agent-sentinel audit verify AUDIT_LOG               check the audit log's hash chain (and MACs)
     agent-sentinel demo                                 see the firewall and the proxy at work
 
@@ -41,8 +43,8 @@ from . import __version__, shortened_options, stderr_lines
 
 # The commands, in the order --help lists them: each is run by the module agent_sentinel/cli_<name>.py.
 _COMMAND_NAMES = (
-    "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "pins", "check", "test", "validate", "scan",
-    "scan-repo", "report", "explain", "suggest", "audit", "demo",
+    "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "pins", "check", "test", "validate", "schema",
+    "scan", "scan-repo", "report", "explain", "suggest", "replay", "audit", "demo",
 )
 
 

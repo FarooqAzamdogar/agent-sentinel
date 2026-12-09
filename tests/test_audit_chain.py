@@ -1450,6 +1450,29 @@ class TheCommand(LogTest):
     def verify(self, *args):
         return run_cli("audit", "verify", *args)
 
+    def test_format_json_gives_the_state_with_the_same_exit_code(self):
+        self.write_calls(3, audit_key_file=self.key_file)
+        code, out, err = self.verify(self.audit, "--key-file", self.key_file, "--format", "json")
+        self.assertEqual(code, 0, err)
+        data = json.loads(out)
+        last = all_records(self.audit)[-1]
+        self.assertEqual((data["format_version"], data["state"], data["passed"]), (1, "intact", True))
+        self.assertEqual((data["chained_records"], data["first_seq"], data["last_seq"], data["last_hash"]),
+                         (4, 0, 3, last["hash"]))
+        self.assertEqual((data["macs"], data["mac_mismatches"], data["problems"]), ("checked", 0, []))
+        self.assertTrue(data["text"][0].startswith("Checked "))
+        lines = raw_lines(self.audit)
+        self.audit.write_bytes(b"".join(lines[:2] + lines[3:]))
+        code, out, _ = self.verify(self.audit, "--format", "json")
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        self.assertEqual((data["state"], data["passed"], data["problem_count"]), ("broken", False, 1))
+        self.assertIn("1 record(s) are missing before it", data["problems"][0])
+        old = self.write_log("old.jsonl", [{"event": "call"}])
+        self.assertEqual(json.loads(self.verify(old, "--format", "json")[1])["state"], "unchained")
+        partial = self.write_log("partial.jsonl", [{"event": "call"}])
+        self.assertEqual(self.verify(partial, "--format", "json", "--allow-unchecked")[0], 1)
+
     def test_an_intact_log_exits_0_and_prints_what_to_keep(self):
         self.write_calls(3, audit_key_file=self.key_file)
         code, out, err = self.verify(self.audit, "--key-file", self.key_file)

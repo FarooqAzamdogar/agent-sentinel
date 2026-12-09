@@ -49,6 +49,11 @@ agent-sentinel = "agent_sentinel.__main__:main"
 [tool.setuptools]
 packages = ["agent_sentinel"]
 
+# Besides the modules, the package holds py.typed (it has type hints, PEP 561) and the JSON Schema of the
+# policy file that `agent-sentinel schema policy` prints. MANIFEST.in takes them into the source archive.
+[tool.setuptools.package-data]
+agent_sentinel = ["py.typed", "policy.schema.json"]
+
 # The version lives in one place: agent_sentinel/__init__.py
 [tool.setuptools.dynamic]
 version = { attr = "agent_sentinel.__version__" }

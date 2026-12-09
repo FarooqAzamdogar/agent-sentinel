@@ -41,6 +41,9 @@ Arguments: `name=value` passes the value as text, exactly as typed.
 `name:=JSON` passes a JSON value: a number (`count:=5`), true or false, a
 list or an object. --args takes all arguments as one JSON object. A name
 given twice is an error.
+
+--format json prints the same as one JSON document (see _as_json), with the
+same exit code.
 """
 
 from __future__ import annotations
@@ -57,7 +60,10 @@ from .cli_common import (
     EXIT_FAIL,
     EXIT_OK,
     CommandError,
+    add_format_option,
+    captured_lines,
     decode_utf8,
+    json_document,
     load_policy,
     print_field,
     read_input,
@@ -141,6 +147,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--server", metavar="NAME",
                         help="answer as a proxy started with --name NAME: the policy's server_labels for that "
                              "server mark the session from the start")
+    add_format_option(parser)
 
 
 def take_extra_arguments(args: argparse.Namespace, extras: list[str]) -> bool:
@@ -176,24 +183,63 @@ def run(args: argparse.Namespace) -> int:
     decision = firewall.check_call(args.tool, arguments, defer_ask=not args.proxy)
     outcome = outcome_of(decision, as_proxy=args.proxy)
 
-    if played:
-        _print_history(played)
-    print(shown_call(args.tool, arguments))
-    _print_decision(policy, args.tool, arguments, decision, outcome, as_proxy=args.proxy)
-    _print_session_note(policy, marks, bool(history), proxied, policy.server_marks(args.server) if proxied else ())
-    if args.show_rules:
-        _print_rules(policy, firewall, args.tool, arguments, decision)
-
-    result_blocked = False
+    fields = _decision_fields(policy, args.tool, arguments, decision, outcome, as_proxy=args.proxy)
+    notes = _session_notes(policy, marks, bool(history), proxied, policy.server_marks(args.server) if proxied else ())
+    scanned, source = None, ""
     if result is not None:
         content, how = result
         scanned = firewall.check_result(args.tool, content, call_id=decision.call_id).decision
-        result_blocked = not scanned.allowed
-        _print_result(firewall, args.tool, scanned, f"{shown_path(args.result)}, read as {how}", outcome)
+        source = f"{shown_path(args.result)}, read as {how}"
 
-    if outcome == "block" or result_blocked:
+    if args.format == "json":
+        rules = (captured_lines(lambda: _print_rules(policy, firewall, args.tool, arguments, decision))
+                 if args.show_rules else None)
+        print(json_document(_as_json(args, arguments, outcome, decision, fields, played, notes, rules, firewall,
+                                     scanned, source)))
+    else:
+        if played:
+            _print_history(played)
+        print(shown_call(args.tool, arguments))
+        for label, text in fields:
+            print_field(label, text)
+        for note in notes:
+            print(note)
+        if args.show_rules:
+            _print_rules(policy, firewall, args.tool, arguments, decision)
+        if scanned is not None:
+            _print_result(firewall, args.tool, scanned, source, outcome)
+
+    if outcome == "block" or (scanned is not None and not scanned.allowed):
         return EXIT_FAIL
     return EXIT_ASK if outcome == "ask" else EXIT_OK
+
+
+def _as_json(
+    args: argparse.Namespace, arguments: dict[str, Any], outcome: str, decision: Decision,
+    fields: list[tuple[str, str]], played: list[str], notes: list[str], rules: list[str] | None,
+    firewall: Firewall, scanned: Decision | None, source: str,
+) -> dict[str, Any]:
+    """What the text says, as JSON: the call's verdict and rule, the history played, the notes, and the result.
+
+    Every text in it is printable, as in the text output.
+    """
+    said = dict(fields)
+    return {
+        "policy": printable(args.policy, limit=500),
+        "call": shown_call(args.tool, arguments),
+        "verdict": outcome,
+        "rule": printable(decision.rule, limit=200) if decision.rule else None,
+        "matched_arg": printable(decision.matched_arg, limit=80) if decision.matched_arg is not None else None,
+        "rule_described": said.get("the rule"),
+        "reason": said["reason"],
+        "agent_sees": said.get("agent sees"),
+        "to_allow": said.get("to allow"),
+        "then": said.get("then"),
+        "history": played,
+        "notes": notes,
+        "rules": rules,
+        "result": _result_json(firewall, args.tool, scanned, source) if scanned is not None else None,
+    }
 
 
 # ---- reading what was typed ---------------------------------------------------------
@@ -452,51 +498,74 @@ def _rule_text(decision: Decision) -> str:
     return rule
 
 
-def _print_decision(
+def _decision_fields(
     policy: Policy, tool: str, arguments: dict[str, Any], decision: Decision, outcome: str, as_proxy: bool
-) -> None:
+) -> list[tuple[str, str]]:
+    """The answer for the call, as (label, printable text) in the order the text output prints them."""
     verdict = outcome.upper()
     if as_proxy and decision.approval == APPROVAL_UNAVAILABLE:
         verdict += " (the rule says ask, and a proxy with no way to ask a person refuses it)"
-    print_field("verdict", verdict)
-    print_field("rule", _rule_text(decision))
+    fields = [("verdict", verdict), ("rule", _rule_text(decision))]
     described = policy.describe_rule(decision.rule) if decision.rule else None
     if described:
-        print_field("the rule", printable(described, limit=1000))
+        fields.append(("the rule", printable(described, limit=1000)))
     # A pending decision's reason ends with "; waiting for approval": true in the proxy, not here.
-    print_field("reason", printable(decision.reason.removesuffix(WAITING_FOR_APPROVAL), limit=1000))
+    fields.append(("reason", printable(decision.reason.removesuffix(WAITING_FOR_APPROVAL), limit=1000)))
     if outcome == "ask":
-        print_field("then", (
+        fields.append(("then", (
             "a person must approve the call. The library asks the Firewall's approver; the proxy asks only when "
             "it has a way to (--approve-with), and refuses the call otherwise (see --proxy)."
-        ))
-        return
-    if outcome == "block":
-        print_field("agent sees", f"{_agent_sees(decision.public_reason)} (ref <random>)")
+        )))
+    elif outcome == "block":
+        fields.append(("agent sees", f"{_agent_sees(decision.public_reason)} (ref <random>)"))
         hint = fix_hints.fix_hint(
             decision.rule, tool=tool, matched_arg=decision.matched_arg, args=arguments, policy=policy
         )
-        print_field("to allow", hint)
+        fields.append(("to allow", hint))
+    return fields
 
 
-def _print_session_note(
+def _session_notes(
     policy: Policy, marks: list[str], has_history: bool = False, proxied: bool = False,
     server_marks: Iterable[str] = (),
-) -> None:
+) -> list[str]:
     """Notes on the session the call was checked in. `proxied`: checked as a proxy (--proxy or --server), whose
     server gave the session `server_marks` (server_labels)."""
     server_marks = sorted(server_marks)
+    notes = []
     if marks and not policy.flows:
-        print("Note: the policy has no flow rules, so --marks changes nothing.")
+        notes.append("Note: the policy has no flow rules, so --marks changes nothing.")
     elif policy.flows and not marks and not has_history and not server_marks:
-        print("Note: checked as the first call of a session. Flow rules apply once the agent has read content; "
-              "try --marks untrusted (or the labels your flow rules name), or --history.")
+        notes.append("Note: checked as the first call of a session. Flow rules apply once the agent has read "
+                     "content; try --marks untrusted (or the labels your flow rules name), or --history.")
     if policy.flows and server_marks:
-        print(f"Note: the session has the marks server_labels gives this proxy's server from its first reply on: "
-              f"{', '.join(server_marks)}.")
+        notes.append(f"Note: the session has the marks server_labels gives this proxy's server from its first reply "
+                     f"on: {', '.join(server_marks)}.")
     elif policy.flows and policy.server_labels and not proxied:
-        print("Note: the policy's server_labels mark the session in a proxy, by the name it runs under (--name); "
-              "checked without one, they set no mark: try --server NAME.")
+        notes.append("Note: the policy's server_labels mark the session in a proxy, by the name it runs under "
+                     "(--name); checked without one, they set no mark: try --server NAME.")
+    return notes
+
+
+def _result_json(firewall: Firewall, tool: str, scanned: Decision, source: str) -> dict[str, Any]:
+    """The check of --result, as JSON: what the text output's "Result" part says."""
+    policy = firewall.policy
+    return {
+        "source": source,
+        "verdict": "block" if not scanned.allowed else "pass",
+        "redacted": list(scanned.redacted),
+        "rule": printable(scanned.rule, limit=200) if scanned.rule else None,
+        "reason": printable(scanned.reason, limit=1000),
+        "findings": [
+            {"severity": finding.severity, "rule": printable(finding.rule, limit=80),
+             "excerpt": printable(firewall.shown_excerpt(finding.excerpt), limit=200)}
+            for finding in scanned.findings
+        ],
+        "notice": f"first: {without_ref(scanned.notice)} (ref <random>)" if scanned.notice else None,
+        "marks": sorted(scanned.marks) if scanned.marks and policy.flows else [],
+        "agent_sees": f"{_agent_sees(scanned.public_reason)} (ref <random>)" if not scanned.allowed else None,
+        "to_allow": fix_hints.fix_hint(scanned.rule, tool=tool, policy=policy) if not scanned.allowed else None,
+    }
 
 
 def _print_result(firewall: Firewall, tool: str, scanned: Decision, source: str, call_outcome: str) -> None:

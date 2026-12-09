@@ -241,11 +241,14 @@ SCHEMA_CHECK_CHOICES = {
 # What applies when neither the tool rule nor the top of the policy says. Remote references are reported.
 SCHEMA_CHECK_DEFAULTS = {"arguments": "off", "results": "off", "undeclared_args": "allow", "remote_refs": "warn"}
 
-# The keys a policy file may have, at the top, in "secrets" and in "hook".
+# The keys a policy file may have, at the top, in "secrets" and in "hook". "$schema" names the JSON Schema an
+# editor checks the file with (agent-sentinel schema policy): text the loader takes and never reads.
+# agent_sentinel/policy.schema.json names the same keys as these lists; tests/test_cli_schema.py holds them equal.
+SCHEMA_KEY = "$schema"
 _TOP_LEVEL_KEYS = (
     "default", "deny_args", "tools", "server_requests", "client_requests", "injection", "secrets", "limits",
     "flows", "classify_by_annotations", "hide_blocked_tools", "require_labels", "server_labels", "approvals", "hook",
-    "schema_checks",
+    "schema_checks", SCHEMA_KEY,
 )
 # The keys of a tool rule, and of its "command" section.
 _TOOL_RULE_KEYS = (
@@ -269,6 +272,10 @@ _LIMITS_KEYS = (
     "max_identical_calls", "call_timeout_seconds",
 )
 _APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
+# The keys of a flow rule, of a max_distinct entry and of a custom secret format.
+_FLOW_KEYS = ("after", "then", "action", "unless_args", "other_args", "args_from_marked")
+_DISTINCT_KEYS = ("arg", "max")
+_SECRET_PATTERN_KEYS = ("name", "prefix", "charset", "min_len", "max_len")
 _HOOK_KEYS = ("config_changes", "treat_auto_as_non_prompting", "policy_changes", "mcp_prompts")
 
 
@@ -875,6 +882,9 @@ class Policy:
     @classmethod
     def from_dict(cls, data: Any) -> "Policy":
         _expect_object(data, "the policy", allowed_keys=_TOP_LEVEL_KEYS)
+        if SCHEMA_KEY in data and not isinstance(data[SCHEMA_KEY], str):
+            raise PolicyError(f"{SCHEMA_KEY} must be text: where an editor finds the policy's JSON Schema "
+                              f"(agent-sentinel never reads it), got {type_name(data[SCHEMA_KEY])}")
 
         default = data.get("default", "block")
         _expect_choice(default, "default", ACTIONS)
@@ -2510,8 +2520,7 @@ def _flow_rules(specs: Any) -> tuple[FlowRule, ...]:
     flows = []
     for index, spec in enumerate(specs):
         where = f"flows[{index}]"
-        _expect_object(spec, where, allowed_keys=("after", "then", "action", "unless_args", "other_args",
-                                                  "args_from_marked"))
+        _expect_object(spec, where, allowed_keys=_FLOW_KEYS)
         if "after" not in spec or "action" not in spec:
             # No default action, as for tool rules; and a flow with nothing in "after" would be a plain block.
             raise PolicyError(f"{where} needs 'after' (a list of labels) and 'action' ('ask' or 'block')")
@@ -2603,7 +2612,7 @@ def _distinct_limits(specs: Any, where: str) -> tuple[DistinctLimit, ...]:
     limits: list[DistinctLimit] = []
     for index, spec in enumerate(specs):
         entry = f"{where}[{index}]"
-        _expect_object(spec, entry, allowed_keys=("arg", "max"))
+        _expect_object(spec, entry, allowed_keys=_DISTINCT_KEYS)
         if "arg" not in spec or "max" not in spec:
             raise PolicyError(f"{entry} needs 'arg' (an argument name) and 'max' (how many different values)")
         limit = DistinctLimit(spec["arg"], spec["max"])
@@ -2758,11 +2767,10 @@ def _secret_patterns(specs: Any) -> tuple[SecretPattern, ...]:
     if len(specs) > MAX_SECRET_PATTERNS:
         raise PolicyError(f"{where} can hold at most {MAX_SECRET_PATTERNS} formats")
     patterns = []
-    keys = ("name", "prefix", "charset", "min_len", "max_len")
     for index, spec in enumerate(specs):
         entry = f"{where}[{index}]"
-        _expect_object(spec, entry, allowed_keys=keys)
-        missing = [key for key in keys if key not in spec]
+        _expect_object(spec, entry, allowed_keys=_SECRET_PATTERN_KEYS)
+        missing = [key for key in _SECRET_PATTERN_KEYS if key not in spec]
         if missing:
             raise PolicyError(
                 f"{entry} needs {listed(missing)}: a secret format is a name, a literal prefix, a charset "
