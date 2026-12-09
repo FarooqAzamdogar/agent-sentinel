@@ -139,6 +139,44 @@ class Locations(TempFolderTest):
         self.assertEqual(self.target("claude-code"), claude_code)
         self.assertEqual(clients.CLIENTS["vscode"].servers_key, "servers")
 
+    def test_copilots_user_file_is_in_copilot_home_and_its_project_file_in_dot_github(self):
+        # GitHub's configuration-folder reference: COPILOT_HOME "replaces the entire ~/.copilot path".
+        for environ, platform, user_file in (
+            ({"USERPROFILE": "C:\\Users\\me"}, "win32", "C:\\Users\\me\\.copilot\\mcp-config.json"),
+            ({"USERPROFILE": "C:\\Users\\me", "COPILOT_HOME": "D:\\cp"}, "win32", "D:\\cp\\mcp-config.json"),
+            ({"HOME": "/home/me"}, "linux", "/home/me/.copilot/mcp-config.json"),
+            ({"HOME": "/home/me", "COPILOT_HOME": "/srv/cp"}, "linux", "/srv/cp/mcp-config.json"),
+        ):
+            with self.subTest(environ=environ):
+                found = [(scope, path) for client, scope, path in self.locations(environ, platform)
+                         if client == "copilot"]
+                shown = [(scope, str(PureWindowsPath(path)) if platform == "win32" else path.as_posix())
+                         for scope, path in found]
+                project = self.project / ".github" / "mcp.json"
+                self.assertEqual(shown, [
+                    ("user", user_file),
+                    ("project", str(PureWindowsPath(project)) if platform == "win32" else project.as_posix()),
+                ])
+        # A COPILOT_HOME that is no full path names no folder doctor or wrap could be sure of.
+        for environ, platform in (({"USERPROFILE": "C:\\Users\\me", "COPILOT_HOME": "cp"}, "win32"),
+                                  ({"HOME": "/home/me", "COPILOT_HOME": "cp"}, "linux")):
+            with self.subTest(environ=environ):
+                self.assertEqual([scope for client, scope, _ in self.locations(environ, platform)
+                                  if client == "copilot"], ["project"])
+
+    def test_copilot_is_the_user_file_unless_project_is_asked_for(self):
+        user = self.place(self.user / ".copilot" / "mcp-config.json")
+        project = self.place(self.project / ".github" / "mcp.json")
+        self.assertEqual(self.target("copilot"), user)
+        self.assertEqual(self.target("copilot", project=True), project)
+        os.remove(user)
+        with self.assertRaises(CommandError) as caught:
+            self.target("copilot")
+        self.assertIn("for a repository's .github/mcp.json, add --project", str(caught.exception))
+        moved = self.place(self.folder / "moved" / "mcp-config.json")
+        self.env["COPILOT_HOME"] = str(moved.parent)
+        self.assertEqual(self.target("copilot"), moved)
+
     def test_clients_that_are_not_edited_point_to_the_snippet(self):
         for client in ("codex", "cline", "antigravity", "other"):
             with self.subTest(client=client), self.assertRaises(CommandError) as caught:
@@ -163,7 +201,10 @@ class WhichClientAFileBelongsTo(unittest.TestCase):
             (Path("/work/app/.vscode/mcp.json"), "vscode", "project"),
             (Path("/work/app/.mcp.json"), "claude-code", "project"),
             (Path("/home/me/.config/devin/mcp_config.json"), "windsurf", "user"),
+            (Path("/work/app/.github/mcp.json"), "copilot", "project"),
+            (Path("/home/me/.copilot/mcp-config.json"), "copilot", "user"),
             (Path("/x/other.json"), None, "user"),
+            (Path("/x/mcp-config.json"), None, "user"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(clients.client_for_file(path), client)
@@ -171,6 +212,7 @@ class WhichClientAFileBelongsTo(unittest.TestCase):
         self.assertEqual(clients.scope_of(Path("/home/me/.cursor/mcp.json"), {"HOME": "/home/me"}, "linux"), "user")
         self.assertEqual(clients.project_folder(Path("/work/app/.vscode/mcp.json")), Path("/work/app"))
         self.assertEqual(clients.project_folder(Path("/work/app/.mcp.json")), Path("/work/app"))
+        self.assertEqual(clients.project_folder(Path("/work/app/.github/mcp.json")), Path("/work/app"))
 
     def test_inside_a_folder_is_decided_by_components_not_by_text(self):
         root = os.path.abspath("work")
@@ -189,6 +231,36 @@ class WhichClientAFileBelongsTo(unittest.TestCase):
     def test_claude_codes_state_file_is_recognised(self):
         self.assertTrue(clients.is_app_state(Path("/home/me/.claude.json")))
         self.assertFalse(clients.is_app_state(Path("/work/.mcp.json")))
+
+
+class WhereAFileKeepsItsServers(unittest.TestCase):
+    SERVER = {"type": "local", "command": "npx", "args": ["@playwright/mcp@latest"]}
+
+    def test_a_client_keeps_its_servers_under_its_key(self):
+        for client, document in (("claude-desktop", {"mcpServers": {"a": self.SERVER}, "globalShortcut": {"x": 1}}),
+                                 ("vscode", {"servers": {"a": self.SERVER}, "inputs": []}),
+                                 ("copilot", {"mcpServers": {"a": self.SERVER}, "$schema": "x"})):
+            with self.subTest(client=client):
+                key = clients.CLIENTS[client].servers_key
+                self.assertEqual(clients.servers_in(client, document), (key, {"a": self.SERVER}))
+        self.assertEqual(clients.servers_in("cursor", {}), ("mcpServers", {}))
+        # A file of another client without its key has no servers, whatever else it holds.
+        self.assertEqual(clients.servers_in("cursor", {"a": self.SERVER}), ("mcpServers", {}))
+
+    def test_copilot_also_reads_the_bare_form_where_every_top_level_key_is_a_server(self):
+        # GitHub's "Adding MCP servers" page: "the bare top-level format where each key is an MCP server name".
+        document = {"playwright": self.SERVER, "other": {"command": "uvx", "args": ["x"]}}
+        self.assertEqual(clients.servers_in("copilot", document), (None, document))
+        self.assertEqual(clients.servers_in("copilot", {}), (None, {}))
+
+    def test_copilot_servers_in_both_forms_are_refused(self):
+        # Which of them Copilot starts is not documented, so no answer is guessed.
+        for document in ({"mcpServers": {"a": self.SERVER}, "b": self.SERVER},
+                         {"mcpServers": {}, "b": {}}):
+            with self.subTest(document=document), self.assertRaises(ValueError) as caught:
+                clients.servers_in("copilot", document)
+            self.assertIn("both", str(caught.exception))
+            self.assertIn("\"b\"", str(caught.exception))
 
 
 class EntriesToPaste(unittest.TestCase):

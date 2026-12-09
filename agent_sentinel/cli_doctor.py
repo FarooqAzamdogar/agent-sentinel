@@ -32,8 +32,9 @@ For each configuration file (those `clients` finds, or the ones given with
                   command wrap --bridge wrote (bridge.state_of)
 
 A project's configuration is one kept in a project and shared through its
-repository: .mcp.json, .vscode/mcp.json, a project's .cursor/mcp.json, and
-any other --config file inside a folder under version control (config_scope).
+repository: .mcp.json, .vscode/mcp.json, a project's .cursor/mcp.json,
+.github/mcp.json (GitHub Copilot's), and any other --config file inside a
+folder under version control (config_scope).
 The client is likely started in that project (project_of).
 
 and these are checked too: every policy loads, with its warnings; the audit
@@ -529,12 +530,13 @@ def config_scope(path: Path) -> str:
     """"project" or "user" for a configuration file given by its path (doctor --config, wrap --config).
 
     clients.scope_of knows the project files by name (.mcp.json,
-    .vscode/mcp.json, a project's .cursor/mcp.json). Any other file of no
-    known client is a project's too when it is inside a folder under version
-    control: the repository shares it, and decides what is in the folder a
-    client given it is started in. So is one on another machine, which is
-    not looked into (_never_opened). A known user file (Claude Desktop's,
-    the user's Cursor or Windsurf file, Claude Code's ~/.claude.json) stays
+    .vscode/mcp.json, .github/mcp.json, a project's .cursor/mcp.json). Any
+    other file of no known client is a project's too when it is inside a
+    folder under version control: the repository shares it, and decides
+    what is in the folder a client given it is started in. So is one on
+    another machine, which is not looked into (_never_opened). A known user
+    file (Claude Desktop's, the user's Cursor, Windsurf or Copilot file,
+    Claude Code's ~/.claude.json) stays
     the user's, even in a home folder kept under version control.
     """
     scope = clients.scope_of(path)
@@ -547,8 +549,8 @@ def config_scope(path: Path) -> str:
 def project_of(path: Path) -> Path:
     """The folder a client of a project configuration is likely started in: its project's root.
 
-    The folder that holds .mcp.json, .vscode/ or .cursor/; for any other
-    file, the top of its work tree (else the file's own folder).
+    The folder that holds .mcp.json, .vscode/, .github/ or .cursor/; for any
+    other file, the top of its work tree (else the file's own folder).
     """
     if clients.scope_of(path) == "project":
         return clients.project_folder(path)
@@ -577,8 +579,15 @@ def check_config(path: Path, client: str | None, scope: str, note: str) -> Confi
     except ConfigError as exc:
         report.error = printable(str(exc).splitlines()[0], limit=300)
         return report
-    key = CLIENTS[client].servers_key if client in CLIENTS else _guess_key(config.document)
-    servers = config.document.get(key, {})
+    if client in CLIENTS:
+        try:
+            key, servers = clients.servers_in(client, config.document)
+        except ValueError as exc:
+            report.error = str(exc)
+            return report
+    else:
+        key = _guess_key(config.document)
+        servers = config.document.get(key, {})
     report.entries = servers
     if not isinstance(servers, dict):
         report.error = f"\"{key}\" is not an object"

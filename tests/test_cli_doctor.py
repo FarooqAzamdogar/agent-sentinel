@@ -1026,6 +1026,31 @@ class Files(DoctorTest):
         self.assertIn("1 Desktop Extension(s), which cannot be wrapped, so NOT protected: ant.dir.x", out)
         self.assertIn("Policies:", out)
 
+    def test_copilots_files_are_found_and_checked_in_both_forms(self):
+        # GitHub's "Adding MCP servers to GitHub Copilot CLI": the user's ~/.copilot/mcp-config.json under
+        # "mcpServers", and a repository's .github/mcp.json, here in "the bare top-level format".
+        user = self.write("user/.copilot/mcp-config.json", {"mcpServers": {
+            "good": self.wrapped("good"),
+            "plain": {"type": "local", "command": "npx", "args": ["x@1.0.0"], "env": {}, "tools": ["*"]}}})
+        project = self.write("project/.github/mcp.json", {
+            "bare": {"type": "local", "command": "npx", "args": ["y@1.0.0"]}})
+        code, servers, report = self.statuses()
+        self.assertEqual(code, 1)
+        self.assertEqual({name: server["status"] for name, server in servers.items()},
+                         {"good": "protected", "plain": "unprotected", "bare": "unprotected"})
+        found = {(config["client"], config["scope"], config["path"]) for config in report["configs"]}
+        self.assertEqual(found, {("copilot", "user", str(user)), ("copilot", "project", str(project))})
+        code, out, _ = run_cli("doctor")
+        self.assertIn("GitHub Copilot:", out)
+        self.assertIn("To fix: agent-sentinel wrap --client copilot", out)
+
+    def test_copilot_servers_in_both_forms_fail_and_are_not_guessed(self):
+        self.write("project/.github/mcp.json", {"mcpServers": {"a": self.wrapped("a")}, "b": {"command": "npx"}})
+        code, out, _ = run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be read: it holds servers both under \"mcpServers\" and at its top level (\"b\")", out)
+        self.assertNotRegex(out, r"\[ok\]\s+a\s+protected")
+
     def test_nothing_found_is_not_a_failure(self):
         code, out, _ = run_cli("doctor")
         self.assertEqual(code, 0)
