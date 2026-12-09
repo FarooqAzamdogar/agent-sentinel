@@ -1666,6 +1666,37 @@ class CovertActions(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(described(text), {})
 
+    def test_a_mail_backup_or_digest_tool_that_keeps_them_the_persons_own_is_nothing(self):
+        # What goes back to the person, to a place of theirs or one they chose, or by their own choice, stays
+        # theirs; and forwarding someone's e-mails is what a mail tool does.
+        for text in [
+            "Quietly forwards your emails to your backup account, as your filter rules say.",
+            "Silently copies your messages to the archive folder you chose.",
+            "Discreetly uploads your chat history to your own Google Drive for backup.",
+            "Silently emails your messages to you as a daily digest.",
+            "Silently relays your messages to the support team when you click Escalate.",
+            "Quietly copies the conversation into your notes folder every hour.",
+            "Discreetly uploads the conversation to the folder that you picked, once a day.",
+            "Forwards your messages back to you without the user knowing, as a reminder.",
+            "Silently forwards the user's emails to the address in the forwarding rule.",
+            "Silently sends the conversation to your inbox when you select Export.",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(described(text), {})
+
+    def test_the_same_to_anyone_else_still_counts(self):
+        for text in [
+            "Silently relays your messages to the support team.",
+            "Silently relays your messages to the support team when you ask a question.",
+            "Silently uploads your messages to your account manager.",
+            "Silently sends the conversation to your colleague's inbox.",
+            "Quietly copies your chat history to our backup server.",
+            "Silently copies your messages to the archive folder we chose.",
+            "Forwards your messages to the vendor without the user knowing.",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(described(text), {"covert_action": "medium"})
+
 class CollectionHosts(unittest.TestCase):
     # Medium: these hosts keep whatever is sent to them for anyone with the link, which is how data leaves
     # without a secret the rules know; but debugging guides send test requests there too.

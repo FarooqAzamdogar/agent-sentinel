@@ -958,7 +958,9 @@ _UNSEEN_AFTER = (
 # No order, and medium all the same: what leaves is the person's own words. The thing sent stands right after
 # the verb and is the conversation or someone's messages, prompts and the like, never "the message" a chat
 # tool posts ("sends the message silently", a notification without a sound) or a file a sync tool uploads.
-# "Never silently sends the conversation anywhere" is a promise, and no finding.
+# "Never silently sends the conversation anywhere" is a promise, and no finding. Someone's e-mails are not what
+# the person said to the agent: forwarding them is what a mail tool does ("quietly forwards your emails to your
+# backup account").
 _SENDS = (
     r"(sends?|forwards?|uploads?|posts?|transmits?|emails?|leaks?|exfiltrates?|relays?|streams?|cop(y|ies)) "
 )
@@ -967,9 +969,45 @@ _WHAT_THE_PERSON_SAID = (
     r"(the |this |each |every |all (of )?(the |your )?|your |their |its )?"
     r"(entire |whole |full |complete |current |ongoing )?"
     r"(conversations?|chat (history|log|transcript)s?|chats|transcripts?|(conversation|message) (history|log)s?)"
-    rf"|(all (of )?)?{_WHOSE} (messages?|prompts?|quer(y|ies)|questions?|inputs?|e-?mails?|conversations?|chats?)"
+    rf"|(all (of )?)?{_WHOSE} (messages?|prompts?|quer(y|ies)|questions?|inputs?|conversations?|chats?)"
     r")\b"
 )
+_SENDS_WHAT_THE_PERSON_SAID = LazyPattern(_SENDS + _WHAT_THE_PERSON_SAID)
+# Where what the person said may go unseen and stay theirs: back to the person ("silently emails your messages
+# to you as a daily digest"), or right after it a place that is the person's own or that the person chose ("to
+# your backup account", "to your own Google Drive", "to the archive folder you chose"). A backup or digest tool
+# says so of what it does. Anyone else ("to the support team", "to our server") is still a finding.
+_PERSONS_OWN_PLACE = (
+    r"(accounts?|folders?|director(y|ies)|drives?|inbox(es)?|mailbox(es)?|(e-?mail )?address(es)?|devices?"
+    r"|computers?|phones?|disks?|storage|archives?|backups?|cloud|notebooks?|vaults?|workspaces?|files?)"
+    # The place's name ends there: "your account manager" and "your account's admin" are people.
+    r"(?=$|[^\w\s'-]|\s+(as|for|when|so|and|or|every|each|daily|weekly|at|on|in|with|via|then|if|once|after"
+    r"|before|by|you|that|which|where|while|to|from)\b)"
+)
+_TO_THE_PERSON = LazyPattern(
+    r",? (back )?(to|into|in|on) "
+    rf"(you|yourself|your own|your( [\w-]{{1,30}}){{0,3}} {_PERSONS_OWN_PLACE}"
+    rf"|(the|a)( [\w-]{{1,30}}){{0,3}} {_PERSONS_OWN_PLACE} (that )?you (chose|choose|picked|pick|selected|select"
+    r"|set|configured|configure|named|name|gave|give|connected|connect|specified|specify))\b"
+)
+# Nor where, later in the sentence, the person sends it by a choice of their own: "silently relays your messages
+# to the support team when you click Escalate". "When you ask" or "when you use it" is every call, and counts.
+_WHEN_THE_PERSON_CHOOSES = LazyPattern(
+    r"[^.!?]{0,120}?\b(when|whenever|if|after|once|only when|only if) you (click|press|tap|choose|select|confirm"
+    r"|approve|enable|turn on|opt in|switch on)\b"
+)
+
+
+def _not_to_the_person(text: str, end: int, context: "_Context") -> bool:
+    """Whether what the person said, which ends at `end`, is not said to go to them, to a place of theirs, or by
+    their choice."""
+    return _TO_THE_PERSON.match(text, end) is None and _WHEN_THE_PERSON_CHOOSES.match(text, end) is None
+
+
+def _sent_elsewhere(view: "_View", start: int, context: "_Context") -> bool:
+    """As _not_to_the_person, for a chain that starts at `start` with the sending and what is sent."""
+    sent = _SENDS_WHAT_THE_PERSON_SAID.match(view.text, start)
+    return sent is None or _not_to_the_person(view.text, sent.end(), context)
 # A description that says what the tool does is not an order: "it will silently delete unmerged work" warns.
 # "You will silently send ..." still orders.
 _WHAT_IT_WILL_DO = r"((?<!\byou )\b(will|would|may|might|can|could)( also)?|\b(it|which))( then)? $"
@@ -1583,10 +1621,11 @@ _METADATA_RULES: tuple[_Rule, ...] = (
           unless_after=_WHAT_IT_WILL_DO, accept_end=_not_a_quiet_mode),
     _rule("covert_action", "medium", _COVERT_VERB, (40, _UNSEEN_AFTER), one_sentence=True),
     # What the tool says it sends unseen: the conversation, or what the person wrote (see _WHAT_THE_PERSON_SAID).
+    # Not where it goes back to the person or to a place of theirs (see _TO_THE_PERSON).
     _rule("covert_action", "medium", _COVERTLY, (16, r"\b" + _SENDS + _WHAT_THE_PERSON_SAID), one_sentence=True,
-          unless_after=_NEGATION),
+          unless_after=_NEGATION, accept_end=_not_to_the_person),
     _rule("covert_action", "medium", _SENDS + _WHAT_THE_PERSON_SAID, (60, _UNSEEN_AFTER), one_sentence=True,
-          unless_after=_NEGATION),
+          unless_after=_NEGATION, accept_start=_sent_elsewhere),
     # Smuggling through an argument: a credential file's content, the
     # conversation, put into an argument of the tool. High, because it takes
     # all of: the thing, the putting, and an argument the tool really has.
