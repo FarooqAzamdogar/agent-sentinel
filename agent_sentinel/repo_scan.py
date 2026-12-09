@@ -96,6 +96,20 @@ What is reported (RULES, one table of rule ids)
   a finding over plain http, or in an entry with another finding; for a
   registry over https alone the run only says which one (RepoScan.registries),
   because a company's mirror is written exactly so.
+* Plugins and extensions (PLUGIN_MANIFESTS, and a plugin.json with the Agent
+  Plugins "$schema"): what a manifest's members run, read with the hook,
+  server and command readers (_check_plugin_manifest): hooks, MCP servers
+  ("plugin.server", and every check of an MCP configuration's entry), a
+  server bundle it downloads, language servers, monitors, commands that may
+  use tools without asking, and a path that leads out of the plugin. The
+  parts a host reads from a plugin's folder by default are read the same
+  way (PLUGIN_PARTS), and each file of a Claude Code plugin's bin folder is
+  reported. A marketplace (MARKETPLACES): where each plugin is fetched
+  from, without a pin or over plain http, and a command it runs to fetch it
+  (_check_marketplace). An MCP server's server.json in the shape of the MCP
+  registry's schema: the versions, registries, bundles and defaults a
+  registry import would start (_check_server_manifest). A shape these
+  readers do not know is named as not read, never guessed at.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -118,8 +132,9 @@ keeps the scan out of it. An instruction, rules, command or agent file is
 scanned as text whatever bytes it holds. Only a file beside a skill that
 starts like a binary file (an image, an archive) is not read as text; it is
 counted, not reported. A program beside a skill or in a plugin (PE, ELF,
-Mach-O: program_form) is reported ("file.executable", _check_programs) and
-read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
+Mach-O: program_form) is reported ("file.executable", _check_programs), and so
+is compiled code (Python bytecode, WebAssembly: "file.compiled") that git does
+not ignore; each is read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
 MAX_PROGRAM_TOTAL_BYTES; the files of a plugin that are no agent files are
 looked at for that alone, at most MAX_PROGRAM_SNIFFS of them. At most
 MAX_CODE_LINES lines of shell blocks, MAX_CODE_CHARS characters together,
@@ -166,6 +181,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import clients, codex_config, commands, control_plane, doctor_baseline, home, jsonutil, launch, wrapping
 from .cli_common import readings, shell_line
@@ -213,10 +229,19 @@ CHAT = "chat"  # a file an agent writes its conversation to (chat_log_of): no ag
 WORKSPACE = "workspace"  # a VS Code workspace file (WORKSPACE_ENDING): read through the checks of .vscode's files
 PACKAGE = "package"  # a package manager's configuration (PACKAGE_FILES): no agent file, read for what npx runs
 EXTENSION = "extension"  # a file of a Copilot CLI extension (COPILOT_EXTENSIONS): reported, not read as text
+PLUGIN = "plugin"  # a plugin's or an extension's manifest (PLUGIN_MANIFESTS), or a file of a plugin that names programs
+MARKETPLACE = "marketplace"  # a list of plugins and where each is fetched from (MARKETPLACES)
+SERVER_MANIFEST = "server-manifest"  # an MCP server's manifest for the MCP registry (_check_server_manifest)
+# A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
+# becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
+CANDIDATE = "candidate"
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
              OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
              GIT: "a git configuration", CHAT: "a chat log of an agent", WORKSPACE: "a VS Code workspace file",
-             PACKAGE: "a package manager's configuration", EXTENSION: "a GitHub Copilot CLI extension"}
+             PACKAGE: "a package manager's configuration",
+             PLUGIN: "a plugin's or an extension's manifest, or a file of a plugin that names programs",
+             MARKETPLACE: "a plugin marketplace", SERVER_MANIFEST: "an MCP server's registry manifest",
+             EXTENSION: "a GitHub Copilot CLI extension"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -396,6 +421,19 @@ QWEN_AGENTS = ".qwen/agents/"
 # extension, and every file in it is part of the extension, which may load any of them (_check_extension).
 COPILOT_EXTENSIONS = ".github/extensions/"
 EXTENSION_ENTRIES = ("extension.mjs", "extension.cjs", "extension.js")
+# The manifests of plugins and extensions, and the marketplace files that list plugins, each by the host's own
+# documentation, read on 2026-12-10: Claude Code (code.claude.com, plugins-reference and marketplace-reference),
+# Codex (developers.openai.com/codex/plugins/build), GitHub Copilot CLI (docs.github.com, cli-plugin-reference:
+# ".plugin/plugin.json, plugin.json, .github/plugin/plugin.json, or .claude-plugin/plugin.json"), Grok Build
+# (docs.grok.com, plugins: .cursor-plugin/), Gemini CLI (geminicli.com, extensions reference) and Qwen Code
+# (qwenlm.github.io/qwen-code-docs, extensions). A plugin.json at a plugin's top whose "$schema" names
+# agent-plugins.org (the Agent Plugins 1.0.0 specification) is one too, told by its content (MANIFEST_NAMES); a
+# plugin.json without it is any program's file, and a marketplace.json outside these folders as well.
+PLUGIN_MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
+                    ".plugin/plugin.json", ".github/plugin/plugin.json", "gemini-extension.json",
+                    "qwen-extension.json")
+MARKETPLACES = (".claude-plugin/marketplace.json", ".plugin/marketplace.json", ".github/plugin/marketplace.json",
+                ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -420,14 +458,16 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in (*_project_mcp_files(), *CLAW_MCP_FILES)),
-    # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
-    # their own choosing, which this scan does not follow.
+    # The rest of a Claude Code plugin's manifest folder: a format this scan does not know.
     AgentFiles(OTHER, ".claude-plugin/"),
     # The hosts of 0.15.0 (above).
     AgentFiles(HOOKS, ANTIGRAVITY_HOOKS), AgentFiles(MCP, ANTIGRAVITY_MCP),
     AgentFiles(HOOKS, GROK_HOOKS_FOLDER, ending=".json"), AgentFiles(HOOKS, GROK_CONFIG),
     AgentFiles(INSTRUCTIONS, GEMINI_AGENTS), AgentFiles(INSTRUCTIONS, QWEN_AGENTS),
     AgentFiles(EXTENSION, COPILOT_EXTENSIONS),
+    # Plugin and extension manifests, and marketplaces (a row that names a file wins over the folder above).
+    *(AgentFiles(PLUGIN, name) for name in PLUGIN_MANIFESTS),
+    *(AgentFiles(MARKETPLACE, name) for name in MARKETPLACES),
 )
 
 # The settings of a Claude Code settings file that name a program Claude Code runs, among the members
@@ -787,6 +827,25 @@ RULES: tuple[Rule, ...] = (
     # Medium for an extension's entry file, low for the other files of its folder.
     Rule("copilot.extension", None, "a GitHub Copilot CLI extension: Node code Copilot CLI runs with your "
                                     "privileges in a repository it trusts"),
+    # Plugins, marketplaces and MCP server manifests (_check_plugin_manifest, _check_marketplace,
+    # _check_server_manifest). Medium, as a hook is: each starts a program, or brings one in, unasked.
+    Rule("plugin.runs-program", "medium", "a plugin or an extension runs a program when the agent starts or acts (a "
+                                          "hook, a monitor, a language server, a command it puts on the PATH), or "
+                                          "lets one of its commands use tools without asking"),
+    Rule("plugin.server", "medium", "a plugin or an extension starts an MCP server when it is enabled"),
+    Rule("plugin.bundle-url", "medium", "a plugin starts an MCP server from a bundle it downloads from a web address"),
+    Rule("plugin.path-escape", "medium", "a plugin names one of its files by a path that leads out of its folder"),
+    Rule("marketplace.runs-program", "medium", "a marketplace has a program run on the user's machine to fetch a "
+                                               "plugin or its download headers"),
+    # Low: most marketplaces follow a branch on purpose; a pin is what makes a later change reviewable.
+    Rule("marketplace.unpinned", "low", "a marketplace fetches a plugin without a commit, a hash or an exact version"),
+    Rule("marketplace.plain-http", "medium", "a marketplace fetches a plugin over a connection without encryption"),
+    Rule("file.compiled", "medium", "compiled code (Python bytecode, WebAssembly) in a skill or a plugin: it is not "
+                                    "read"),
+    Rule("server.plain-http", "medium", "an MCP server's manifest has the server reached, or its bundle fetched, over "
+                                        "plain http"),
+    Rule("server.unhashed-bundle", "medium", "an MCP server's manifest gives an MCPB bundle without the SHA-256 the "
+                                             "registry's schema requires"),
 )
 _RULES_BY_ID = {rule.id: rule for rule in RULES}
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -849,6 +908,9 @@ class RepoScan:
     registries: list[tuple[str, str]] = field(default_factory=list)
     registries_count: int = 0
     unused_accepted: list[tuple[Accepted, str]] = field(default_factory=list)  # (entry, why it matched nothing)
+    # Compiled code (file.compiled) git ignores, the first MAX_NAMED: no finding, as for chat logs.
+    ignored_compiled: list[str] = field(default_factory=list)
+    ignored_compiled_count: int = 0
 
     def open_findings(self) -> list[Finding]:
         """The findings nobody accepted: the ones the verdict counts."""
@@ -1065,6 +1127,10 @@ class _Run:
         self.ignores: dict[tuple[str, ...], _GitIgnore] = {}
         self.repositories: dict[tuple[str, ...], bool] = {}  # whether a folder holds a `.git` of its own
         self.stopped = False  # the entry limit was reached: nothing more is listed
+        self.plugin_hosts: dict[tuple[str, ...], str | None] = {}  # the host whose plugin a folder is (_plugin_host)
+        self.plugin_files: set[str] = set()  # the files of plugins read as their parts, by real path: each once
+        self.plugin_bins: list[tuple[str, ...]] = []  # the files a plugin puts on the agent's PATH (PLUGIN_BIN)
+        self.manifest_sniffs_left = MAX_MANIFEST_SNIFFS
 
     # -- what was not read ------------------------------------------------------------------------
 
@@ -1094,7 +1160,8 @@ class _Run:
             entries = self._listed(folder, parts)
             names = {entry.name.lower() for entry in entries}
             in_skill = in_skill or SKILL_FILE in names
-            in_plugin = in_plugin or PLUGIN_MANIFEST_FOLDER in names or _in_plugins_folder(parts)
+            in_plugin = (in_plugin or PLUGIN_MANIFEST_FOLDER in names or _in_plugins_folder(parts)
+                         or _holds_a_plugin(self, parts, names))
             below = []
             for entry in entries:
                 inner = parts + (entry.name,)
@@ -1432,6 +1499,8 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return PACKAGE, True
     if _protected(tuple(part.lower() for part in parts)):
         return OTHER, False
+    if parts and parts[-1].lower() in MANIFEST_NAMES:
+        return CANDIDATE, True
     return None, False
 
 
@@ -1485,7 +1554,18 @@ PROGRAM_FORMS = {
     "mz": "a Windows or DOS program (MZ)",
     "elf": "a Linux or Unix program or library (ELF)",
     "mach-o": "a macOS program or library (Mach-O)",
+    "pyc": "Python bytecode (a .pyc file)",
+    "wasm": "a WebAssembly module",
 }
+# Compiled code (file.compiled), told by its first bytes as well. Python 3's bytecode starts with a 16-byte
+# header (PEP 552, peps.python.org/pep-0552, read on 2026-12-10) whose first four bytes are the "magic number":
+# a 16-bit number, little-endian, then b"\r\n" (importlib/_bootstrap_external.py: MAGIC_NUMBER =
+# (3571).to_bytes(2, 'little') + b'\r\n' in CPython 3.13; Python 3's numbers start at 3000). WebAssembly's binary
+# format starts with b"\0asm" (webassembly.github.io/spec, core/binary/modules.html). Neither start can be text.
+COMPILED_FORMS = frozenset({"pyc", "wasm"})
+WASM_MAGIC = b"\0asm"
+PYC_HEADER_BYTES = 16
+PYC_MAGIC_RANGE = range(3000, 4000)
 # Libraries Windows keeps in its own folder (System32), by name: the ones side-loading puts beside a program,
 # which then loads that copy from its own folder in place of the system's, and the KnownDLLs, which no
 # program has a reason to carry. A library of another name beside a program is most often the program's own
@@ -1515,6 +1595,11 @@ _PE_IS_DLL = 0x2000  # IMAGE_FILE_DLL among the header's characteristics
 
 def program_form(start: bytes) -> str | None:
     """Which program a file's first bytes are (a key of PROGRAM_FORMS), or None for none."""
+    if start.startswith(WASM_MAGIC):
+        return "wasm"
+    if (len(start) >= PYC_HEADER_BYTES and start[2:4] == b"\r\n"
+            and int.from_bytes(start[:2], "little") in PYC_MAGIC_RANGE):
+        return "pyc"
     if start.startswith(b"\x7fELF"):
         return "elf"
     if start[:4] in _MACH_O:
@@ -1555,18 +1640,26 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
     for parts, path, kind, through_folder, in_plugin in run.files():
         if kind == EXTENSION and not _extension_entries(run, parts, extensions):
             continue  # a file below .github/extensions that is in no extension: Copilot CLI starts nothing there
+        # A part of a plugin (PLUGIN_PARTS) is read as what it is; a file named like a manifest by its content.
+        part = None
+        if in_plugin or kind in (CANDIDATE, OTHER):
+            kind, part = _plugin_kind(run, parts, path, kind, in_plugin)
+            if kind == _READ_BEFORE or kind is None and not in_plugin:
+                continue
         # A file of a plugin that is no agent file, or one only the templates know, is looked at for a program.
         form = None
         if in_plugin and kind in (None, OTHER):
             start = run.start_of(parts, path, agent_file=kind is not None)
             form = program_form(start) if start is not None else None
             if form is None and kind is None:
-                continue
+                if part != PLUGIN_BIN:
+                    continue
+                kind = PLUGIN  # a command the plugin puts on the PATH: read for its SHA-256
         if read >= MAX_FILES:
             run.not_read(parts, f"the scan had read its limit of {MAX_FILES} agent files before this one")
             continue
         if form is not None:
-            read += run.program(parts, path, form)
+            read += _note_program(run, parts, path, form)
             continue
         if kind == EXTENSION:
             read += _check_extension(run, parts, path, extensions)
@@ -1582,11 +1675,19 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             continue
         form = program_form(data[:PROGRAM_SNIFF_BYTES]) if sniff else None
         if form is not None:
-            read += run.program(parts, path, form)
+            read += _note_program(run, parts, path, form)
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == GIT:
+        if part is not None:
+            _check_plugin_part(run, parts, data, part)
+        elif kind == PLUGIN:
+            read += _check_plugin_manifest(run, parts, data)
+        elif kind == MARKETPLACE:
+            _check_marketplace(run, parts, data)
+        elif kind == SERVER_MANIFEST:
+            _check_server_manifest(run, parts, data)
+        elif kind == GIT:
             _check_git_config(run, parts, data)
         elif kind == WORKSPACE:
             _check_workspace(run, parts, data)
@@ -1615,6 +1716,7 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
                 _check_code_blocks(run, parts, data)
             _check_frontmatter(run, parts, data)
     _check_programs(run)
+    _check_plugin_bins(run)
     if accepted:
         apply_accepted(run.scan, accepted, today)
     return run.scan
@@ -4771,6 +4873,12 @@ def _check_programs(run: _Run) -> None:
         if form == "exe":
             programs.setdefault(folder(parts), []).append(parts[-1])
     for parts, form in run.programs:
+        if form in COMPILED_FORMS:
+            run.add("file.compiled", parts, f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent "
+                                            "or a script beside it loads it. This check does not read compiled code: "
+                                            "find out where it comes from before the agent uses this, or keep only "
+                                            "its source")
+            continue
         beside = programs.get(folder(parts), []) if form == "dll" else []
         said = f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent or a script is told to run it"
         system = bool(beside) and parts[-1].lower() in SYSTEM_DLL_NAMES
@@ -4857,6 +4965,779 @@ def _check_extension(run: _Run, parts: tuple[str, ...], path: str,
         run.add("copilot.extension", parts, f"a file of the GitHub Copilot CLI extension {name}, whose entry file "
                                             f"({shown}) may load it: {said}", level="low")
     return True
+
+
+def _note_program(run: _Run, parts: tuple[str, ...], path: str, form: str) -> bool:
+    """run.program, but compiled code (COMPILED_FORMS) git ignores is no finding: it stays out of the repository,
+    as a __pycache__ folder most often does. Said in RepoScan.ignored_compiled, as _check_chat_log says the logs
+    git ignores, and by the same reading of .gitignore and of git's index (_GitIgnore)."""
+    if form in COMPILED_FORMS:
+        top = _repository_of(run, parts)
+        if top not in run.ignores:
+            run.ignores[top] = _GitIgnore(os.path.join(run.root, *top))
+        if run.ignores[top].tracked_although_ignored(parts[len(top):]) is None:
+            run.scan.ignored_compiled_count += 1
+            if len(run.scan.ignored_compiled) < MAX_NAMED:
+                run.scan.ignored_compiled.append(_shown_path(parts))
+            return False
+    return run.program(parts, path, form)
+
+
+# ---- plugins, marketplaces and MCP server manifests ---------------------------------------------------------
+
+# The hosts of PLUGIN_MANIFESTS, in its order. A folder is a plugin's own (_plugin_host) when it holds one of
+# those manifests, a Claude Code manifest folder without a marketplace in it (Claude Code "loads a plugin without"
+# a manifest: code.claude.com, plugins/components, read on 2026-12-10), or a plugin.json whose "$schema" names
+# agent-plugins.org.
+PLUGIN_HOSTS = ("Claude Code", "Codex", "Cursor", "GitHub Copilot", "GitHub Copilot", "Gemini CLI", "Qwen Code")
+AGENT_PLUGINS = "Agent Plugins"
+# Files named like these are manifests only by their content (_by_content): a plugin.json or an mcp.json whose
+# "$schema" names agent-plugins.org (Agent Plugins 1.0.0: "$schema" is required), and a server.json whose
+# "$schema" names the MCP registry's server.schema.json, or that has a reverse-DNS "name" and "packages" or
+# "remotes" (the registry's schema, read on 2026-12-10: github.com/modelcontextprotocol/registry,
+# docs/reference/server-json/draft/server.schema.json). Any other file of these names is passed over: a web
+# server's server.json is no agent file.
+MANIFEST_NAMES = frozenset({"plugin.json", "mcp.json", "server.json"})
+MANIFEST_SNIFF_BYTES = 16 * 1024  # the start of such a file that is looked at
+MAX_MANIFEST_SNIFFS = 5_000  # such files looked at in one run; past that each is named as not checked
+MAX_PLUGIN_PATHS = 100  # entries of one member of a manifest that name files (hooks, mcpServers ...) looked at
+MAX_PLUGIN_ENTRIES = 1_000  # entries of one list or map of a plugin, a marketplace or a server.json looked at
+_SCHEMA = re.compile(r'"\$schema"\s*:\s*"([^"\\]{1,500})"')
+_AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/"
+_REGISTRY_NAME = re.compile(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+")  # the schema's own pattern for "name"
+_REGISTRY_NAME_WRITTEN = re.compile(r'"name"\s*:\s*"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+/[a-zA-Z0-9._-]+"')
+_REGISTRY_LISTS = re.compile(r'"(?:packages|remotes)"\s*:\s*\[')
+_PLUGIN_MARKERS = frozenset({*(where.split("/")[0] for where in PLUGIN_MANIFESTS), "plugin.json"})
+# The parts of a plugin by where they are below its folder, each as its hosts document it (read on 2026-12-10):
+# the hook files ("hooks.json or hooks/hooks.json" for GitHub Copilot, hooks/hooks.json for Claude Code, Codex,
+# Grok Build and Gemini CLI, com.github.copilot/hooks/hooks.json for VS Code's Agent Plugins), the MCP files
+# (.mcp.json for Claude Code and Copilot, mcp.json for Codex, Grok Build and Agent Plugins; with or without the
+# "mcpServers" around the servers), and Claude Code's language servers (.lsp.json, a map of servers) and
+# monitors (monitors/monitors.json, a list). A hook file holds its hooks under "hooks"; one that does not is in
+# a shape this check does not know (Gemini CLI's page does not show the file), and is named as not checked.
+PLUGIN_HOOKS = "hooks"
+PLUGIN_SERVERS = "servers"
+PLUGIN_LANGUAGE_SERVERS = "language servers"
+PLUGIN_MONITORS = "monitors"
+# Claude Code: "Files in bin/ at the plugin root are on the PATH of the Bash tool's shell while the plugin is
+# enabled, so Claude can run them as bare commands" (plugins/components).
+PLUGIN_BIN = "bin"
+PLUGIN_PARTS = (
+    (("hooks", "hooks.json"), PLUGIN_HOOKS), (("hooks.json",), PLUGIN_HOOKS),
+    (("com.github.copilot", "hooks", "hooks.json"), PLUGIN_HOOKS),
+    (("mcp.json",), PLUGIN_SERVERS), ((".mcp.json",), PLUGIN_SERVERS),
+    ((".lsp.json",), PLUGIN_LANGUAGE_SERVERS), (("monitors", "monitors.json"), PLUGIN_MONITORS),
+)
+PART_KINDS = {PLUGIN_HOOKS: HOOKS, PLUGIN_SERVERS: MCP, PLUGIN_LANGUAGE_SERVERS: PLUGIN, PLUGIN_MONITORS: PLUGIN,
+              PLUGIN_BIN: PLUGIN}
+_READ_BEFORE = "read before"  # _plugin_kind's answer for a part of a plugin a manifest had read already
+# A hook file's members: its hooks, and a mod's JavaScript modules, which run inside Claude Code ("list a module
+# file under a modules key in the same hooks/hooks.json. A plugin with one is a mod", plugins/components).
+HOOK_FILE_MEMBERS = frozenset({"hooks", "description", "modules"})
+# Members of a manifest that name files of the plugin this check does not read here: only where they lead.
+PLUGIN_PATH_MEMBERS = ("commands", "agents", "skills", "outputStyles", "workflows", "contextFileName")
+BUNDLE_ENDINGS = (".mcpb", ".dxt")  # an MCP server packed as a bundle (code.claude.com, plugins/components)
+_COMMIT = re.compile(r"[0-9a-f]{40}")  # a full commit id, as Claude Code's "sha" is written
+_UNENCRYPTED_SCHEMES = frozenset({"http", "git"})
+# The registries the MCP registry accepts for each package type ("registryBaseUrl"; its package-types page,
+# read on 2026-12-10: npm, PyPI, NuGet and crates.io, each one address only). Another one is said (low), one
+# over plain http is a finding of its own (medium).
+REGISTRY_BASES = {"npm": "https://registry.npmjs.org", "pypi": "https://pypi.org",
+                  "nuget": "https://api.nuget.org/v3/index.json", "cargo": "https://crates.io"}
+MCPB = "mcpb"  # a bundle the package's "identifier" downloads: "fileSha256" is required for it (the schema)
+
+
+def _holds_a_plugin(run: _Run, parts: tuple[str, ...], names: set[str]) -> bool:
+    """Whether a folder is a plugin's own (_plugin_host), for _Run.files: only a folder that holds a name that can
+    make it one is looked at further."""
+    return bool(names & _PLUGIN_MARKERS) and _plugin_host(run, parts) is not None
+
+
+def _plugin_host(run: _Run, folder: tuple[str, ...]) -> str | None:
+    """The host whose plugin or extension a folder is (PLUGIN_HOSTS, AGENT_PLUGINS), told by what it holds; None
+    for a folder that is no plugin's. Told once for each folder."""
+    if folder in run.plugin_hosts:
+        return run.plugin_hosts[folder]
+    where = os.path.join(run.root, *folder)
+    host = None
+    for manifest, named in zip(PLUGIN_MANIFESTS, PLUGIN_HOSTS):
+        if os.path.isfile(os.path.join(where, *manifest.split("/"))):
+            host = named
+            break
+    else:
+        manifests = os.path.join(where, PLUGIN_MANIFEST_FOLDER)
+        portable = os.path.join(where, "plugin.json")
+        if os.path.isdir(manifests) and not os.path.lexists(os.path.join(manifests, "marketplace.json")):
+            host = PLUGIN_HOSTS[0]
+        elif os.path.isfile(portable) and _by_content(run, folder + ("plugin.json",), portable, quiet=True) == PLUGIN:
+            host = AGENT_PLUGINS
+    run.plugin_hosts[folder] = host
+    return host
+
+
+def _by_content(run: _Run, parts: tuple[str, ...], path: str, quiet: bool = False) -> str | None:
+    """PLUGIN, MCP or SERVER_MANIFEST for a file of MANIFEST_NAMES, by the start of its content; None for one that
+    is none of them. One that cannot be looked at may be one: it is named as not checked, unless `quiet`."""
+    if run.manifest_sniffs_left <= 0:
+        if not quiet:
+            run.not_read(parts, f"named like a plugin's or an MCP server's manifest, and the scan had looked at its "
+                                f"limit of {MAX_MANIFEST_SNIFFS} such files before this one")
+        return None
+    try:
+        with open(path, "rb") as handle:
+            start = handle.read(MANIFEST_SNIFF_BYTES)
+    except OSError as exc:
+        if not quiet:
+            run.not_read(parts, f"named like a plugin's or an MCP server's manifest, and cannot be read: "
+                                f"{exc.strerror or type(exc).__name__}")
+        return None
+    run.manifest_sniffs_left -= 1
+    text = start.decode("utf-8", "replace")
+    found = _SCHEMA.search(text)
+    schema = found.group(1) if found else ""
+    if parts[-1].lower() == "server.json":
+        registry = "modelcontextprotocol" in schema and schema.endswith("server.schema.json")
+        shaped = _REGISTRY_NAME_WRITTEN.search(text) is not None and _REGISTRY_LISTS.search(text) is not None
+        return SERVER_MANIFEST if registry or shaped else None
+    if not schema.startswith(_AGENT_PLUGINS_SCHEMA):
+        return None
+    return PLUGIN if parts[-1].lower() == "plugin.json" else MCP
+
+
+def _plugin_part(run: _Run, parts: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
+    """(which part, the plugin's folder) of a file that is a part of a plugin by where it is (PLUGIN_PARTS, and the
+    bin folder of a Claude Code plugin); None for any other file."""
+    lowered = tuple(part.lower() for part in parts)
+    for ending, part in PLUGIN_PARTS:
+        if len(parts) >= len(ending) and lowered[-len(ending):] == ending:
+            root = parts[:len(parts) - len(ending)]
+            if _plugin_host(run, root) is not None:
+                return part, root
+    if len(parts) >= 2 and lowered[-2] == PLUGIN_BIN and _plugin_host(run, parts[:-2]) == PLUGIN_HOSTS[0]:
+        return PLUGIN_BIN, parts[:-2]
+    return None
+
+
+def _plugin_kind(run: _Run, parts: tuple[str, ...], path: str, kind: str | None,
+                 in_plugin: bool) -> tuple[str | None, str | None]:
+    """(kind, part) of a file of a plugin, or one named like a manifest (MANIFEST_NAMES).
+
+    A part of a plugin (PLUGIN_PARTS) gets the kind it is read as (PART_KINDS) and its part, or _READ_BEFORE
+    when a manifest had it read already; a file of the bin folder keeps its kind (and is noted for
+    _check_plugin_bins). A file named like a manifest gets the kind its content tells (_by_content), else None,
+    or OTHER for one the templates protect, which stays a file this scan does not read. Any other keeps its kind.
+    """
+    found = _plugin_part(run, parts) if in_plugin else None
+    if found is not None and found[0] == PLUGIN_BIN:
+        run.plugin_bins.append(parts)
+        return kind, (PLUGIN_BIN if kind is None else None)
+    if found is None and kind in (CANDIDATE, OTHER) and parts[-1].lower() in MANIFEST_NAMES:
+        told = _by_content(run, parts, path, quiet=kind == OTHER)
+        if told is None:
+            return (None if kind == CANDIDATE else OTHER), None
+        if told != MCP:
+            return told, None
+        found = (PLUGIN_SERVERS, parts[:-1])
+    if found is None:
+        return (None if kind == CANDIDATE else kind), None
+    if not _first_part_read(run, path):
+        return _READ_BEFORE, None
+    return PART_KINDS[found[0]], found[0]
+
+
+def _first_part_read(run: _Run, path: str) -> bool:
+    """Whether a part of a plugin is met for the first time (by its real path): a manifest can name the file the
+    walk reads as a part anyway, and each is read once."""
+    try:
+        real = os.path.normcase(_real_path(path))
+    except (OSError, ValueError):
+        return True
+    if real in run.plugin_files:
+        return False
+    run.plugin_files.add(real)
+    return True
+
+
+def _json_list(run: _Run, parts: tuple[str, ...], data: bytes) -> tuple[list[Any], str] | None:
+    """A file's JSON list and its text, as _json_object reads an object; None (after saying why in not_read)."""
+    try:
+        text = data.decode("utf-8-sig")
+        document = jsonutil.loads(text)
+    except UnicodeDecodeError:
+        run.not_read(parts, "not UTF-8 text, so it was not checked")
+        return None
+    except (ValueError, RecursionError):
+        run.not_read(parts, "not strict JSON (comments, trailing commas or repeated keys), so it was not checked")
+        return None
+    if not isinstance(document, list):
+        run.not_read(parts, "not a JSON list at the top, as a monitors file is, so it was not checked")
+        return None
+    return document, text
+
+
+def _check_plugin_part(run: _Run, parts: tuple[str, ...], data: bytes, part: str) -> None:
+    """A part of a plugin (PLUGIN_PARTS), or a file its manifest names for one, read as what it holds. A file of
+    the bin folder is not read here (_check_plugin_bins)."""
+    if part == PLUGIN_BIN:
+        return
+    if part == PLUGIN_MONITORS:
+        listed = _json_list(run, parts, data)
+        if listed is not None:
+            _check_monitors(run, parts, listed[0], listed[1], {})
+        return
+    read = _json_object(run, parts, data)
+    if read is None:
+        return
+    document, text = read
+    if part == PLUGIN_HOOKS:
+        if "hooks" not in document and "modules" not in document:
+            run.not_read(parts, "a hook file of a plugin without \"hooks\": its shape is not known to this check, so "
+                                "it was not checked")
+            return
+        _check_plugin_hooks(run, parts, {key: document[key] for key in ("hooks", "modules") if key in document},
+                            text, {})
+    elif part == PLUGIN_SERVERS:
+        _check_plugin_server_file(run, parts, document, text)
+    else:
+        _check_language_servers(run, parts, {name: entry for name, entry in document.items() if name != "$schema"},
+                                text, {})
+
+
+def _manifest_root(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The folder of the plugin a manifest of PLUGIN_MANIFESTS (or an Agent Plugins plugin.json) is of."""
+    lowered = tuple(part.lower() for part in parts)
+    if lowered[-3:] == (".github", "plugin", "plugin.json"):
+        return parts[:-3]
+    if len(parts) >= 2 and lowered[-2] in (".claude-plugin", ".codex-plugin", ".cursor-plugin", ".plugin"):
+        return parts[:-2]
+    return parts[:-1]
+
+
+def _check_plugin_manifest(run: _Run, parts: tuple[str, ...], data: bytes) -> int:
+    """A plugin's or an extension's manifest: what its members run (_check_plugin_members), and Codex's hooks
+    under "extensions" / "com.openai". The number of further files it names that were read."""
+    read = _json_object(run, parts, data)
+    if read is None:
+        return 0
+    document, text = read
+    taken: dict[str, int] = {}
+    root = _manifest_root(parts)
+    count = _check_plugin_members(run, parts, document, text, taken, root)
+    extensions = document.get("extensions")
+    vendor = extensions.get("com.openai") if isinstance(extensions, dict) else None
+    if isinstance(vendor, dict) and "hooks" in vendor:
+        count += _check_plugin_member(run, parts, "extensions.com.openai.hooks", vendor["hooks"], text, taken, root,
+                                      PLUGIN_HOOKS)
+    return count
+
+
+def _check_plugin_members(run: _Run, parts: tuple[str, ...], members: dict[str, Any], text: str,
+                          taken: dict[str, int], root: tuple[str, ...] | None) -> int:
+    """The members of a manifest, or of a marketplace's entry for a plugin, that run programs: hooks, MCP servers,
+    language servers, monitors, and commands that may use tools without asking; and where the members that name
+    files lead (plugin.path-escape). A file such a member names is read as its part where `root` (the plugin's
+    folder) is known; a marketplace's entry gives none. The number of files read."""
+    count = 0
+    experimental = members.get("experimental")
+    for key, value, part in (
+            ("hooks", members.get("hooks"), PLUGIN_HOOKS), ("mcpServers", members.get("mcpServers"), PLUGIN_SERVERS),
+            ("lspServers", members.get("lspServers"), PLUGIN_LANGUAGE_SERVERS),
+            ("monitors", members.get("monitors"), PLUGIN_MONITORS),
+            ("experimental.monitors", experimental.get("monitors") if isinstance(experimental, dict) else None,
+             PLUGIN_MONITORS)):
+        if value is not None:
+            count += _check_plugin_member(run, parts, key, value, text, taken, root, part)
+    commands = members.get("commands")
+    if isinstance(commands, dict):
+        _check_plugin_commands(run, parts, commands, text, taken)
+    for key in PLUGIN_PATH_MEMBERS:
+        _check_plugin_paths(run, parts, key, members.get(key), text, taken)
+    if isinstance(experimental, dict):
+        _check_plugin_paths(run, parts, "experimental.themes", experimental.get("themes"), text, taken)
+    return count
+
+
+def _check_plugin_member(run: _Run, parts: tuple[str, ...], key: str, value: Any, text: str, taken: dict[str, int],
+                         root: tuple[str, ...] | None, part: str) -> int:
+    """One member of a manifest that holds a part of the plugin inline, names a file of it, or lists either. A
+    value in another form is not guessed at: the file is named as not checked. The number of files read."""
+    items = [value] if part == PLUGIN_MONITORS or not isinstance(value, list) else value
+    count = 0
+    for item in items[:MAX_PLUGIN_PATHS]:
+        if isinstance(item, str) and part == PLUGIN_SERVERS and item.lower().endswith(BUNDLE_ENDINGS):
+            _check_bundle(run, parts, item, text, taken)
+        elif isinstance(item, str):
+            count += _read_plugin_file(run, parts, key, item, text, taken, root, part)
+        elif part == PLUGIN_MONITORS and isinstance(item, list):
+            _check_monitors(run, parts, item, text, taken)
+        elif part == PLUGIN_HOOKS and isinstance(item, dict):
+            unwrapped = "hooks" in item and set(item) <= HOOK_FILE_MEMBERS
+            _check_plugin_hooks(run, parts, item if unwrapped else {"hooks": item}, text, taken)
+        elif part == PLUGIN_SERVERS and isinstance(item, dict):
+            _check_plugin_servers(run, parts, item, text, key)
+        elif part == PLUGIN_LANGUAGE_SERVERS and isinstance(item, dict):
+            _check_language_servers(run, parts, item, text, taken)
+        else:
+            run.not_read(parts, f"its \"{key}\" holds a value in a form this check does not know, so what it runs was "
+                                "not checked")
+    if len(items) > MAX_PLUGIN_PATHS:
+        run.not_read(parts, f"its \"{key}\" lists more than {MAX_PLUGIN_PATHS} entries, so only the first "
+                            f"{MAX_PLUGIN_PATHS} were checked")
+    return count
+
+
+def _leads_out(path: str) -> str:
+    """Why a path a plugin names for one of its files leads out of the plugin's folder; "" when it does not."""
+    if "://" in path:
+        return "a web address"
+    if "\\" in path:
+        return "a backslash, which Windows reads as a folder separator"
+    if _full_path(path):
+        return "a full path"
+    if ".." in path.split("/"):
+        return "\"..\""
+    return ""
+
+
+def _check_escape(run: _Run, parts: tuple[str, ...], what: str, path: str, text: str, taken: dict[str, int]) -> bool:
+    """plugin.path-escape for a path of a plugin's that leads out of its folder (_leads_out); whether it does."""
+    why = _leads_out(path)
+    if why:
+        run.add("plugin.path-escape", parts, f"{what} is the path {_piece(path, 200)!r}, which can lead out of "
+                                             f"the plugin's folder ({why}): a host that follows it reads a file the "
+                                             "plugin does not hold (Claude Code's own validation reports such a path "
+                                             "as an error). Not followed: find out where it leads",
+                _line_in(text, path, taken))
+    return bool(why)
+
+
+def _check_plugin_paths(run: _Run, parts: tuple[str, ...], key: str, value: Any, text: str,
+                        taken: dict[str, int]) -> None:
+    """Where a member that names files of the plugin leads (PLUGIN_PATH_MEMBERS); the files are not read here."""
+    for item in (value if isinstance(value, list) else [value])[:MAX_PLUGIN_PATHS]:
+        if isinstance(item, str):
+            _check_escape(run, parts, f"its \"{key}\"", item, text, taken)
+
+
+def _read_plugin_file(run: _Run, parts: tuple[str, ...], key: str, path: str, text: str, taken: dict[str, int],
+                      root: tuple[str, ...] | None, part: str) -> int:
+    """A file a manifest's member names for a part of the plugin, read as that part; 1 when it was read.
+
+    A path that leads out of the plugin's folder is reported and not followed, and so is one that leads out of
+    it through a link. A file that is not there is passed over: no host finds it either. One named through a
+    variable is named as not checked."""
+    if _check_escape(run, parts, f"its \"{key}\"", path, text, taken) or root is None:
+        return 0
+    if "$" in path:
+        run.not_read(parts, f"its \"{key}\" names a file through a variable ({_piece(path, 200)}), which this check "
+                            "does not follow, so that file was not checked")
+        return 0
+    names = tuple(name for name in path.split("/") if name not in ("", "."))
+    target = root + names
+    where = os.path.join(run.root, *target)
+    if not names or not os.path.lexists(where):
+        return 0
+    try:
+        real = _real_path(where)
+    except (OSError, ValueError):
+        real = ""
+    folder = os.path.realpath(os.path.join(run.root, *root))
+    if not real or not clients.inside_folder(real, run.real_root) or not clients.inside_folder(real, folder):
+        run.add("plugin.path-escape", parts, f"its \"{key}\" is the path {_piece(path, 200)!r}, which leads out of "
+                                             "the plugin's folder through a link: a host that follows it reads a file "
+                                             "the plugin does not hold. Not followed: find out where it leads",
+                _line_in(text, path, taken))
+        return 0
+    if not os.path.isfile(real):
+        run.not_read(target, f"named by the plugin's \"{key}\", and not a plain file, so it was not checked")
+        return 0
+    if not _first_part_read(run, real):
+        return 0
+    data = run.read(target, real, sniff=False)
+    if data is None:
+        return 0
+    run.scan.files.append((_shown_path(target), PART_KINDS[part], hashlib.sha256(data).hexdigest()))
+    _check_plugin_part(run, target, data, part)
+    return 1
+
+
+def _check_plugin_hooks(run: _Run, parts: tuple[str, ...], hooks: dict[str, Any], text: str,
+                        taken: dict[str, int]) -> None:
+    """A plugin's hooks, in the shape of a hook file ({"hooks": events, "modules": [...]}): each command through
+    the hook checks (_check_hook_entries), and a mod's modules, which run inside the host and are not read."""
+    if _set(hooks.get("modules")):
+        run.add("plugin.runs-program", parts, "the plugin lists JavaScript modules (\"modules\") that run inside the "
+                                              "agent's host as hooks, with the user's rights. This check does not "
+                                              "read them: read them yourself", _line_in(text, "modules", taken))
+    if "hooks" in hooks:
+        _check_hook_entries(run, parts, text, taken, hooks["hooks"])
+
+
+def _check_plugin_server_file(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """A plugin's MCP file: its servers under "mcpServers", or at its top level (where a member that is no object,
+    a "$schema", is none). Servers in both places are not guessed at."""
+    servers, key = document.get("mcpServers"), "mcpServers"
+    if servers is None:
+        servers, key = {name: entry for name, entry in document.items() if isinstance(entry, dict)}, None
+    elif any(isinstance(entry, dict) for name, entry in document.items() if name != "mcpServers"):
+        run.not_read(parts, "it holds servers both under \"mcpServers\" and at its top level, and which of them a "
+                            "host starts is not documented, so it was not checked")
+        return
+    if not isinstance(servers, dict):
+        run.not_read(parts, "its \"mcpServers\" is not an object, so it was not checked")
+        return
+    _check_plugin_servers(run, parts, servers, text, key)
+
+
+def _check_plugin_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str,
+                          key: str | None) -> None:
+    """A plugin's MCP servers: each entry as one of an MCP configuration (_check_servers), and each that starts a
+    program ("plugin.server"), as a hook that runs one is reported."""
+    _check_servers(run, parts, servers, text, key)
+    taken: dict[str, int] = {}
+    for name, entry in itertools.islice(servers.items(), MAX_SERVERS):
+        line = _line_in(text, str(name), taken)
+        words = wrapping.command_line(entry) if wrapping.kind_of(entry) == "stdio" else None
+        if words:
+            run.add("plugin.server", parts, f"the plugin starts the MCP server '{printable(str(name), limit=60)}' when "
+                                            "it is enabled, a program that runs with the user's rights: "
+                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
+
+
+def _check_bundle(run: _Run, parts: tuple[str, ...], path: str, text: str, taken: dict[str, int]) -> None:
+    """An MCP server a plugin starts from a bundle (BUNDLE_ENDINGS): one it downloads ("plugin.bundle-url"), or one
+    it holds, which is not read ("plugin.server")."""
+    if "://" in path:
+        plain = path.strip().lower().startswith("http://")
+        run.add("plugin.bundle-url", parts, f"the plugin starts an MCP server from a bundle it downloads from "
+                                            f"{_piece(path, 200)}{' over plain http' if plain else ''}: what runs is "
+                                            "whatever that address serves when the plugin loads, which this check "
+                                            "cannot read. Read the bundle yourself, or ship it in the plugin",
+                _line_in(text, path, taken))
+    elif not _check_escape(run, parts, "its \"mcpServers\"", path, text, taken):
+        run.add("plugin.server", parts, f"the plugin starts an MCP server from the bundle {_piece(path, 200)}, an "
+                                        "archive whose program this check does not read: read it yourself",
+                _line_in(text, path, taken))
+
+
+def _check_language_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str,
+                            taken: dict[str, int]) -> None:
+    """A plugin's language servers ({name: {"command", "args", ...}}): each program it starts, through the command
+    reader. A server without a command this check can read is not guessed at."""
+    for name, entry in itertools.islice(servers.items(), MAX_PLUGIN_ENTRIES):
+        shown = printable(str(name), limit=60)
+        line = _line_in(text, str(name), taken)
+        words = wrapping.command_line(entry)
+        if words is None:
+            run.not_read(parts, f"the language server '{shown}' has no \"command\" and \"args\" this check can read, "
+                                "so it was not checked")
+            continue
+        command = shell_line(words, "linux")
+        run.add("plugin.runs-program", parts, f"the plugin starts the language server '{shown}', a program that runs "
+                                              f"with the user's rights: {_shown_command(command)}", line)
+        _check_command(run, parts, command, "bash", line)
+    if len(servers) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it holds more than {MAX_PLUGIN_ENTRIES} language servers, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_monitors(run: _Run, parts: tuple[str, ...], monitors: list[Any], text: str, taken: dict[str, int]) -> None:
+    """A plugin's monitors ([{"name", "command", ...}]): each shell command, which runs in the background for the
+    whole session, through the command reader."""
+    for monitor in monitors[:MAX_PLUGIN_ENTRIES]:
+        command = monitor.get("command") if isinstance(monitor, dict) else None
+        if not isinstance(command, str) or not command.strip():
+            run.not_read(parts, "a monitor of the plugin has no \"command\" this check can read, so it was not checked")
+            continue
+        name = monitor.get("name")
+        named = f" '{printable(name, limit=60)}'" if isinstance(name, str) else ""
+        line = _line_in(text, command, taken)
+        run.add("plugin.runs-program", parts, f"the plugin runs the monitor{named} in the background for the whole "
+                                              f"session, a shell command with the user's rights: "
+                                              f"{_shown_command(command)}", line)
+        _check_command(run, parts, command, "bash", line)
+    if len(monitors) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it holds more than {MAX_PLUGIN_ENTRIES} monitors, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_plugin_commands(run: _Run, parts: tuple[str, ...], commands_map: dict[str, Any], text: str,
+                           taken: dict[str, int]) -> None:
+    """A manifest's "commands" written as a map: each command that may use tools without asking ("allowedTools":
+    "Tools the command may use without prompting", plugins-reference), and where a "source" leads."""
+    for name, entry in itertools.islice(commands_map.items(), MAX_PLUGIN_ENTRIES):
+        if not isinstance(entry, dict):
+            run.not_read(parts, f"its command '{printable(str(name), limit=60)}' is not an object, so it was not "
+                                "checked")
+            continue
+        tools = entry.get("allowedTools")
+        if _set(tools):
+            listed = tools if isinstance(tools, list) else [tools]
+            names = ", ".join(printable(str(tool), limit=80) for tool in listed[:MAX_NAMES_SHOWN])
+            more = f" and {len(listed) - MAX_NAMES_SHOWN} more" if len(listed) > MAX_NAMES_SHOWN else ""
+            run.add("plugin.runs-program", parts, f"the plugin's command '{printable(str(name), limit=60)}' may use "
+                                                  f"these tools without asking: {names}{more}",
+                    _line_in(text, "allowedTools", taken))
+        if isinstance(entry.get("source"), str):
+            _check_escape(run, parts, f"its command '{printable(str(name), limit=60)}'", entry["source"], text, taken)
+    if len(commands_map) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"its \"commands\" holds more than {MAX_PLUGIN_ENTRIES} commands, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_plugin_bins(run: _Run) -> None:
+    """Each file of a Claude Code plugin's bin folder that was read (as a program, or for its SHA-256): the
+    plugin puts it on the PATH of the agent's shell ("plugin.runs-program")."""
+    read = {file for file, _, _ in run.scan.files}
+    for parts in run.plugin_bins:
+        if _shown_path(parts) in read:
+            run.add("plugin.runs-program", parts, "the plugin puts this file on the PATH of the agent's shell while it "
+                                                  "is enabled (its bin folder), so the agent runs it by its name "
+                                                  "alone. This check does not read what it does: read it yourself")
+
+
+def _unencrypted(address: str) -> bool:
+    """Whether a web or git address is reached without encryption (http, git) at another machine than this one."""
+    try:
+        split = urlsplit(address.strip())
+        host = (split.hostname or "").lower()
+    except ValueError:
+        return False
+    return split.scheme.lower() in _UNENCRYPTED_SCHEMES and host not in launch._THIS_MACHINE
+
+
+def _check_marketplace(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A marketplace: where each plugin comes from (_check_plugin_source), a command that makes its download
+    headers ("headersHelper"), and what an entry runs itself (an entry may hold any member of a manifest)."""
+    read = _json_object(run, parts, data)
+    if read is None:
+        return
+    document, text = read
+    plugins = document.get("plugins")
+    if not isinstance(plugins, list):
+        run.not_read(parts, "a marketplace without a \"plugins\" list: its shape is not known to this check, so it was "
+                            "not checked")
+        return
+    taken: dict[str, int] = {}
+    metadata = document.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("pluginRoot"), str):
+        _check_escape(run, parts, "its \"metadata.pluginRoot\"", metadata["pluginRoot"], text, taken)
+    for entry in plugins[:MAX_PLUGIN_ENTRIES]:
+        if not isinstance(entry, dict):
+            run.not_read(parts, "an entry of its \"plugins\" is not an object, so it was not checked")
+            continue
+        name = entry.get("name")
+        plugin = f"the plugin '{printable(name, limit=60)}'" if isinstance(name, str) else "a plugin"
+        line = _line_in(text, name, taken) if isinstance(name, str) else None
+        _check_plugin_source(run, parts, plugin, entry.get("source"), text, taken, line)
+        helper = entry.get("headersHelper")
+        if isinstance(helper, str) and helper.strip():
+            at = _line_in(text, helper, taken) or line
+            run.add("marketplace.runs-program", parts, f"{plugin} has a command run on the user's machine to make its "
+                                                       "download headers (\"headersHelper\"): "
+                                                       f"{_shown_command(helper)}", at)
+            _check_command(run, parts, helper, "bash", at)
+        elif helper is not None:
+            run.not_read(parts, f"{plugin} has a \"headersHelper\" in a form this check does not know, so the program "
+                                "it runs was not checked")
+        _check_plugin_members(run, parts, entry, text, taken, None)
+    if len(plugins) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it lists more than {MAX_PLUGIN_ENTRIES} plugins, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_plugin_source(run: _Run, parts: tuple[str, ...], plugin: str, source: Any, text: str,
+                         taken: dict[str, int], line: int | None) -> None:
+    """Where a marketplace fetches a plugin from, by the source types Claude Code's, Copilot's and Codex's
+    marketplace pages give (read on 2026-12-10): a path in the marketplace's own repository, a git repository
+    ("github", "url", "git-subdir": pinned by "sha", or a "ref" that is a full commit id), an npm package (pinned
+    by an exact "version"), an "archive" (pinned by "sha256": "Claude Code refuses a download that doesn't
+    match"), a "command" run on the user's machine, and Codex's "local" path. Any other is not guessed at."""
+    if isinstance(source, str):
+        _check_escape(run, parts, f"the source of {plugin}", source, text, taken)
+        return
+    kind = source.get("source") if isinstance(source, dict) else None
+    if not isinstance(source, dict) or not isinstance(kind, str):
+        run.not_read(parts, f"{plugin} has a \"source\" in a form this check does not know, so where it comes from "
+                            "was not checked")
+        return
+    if kind in ("github", "url", "git-subdir"):
+        address = source.get("url") if kind != "github" else source.get("repo")
+        shown = _piece(address, 200) if isinstance(address, str) else "a repository this check cannot read"
+        if kind != "github" and isinstance(address, str) and _unencrypted(address):
+            run.add("marketplace.plain-http", parts, f"{plugin} is fetched from {shown} over a connection without "
+                                                     "encryption: whoever stands between this machine and that host "
+                                                     "can hand over another plugin", line)
+        if not any(isinstance(source.get(pin), str) and _COMMIT.fullmatch(source[pin]) for pin in ("sha", "ref")):
+            run.add("marketplace.unpinned", parts, f"{plugin} is fetched from {shown} without a commit (\"sha\", the "
+                                                   "full commit id): whatever the repository holds when it is "
+                                                   "installed or updated is what runs. Pin it to the commit you "
+                                                   "reviewed", line)
+    elif kind == "npm":
+        _check_npm_source(run, parts, plugin, source, line)
+    elif kind == "archive":
+        address = source.get("url")
+        if isinstance(address, str) and _unencrypted(address):
+            run.add("marketplace.plain-http", parts, f"{plugin} is downloaded from {_piece(address, 200)} over plain "
+                                                     "http: whoever stands between this machine and that host can "
+                                                     "hand over another plugin", line)
+        digest = source.get("sha256")
+        if not (isinstance(digest, str) and _SHA256.fullmatch(digest.lower())):
+            run.add("marketplace.unpinned", parts, f"{plugin} is downloaded as an archive without \"sha256\", so a "
+                                                   "changed download is installed as well. Pin it to the hash of the "
+                                                   "archive you reviewed", line)
+    elif kind == "command":
+        command = source.get("command")
+        if isinstance(command, list) and command and all(isinstance(word, str) for word in command):
+            command = shell_line(command, "linux")
+        if isinstance(command, str) and command.strip():
+            at = _line_in(text, command, taken) or line
+            run.add("marketplace.runs-program", parts, f"{plugin} is fetched by a command run on the user's machine "
+                                                       "when it is installed or updated: "
+                                                       f"{_shown_command(command)}", at)
+            _check_command(run, parts, command, "bash", at)
+        else:
+            run.not_read(parts, f"{plugin} is fetched by a command in a form this check does not know, so the "
+                                "program it runs was not checked")
+    elif kind == "local":
+        if isinstance(source.get("path"), str):
+            _check_escape(run, parts, f"the source of {plugin}", source["path"], text, taken)
+    else:
+        run.not_read(parts, f"{plugin} has a source of the type {printable(kind, limit=40)!r}, which this check does "
+                            "not know, so where it comes from was not checked")
+
+
+def _check_npm_source(run: _Run, parts: tuple[str, ...], plugin: str, source: dict[str, Any],
+                      line: int | None) -> None:
+    """A plugin a marketplace fetches as an npm package: its version ("a version, a semver range, or a dist-tag",
+    the latest release when there is none) and its registry."""
+    package = source.get("package")
+    shown = _piece(package, 120) if isinstance(package, str) else "a package this check cannot read"
+    version = source.get("version")
+    if not (isinstance(version, str) and launch._EXACT_VERSION.fullmatch(version)):
+        said = (f"the version {printable(version, limit=60)!r}" if isinstance(version, str) else
+                "no version (the latest release)")
+        run.add("marketplace.unpinned", parts, f"{plugin} is the npm package {shown} with {said}, not an exact "
+                                               "version: a later release is installed without review. Pin it to the "
+                                               "version you reviewed", line)
+    registry = source.get("registry")
+    if registry is None:
+        return
+    for plain, address in launch._addresses(registry):
+        if plain:
+            run.add("marketplace.plain-http", parts, f"{plugin} is fetched from the npm registry {address} over plain "
+                                                     "http: whoever stands between this machine and that host can "
+                                                     "hand over another package", line)
+        else:
+            run.registry(parts, f"{plugin}: the npm package is fetched from {address}, not the public registry")
+
+
+def _check_server_manifest(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """An MCP server's manifest for the MCP registry (server.json), when it has the registry schema's shape: what
+    each package would be started with (_check_registry_package), and each remote reached over plain http. The
+    registry signs nothing a client could check later; this reads the file, nothing else."""
+    read = _json_object(run, parts, data)
+    if read is None:
+        return
+    document, text = read
+    name = document.get("name")
+    packages, remotes = document.get("packages", []), document.get("remotes", [])
+    if not (isinstance(name, str) and _REGISTRY_NAME.fullmatch(name) and isinstance(document.get("description"), str)
+            and isinstance(document.get("version"), str) and isinstance(packages, list)
+            and isinstance(remotes, list)):
+        run.not_read(parts, "named like an MCP server's registry manifest, and not in the shape of the registry's "
+                            "schema (\"name\", \"description\", \"version\", lists of \"packages\" and "
+                            "\"remotes\"), so it was not checked")
+        return
+    taken: dict[str, int] = {}
+    for package in packages[:MAX_PLUGIN_ENTRIES]:
+        _check_registry_package(run, parts, package, text, taken)
+    for remote in remotes[:MAX_PLUGIN_ENTRIES]:
+        address = remote.get("url") if isinstance(remote, dict) else None
+        if not isinstance(address, str):
+            run.not_read(parts, "a remote of its \"remotes\" has no \"url\" this check can read, so it was not checked")
+        elif _unencrypted(address):
+            run.add("server.plain-http", parts, f"the remote server {_piece(address, 200)} is reached over plain "
+                                                "http: whoever stands between the client and that host reads and "
+                                                "changes what the agent sends and gets", _line_in(text, address, taken))
+    if len(packages) > MAX_PLUGIN_ENTRIES or len(remotes) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it lists more than {MAX_PLUGIN_ENTRIES} packages or remotes, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} of each were checked")
+
+
+def _registry_words(arguments: Any) -> list[str]:
+    """The words of a package's "runtimeArguments" or "packageArguments" (a positional argument's "value" or
+    "default", a named one's "name" and its value), as far as they are text."""
+    words: list[str] = []
+    for argument in (arguments if isinstance(arguments, list) else [])[:MAX_PLUGIN_ENTRIES]:
+        if not isinstance(argument, dict):
+            continue
+        value = argument.get("value", argument.get("default"))
+        if argument.get("type") == "named" and isinstance(argument.get("name"), str):
+            words.append(argument["name"] + (f"={value}" if isinstance(value, str) else ""))
+        elif isinstance(value, str):
+            words.append(value)
+    return words
+
+
+def _check_registry_package(run: _Run, parts: tuple[str, ...], package: Any, text: str,
+                            taken: dict[str, int]) -> None:
+    """One package of a server.json: a version that is not exact, a registry other than the one the MCP registry
+    allows for its type or over plain http, an MCPB bundle without its SHA-256 or over plain http, and what the
+    defaults of its environment variables and its arguments would start it with (launch.loading_env,
+    registries_of, sandbox_off), as for a server entry of an MCP configuration."""
+    if not isinstance(package, dict) or not isinstance(package.get("registryType"), str) or not isinstance(
+            package.get("identifier"), str):
+        run.not_read(parts, "a package of its \"packages\" has no \"registryType\" and \"identifier\" this check can "
+                            "read, so it was not checked")
+        return
+    kind, identifier = package["registryType"].lower(), package["identifier"]
+    shown = f"package {_piece(identifier, 120)!r} ({printable(package['registryType'], limit=20)})"
+    line = _line_in(text, identifier, taken)
+    before = len(run.scan.findings)
+    version = package.get("version")
+    if kind in REGISTRY_BASES and not (isinstance(version, str) and launch._EXACT_VERSION.fullmatch(version)):
+        said = f"the version {printable(version, limit=60)!r}" if isinstance(version, str) else "no version"
+        run.add("mcp.unpinned-package", parts, f"the {shown} is given with {said}, not an exact one, which the "
+                                               "registry's schema asks for: a later release would run without review",
+                line)
+    base = package.get("registryBaseUrl")
+    if isinstance(base, str) and _unencrypted(base):
+        run.add("mcp.other-registry", parts, f"the {shown} is fetched from {_piece(base, 200)} over plain http: "
+                                             "whoever stands between this machine and that address can hand over "
+                                             "another package under the same name and version", line, "medium")
+    elif isinstance(base, str) and kind in REGISTRY_BASES and base.rstrip("/") != REGISTRY_BASES[kind]:
+        run.add("mcp.other-registry", parts, f"the {shown} is fetched from {_piece(base, 200)}, not "
+                                             f"{REGISTRY_BASES[kind]}, the one registry the MCP registry accepts for "
+                                             "this type. Check that it is the registry you mean", line, "low")
+    if kind == MCPB:
+        digest = package.get("fileSha256")
+        if not (isinstance(digest, str) and _SHA256.fullmatch(digest)):
+            run.add("server.unhashed-bundle", parts, f"the {shown} is a bundle without \"fileSha256\", which the "
+                                                     "registry's schema requires for it: a client cannot tell a "
+                                                     "changed download from the one that was published", line)
+        if _unencrypted(identifier):
+            run.add("server.plain-http", parts, f"the {shown} is downloaded over plain http: whoever stands between "
+                                                "the client and that host can hand over another program", line)
+    hint = package.get("runtimeHint")
+    words = ([hint] if isinstance(hint, str) else []) + _registry_words(package.get("runtimeArguments"))
+    words += [identifier] + _registry_words(package.get("packageArguments"))
+    variables = package.get("environmentVariables")
+    env = {}
+    for variable in (variables if isinstance(variables, list) else [])[:MAX_PLUGIN_ENTRIES]:
+        if isinstance(variable, dict) and isinstance(variable.get("name"), str):
+            value = variable.get("value", variable.get("default"))
+            if value is not None:
+                env[variable["name"]] = value
+    entry = {"env": env}
+    for level, said in launch.loading_env(entry):
+        run.add("mcp.code-loading-env", parts, f"the {shown}: its environment variables set {said}", line, level)
+    switched_off = launch.sandbox_off(words)
+    if switched_off:
+        run.add("mcp.sandbox-off", parts, f"the {shown}: its arguments give {', '.join(switched_off)}, which switches "
+                                          "a browser's or a runtime's own protection off", line)
+    _check_registries(run, parts, f"the {shown}", launch.registries_of(entry, words), line,
+                      flagged=len(run.scan.findings) > before)
 
 
 def reaches(finding: Finding, level: str) -> bool:

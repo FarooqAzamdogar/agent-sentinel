@@ -56,11 +56,13 @@ from .textutil import printable
 
 NOTE = ("A hygiene check with pattern rules, not malware detection: a clean result does not say that the "
         "repository is safe.")
-MAX_FOLDERS_IN_A_NOTE = 20  # folders not entered, or chat logs git ignores, named in one note of a SARIF log
+MAX_FOLDERS_IN_A_NOTE = 20  # folders not entered, or chat logs or compiled code git ignores, named in one SARIF note
 # The heading of the registries a server entry names that are no finding (repo_scan.RepoScan.registries).
 OTHER_REGISTRY = "Another registry (no finding by itself)"
 # The heading of the chat logs git ignores (repo_scan.RepoScan.ignored_chat_logs), which are no finding.
 IGNORED_CHAT_LOGS = "Chat logs git ignores (no finding: they stay out of the repository)"
+# The heading of the compiled code git ignores (repo_scan.RepoScan.ignored_compiled), which is no finding.
+IGNORED_COMPILED = "Compiled code git ignores (no finding: it stays out of the repository)"
 HELP = "check a repository's agent files (instructions, skills, hooks, MCP configurations)"
 DESCRIPTION = (
     "Check the files of a repository that steer an agent, before an agent reads them: instruction files "
@@ -207,6 +209,9 @@ def _print_text(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str
     if scan.ignored_chat_logs:
         more = scan.ignored_chat_logs_count - len(scan.ignored_chat_logs)
         print(f"{IGNORED_CHAT_LOGS}: {', '.join(scan.ignored_chat_logs)}" + (f" and {more} more" if more else ""))
+    if scan.ignored_compiled:
+        more = scan.ignored_compiled_count - len(scan.ignored_compiled)
+        print(f"{IGNORED_COMPILED}: {', '.join(scan.ignored_compiled)}" + (f" and {more} more" if more else ""))
     if scan.registries:
         print(f"{OTHER_REGISTRY}:")
         for file, said in scan.registries:
@@ -272,6 +277,9 @@ def sarif_notes(scan: repo_scan.RepoScan, by: _AcceptedBy) -> list[str]:
     if scan.ignored_chat_logs:
         notes.append(f"{IGNORED_CHAT_LOGS}: {scan.ignored_chat_logs_count}: "
                      + ", ".join(scan.ignored_chat_logs[:MAX_FOLDERS_IN_A_NOTE]))
+    if scan.ignored_compiled:
+        notes.append(f"{IGNORED_COMPILED}: {scan.ignored_compiled_count}: "
+                     + ", ".join(scan.ignored_compiled[:MAX_FOLDERS_IN_A_NOTE]))
     notes += [f"{OTHER_REGISTRY}: {file}: {said}" for file, said in scan.registries]
     if scan.registries_count > len(scan.registries):
         notes.append(f"{OTHER_REGISTRY}: {scan.registries_count - len(scan.registries)} more")
@@ -320,6 +328,8 @@ def as_json(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, by
         "other_registries_count": scan.registries_count,
         "ignored_chat_logs": scan.ignored_chat_logs,
         "ignored_chat_logs_count": scan.ignored_chat_logs_count,
+        "ignored_compiled": scan.ignored_compiled,
+        "ignored_compiled_count": scan.ignored_compiled_count,
         "accept_file": printable(by.file, limit=500) if by.file is not None else None,
         "accept_file_in_folder": by.own,
         "accepted_count": by.count,

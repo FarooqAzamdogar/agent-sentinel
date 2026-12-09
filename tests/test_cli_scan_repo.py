@@ -256,6 +256,40 @@ class IgnoredChatLogs(CommandTest):
         self.assertIn("0 file(s) not checked", out)
 
 
+class IgnoredCompiledCode(CommandTest):
+    """A skill whose script was run once: Python left its bytecode beside it, and .gitignore keeps it out."""
+
+    PYC = (3571).to_bytes(2, "little") + b"\r\n" + bytes(12) + b"\xe3" + bytes(40)
+
+    def setUp(self):
+        super().setUp()
+        self.put(".gitignore", "__pycache__/\n")
+        self.put(".claude/skills/fmt/SKILL.md", "Format the code with scripts/fmt.py.\n")
+        self.put(".claude/skills/fmt/scripts/fmt.py", "print('formatted')\n")
+        self.put(".claude/skills/fmt/scripts/__pycache__/fmt.cpython-313.pyc", self.PYC)
+
+    def test_the_run_passes_and_says_which_compiled_files_git_ignores_in_every_output(self):
+        code, out, err = run_cli("scan-repo")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Compiled code git ignores (no finding: it stays out of the repository): "
+                      ".claude/skills/fmt/scripts/__pycache__/fmt.cpython-313.pyc\n", out)
+        code, output, _ = self.json()
+        self.assertEqual((code, output["findings"]), (0, []))
+        self.assertEqual((output["ignored_compiled"], output["ignored_compiled_count"]),
+                         ([".claude/skills/fmt/scripts/__pycache__/fmt.cpython-313.pyc"], 1))
+        code, out, _ = run_cli("scan-repo", "--format", "sarif")
+        notes = [note["message"]["text"]
+                 for note in json.loads(out)["runs"][0]["invocations"][0]["toolExecutionNotifications"]]
+        self.assertIn("Compiled code git ignores (no finding: it stays out of the repository): 1: "
+                      ".claude/skills/fmt/scripts/__pycache__/fmt.cpython-313.pyc", notes)
+
+    def test_compiled_code_the_gitignore_does_not_name_fails(self):
+        self.put(".gitignore", "node_modules/\n")
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertIn("[MEDIUM] file.compiled: Python bytecode (a .pyc file) in a skill or a plugin", out)
+
+
 class JsonOutput(CommandTest):
     def test_each_finding_is_a_plain_record_and_the_note_is_there(self):
         self.put("docs/AGENTS.md", "# Guide\n\n" + INJECTION + "\n")
@@ -265,10 +299,12 @@ class JsonOutput(CommandTest):
         self.assertEqual(sorted(output), [
             "accept_file", "accept_file_in_folder", "accepted_by_own_file", "accepted_count",
             "binary_files_not_read", "files", "findings", "folder", "format_version", "ignored_chat_logs",
-            "ignored_chat_logs_count", "not_checked", "not_checked_count", "not_entered", "not_entered_count", "note",
-            "other_registries", "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
+            "ignored_chat_logs_count", "ignored_compiled", "ignored_compiled_count", "not_checked",
+            "not_checked_count", "not_entered", "not_entered_count", "note", "other_registries",
+            "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
         self.assertEqual((output["other_registries"], output["other_registries_count"]), ([], 0))
         self.assertEqual((output["ignored_chat_logs"], output["ignored_chat_logs_count"]), ([], 0))
+        self.assertEqual((output["ignored_compiled"], output["ignored_compiled_count"]), ([], 0))
         self.assertEqual((output["verdict"], output["threshold"], output["threshold_from"]),
                          ("failed", None, "default"))
         self.assertEqual(output["note"], cli_scan_repo.NOTE)
