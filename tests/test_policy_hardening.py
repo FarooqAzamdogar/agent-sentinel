@@ -1436,6 +1436,30 @@ class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
                 with self.subTest(template=template, url=url):
                     self.assertNotEqual(policy.evaluate(*self.arguments(template, url)).action, "block")
 
+    def test_the_url_matcher_and_the_registry_check_take_their_names_from_the_same_lists(self):
+        """matchers._LOCAL_NAMES (never allowed in a url entry's hosts) and launch._THIS_MACHINE (a registry on
+        this machine) were lists of their own, without 0.14's names. Both are now made of templates' lists."""
+        from agent_sentinel import launch, matchers
+        names = (*templates.THIS_MACHINE_NAMES, *templates.METADATA_NAMES, *templates.LOCAL_NAMES)
+        self.assertEqual(set(matchers._LOCAL_NAMES), set(names))
+        self.assertEqual(set(launch._THIS_MACHINE), {*templates.THIS_MACHINE_NAMES, "127.0.0.1", "::1"})
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(templates.is_local_host_name(name))
+        # What the two did before is kept, and 0.14's names are added.
+        for name in ("localhost", "metadata", "metadata.google.internal", "metadata.goog", "instance-data",
+                     "localhost.localdomain", "localhost4.localdomain4", "localhost6", "kubernetes.default"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(PolicyError, "never allowed"):
+                    rules({"f": {"action": "allow", "allow_args": [{"arg": "u", "type": "url", "hosts": [name]}]}})
+        # A host of the policy's own network may still be allowed.
+        for name in ("gitlab.corp", "nexus.lan", "registry.prod.svc", "vault.service.consul"):
+            with self.subTest(name=name):
+                rules({"f": {"action": "allow", "allow_args": [{"arg": "u", "type": "url", "hosts": [name]}]}})
+        self.assertEqual(launch._addresses("http://localhost.localdomain:4873 http://localhost:4873"),
+                         [(False, "http://localhost.localdomain:4873"), (False, "http://localhost:4873")])
+        self.assertEqual(launch._addresses("http://nexus.lan:8081"), [(True, "http://nexus.lan:8081")])
+
     def test_the_names_are_declared_once_and_every_rule_is_made_from_them(self):
         for suffix in ("localhost", "local", "internal", "arpa", "lan", "localdomain", "localdomain4", "localdomain6",
                        "svc", "consul"):

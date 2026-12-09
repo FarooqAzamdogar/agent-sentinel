@@ -569,6 +569,16 @@ LOCAL_NAMES = ("metadata.goog", "kubernetes.default")
 # ("10.0.0.1.nip.io", "127-0-0-1.sslip.io", "a9fea9fe.nip.io", as https://nip.io/ gives them), and localtest.me
 # and lvh.me with every name under them (127.0.0.1). Each counts as local, with every name under it.
 LOCAL_ALIAS_DOMAINS = ("nip.io", "sslip.io", "localtest.me", "lvh.me")
+# Of the names above, those that mean this machine itself on any network: "localhost" (and every name under it,
+# which the rules that take these add), and the names Fedora's /etc/hosts gives this machine (LOCAL_SUFFIXES);
+# and the names of a cloud metadata service, which hands out credentials (a dot-less name and one under
+# "internal", which _local_host covers, and LOCAL_NAMES). Two rules take these and not the whole network: a url
+# entry's "hosts" may never allow one of these or LOCAL_NAMES (matchers._LOCAL_NAMES), though a policy may allow
+# a host of its own network ("gitlab.corp"); and a package registry on this machine is no other machine that
+# plain http could be read on the way to (launch._THIS_MACHINE). A test holds both to the lists above.
+THIS_MACHINE_NAMES = ("localhost", "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6",
+                      "localhost6.localdomain6")
+METADATA_NAMES = ("metadata", "metadata.google.internal", "metadata.goog", "instance-data")
 
 
 def is_local_host_name(host: str) -> bool:
