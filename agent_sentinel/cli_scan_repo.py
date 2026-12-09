@@ -44,14 +44,13 @@ succeed. The exit code is the same in every format.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import clients, repo_scan
-from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, full_path
+from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, full_path, json_document
 from .detector import SEVERITY_ORDER
 from .textutil import printable
 
@@ -122,7 +121,7 @@ def run(args: argparse.Namespace) -> int:
     verdict = {EXIT_ERROR: "error", EXIT_FAIL: "failed", EXIT_OK: "passed"}[code]
     by = _AcceptedBy(accept_file, own, sum(finding.accepted for finding in scan.findings))
     if args.format == "json":
-        print(json.dumps(as_json(scan, args, verdict, by), ensure_ascii=True, indent=2))
+        print(json_document(as_json(scan, args, verdict, by)))
     elif args.format == "sarif":
         _print_sarif(scan, args, verdict, by, folder, code)
     else:

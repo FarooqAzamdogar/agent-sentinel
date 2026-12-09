@@ -152,7 +152,8 @@ from typing import Any, Callable, Mapping, Sequence
 from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
 from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
-from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path, shell_line, shown_command, shown_path
+from .cli_common import (EXIT_FAIL, EXIT_OK, CommandError, full_path, json_document, shell_line, shown_command,
+                         shown_path)
 from .clients import CLIENTS
 from .config_file import ConfigError, read_config
 from .control_plane import ControlFile
@@ -501,7 +502,7 @@ def run(args: argparse.Namespace) -> int:
     switched_off = switched_off or any(line.level == "fail" for line in extras.qwen)
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
-        print(json.dumps(as_json(reports, policies, shared, code, extras), indent=2, ensure_ascii=True))
+        print(json_document(as_json(reports, policies, shared, code, extras)))
     elif args.format == "sarif":
         from . import sarif  # here: only this output needs it
 

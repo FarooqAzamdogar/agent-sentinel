@@ -28,7 +28,10 @@ class CommandTest(IsolatedHomeTest):
 
     def json(self, *words):
         code, out, err = run_cli("scan-repo", "--format", "json", *words)
-        return code, json.loads(out), err
+        data = json.loads(out)
+        self.assertEqual(next(iter(data)), "format_version")
+        self.assertEqual(data["format_version"], 1)
+        return code, data, err
 
 
 class TextOutput(CommandTest):
@@ -261,9 +264,9 @@ class JsonOutput(CommandTest):
         self.assertEqual(code, 1)
         self.assertEqual(sorted(output), [
             "accept_file", "accept_file_in_folder", "accepted_by_own_file", "accepted_count",
-            "binary_files_not_read", "files", "findings", "folder", "ignored_chat_logs", "ignored_chat_logs_count",
-            "not_checked", "not_checked_count", "not_entered", "not_entered_count", "note", "other_registries",
-            "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
+            "binary_files_not_read", "files", "findings", "folder", "format_version", "ignored_chat_logs",
+            "ignored_chat_logs_count", "not_checked", "not_checked_count", "not_entered", "not_entered_count", "note",
+            "other_registries", "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
         self.assertEqual((output["other_registries"], output["other_registries_count"]), ([], 0))
         self.assertEqual((output["ignored_chat_logs"], output["ignored_chat_logs_count"]), ([], 0))
         self.assertEqual((output["verdict"], output["threshold"], output["threshold_from"]),

@@ -94,6 +94,8 @@ class DoctorTest(IsolatedHomeTest):
     def statuses(self, *paths):
         code, out, err = self.doctor(*paths, json_output=True)
         report = json.loads(out)
+        self.assertEqual(next(iter(report)), "format_version")
+        self.assertEqual(report["format_version"], 1)
         return code, {server["name"]: server for config in report["configs"] for server in config["servers"]}, report
 
 
