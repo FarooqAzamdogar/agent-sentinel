@@ -64,10 +64,18 @@ agent-sentinel is **not on PyPI yet**. Install it from GitHub, which is the only
 python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git
 ```
 
+That installs the newest commit of `main`, which moves. To install one commit, the same on every machine and on every later install, give its full commit id (the 40 characters GitHub shows on the commit's page) after an `@`:
+
+```bash
+python -m pip install "git+https://github.com/FarooqAzamdogar/agent-sentinel.git@FULL_COMMIT_ID"
+```
+
+A branch or a tag name works there too, but either can be moved to another commit; a full commit id cannot. The same `@FULL_COMMIT_ID` goes after the address in [a hardened install](#a-hardened-install).
+
 Check that it works:
 
 ```bash
-agent-sentinel --version          # agent-sentinel 0.6.0
+agent-sentinel --version          # agent-sentinel VERSION, the version you installed
 python -m agent_sentinel --version   # the same, if the command is not on your PATH
 ```
 
@@ -1843,7 +1851,7 @@ Write options in full: the proxy refuses shortened ones such as `--mon`. The oth
 When it starts, the proxy prints a short summary to stderr: its version, the server's name, the policy, the audit log, the pins file, the server command (with recognisable secrets hidden), the approvers, and warnings about anything that looks wrong. With the newer options it also says how the log is protected, how the server is contained and which session group it shares:
 
 ```
-agent-sentinel[files]: proxy starting (agent-sentinel 0.6.0)
+agent-sentinel[files]: proxy starting (agent-sentinel VERSION)
 agent-sentinel[files]:   name      files
 agent-sentinel[files]:   policy    /home/me/.agent-sentinel/policy.json: default block, 7 tool rule(s) (4 allow, 1 ask, 2 block), 1 policy-wide deny rule(s), 1 flow rule(s), at most 120 calls a minute, injections blocked from high
 agent-sentinel[files]:   audit     /home/me/.agent-sentinel/audit.jsonl (records signed with a key; required: calls are refused while it cannot be written)
