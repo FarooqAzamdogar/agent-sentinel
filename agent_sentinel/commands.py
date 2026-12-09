@@ -254,6 +254,7 @@ from .templates import (
     OWN_INSTALL_PATTERN,
     ROUNDABOUT_PATH_PATTERN,
     STARTUP_FILE_ENDINGS,
+    _EXAMPLE_FILE,
 )
 from .textutil import LazyPattern, printable
 
@@ -4103,11 +4104,12 @@ def _folder_entries_pattern() -> str:
     """The text test for a path to one of the protected entries of a hidden folder (.github/mcp.json,
     .vscode/tasks.json): the declaration's own, so that an entry it names is protected for a write and a
     read whether or not the templates' patterns name it too (the templates' AGENT_CONFIG_PATTERN names
-    them all for the write and read tools, and a test holds the two together)."""
+    them all for the write and read tools, and a test holds the two together). The example committed beside
+    one (".github/mcp.json.example"), which holds placeholders, is left out, as the templates leave it out."""
     folders = [folder for folder in _PROTECTED_FOLDERS if folder.name.startswith(".") and folder.entries]
     return _NAME_START + "(" + "|".join(
         re.escape(folder.name) + FOLDER_STREAM + r"[\\/](" + "|".join(map(re.escape, folder.entries)) + r")\b"
-        for folder in folders) + ")"
+        + _EXAMPLE_FILE for folder in folders) + ")"
 
 
 # The read test and the write test. They differ in two places, and the declaration says where: a write to

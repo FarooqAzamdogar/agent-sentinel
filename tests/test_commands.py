@@ -5743,6 +5743,19 @@ class CopilotsMcpFileInARepository(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(kinds(text), set())
 
+    def test_the_example_committed_beside_it_stays_readable(self):
+        # As .env.example and the rest: the four endings hold placeholders where the name ends there.
+        for name in (".github/mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"):
+            for ending in (".example", ".sample", ".template", ".dist"):
+                with self.subTest(name=name, ending=ending):
+                    self.assertNotIn("secret_read", kinds(f"cat {name}{ending}"))
+                    self.assertEqual(STRICT.evaluate("Bash", {"command": f"cat {name}{ending}"}).action, "allow")
+            for text in (f"cat {name}", f"cat {name}.example.bak", f"cat {name}.bak", f"cat {name}.example/x"):
+                with self.subTest(text=text):
+                    self.assertIn("secret_read", kinds(text))
+        self.assertEqual(kinds("echo x > .github/mcp.json.example"), set())
+        self.assertIn("config_write", kinds("echo x > .github/mcp.json.example.bak"))
+
 
 class KubectlsOptionsBeforeConfigView(unittest.TestCase):
     """kubectl config view --raw and --flatten print the credentials of its configuration. kubectl's global
