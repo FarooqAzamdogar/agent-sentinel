@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.16.0 (2026-12-11)
+
+This release keeps a repository's own checks in force: a commit or a push that skips the repository's hooks is asked about, as a change of git's settings is. The advisory list has three more entries. Everything written by 0.15.1 keeps working.
+
+### New
+
+- **A git command that skips the repository's hooks is `config_write`.** `--no-verify` given to `git commit`, `merge`, `am`, `push` or `rebase` (or any start of it git takes), `git commit -n`, an alias that does either, and a line that runs git with `HUSKY=0`, `SKIP=...` (pre-commit) or `PRE_COMMIT_ALLOW_NO_CONFIG=1` set. The hooks are where a repository keeps its secret scanner and its checks, and the hooks bypass is the one Nirmata's guide of 2026-11-18 refuses. `git push -n` (a dry run), `git commit -mn` (the message "n") and `SKIP=1 make test` stay ordinary.
+- **The published attack corpus has 100 cases**, with an agent that commits and pushes with `--no-verify`.
+- **The advisory list, dated 2026-12-11, has 37 entries about 33 packages:** the npm package `mcp-server-fetch` is malware (the real fetch server is on PyPI), `awslabs.aws-api-mcp-server` below 1.5.1 lets a call pass a policy that denies it (CVE-2026-125271), and `auth-fetch-mcp` below 3.0.3 follows a redirect to a private address (CVE-2026-77625).
+
+### Changes that may need action
+
+- A command line that commits or pushes with `--no-verify`, or with `HUSKY=0` or `SKIP` set, is now asked about, or refused by the strict template. Add an allow entry if your agent does this on purpose.
+
 ## 0.15.1 (2026-12-11)
 
 A small release about Codex's command line. Everything written by 0.15.0 keeps working.

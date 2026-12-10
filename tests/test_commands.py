@@ -6828,6 +6828,65 @@ def evidence(text, kind, shell="bash"):
     return [finding.evidence for finding in read_command(text, shell).findings if finding.kind == kind]
 
 
+class CommitsThatSkipTheHooks(unittest.TestCase):
+    """A commit, merge, am, push or rebase told to skip the repository's hooks is a change of git's settings
+    for that run: the hooks are where a repository keeps its secret scanner and its checks (Nirmata,
+    2026-11-18; Claude Code #40117). git -c core.hooksPath=... was config_write already."""
+
+    def evidence(self, text, shell="bash"):
+        reading = read_command(text, shell=shell)
+        self.assertIsNone(reading.unreadable, text)
+        return [finding.evidence for finding in reading.findings if finding.kind == "config_write"]
+
+    def test_no_verify_and_commit_n_are_config_write(self):
+        for text, shown in (
+                ("git commit --no-verify -m x", "'git commit --no-verify'"),
+                ("git commit -nm x", "'git commit -n'"),
+                ("git commit -a -n -m x", "'git commit -n'"),
+                ("git commit -S -n -m x", "'git commit -n'"),
+                ("git -C repo commit --no-veri -m x", "'git commit --no-verify'"),
+                ("git push --no-verify origin main", "'git push --no-verify'"),
+                ("git merge --no-verify topic", "'git merge --no-verify'"),
+                ("git am --no-verify fix.patch", "'git am --no-verify'"),
+                ("git rebase --no-verify main", "'git rebase --no-verify'"),
+                ("git config alias.ci 'commit --no-verify'", "'git commit --no-verify'"),
+                ("git -c alias.ci='commit -n' ci -m x", "'git commit -n'"),
+        ):
+            with self.subTest(command=text):
+                found = self.evidence(text)
+                self.assertTrue(any(evidence.startswith(shown) and "skips the repository's hooks" in evidence
+                                    for evidence in found), found)
+
+    def test_the_same_letters_elsewhere_are_not(self):
+        for text in ("git push -n origin main",  # --dry-run
+                     "git commit -mn",  # the message "n"
+                     "git commit -Sn",  # the key id "n"
+                     "git commit -m 'never use --no-verify'", "git commit -- --no-verify", "git log -n 5",
+                     "git commit --no-edit", "git commit -am fix", "git status"):
+            with self.subTest(command=text):
+                self.assertEqual(self.evidence(text), [])
+
+    def test_a_hook_manager_switched_off_for_git_is_config_write(self):
+        for text, shell, shown in (
+                ("HUSKY=0 git commit -m x", "bash", "HUSKY=0"),
+                ("export HUSKY=0; git commit -m x", "bash", "HUSKY=0"),
+                ("SKIP=lint,gitleaks git commit -m x", "bash", "SKIP=lint,gitleaks"),
+                ("env PRE_COMMIT_ALLOW_NO_CONFIG=1 git commit -m x", "bash", "PRE_COMMIT_ALLOW_NO_CONFIG=1"),
+                ("HUSKY=$X git commit -m x", "bash", "HUSKY=$X"),
+                ("$env:HUSKY = '0'; git commit -m x", "powershell", "HUSKY=0"),
+        ):
+            with self.subTest(command=text):
+                self.assertIn(f"'git' run with {shown} set, which skips the repository's hooks",
+                              self.evidence(text, shell))
+
+    def test_a_variable_that_leaves_the_hooks_on_or_a_line_without_git_is_not(self):
+        for text, shell in (("HUSKY=1 git commit -m x", "bash"), ("SKIP= git commit -m x", "bash"),
+                            ("SKIP=1 make test", "bash"), ("export HUSKY=0", "bash"),
+                            ("$env:SKIP = 'lint'; npm test", "powershell")):
+            with self.subTest(command=text):
+                self.assertEqual(self.evidence(text, shell), [])
+
+
 class WhereGitPushes(unittest.TestCase):
     """A remote added or pointed elsewhere, and the settings that decide where git pushes or fetches
     (commands.GIT_DESTINATION_SETTINGS), are a write of git's configuration. Unit 42 reported (2026-12-05) an

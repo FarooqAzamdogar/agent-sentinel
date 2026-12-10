@@ -81,7 +81,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-10"
+LAST_UPDATED = "2026-12-11"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -117,6 +117,12 @@ MALICIOUS: tuple[Advisory, ...] = (
              "a package that is malware, named as the GitHub reference server is without its @modelcontextprotocol "
              "scope: every version counts, and a computer that installed or ran it should be considered fully "
              "compromised", "https://github.com/advisories/GHSA-95pj-hrh5-27gq"),
+    # Two advisories of GitHub's database (2026-07-27 for 0.0.1 and 0.0.2, 2026-08-20 for ">= 0"), read
+    # 2026-12-11. The real fetch server is mcp-server-fetch on PyPI (VULNERABLE below); this is the npm name.
+    Advisory(NPM, "mcp-server-fetch", "0.0.0", None, "GHSA-rh9p-4pg3-8628, GHSA-88f3-qjxp-rpp3",
+             "a package that is malware, published on npm under the name of the reference fetch server, which "
+             "lives on PyPI: every version counts, and a computer that installed or ran it should be considered "
+             "fully compromised", "https://github.com/advisories/GHSA-rh9p-4pg3-8628"),
 )
 
 VULNERABLE: tuple[Advisory, ...] = (
@@ -351,6 +357,17 @@ VULNERABLE: tuple[Advisory, ...] = (
              "credentials; setting PYTHONSAFEPATH=1 in the server's environment (Python 3.11 or later) is the "
              "advisory's workaround", "https://github.com/awslabs/mcp/security/advisories/GHSA-4h8f-6284-fpxp",
              introduced="0.0.9"),
+    # The CVE record (published 2026-11-10, read 2026-12-11) counts 0.2.13 up to 1.5.1.
+    Advisory(PYPI, "awslabs.aws-api-mcp-server", None, "1.5.1", "CVE-2026-125271 (GHSA-4wq9-grf3-qg2p)",
+             "its security policy compares operation names it normalised wrongly, so a call to an operation whose "
+             "name holds consecutive capital letters can pass a policy that denies it or asks first",
+             "https://github.com/awslabs/mcp/security/advisories/GHSA-4wq9-grf3-qg2p", introduced="0.2.13"),
+    # The CVE record (published 2026-12-08, read 2026-12-11) counts every version below 3.0.3; the npm package's
+    # repository is the advisory's.
+    Advisory(NPM, "auth-fetch-mcp", None, "3.0.3", "CVE-2026-77625 (GHSA-8252-gw22-5q42)",
+             "its guard against private addresses checks only the first address, and auth_fetch and download_media "
+             "follow a redirect to any address, so a page can send it to a service on the local network",
+             "https://github.com/ymw0407/auth-fetch-mcp/security/advisories/GHSA-8252-gw22-5q42"),
     # Read on the advisory's own page on 2026-12-09 (in GitHub's database since 2026-12-08).
     Advisory(NPM, "@mobilenext/mobile-mcp", None, "0.0.51", "CVE-2026-108391 (GHSA-7fcv-4hr6-54fw)",
              "in its SSE mode only (started with --port; the default stdio transport is not affected): it listens "
