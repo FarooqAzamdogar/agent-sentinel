@@ -238,11 +238,31 @@ def _read(path: Path, folder: Path, budget: _Budget) -> Any:
     if len(raw) > MAX_FILE_BYTES:
         raise _Unreadable(f"it is larger than {MAX_FILE_BYTES} bytes")
     try:
-        return jsonutil.loads(raw.decode("utf-8-sig"))
+        value = jsonutil.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
         raise _Unreadable("it is not UTF-8 text") from exc
     except (ValueError, RecursionError) as exc:
-        raise _Unreadable("it is not strict JSON (no comments, no repeated keys, no absurd nesting)") from exc
+        raise _Unreadable(_NOT_STRICT) from exc
+    # Whether json gives up on deep nesting depends on the interpreter's stack (Python 3.12 and later on Linux
+    # parse what Windows refuses), so the depth is checked here, the same everywhere.
+    if _deeper_than(value, MAX_DEPTH):
+        raise _Unreadable(_NOT_STRICT)
+    return value
+
+
+_NOT_STRICT = "it is not strict JSON (no comments, no repeated keys, no absurd nesting)"
+
+
+def _deeper_than(value: Any, limit: int) -> bool:
+    """Whether a parsed JSON value nests lists and objects more than `limit` levels deep (read without recursion)."""
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (list, dict)):
+            if depth >= limit:
+                return True
+            stack.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return False
 
 
 def _folders(parent: Path, found: Installed, host: str) -> list[Path]:

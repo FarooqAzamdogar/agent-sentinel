@@ -2761,6 +2761,8 @@ class PluginsAndExtensions(DoctorTest):
                                                                   "not strict JSON"),
                              ('{"version": 1, "plugins": {}}', "format doctor does not know"),
                              ("[" * 5000 + "]" * 5000, "not strict JSON"),
+                             # Deep, but within what json parses on every system: refused by the depth check.
+                             ("[" * 100 + "]" * 100, "not strict JSON"),
                              (b"\xff\xfe{}", "not UTF-8")):
             with self.subTest(why=why, content=content[:20]):
                 record.parent.mkdir(parents=True, exist_ok=True)
