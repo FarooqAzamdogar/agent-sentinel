@@ -187,7 +187,7 @@ from .cli_common import (EXIT_FAIL, EXIT_OK, CommandError, full_path, json_docum
 from .clients import CLIENTS
 from .config_file import ConfigError, read_config
 from .control_plane import ControlFile
-from .firewall import SERVER_NAME
+from .firewall import SERVER_NAME, stop_reason
 from .leaks import find_secrets
 from .mcp_protocol import name_skeleton
 from .pins import pending_path
@@ -328,6 +328,7 @@ class Extras:
     plugin_hooks: list[dict[str, Any]] = field(default_factory=list)
     # Tool names of two servers of one client that are equal or look alike, from their pins files (collision_lines).
     tool_collisions: list[Line] = field(default_factory=list)
+    stopped: Line | None = None  # agent-sentinel stop is in force: every call is refused (stop_line)
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     copilot_file: Line | None = None  # GitHub Copilot's own MCP file was not looked for (copilot_home_line)
@@ -1024,7 +1025,7 @@ def run(args: argparse.Namespace) -> int:
     uses_claude_code = control_plane.claude_code_present()
     managed = control_plane.managed_sources() if uses_claude_code else []
     extras = Extras(control_plane=check_control_plane(reports, policies, settings, managed),
-                    advisory_list=advisories_line(), bytecode=bytecode_line(),
+                    stopped=stop_line(), advisory_list=advisories_line(), bytecode=bytecode_line(),
                     tool_collisions=collision_lines(servers_by_client(reports)))
     if uses_claude_code:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
@@ -1060,7 +1061,7 @@ def run(args: argparse.Namespace) -> int:
     extras.plugins, extras.plugin_servers, extras.plugin_hooks = plugin_lines(plugins.installed(
         disabled=frozenset(name for item in settings if item.scope == "user" and isinstance(item.document, dict)
                            for name, on in _plugin_switches(item.document) if on is False)))
-    code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
+    code = EXIT_FAIL if extras.drift or switched_off or extras.stopped else exit_code(reports, policies)
     if args.format == "json":
         print(json_document(as_json(reports, policies, shared, code, extras)))
     elif args.format == "sarif":
@@ -1263,6 +1264,21 @@ def no_group_lines(report: ConfigReport, policies: dict[str, PolicyReport]) -> l
                          "proxy keeps its own flow marks, so a flow rule does not see what another server "
                          f"delivered. To share them, run: {fix} (it shows the --session-group it would add to "
                          "each wrapped entry, and --apply writes it)")]
+
+
+def stop_line(stop_file: Path | None = None) -> Line | None:
+    """A failure while agent-sentinel stop is in force (its stop file is there), else None.
+
+    Every hook and proxy then refuses every call: the agent works with no tools, so doctor fails until a
+    person runs resume.
+    """
+    path = stop_file if stop_file is not None else home.current_stop_file()
+    reason = None if path is None else stop_reason(path)
+    if reason is None:
+        return None
+    return Line("fail", reason.replace(": run agent-sentinel resume",
+                                       ": every hook and proxy refuses every call; run agent-sentinel resume", 1),
+                "doctor.stopped")
 
 
 def advisories_line() -> Line:
@@ -2449,6 +2465,8 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         print(f"{_mark('info')}home folder: {shown_path(folder)}" + ("" if folder.is_dir() else " (not created yet)"))
     except home.HomeError as exc:
         print(f"{_mark('warn')}{printable(exc, limit=300)}")
+    if extras is not None and extras.stopped is not None:
+        print(f"{_mark(extras.stopped.level)}{extras.stopped.text}")
     if extras is not None and extras.advisory_list is not None:
         print(f"{_mark(extras.advisory_list.level)}{extras.advisory_list.text}")
     if extras is not None and extras.bytecode is not None:
@@ -2602,6 +2620,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "shared_pins": [{"path": printable(path, limit=500), "servers": names} for path, names in shared],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
                        "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
+        "stopped": None if extras.stopped is None else {"level": extras.stopped.level, "text": extras.stopped.text},
         "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
         "copilot_file": None if extras.copilot_file is None else {"level": extras.copilot_file.level,
                                                                    "text": extras.copilot_file.text},
@@ -2652,6 +2671,7 @@ SARIF_RULES = {
     "doctor.policy-warning": "A policy loads, with a setting that is probably a mistake",
     "doctor.shared-pins": "Several servers share one pins file",
     "doctor.tool-collision": "Two servers of one client have pinned tools whose names are equal or look alike",
+    "doctor.stopped": "agent-sentinel stop is in force: every hook and proxy refuses every tool call until resume",
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
@@ -2733,6 +2753,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
             names = ", ".join(printable(name, limit=40) for name in report.extensions[:10])
             found.append(("doctor.desktop-extension", "warn", f"{len(report.extensions)} Desktop Extension(s), which "
                           f"cannot be wrapped, so NOT protected: {names}", path, None))
+    if extras.stopped is not None:
+        found.append((extras.stopped.rule, extras.stopped.level, extras.stopped.text, None, None))
     if extras.copilot_file is not None and extras.copilot_file.level in _FINDING_LEVELS:
         found.append((extras.copilot_file.rule, extras.copilot_file.level, extras.copilot_file.text, None, None))
     for policy in policies.values():

@@ -188,7 +188,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
-from . import __version__, audit_chain, commands
+from . import __version__, audit_chain, commands, home
 from .auditlog import SESSION_START as SESSION_START_RECORD
 from .firewall import (
     MAX_CALL_ID_CHARS,
@@ -1002,6 +1002,7 @@ def open_firewall(settings: HookSettings, session_id: str) -> Firewall:
         session_id=session_id,
         session_store=FileSessionStore(settings.state_dir, session_id),
         rate_limiter=FileRateLimiter(settings.state_dir, session_id, missing=counts_began_at_a_call),
+        stop_file=home.current_stop_file(),
         **_audit_options(settings),
     )
     return firewall

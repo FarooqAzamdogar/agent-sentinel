@@ -44,7 +44,7 @@ from . import __version__, shortened_options, stderr_lines
 
 # The commands, in the order --help lists them: each is run by the module agent_sentinel/cli_<name>.py.
 _COMMAND_NAMES = (
-    "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "allow-once", "pins", "check", "test", "validate",
+    "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "allow-once", "stop", "resume", "pins", "check", "test", "validate",
     "schema", "scan", "scan-repo", "report", "explain", "suggest", "replay", "audit", "demo",
 )
 

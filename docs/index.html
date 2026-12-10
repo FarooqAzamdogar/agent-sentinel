@@ -84,7 +84,7 @@
       "applicationSubCategory": "MCP security proxy and guardrails for AI agent tool calls",
       "operatingSystem": "Cross-platform (any system with Python 3.10 or newer)",
       "softwareRequirements": "Python 3.10 or newer",
-      "softwareVersion": "0.16.0",
+      "softwareVersion": "0.17.0",
       "dateModified": "2026-12-11",
       "releaseNotes": "https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md",
       "softwareHelp": {
@@ -262,7 +262,7 @@
     <div class="hero__lights" aria-hidden="true"><span class="light light--a"></span><span class="light light--b"></span><span class="light light--c"></span></div>
     <div class="container hero__inner">
       <div class="hero__copy">
-        <p class="hero__eyebrow"><span class="pill pill--accent">v0.16.0 alpha</span> <span class="hero__kind">Open-source MCP security proxy and AI agent firewall</span></p>
+        <p class="hero__eyebrow"><span class="pill pill--accent">v0.17.0 alpha</span> <span class="hero__kind">Open-source MCP security proxy and AI agent firewall</span></p>
         <h1 id="hero-title">A <span class="grad">security layer</span> between your AI agent and the tools it uses.</h1>
         <p class="hero__lead">It checks <strong>what your AI agent is about to do</strong>, and <strong>what it is about to read</strong>, before either can cause harm. You write the rules. It is free, open source, and runs on your own machine.</p>
 
@@ -1162,9 +1162,9 @@ agent-sentinel scan page.html</code></pre>
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">Features</p>
-        <h2 id="features-title">Features in version 0.16.0</h2>
+        <h2 id="features-title">Features in version 0.17.0</h2>
         <p class="section__lead">Guardrails for the tools an LLM agent can call: a default-deny permission policy, prompt-injection scanning and tool-poisoning defense, written as <span class="hl">rules you can read and test</span>.</p>
-        <p class="section__more">The project has about 5,900 automated tests, run on Linux and Windows with Python 3.10 to 3.13. New in 0.6: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server. New in 0.14: replay an audit log under a changed policy before you switch to it, a JSON Schema of the policy file for your editor, and GitHub Copilot's MCP files. New in 0.15: a class for commands that destroy work (git reset --hard, a delete outside the project), a reviewed lock of a server's tools kept in git, one-time codes to allow a refused call from your own terminal, and the plugins and extensions of each agent in doctor. New in 0.16: a commit or push that skips the repository's hooks (git commit --no-verify, HUSKY=0) is asked about.</p>
+        <p class="section__more">The project has about 5,900 automated tests, run on Linux and Windows with Python 3.10 to 3.13. New in 0.6: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server. New in 0.14: replay an audit log under a changed policy before you switch to it, a JSON Schema of the policy file for your editor, and GitHub Copilot's MCP files. New in 0.15: a class for commands that destroy work (git reset --hard, a delete outside the project), a reviewed lock of a server's tools kept in git, one-time codes to allow a refused call from your own terminal, and the plugins and extensions of each agent in doctor. New in 0.16: a commit or push that skips the repository's hooks (git commit --no-verify, HUSKY=0) is asked about. New in 0.17: agent-sentinel stop refuses every tool call in every hook and proxy until a person runs agent-sentinel resume in a terminal.</p>
       </header>
 
       <div class="bento features" data-reveal-group>
@@ -1322,12 +1322,12 @@ agent-sentinel scan page.html</code></pre>
         <p class="section__lead">Each command, each hook, the library, the GitHub Action and the pre-commit hook, with one line on what it does, the example it was run on, and <span class="hl">the output it really printed</span>. A script ran every example and wrote this section from what each one printed: no output here was typed by hand.</p>
       </header>
 <!-- tools:begin (written by: python tests/tool_examples.py --write-site; do not edit by hand) -->
-<p class="tools__summary" data-recorded-on="win32">42 examples of 41 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
+<p class="tools__summary" data-recorded-on="win32">44 examples of 43 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
 <p class="tools__summary">In the outputs, the temporary folder is written <code>&lt;tmp&gt;</code>, the Python that ran them <code>python</code>, and refs, times, hashes, random ids and the version are masked. Each output is cut to the lines that matter, by a rule of its example; nothing else is changed.</p>
 <div class="tools__controls" data-tools-controls>
 <div class="tools__chips" role="group" aria-label="Show one kind of tool">
-<button type="button" class="chip-btn" data-tools-group="all" aria-pressed="true">All <span class="chip-btn__n">42</span></button>
-<button type="button" class="chip-btn" data-tools-group="commands" aria-pressed="false">Commands <span class="chip-btn__n">31</span></button>
+<button type="button" class="chip-btn" data-tools-group="all" aria-pressed="true">All <span class="chip-btn__n">44</span></button>
+<button type="button" class="chip-btn" data-tools-group="commands" aria-pressed="false">Commands <span class="chip-btn__n">33</span></button>
 <button type="button" class="chip-btn" data-tools-group="hooks" aria-pressed="false">Hooks <span class="chip-btn__n">6</span></button>
 <button type="button" class="chip-btn" data-tools-group="library" aria-pressed="false">Library <span class="chip-btn__n">3</span></button>
 <button type="button" class="chip-btn" data-tools-group="ci" aria-pressed="false">CI <span class="chip-btn__n">2</span></button>
@@ -1895,6 +1895,54 @@ Policy file: SHA-256 &lt;sha256&gt;
 If you allow it, exactly this call (the same tool and arguments, in the same session, under the same policy file) may run once within 600 seconds. Nothing else changes.</code></pre>
 </div>
 <p class="tool__note">The terminal is a stand-in: the example types the person&#x27;s answer. The code is random; the refusal gives it.</p>
+</div>
+</details>
+</li>
+<li class="tool" id="tool-stop">
+<div class="tool__head">
+<h4 class="tool__name"><code>stop</code></h4>
+<span class="tool__result"><span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>done</span><span class="tool__exit">exit code 0</span></span>
+</div>
+<p class="tool__does">Refuses every tool call in every hook and proxy, until a person resumes.</p>
+<div class="code tool__cmd">
+<div class="code__bar"><span class="code__label">Command</span></div>
+<pre tabindex="0"><code>$ agent-sentinel stop --reason &quot;the docs server changed its tools overnight&quot;</code></pre>
+</div>
+<details class="tool__more">
+<summary><span class="tool__show">Show the real output</span><span class="tool__hide">Hide the output</span><svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+<div class="tool__body">
+<p class="tool__case"><span class="tool__label">The example</span> The docs server changed its tools overnight, and nobody knows why yet.</p>
+<div class="code tool__out">
+<div class="code__bar"><span class="code__label">Output</span></div>
+<pre tabindex="0"><code>agent-sentinel is stopped: every hook and every proxy that uses &lt;tmp&gt;/home/.agent-sentinel now refuses every tool call.
+Reason: the docs server changed its tools overnight
+A call already made is not undone. To lift the stop, run agent-sentinel resume yourself, in a terminal.</code></pre>
+</div>
+</div>
+</details>
+</li>
+<li class="tool" id="tool-resume">
+<div class="tool__head">
+<h4 class="tool__name"><code>resume</code></h4>
+<span class="tool__result"><span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>done</span><span class="tool__exit">exit code 0</span></span>
+</div>
+<p class="tool__does">On a terminal, lifts agent-sentinel stop.</p>
+<div class="code tool__cmd">
+<div class="code__bar"><span class="code__label">Command</span></div>
+<pre tabindex="0"><code>$ agent-sentinel resume</code></pre>
+</div>
+<details class="tool__more">
+<summary><span class="tool__show">Show the real output</span><span class="tool__hide">Hide the output</span><svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+<div class="tool__body">
+<p class="tool__case"><span class="tool__label">The example</span> The change was looked at and the server was put back: a person types resume.</p>
+<div class="code tool__out">
+<div class="code__bar"><span class="code__label">Output</span></div>
+<pre tabindex="0"><code>agent-sentinel is stopped (&lt;tmp&gt;/home/.agent-sentinel/STOP):
+  the docs server changed its tools overnight
+  since &lt;time&gt;
+Type &quot;resume&quot; to let the hooks and the proxies check calls again; anything else keeps it stopped: Resumed: calls are checked by their policies again.</code></pre>
+</div>
+<p class="tool__note">The terminal is a stand-in: the example types the person&#x27;s answer.</p>
 </div>
 </details>
 </li>
@@ -3162,7 +3210,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
             <h3 class="faq__q">Is it production ready?</h3>
             <svg class="icon faq__icon" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-chevron"/></svg>
           </summary>
-          <p class="faq__a">Not yet. Version 0.16.0 is an alpha release. It has not been tested against a wide range of third-party MCP servers, its macOS sandbox profile has never been run and its Linux sandbox has had little real-world testing, and it has had no independent audit. Start in monitor mode, read the limits, and treat it as one layer of defense.</p>
+          <p class="faq__a">Not yet. Version 0.17.0 is an alpha release. It has not been tested against a wide range of third-party MCP servers, its macOS sandbox profile has never been run and its Linux sandbox has had little real-world testing, and it has had no independent audit. Start in monitor mode, read the limits, and treat it as one layer of defense.</p>
         </details>
         <details class="faq__item">
           <summary class="faq__summary">
@@ -3291,7 +3339,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
         <svg class="brand__shield" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-shield-lit"/></svg>
         <span class="brand__name">agent-sentinel</span>
       </a>
-      <p>A security layer between an AI agent and the tools it uses. Version 0.16.0, alpha.</p>
+      <p>A security layer between an AI agent and the tools it uses. Version 0.17.0, alpha.</p>
       <p>Released under the MIT license. Built in the open.</p>
     </div>
     <nav class="site-footer__nav" aria-label="Project links">

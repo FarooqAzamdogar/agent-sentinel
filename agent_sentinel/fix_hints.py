@@ -45,6 +45,7 @@ from .policy import (
     RULE_HOOK_CONFIG_CHANGES,
     RULE_HOOK_POLICY_CHANGES,
     RULE_HOOK_FAILED,
+    RULE_STOP,
     RULE_INCLUDE_CONTEXT,
     RULE_INDEX,
     RULE_INJECTION,
@@ -98,6 +99,7 @@ _FIXED_KINDS = {
     RULE_SESSION: "session",
     RULE_CALLER: "caller",
     RULE_HOOK_FAILED: "hook_failed",
+    RULE_STOP: "stop",
     RULE_HOOK_CONFIG_CHANGES: "config_change",
     RULE_HOOK_POLICY_CHANGES: "policy_change",
     RULE_ELICITATION_URL: "elicitation",
@@ -127,7 +129,7 @@ _MCP_PROMPTS = MCP_PROMPTS_SECTION + "."
 PROTECTIVE_KINDS = frozenset({
     "deny_global", "deny_tool", "secrets", "secrets_results", "canary", "known_value", "secret_pattern",
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
-    "command", "config_change", "policy_change", "elicitation", "audit_required",
+    "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
     "source",
 })
@@ -190,6 +192,7 @@ NO_DRAFT = {
     "session": _NOT_A_SETTING + "the session state could not be read or kept, and a call that cannot be "
                "counted or marked is refused.",
     "hook_failed": _NOT_A_SETTING + "the Claude Code hook could not finish its checks, and refuses then.",
+    "stop": _NOT_A_SETTING + "agent-sentinel was stopped, and refuses every call until a person resumes it.",
     "config_change": (
         "This protects Claude Code's own settings, hooks and skills from a change made during a session. An "
         "exception would let a running session switch its own checks off."
@@ -618,6 +621,10 @@ _FIXED_HINTS = {
     "call_timeout": (
         "The server did not answer the call within limits.call_timeout_seconds, so the client was answered with an "
         "error and the server was asked to cancel the call. Raise the limit if this tool is slow by nature."
+    ),
+    "stop": (
+        "Someone ran agent-sentinel stop, so the hooks and the proxy refuse every call. When whatever made you stop "
+        "it is dealt with, run agent-sentinel resume yourself, in a terminal; no policy rule changes this."
     ),
     "hook_failed": (
         "The Claude Code hook could not finish its checks, so it refused (the reason says why: often a policy "

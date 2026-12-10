@@ -2518,6 +2518,8 @@ class Proxy:
             decision = self._refused_prompt(name)
         elif self._firewall.policy.checks_prompts:
             return self._check_policy(message, PROMPTS_GET, {"name": name, "arguments": arguments or {}}, PROMPTS_GET)
+        elif (stopped := self._firewall.refuse_if_stopped(PROMPTS_GET)) is not None:
+            decision = stopped  # agent-sentinel stop: no prompt is fetched either
         else:
             return self._forward_request(message, label=PROMPTS_GET)
         return self._forward_or_refuse(message, decision, label=PROMPTS_GET)
@@ -5777,7 +5779,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
             policy, audit_path=args.audit, log_args=not args.no_log_args, monitor=args.monitor, server_name=args.name,
             session_store=group_store[0] if group_store is not None else None,
             audit_key_file=args.audit_key_file, audit_max_bytes=args.audit_max_bytes,
-            audit_required=args.audit_required,
+            audit_required=args.audit_required, stop_file=home.current_stop_file(),
         )
     except audit_chain.AuditKeyError as exc:  # its text never holds the key; the path is the operator's own
         _warn(f"cannot use --audit-key-file {args.audit_key_file}: {exc}", limit=1000)

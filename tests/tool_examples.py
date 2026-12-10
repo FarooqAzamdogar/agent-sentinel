@@ -232,7 +232,7 @@ class Lab:
         tests/cli_support.py's IsolatedHomeTest. `terminal` says that a person is at a terminal (pins accept and
         forget), who types `stdin`.
         """
-        from agent_sentinel import cli_allow_once, cli_pins
+        from agent_sentinel import cli_allow_once, cli_pins, cli_resume
 
         real = control_plane.managed_sources
 
@@ -255,6 +255,7 @@ class Lab:
             if terminal:
                 stack.enter_context(mock.patch.object(cli_pins, "on_a_terminal", return_value=True))
                 stack.enter_context(mock.patch.object(cli_allow_once, "_is_terminal", return_value=True))
+                stack.enter_context(mock.patch.object(cli_resume, "_is_terminal", return_value=True))
             os.chdir(self.work)
             try:
                 code, out, err = run_cli(*words, stdin=stdin)
@@ -623,6 +624,25 @@ def _pins_export(lab: Lab) -> Run:
     return lab.cli("pins", "export", "--pins", rug_pull(lab, "export-pins.json"), "--out", "facts-lock.json")
 
 
+def _stop_file(lab: Lab) -> Path:
+    """The stop file of the lab's agent-sentinel home folder (home.stop_file)."""
+    from agent_sentinel import home
+
+    return home.stop_file(home.home_folder(lab.environment()))
+
+
+def _stop(lab: Lab) -> Run:
+    # Taken away again at once: every later example's hook would refuse while it is there.
+    shown = lab.in_process("stop", "--reason", "the docs server changed its tools overnight")
+    _stop_file(lab).unlink()
+    return shown
+
+
+def _resume(lab: Lab) -> Run:
+    lab.in_process("stop", "--reason", "the docs server changed its tools overnight")
+    return lab.in_process("resume", stdin=b"resume\n", terminal=True)
+
+
 def _allow_once(lab: Lab) -> Run:
     # Claude Code in bypassPermissions mode runs the repository's setup line: the template would ask, nobody can
     # be asked, so the hook refuses and offers a code; a person types allow at a terminal.
@@ -962,6 +982,12 @@ EXAMPLES: tuple[Example, ...] = (
             excerpt=(r"^(A call|The agent wants|Arguments|  \"|Why it|Digest|Policy file|If you allow)",),
             note="The terminal is a stand-in: the example types the person's answer. The code is random; the "
                  "refusal gives it."),
+    Example("stop", "commands", "Refuses every tool call in every hook and proxy, until a person resumes.",
+            "The docs server changed its tools overnight, and nobody knows why yet.", DONE, 0, _stop,
+            must_show=(r"agent-sentinel is stopped",)),
+    Example("resume", "commands", "On a terminal, lifts agent-sentinel stop.",
+            "The change was looked at and the server was put back: a person types resume.", DONE, 0, _resume,
+            must_show=(r"Resumed",), note="The terminal is a stand-in: the example types the person's answer."),
     Example("check", "commands", "Tries one call against a policy without running anything.",
             "An agent wants to run the repository's setup line, which pipes a download into sh.", ASKS, 3, _check,
             must_show=(r"verdict:\s+ASK",)),
