@@ -44,6 +44,7 @@ This release looks at what an agent loads besides its MCP files. `doctor` lists 
 
 ### Fixes
 
+- **A `one_of` entry of `deny_args` ignores case**, as the other matchers of `deny_args` already did: a rule that denies `DeleteBucket` now denies `deleteBucket` too, which a tool that reads its argument without regard to case would run (the fault of `awslabs.aws-api-mcp-server` before 1.5.1). `one_of` in `allow_args` still matches exactly.
 - **`bypassPermissions` and `auto` in a project's `.claude/settings.json` or `.claude/settings.local.json` are low** (`setting.permission-mode`): Claude Code does not take either mode from a project's files. In a committed home folder, told by `.claude.json`, `.claude/projects/` or `.claude/history.jsonl`, `bypassPermissions` stays high and `auto` is medium.
 - **An event from Grok Build sent to `hook claude-code`** (camelCase, `hookEventName`) is refused with a reason that names Grok Build and says how to stop it, instead of "the event has no hook_event_name".
 - **`doctor`'s lines about plugins and `launchctl` say what is so:** the enabled-plugins line and the Codex section no longer say that `doctor` does not see a plugin's hooks, and a launch entry that gives `launchctl submit` an option the reader does not know says so, not that it is "longer than this check reads".
@@ -59,6 +60,7 @@ This release looks at what an agent loads besides its MCP files. `doctor` lists 
 
 ### Changes that may need action
 
+- **A `one_of` entry of `deny_args` now matches in any case:** a value that differs from a listed one only in case is denied or asked about where it passed before.
 - **Destructive commands are asked about or refused.** `claude-code` and `copilot` ask about them, `codex`, `cursor`, `gemini` and `qwen` refuse them, and `claude-code-strict` refuses them all: `git reset --hard`, `git clean -f`, `git checkout -- .`, `git restore FILE`, `git stash drop`, `git branch -D`, `git rebase --abort`, `gh repo delete`, `dd of=/dev/...`, a recursive delete of `..`, `~`, `/`, `.git`, the working folder itself (`rm -rf .`, `rm -rf *`), any path outside it or a path the line does not show (`rm -rf $X`). **Without a working folder** (`check`, the proxy, the library, a Cursor call without `cwd`) every recursive delete that is not in a temporary folder counts, and a working folder that is the root or a home folder protects nothing, so `rm -rf build` run from `~` counts. `explain` drafts no exception for the class.
 - **A policy that names `destructive`, or a flow rule with `user_values`, does not load in an earlier version.**
 - **An agent started with its checks off, and `setx PATH ...`, are asked about by `claude-code` and refused by `claude-code-strict`.** A shortened long option that may be one of these (`--perm`), or a value the line does not show (`--permission-mode $m`), makes the line unreadable.

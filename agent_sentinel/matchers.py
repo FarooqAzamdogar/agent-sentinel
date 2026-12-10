@@ -210,13 +210,23 @@ class LiteralMatcher(Matcher):
 
 @dataclass(frozen=True)
 class OneOfMatcher(Matcher):
-    """A list of exact values. Case-sensitive, unlike patterns: "Main" is not "main"."""
+    """A list of exact values.
+
+    Allowing (accepts) is case-sensitive, unlike patterns: "Main" is not "main". Finding a value to deny or ask
+    about (found_in) ignores case, as every other matcher of deny_args does: a tool that reads its argument without
+    regard to case would otherwise run "deleteBucket" past a rule that denies "DeleteBucket" (the fault of
+    awslabs.aws-api-mcp-server before 1.5.1, CVE-2026-125271). Ignoring case can only add denials.
+    """
 
     values: frozenset[str]
     key = "one_of"
+    _folded: frozenset[str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_folded", frozenset(value.casefold() for value in self.values))
 
     def found_in(self, text: str) -> bool:
-        return text in self.values
+        return text.casefold() in self._folded
 
     def accepts(self, text: str) -> bool:
         return text in self.values

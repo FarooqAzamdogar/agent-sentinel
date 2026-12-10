@@ -1380,7 +1380,7 @@ An entry names one argument (`"arg": "path"`, or `"arg": "*"` for every argument
 |---|---|---|
 | `"pattern": "regex"` | the regular expression is found anywhere (ignores case) | the regular expression matches the whole value |
 | `"contains": "text"` | the text is found (ignores case) | not allowed here |
-| `"one_of": ["a", "b"]` | an exact value is one of these (case matters) | the value is exactly one of these (case matters) |
+| `"one_of": ["a", "b"]` | an exact value is one of these (ignores case, since 0.15.0: a tool that reads `deleteBucket` as `DeleteBucket` would otherwise pass) | the value is exactly one of these (case matters) |
 | `"starts_with": "docs/"` | the text starts with it | the value starts with it, and has no `..` segment |
 | `"ends_with": ".md"` | the text ends with it | the value ends with it |
 | `"no_options": true` | the text starts with `-` | the value does not start with `-` (so a program cannot read it as an option) |
