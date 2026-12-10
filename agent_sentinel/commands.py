@@ -504,7 +504,7 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
         _substitution_values(commands, budget.values)
         _follow_chains(budget.values, shell)
         found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget),
-                 *_git_destinations_in_variables(commands, budget, shell)]
+                 *_git_destinations_in_variables(commands, budget, shell), *_hooks_skipped_by_variables(commands, budget)]
         return Reading(tuple(found))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
@@ -530,6 +530,8 @@ class _Budget:
         self.agents_set: list[tuple[str, str]] = []
         # Why the line's GIT_CONFIG_KEY_<n> variables change where git pushes or fetches (_git_variable_texts).
         self.destinations_set: list[str] = []
+        # The variables the line sets that switch off the repository's hooks for git (_HOOK_SKIPPING_VARIABLES).
+        self.hooks_skipped: list[str] = []
 
     def spend(self) -> None:
         self.segments += 1
@@ -2932,6 +2934,42 @@ def _git_hooks_folder_set(words: list[str]) -> str | None:
     return next((value for key, value in _git_settings(words) if _GIT_HOOKS_SETTING.fullmatch(key)), None)
 
 
+# The git subcommands that take --no-verify, which skips the hooks they would run (git's pages for commit,
+# merge, am, push and rebase, read 2026-12-11): pre-commit and commit-msg, pre-merge-commit, applypatch-msg
+# and pre-applypatch, pre-push, pre-rebase. Only commit also takes it as -n: git push -n is --dry-run.
+_GIT_NO_VERIFY_SUBCOMMANDS = frozenset({"commit", "merge", "am", "push", "rebase"})
+# The short options of git commit that take a value: a letter after one of them in a group is that value
+# (git commit -mn is the message "n"), so a group is read up to the first of them.
+_GIT_COMMIT_LETTERS_WITH_VALUE = frozenset("mFcCtSu")
+
+
+def _git_hooks_skipped(words: list[str]) -> str | None:
+    """'<subcommand> --no-verify' (or 'commit -n') when a git command line skips the repository's hooks,
+    else None. git takes a long option by any start of its name that is not the start of another; a start
+    two options share (--no-ver: --no-verify or --no-verbose) is one git refuses, and counts here all the same."""
+    options = _leading_options(words, _GIT_OPTIONS_WITH_VALUE)
+    following = words[len(options):]
+    if not following:
+        return None
+    subcommand = following[0].lower()
+    if subcommand not in _GIT_NO_VERIFY_SUBCOMMANDS:
+        return None
+    for word in following[1:]:
+        if word in ("--", "--end-of-options"):
+            break
+        if word.startswith("--"):
+            name = word.partition("=")[0]
+            if len(name) > len("--no-v") - 1 and "--no-verify".startswith(name) and name.startswith("--no-v"):
+                return f"{subcommand} --no-verify"
+        elif subcommand == "commit" and word.startswith("-") and len(word) > 1:
+            for letter in word[1:]:
+                if letter == "n":
+                    return "commit -n"
+                if letter in _GIT_COMMIT_LETTERS_WITH_VALUE:
+                    break
+    return None
+
+
 def _git_command_texts(words: list[str]) -> list[str]:
     """The command lines in git's settings: git -c alias.x='!curl ...' x, git config alias.x '!curl ...'.
     Unreadable for a setting that includes another configuration file (_GIT_INCLUDE_SETTING)."""
@@ -3194,8 +3232,10 @@ _BUILTIN_RUNNERS = frozenset({"builtin", "command"})
 def _watched(lowered: str) -> bool:
     """Whether a variable (its name lowercased) is one git runs a program or takes its settings from, one
     that names the folder of git's global configuration, or one that starts an agent program with its
-    checks off or with another folder of settings (_AGENT_VARIABLES)."""
-    return _is_git_variable(lowered) or lowered in _HOME_VARIABLES or lowered in _AGENT_VARIABLES
+    checks off or with another folder of settings (_AGENT_VARIABLES), or one that switches the repository's
+    hooks off (_HOOK_SKIPPING_VARIABLES)."""
+    return (_is_git_variable(lowered) or lowered in _HOME_VARIABLES or lowered in _AGENT_VARIABLES
+            or lowered in _HOOK_SKIPPING_VARIABLES)
 
 
 def _keeps_the_home(name: str, value: str | None, shell: str) -> bool:
@@ -3664,6 +3704,9 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
         budget.home_moved = True
     if budget is not None and any(name.lower() in _AGENT_VARIABLES for name, _ in assigned):
         budget.agents_set.extend(_agent_variables_set(assigned, written, shell))
+    if budget is not None:
+        budget.hooks_skipped.extend(f"{name}={value}" if value is not None else name for name, value in assigned
+                                    if _skips_hooks(name, value))
     texts: list[str] = []
     keys: dict[str, str] = {}
     values: dict[str, str] = {}
@@ -6752,6 +6795,9 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
         folder = _git_hooks_folder_set(list(words))
         if folder is not None:
             return f"'git' told to take its hooks from '{_shortened(folder)}'"
+        skipped = _git_hooks_skipped(list(words))
+        if skipped is not None:
+            return f"'git {skipped}', which skips the repository's hooks"
         destination = _git_destination_changed(list(words))
         if destination is not None:
             return destination
@@ -6875,6 +6921,37 @@ def _agents_started_with_checks_off(commands: list[_Command], budget: _Budget) -
             shown = ", ".join(dict.fromkeys(names))
             yield _finding(CONFIG_WRITE, command, f"'{command.program}' run with {shown} set, which starts it "
                                                   f"with its checks off or with another folder of settings")
+
+
+# Variables that switch off the hooks a repository runs through a hook manager: husky's HUSKY=0 (husky's
+# documentation, "Skipping Git hooks"), pre-commit's SKIP=<hook ids> and PRE_COMMIT_ALLOW_NO_CONFIG=1, which
+# lets a commit pass where the configuration is missing (pre-commit.com, read 2026-12-11). Each is read only
+# in a line that runs git: SKIP is a name other programs use too.
+_HOOK_SKIPPING_VARIABLES = {"husky": ("0", "false"), "skip": None, "pre_commit_allow_no_config": None}
+
+
+def _skips_hooks(name: str, value: str | None) -> bool:
+    """Whether setting the variable `name` to `value` (None: not known) switches a hook manager's hooks off."""
+    lowered = name.lower()
+    if lowered not in _HOOK_SKIPPING_VARIABLES:
+        return False
+    if value is None or _AN_EXPANSION.search(value) or "`" in value:
+        return True  # a value chosen when the command runs may be any
+    if not value.strip():
+        return False  # SKIP= and HUSKY= set to nothing skip nothing
+    switches_off = _HOOK_SKIPPING_VARIABLES[lowered]
+    return switches_off is None or value.strip().lower() in switches_off
+
+
+def _hooks_skipped_by_variables(commands: list[_Command], budget: _Budget) -> Iterator[Finding]:
+    """config_write on the first git command of a line that also sets a variable that switches the
+    repository's hooks off (_HOOK_SKIPPING_VARIABLES): HUSKY=0 git commit, export SKIP=lint; git commit,
+    env PRE_COMMIT_ALLOW_NO_CONFIG=1 git commit. Nothing for a line that runs no git."""
+    command = next((command for command in commands if command.program == "git"), None)
+    if command is None or not budget.hooks_skipped:
+        return
+    shown = ", ".join(printable(setting, limit=2 * _WORD_IN_A_REASON) for setting in dict.fromkeys(budget.hooks_skipped))
+    yield _finding(CONFIG_WRITE, command, f"'git' run with {shown} set, which skips the repository's hooks")
 
 
 def _git_destinations_in_variables(commands: list[_Command], budget: _Budget, shell: str) -> Iterator[Finding]:
