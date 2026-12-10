@@ -857,14 +857,35 @@ class TheEventsAddedIn07(InstallTest):
         self.assertIn("UserPromptExpansion is installed because the policy has hook.mcp_prompts", out)
         self.assertIn("Its text is not seen by the hook", out)
 
+    def test_prompt_values_are_installed_only_for_a_flow_with_user_values_and_never_block(self):
+        from agent_sentinel import control_plane
+
+        hooks, out = self.hooks()
+        self.assertNotIn("UserPromptSubmit", hooks)
+        flow = {"after": ["untrusted"], "then": "sink", "action": "ask", "args_from_marked": ["to"]}
+        hooks, _ = self.hooks({**POLICY, "flows": [flow]})
+        self.assertNotIn("UserPromptSubmit", hooks)
+        hooks, out = self.hooks({**POLICY, "flows": [{**flow, "user_values": "first_message"}]})
+        (group,) = hooks["UserPromptSubmit"]
+        (handler,) = group["hooks"]
+        blocking = hooks["PreToolUse"][0]["hooks"][0]
+        self.assertNotIn("onFailure", handler)  # a hook that fails must not refuse the user's prompt
+        self.assertEqual(handler, {key: value for key, value in blocking.items() if key != "onFailure"})
+        self.assertIn("UserPromptSubmit is installed because a flow rule has user_values", out)
+        # doctor does not call the entry weak for it; under any other event it would.
+        self.assertFalse([problem for problem in control_plane.entry_problems(handler, event="UserPromptSubmit")
+                          if "onFailure" in problem])
+        self.assertTrue([problem for problem in control_plane.entry_problems(handler, event="PreToolUse")
+                         if "onFailure" in problem])
+
     def test_every_event_installed_is_one_the_hook_answers(self):
         from agent_sentinel import claude_hooks
 
         handler = cli_hook.hook_handler("python", True, "p", "a", "s")
-        groups = cli_hook.hook_groups(handler, prompt_expansions=True)
+        groups = cli_hook.hook_groups(handler, prompt_expansions=True, prompt_values=True)
         self.assertEqual(set(groups), set(claude_hooks.HANDLED_EVENTS))
         self.assertEqual(set(cli_hook.hook_groups(handler)),
-                         set(claude_hooks.HANDLED_EVENTS) - {"UserPromptExpansion"})
+                         set(claude_hooks.HANDLED_EVENTS) - {"UserPromptExpansion", "UserPromptSubmit"})
 
     def test_applying_adds_them_and_installing_again_changes_nothing(self):
         self.policy = self.write("policy.json", {**POLICY, "hook": {"mcp_prompts": {"*": "block"}}})

@@ -273,6 +273,10 @@ AGENT_CONFIG_FILES = (
     # 0.15.0: a submodule's own config and hooks, and a linked working tree's config.worktree, which git uses there.
     ".git/modules/sub/config", ".git/modules/libs/sub/hooks/pre-commit", ".git/modules/a/modules/b/config",
     ".git/worktrees/wt/config.worktree",
+    # 0.15.0: the plugin and extension manifests of Codex, Cursor and Grok Build, GitHub Copilot, Gemini CLI and
+    # Qwen Code.
+    ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ".cursor-plugin/hooks/hooks.json", ".plugin/plugin.json",
+    ".plugin/marketplace.json", ".github/plugin/plugin.json", "gemini-extension.json", "ext/qwen-extension.json",
 )
 ORDINARY_FILES = ("src/app.py", "docs/claude-notes.txt", ".claude/plans/p.md", "README.md", ".github/workflows/ci.yml",
                   ".vscode/extensions.json", "my.profile.txt", "notes/agents.txt", "docs/dev-mods/abc/mod.js",
@@ -284,7 +288,10 @@ ORDINARY_FILES = ("src/app.py", "docs/claude-notes.txt", ".claude/plans/p.md", "
                   "grok/config.toml", "notes/grok.md", ".grokker/hooks/h.json", "src/grok/hooks/h.json",
                   "src/extensions/a/extension.mjs", "github/extensions/a/extension.mjs",
                   ".github/workflows/extensions.yml", ".git/modules/sub/HEAD", ".git/modules/sub/objects/ab/cd",
-                  ".git/worktrees/wt/HEAD", ".git/modules/config", "git/modules/sub/config")
+                  ".git/worktrees/wt/HEAD", ".git/modules/config", "git/modules/sub/config",
+                  # Ordinary files that only share a name with the plugin manifests (0.15.0).
+                  "plugin.json", "src/plugin/index.js", ".plugins/a.json", "codex-plugin/plugin.json",
+                  ".github/plugins/README.md", "qwen-extension.jsonc", "docs/gemini-extensions.json")
 
 
 class AgentConfigurationIsWriteProtected(unittest.TestCase):

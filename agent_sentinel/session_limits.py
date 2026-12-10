@@ -474,12 +474,19 @@ def approval_digest(tool: str, args: dict[str, Any]) -> str:
     The array's own brackets are added here, so the deepest arguments the
     reader lets through are not refused for them.
     """
+    return call_sha256(tool, args)[:APPROVAL_DIGEST_CHARS]
+
+
+def call_sha256(tool: str, args: dict[str, Any]) -> str:
+    """The whole SHA-256 (64 hex characters) of one call written as approval_digest writes it, whose start
+    approval_digest is: what a grant that must stand for one call alone is bound to (allow_once.py), since
+    two calls with the same 64-bit digest can be searched for. UnwritableValue as for approval_digest."""
     try:
         name, arguments = _dumps_strictly(str(tool)), _dumps_strictly(args)
     except (TypeError, ValueError, RecursionError):
         raise UnwritableValue("the arguments cannot be written as JSON") from None
     written = f"[{name},{_within_depth(arguments)}]"
-    return sha256(written.encode("utf-8", errors="surrogatepass")).hexdigest()[:APPROVAL_DIGEST_CHARS]
+    return sha256(written.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def _dumps_strictly(value: Any) -> str:

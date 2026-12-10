@@ -982,6 +982,12 @@ copilot -p "list the TODOs" --allow-tool 'shell(git)'
 launchctl list
 launchctl print gui/501/com.example.agent
 cat .git/modules/vendor/HEAD
+cat docs/codex-plugin-notes.md
+cp build/plugin.json dist/plugin.json
+mkdir -p src/plugin plugins/.plugins
+cp notes.md .github/plugins/README.md
+cp config.json qwen-extension.jsonc
+cp a.json docs/gemini-extensions.json
 """
 
 ORDINARY_POWERSHELL = """\
@@ -5009,7 +5015,12 @@ class ProtectedFilesAgreeWithTheSandboxes(unittest.TestCase):
                      "cp s.md .github/agents/a.agent.md", "cp s.md .github/prompts/a.prompt.md",
                      "cp s.md .github/chatmodes/a.chatmode.md", "cp s.md .github/skills/a/SKILL.md",
                      "cp p.json .claude-plugin/plugin.json", "cp x ~/.gitcon?ig", "cp x .agen*/skills/a.md",
-                     "cd .agents && echo x > a.md", "cd ~/.config/git && echo x > config"):
+                     "cd .agents && echo x > a.md", "cd ~/.config/git && echo x > config",
+                     # 0.15.0: the plugin and extension manifests of the other hosts.
+                     "cp p.json .codex-plugin/plugin.json", "cp p.json .cursor-plugin/plugin.json",
+                     "cp p.json .plugin/plugin.json", "cp p.json .github/plugin/marketplace.json",
+                     "echo {} > gemini-extension.json", "cp x ext/qwen-extension.json",
+                     "cd .plugin && echo x > plugin.json", "cp p.json .cursor-plug?n/hooks.json"):
             with self.subTest(text=text):
                 self.assertIn("config_write", kinds(text))
         for text in ("Set-Content ~\\.gitconfig x", "Copy-Item s.md .agents\\skills\\a\\SKILL.md",

@@ -40,6 +40,7 @@ Module map:
     claude_hooks.py   the answers to Claude Code's hook events (tool calls, skill shell commands, MCP prompts,
                       elicitations, settings changes); claude_sdk_hooks() for the Agent SDK
     hook_state.py     rate-limit counts per session, in a file (hook mode)
+    allow_once.py     allow-once codes: a call nobody could be asked about, allowed once by a person (every host)
 
   The other hosts (agents that run hooks)
     hosts.py          the table of hosts, and what their hook adapters share: one judgement for all of them

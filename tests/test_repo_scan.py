@@ -116,10 +116,11 @@ class TheTableOfAgentFiles(unittest.TestCase):
             # GitHub Copilot CLI's extensions, joined in 0.15.0, until the templates protect the folder as well.
             *([repo_scan.COPILOT_EXTENSIONS] if not re.search(AGENT_CONFIG_PATTERN, "repo/.github/extensions/x/a.js",
                                                               re.IGNORECASE) else []),
-            # The manifests of plugins and extensions and the marketplaces joined in 0.15.0. The templates protect
-            # Claude Code's manifest folder and .agents/ already.
+            # The manifests of plugins and extensions and the marketplaces joined in 0.15.0, and the templates
+            # protect every one of them since 0.15.0 too (the other hosts' manifest folders, .github/plugin/,
+            # gemini-extension.json and qwen-extension.json).
             *(name for name in (*repo_scan.PLUGIN_MANIFESTS, *repo_scan.MARKETPLACES)
-              if not name.startswith((".claude-plugin/", ".agents/")))])
+              if not re.search(AGENT_CONFIG_PATTERN, "repo/" + name, re.IGNORECASE))])
         self.assertEqual([name for name in beyond_the_templates() if name.startswith(".augment/")],
                          [".augment/settings.json", ".augment/settings.local.json"])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
@@ -211,7 +212,10 @@ class TheTableOfAgentFiles(unittest.TestCase):
             ".copilot/mcp-config.json", ".copilot/permissions-config.json",
             # 0.15.0: Grok Build's folder joined the templates whole; the scan reads its hooks and config.toml,
             # and reports any other file in it as not read. (.github/extensions is read as Copilot extensions.)
-            ".grok/"]))
+            ".grok/",
+            # 0.15.0: the other hosts' plugin manifest folders joined the templates whole; the scan reads the
+            # manifests and marketplaces in them, and reports any other file there as not read.
+            ".codex-plugin/", ".cursor-plugin/", ".plugin/", ".github/plugin"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 

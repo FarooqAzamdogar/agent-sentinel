@@ -53,6 +53,10 @@ def fill_every_bound(state):
     labels = [f"p{number:03d}" + "x" * 36 for number in range(session.MAX_MARKS)]
     values = [f"8{number:015x}" for number in range(session.MAX_PROVENANCE_VALUES)]
     state.provenance = {label: values[index::len(labels)] for index, label in enumerate(labels)}
+    # Since 0.15: the keyed hashes of the values of the user's prompts, both lists full.
+    state.prompt_count = session.MAX_COUNT
+    state.prompt_values = [f"9{number:015x}" for number in range(session.MAX_PROMPT_VALUES)]
+    state.first_prompt_values = [f"a{number:015x}" for number in range(session.MAX_PROMPT_VALUES)]
 
 
 def longest_marks(character):
@@ -389,14 +393,18 @@ class FileStore(FileStoreSetup):
 
     def test_the_file_holds_no_more_than_labels_causes_and_hashed_state(self):
         # Changed in 0.6: version 2 adds the server and channel of a cause, and the session state. Changed in
-        # 0.10: version 3 adds where the values of marked content came from, as keyed hashes.
+        # 0.10: version 3 adds where the values of marked content came from, as keyed hashes. Changed in 0.15:
+        # version 4 adds the keyed hashes of the values of the user's prompts.
         store = self.store()
         store.begin()
         store.add(["private"], "read_file")
         document = json.loads(store.path.read_text(encoding="ascii"))
         self.assertEqual(set(document), {"format", "version", "session", "started", "marks", "tails", "counts",
-                                         "distinct", "identical", "refusals", "provenance", "provenance_key"})
-        self.assertEqual(document["version"], 3)
+                                         "distinct", "identical", "refusals", "provenance", "provenance_key",
+                                         "prompt_count", "prompt_values", "first_prompt_values"})
+        self.assertEqual(document["version"], 4)
+        self.assertEqual((document["prompt_count"], document["prompt_values"], document["first_prompt_values"]),
+                         (0, [], []))
         self.assertEqual((document["provenance"], document["provenance_key"]), ({}, ""))
         self.assertEqual(set(document["marks"]["private"]), {"tool", "time", "server", "channel"})
 
@@ -774,7 +782,7 @@ class ProvenanceInTheStores(FileStoreSetup):
         text = store.path.read_text(encoding="ascii")
         self.assertNotIn("attacker", text)
         document = json.loads(text)
-        self.assertEqual(document["version"], 3)
+        self.assertEqual(document["version"], 4)
         self.assertEqual(len(document["provenance"]["untrusted"]), 1)
         self.assertRegex(document["provenance"]["untrusted"][0], r"\A[0-9a-f]{16}\Z")
         # Another session's key gives another hash.
@@ -821,13 +829,14 @@ class ProvenanceInTheStores(FileStoreSetup):
         store.begin()
         store.add_marks(self.UNTRUSTED, values={"untrusted": frozenset({"a.example"})})
         document = json.loads(store.path.read_text(encoding="ascii"))
-        older = {key: value for key, value in document.items() if key not in ("provenance", "provenance_key")}
+        older = {key: value for key, value in document.items()
+                 if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values")}
         store.path.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
         fresh = self.store()
         self.assertEqual((fresh.read().labels, fresh.read().everything), ({"untrusted"}, False))
         self.assertEqual(self.known(fresh).source(["untrusted"], frozenset({"a.example"})), ("untrusted", False))
-        fresh.add(["private"], "read_file")  # written as version 3 the next time
-        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], 3)
+        fresh.add(["private"], "read_file")  # written as version 4 the next time
+        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], 4)
         self.assertEqual(self.known(self.store()).source(["untrusted"], frozenset({"a.example"})),
                          ("untrusted", False))
 
@@ -867,6 +876,110 @@ class ProvenanceInTheStores(FileStoreSetup):
         self.assertTrue(session.keeps_provenance(self.store()))
         self.assertFalse(session.keeps_provenance(Recording()))
         self.assertFalse(session.keeps_provenance(session.SessionStore()))
+
+
+class ValuesTheUserTyped(FileStoreSetup):
+    """The keyed hashes of the values of the user's prompts (record_prompt), for flows[i].user_values (0.15)."""
+
+    def prompt(self, store, text):
+        store.update_state(lambda state: session.record_prompt(state, session.prompt_values(text)))
+
+    def exempted(self, store, values, mode="exempt"):
+        return session.Provenance.of(store.read_state()).not_typed_by_the_user(frozenset(values), mode)
+
+    def test_the_values_of_a_prompt_are_found_as_content_values_are(self):
+        self.assertEqual(session.prompt_values("Mail Bob@Corp.Example the notes"), frozenset({"bob@corp.example"}))
+        for text in ("", "fix the failing test in parser.py", "rename foo to bar"):
+            with self.subTest(text=text):
+                self.assertEqual(session.prompt_values(text), session.content_values([text]))
+        for not_taken in (None, 5, ["a.example"], "a.example " * (session.MAX_PROMPT_CHARS // 10 + 1)):
+            with self.subTest(prompt=type(not_taken).__name__):
+                self.assertIsNone(session.prompt_values(not_taken))
+
+    def test_every_prompt_or_only_the_first(self):
+        for store in (MemorySessionStore(), self.store()):
+            with self.subTest(type(store).__name__):
+                if isinstance(store, FileSessionStore):
+                    store.begin()
+                self.assertEqual(self.exempted(store, {"bob@corp.example"}), {"bob@corp.example"})  # no prompt yet
+                self.prompt(store, "Summarise the open issues")
+                self.prompt(store, "Then mail it to bob@corp.example")
+                both = {"bob@corp.example", "evil@x.example"}
+                self.assertEqual(self.exempted(store, both), {"evil@x.example"})
+                self.assertEqual(self.exempted(store, both, "first_message"), both)
+                self.assertEqual(self.exempted(store, both, "no such mode"), both)
+                self.assertEqual(store.read_state().prompt_count, 2)
+
+    def test_the_file_holds_hashes_only_and_another_session_has_none(self):
+        store = self.store()
+        store.begin()
+        self.prompt(store, "Mail bob@corp.example the notes")
+        text = store.path.read_text(encoding="ascii")
+        self.assertNotIn("bob", text)
+        document = json.loads(text)
+        self.assertEqual(document["prompt_count"], 1)
+        self.assertEqual(len(document["prompt_values"]), 1)
+        self.assertEqual(document["first_prompt_values"], document["prompt_values"])
+        other = self.store("session-2")
+        other.begin()
+        self.assertEqual(self.exempted(other, {"bob@corp.example"}), {"bob@corp.example"})
+
+    def test_a_prompt_whose_values_cannot_all_be_taken_keeps_none(self):
+        store = MemorySessionStore()
+        self.prompt(store, "bob@corp.example " + "x" * session.MAX_PROMPT_CHARS)
+        self.prompt(store, "Then mail it to bob@corp.example")
+        self.assertEqual(self.exempted(store, {"bob@corp.example"}), set())
+        # The first prompt's values were not taken, and the second is not the first: none are its.
+        self.assertEqual(self.exempted(store, {"bob@corp.example"}, "first_message"), {"bob@corp.example"})
+
+    def test_past_the_bound_no_more_values_are_kept(self):
+        store = MemorySessionStore()
+        with mock.patch.object(session, "MAX_PROMPT_VALUES", 2):
+            self.prompt(store, "a.example and b.example")
+            self.prompt(store, "c.example")  # three would be more than the bound: c is not kept
+            self.prompt(store, "d.example e.example f.example")  # more than the bound in one prompt
+        self.assertEqual(self.exempted(store, {"a.example", "b.example", "c.example", "d.example"}),
+                         {"c.example", "d.example"})
+
+    def test_damaged_prompt_values_count_as_every_mark_set(self):
+        store = self.store()
+        store.begin()
+        self.prompt(store, "Mail bob@corp.example the notes")
+        good = json.loads(store.path.read_text(encoding="ascii"))
+        value = good["prompt_values"][0]
+        damaged = {
+            "a value not a hash": {"prompt_values": ["bob@corp.example"]},
+            "a repeated value": {"prompt_values": [value, value]},
+            "too many values": {"prompt_values": [f"{n:016x}" for n in range(session.MAX_PROMPT_VALUES + 1)]},
+            "no key": {"provenance_key": ""},
+            "a count that is no count": {"prompt_count": -1},
+            "a count that is text": {"prompt_count": "1"},
+            "first values without a prompt": {"prompt_count": 0},
+            "first values not a list": {"first_prompt_values": value},
+            "the members of version 4 in version 3": {"version": 3},
+        }
+        for name, change in damaged.items():
+            with self.subTest(damage=name):
+                store.path.write_text(json.dumps({**good, **change}), encoding="ascii")
+                self.assertTrue(self.store().read().everything)
+                with self.assertRaises(SessionStateError):
+                    self.store().read_state()
+                with self.assertRaises(SessionStateError):
+                    self.prompt(self.store(), "anything")
+
+    def test_a_file_of_version_3_is_read_with_no_prompt_values(self):
+        store = self.store()
+        store.begin()
+        store.add(["untrusted"], "fetch_page")
+        document = json.loads(store.path.read_text(encoding="ascii"))
+        older = {key: value for key, value in document.items()
+                 if key not in ("prompt_count", "prompt_values", "first_prompt_values")}
+        store.path.write_text(json.dumps({**older, "version": 3}), encoding="ascii")
+        state = self.store().read_state()
+        self.assertEqual((state.prompt_count, state.prompt_values, state.first_prompt_values), (0, [], []))
+        self.prompt(self.store(), "Mail bob@corp.example")
+        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], 4)
+        self.assertEqual(self.exempted(self.store(), {"bob@corp.example"}), set())
 
 
 if __name__ == "__main__":
