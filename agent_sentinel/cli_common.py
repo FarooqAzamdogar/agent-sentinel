@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import stderr_lines
-from .jsonutil import MAX_INT_DIGITS, bounded_int, strict_loads  # noqa: F401  (MAX_INT_DIGITS, bounded_int: shared)
+from .jsonutil import strict_loads
 from .leaks import redact
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message, quoted
@@ -171,7 +171,7 @@ def strict_json(text: str, label: str) -> Any:
     """Parse strict JSON (jsonutil.strict_loads), or raise CommandError saying what is wrong and where.
 
     Refused: a repeated key, NaN and Infinity, a number too large to be one
-    (1e999), and integers longer than MAX_INT_DIGITS. A syntax error names
+    (1e999), and integers longer than jsonutil.MAX_INT_DIGITS. A syntax error names
     the line and column, shows the line with a caret, and adds a hint for the
     common mistakes.
     """

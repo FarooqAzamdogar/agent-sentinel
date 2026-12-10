@@ -29,7 +29,6 @@ import binascii
 import bisect
 import dataclasses
 import datetime
-import decimal
 import enum
 import heapq
 import itertools
@@ -363,23 +362,28 @@ MAX_ARGUMENT_PARTS = 4_000_000
 # will not write a longer one as text, and JSON read by this package has none.
 _MAX_INT_BITS = 14_000
 # Values that are written as their str(): what a library would send for them.
-# A UUID is one of them, but uuid is not imported here: see _is_uuid.
-_WRITTEN_AS_TEXT = (datetime.datetime, datetime.date, datetime.time, decimal.Decimal)
+# A Decimal and a UUID are too, but decimal and uuid are not imported here: see _is_loaded_type.
+_WRITTEN_AS_TEXT = (datetime.datetime, datetime.date, datetime.time)
+_LOADED_TYPES_WRITTEN_AS_TEXT = (("decimal", "Decimal"), ("uuid", "UUID"))
 _ARRAYS = (list, tuple, set, frozenset, deque)
 
 
-def _is_uuid(item: Any) -> bool:
-    """Whether `item` is a UUID, without importing uuid to find out.
+def _is_loaded_type(item: Any) -> bool:
+    """Whether `item` is a Decimal or a UUID, without importing decimal or uuid to find out.
 
-    A UUID cannot exist unless the program that made it imported uuid, so
+    Neither can exist unless the program that made it imported its module, so
     looking the module up where it would then be answers this in every case
-    that can arise. Importing it here instead would cost the library the
-    command line: on Python 3.10 on a POSIX system uuid imports platform,
-    and platform of that version imports subprocess at its top. A value this
-    cannot recognise is refused as unscannable, never checked in part.
+    that can arise. Importing them here instead would cost every start of the
+    command line, the hook's above all: on Python 3.10 on a POSIX system uuid
+    imports platform, and platform of that version imports subprocess at its
+    top, and decimal is a few milliseconds of its own. A value this cannot
+    recognise is refused as unscannable, never checked in part.
     """
-    uuid = sys.modules.get("uuid")
-    return uuid is not None and isinstance(item, getattr(uuid, "UUID", ()))
+    for module_name, type_name in _LOADED_TYPES_WRITTEN_AS_TEXT:
+        module = sys.modules.get(module_name)
+        if module is not None and isinstance(item, getattr(module, type_name, ())):
+            return True
+    return False
 
 
 def normalised_arguments(value: Any) -> Any:
@@ -571,7 +575,7 @@ def _converted(item: Any) -> Any:
         if dataclasses.is_dataclass(item) and isinstance(item, (Mapping, *_ARRAYS)):
             raise UnscannableError(f"an argument of type {type(item).__name__} is two kinds of value at once")
         return _CONTAINER
-    if isinstance(item, _WRITTEN_AS_TEXT) or _is_uuid(item):
+    if isinstance(item, _WRITTEN_AS_TEXT) or _is_loaded_type(item):
         return _Leaf(str(item))
     if callable(getattr(item, "get_secret_value", None)):
         return _called(lambda secret: secret.get_secret_value(), item)

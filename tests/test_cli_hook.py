@@ -541,7 +541,7 @@ class TheCommandClaudeCodeRuns(InstallTest):
         "server_env", "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates",
         "textutil"})  # server_env: the secret guard reads which variables hold a secret (server_env.secret_values)
     # Standard-library modules that are slow to load and that no plain call needs.
-    NEVER_FOR_A_PLAIN_CALL = ("asyncio", "concurrent", "difflib", "email", "getpass", "http", "logging",
+    NEVER_FOR_A_PLAIN_CALL = ("asyncio", "concurrent", "decimal", "difflib", "email", "getpass", "http", "logging",
                               "multiprocessing", "selectors", "socket", "ssl", "subprocess", "unittest")
 
     def test_a_plain_call_loads_the_modules_of_the_budget_and_no_others(self):

@@ -3476,7 +3476,7 @@ def _powershell_assigned(words: list[str]) -> list[tuple[str, str | None]]:
     at = next((at for at, word in enumerate(words) if "=" in word or word.lower() == "in"), None)
     if at is None:
         return []
-    head, equals, tail = words[at].partition("=")
+    head, _, tail = words[at].partition("=")
     if words[at].lower() == "in":
         if at == 0:
             return []
@@ -4139,7 +4139,7 @@ def _ex_command_texts(text: str) -> list[str]:
             texts.append(rest[1:])  # a ":!" takes the rest of the text, "|" and all
             break
         name = _EX_NAME.match(rest).group()
-        command, bar, rest = rest.partition("|")
+        command, _, rest = rest.partition("|")
         arguments = command[len(name):]
         if arguments.startswith("!"):
             arguments = arguments[1:]  # wq!, q!: the same command, forced

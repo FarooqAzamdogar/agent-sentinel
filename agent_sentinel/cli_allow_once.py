@@ -28,7 +28,7 @@ import sys
 from typing import Any
 
 from . import allow_once, home
-from .cli_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, full_path
+from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, full_path
 from .textutil import printable, printable_ends
 
 HELP = "allow once a call a hook refused because nobody could be asked (the code its refusal gave)"
