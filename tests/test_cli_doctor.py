@@ -99,6 +99,66 @@ class DoctorTest(IsolatedHomeTest):
         return code, {server["name"]: server for config in report["configs"] for server in config["servers"]}, report
 
 
+def pins_with_tools(path, *names):
+    """Write a pins file whose tools have these names, as the proxy pins them."""
+    from agent_sentinel.pins import PinsFile, definition_of, new_pin, write_pins_file
+
+    pins = PinsFile()
+    for name in names:
+        pins.lists["tools"][name] = new_pin(definition_of("tools", {"name": name, "description": f"The {name} tool."}))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_pins_file(path, pins)
+    return path
+
+
+class ToolNamesAcrossServers(DoctorTest):
+    """Tool names pinned for two servers of one client that are equal or look alike (collision_lines)."""
+
+    def test_a_look_alike_and_an_equal_name_of_two_servers_are_reported_and_change_no_exit_code(self):
+        mail = pins_with_tools(self.home / "pins" / "mail.json", "send_email", "search")
+        other = pins_with_tools(self.home / "pins" / "other.json", "send_emaii", "search", "fetch")
+        config = self.config({"mail": self.wrapped("mail", pins=mail), "other": self.wrapped("other", pins=other)})
+        code, out, _ = self.doctor(config)
+        self.assertIn("Tool names across the servers of one client", out)
+        self.assertIn("tool names that look alike are pinned for more than one server: 'send_email' of mail, "
+                      "'send_emaii' of other", out)
+        self.assertIn("the same tool name is pinned for more than one server: 'search' of mail, 'search' of other",
+                      out)
+        self.assertNotIn("'fetch'", out)
+        code_without, _, _ = self.doctor(self.config({"mail": self.wrapped("mail", pins=mail)}, name="one.json"))
+        self.assertEqual(code, code_without)
+        _, _, report = self.statuses(config)
+        self.assertEqual(len(report["tool_collisions"]), 2)
+        code, out, _ = run_cli("doctor", "--config", str(config), "--format", "sarif")
+        rules = [result["ruleId"] for result in json.loads(out)["runs"][0]["results"]]
+        self.assertEqual(rules.count("doctor.tool-collision"), 2)
+
+    def test_one_server_alone_two_clients_and_one_shared_pins_file_report_nothing(self):
+        mail = pins_with_tools(self.home / "pins" / "mail.json", "send_email")
+        other = pins_with_tools(self.home / "pins" / "other.json", "send_email")
+        groups = {"claude-desktop": [("mail", str(mail))], "cursor": [("other", str(other))]}
+        self.assertEqual(cli_doctor.collision_lines(groups), [])
+        self.assertEqual(cli_doctor.collision_lines({"c": [("mail", str(mail)), ("copy", str(mail))]}), [])
+
+    def test_a_pins_file_that_cannot_be_read_or_is_on_another_machine_is_passed_over(self):
+        mail = pins_with_tools(self.home / "pins" / "mail.json", "send_email")
+        damaged = self.write("damaged.json", "{not json")
+        with no_look_at("evil-host") as looked_at:
+            lines = cli_doctor.collision_lines({"c": [("mail", str(mail)), ("bad", str(damaged)),
+                                                      ("far", "\\\\evil-host\\share\\pins.json"),
+                                                      ("near", "relative.json")]})
+        self.assertEqual((lines, looked_at), ([], []))
+
+    def test_many_collisions_are_bounded_and_names_are_printable(self):
+        names = [f"tool_{number}" for number in range(40)] + ["evil\x1b[2J"]
+        first = pins_with_tools(self.home / "pins" / "a.json", *names)
+        second = pins_with_tools(self.home / "pins" / "b.json", *names)
+        lines = cli_doctor.collision_lines({"c": [("a", str(first)), ("b", str(second))]})
+        self.assertEqual(len(lines), cli_doctor.MAX_COLLISIONS_SHOWN + 1)
+        self.assertIn("21 more tool name(s)", lines[-1].text)
+        self.assertFalse(any("\x1b" in line.text for line in lines))
+
+
 class Classification(DoctorTest):
     def test_every_server_is_protected_unprotected_remote_or_broken(self):
         path = self.config({

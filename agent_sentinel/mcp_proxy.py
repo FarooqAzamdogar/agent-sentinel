@@ -398,9 +398,10 @@ from .launch import masked as masked_command_text
 from .leaks import Found
 from .mcp_protocol import ShapeError
 from .pins import (
-    CHANGED, FULL, KIND_WORDS, NEW, PINNED_LISTS, WITHHELD, ToolPins, definition_of, fingerprint, lock_path,
-    pending_path, server_info_value,
+    CHANGED, FULL, INSTRUCTIONS, KIND_WORDS, NEW, PINNED_LISTS, SAME, WITHHELD, PinsFileError, ToolPins, definition_of,
+    fingerprint, lock_path, pending_path, read_pins_file, server_info_value,
 )
+from .pins import age_text as pins_age_text, older_than as pins_older_than
 from .policy import (
     PROMPTS_GET,
     RULE_CALL_TIMEOUT,
@@ -558,6 +559,16 @@ SERVER_CHANGE_MODES = (SERVER_CHANGE_REFUSE, SERVER_CHANGE_QUARANTINE)
 NEW_ENTRIES_PIN = "pin"  # pinned and let through (trust on first use; the default)
 NEW_ENTRIES_WITHHOLD = "withhold"  # removed, its definition waiting for `pins accept`
 NEW_ENTRIES_MODES = (NEW_ENTRIES_PIN, NEW_ENTRIES_WITHHOLD)
+
+# proxy --on-old-pin, with --pin-max-age: what happens to an entry whose pin is older than that, or of an
+# unknown age (pins.py, "Ages").
+OLD_PIN_WARN = "warn"  # kept, and reported once (the default)
+OLD_PIN_WITHHOLD = "withhold"  # removed until the pin is renewed (pins renew) and the proxy restarts
+OLD_PIN_MODES = (OLD_PIN_WARN, OLD_PIN_WITHHOLD)
+# The longest --pin-max-age, in days (a hundred years).
+MAX_PIN_MAX_AGE_DAYS = 36_500
+# How many names of a list's catalog change (event catalog_changed) are written out; the rest are counted.
+MAX_CATALOG_NAMES = 50
 
 JsonObject = dict[str, Any]
 # What the boundary scan keeps of one entry of a list (_boundary_view): (member path, text) pairs, in the entry's order.
@@ -746,6 +757,12 @@ def _is_name(value: Any) -> bool:
 def _label(text: str) -> str:
     """A bounded name for the audit log; the text may be chosen by the peer."""
     return text if len(text) <= MAX_LABEL_CHARS else text[:MAX_LABEL_CHARS] + "..."
+
+
+def _names_text(names: list[str]) -> str:
+    """Names from the server for a line or a record: each printable and bounded, at most MAX_CATALOG_NAMES."""
+    shown = ", ".join(printable(_label(name), limit=MAX_LABEL_CHARS + 3) for name in names[:MAX_CATALOG_NAMES])
+    return shown + (f" and {len(names) - MAX_CATALOG_NAMES} more" if len(names) > MAX_CATALOG_NAMES else "")
 
 
 def _kinds(found: list[Found]) -> str:
@@ -1391,9 +1408,14 @@ class Proxy:
         extra_methods: Collection[str] = (),
         extra_extensions: Collection[str] = (),
         refuse_unlisted_calls: bool = False,
+        pin_max_age: float | None = None,
+        on_old_pin: str = OLD_PIN_WARN,
     ) -> None:
         """
         pins:              the pins of this server (pins.ToolPins); default: kept in memory only.
+        pin_max_age:       days a pin may be old before an entry it matches is reported (on_old_pin OLD_PIN_WARN)
+                           or removed (OLD_PIN_WITHHOLD); an unknown age counts as older (proxy --pin-max-age).
+                           None: ages are not looked at.
         pin_server:        compare the serverInfo of each handshake with the server's pin (proxy --pin-server).
         on_server_change:  when it differs: SERVER_CHANGE_REFUSE refuses the handshake, SERVER_CHANGE_QUARANTINE
                            lets it through; either way every tool, prompt and template is quarantined.
@@ -1426,6 +1448,12 @@ class Proxy:
             raise ValueError(f"max_message_bytes must be a whole number from 1 to {MAX_MAX_MESSAGE_BYTES}")
         if on_server_change not in SERVER_CHANGE_MODES:
             raise ValueError(f"on_server_change must be one of {', '.join(SERVER_CHANGE_MODES)}")
+        if on_old_pin not in OLD_PIN_MODES:
+            raise ValueError(f"on_old_pin must be one of {', '.join(OLD_PIN_MODES)}")
+        if pin_max_age is not None and not 0 <= pin_max_age <= MAX_PIN_MAX_AGE_DAYS:
+            raise ValueError(f"pin_max_age must be from 0 to {MAX_PIN_MAX_AGE_DAYS} days")
+        self._pin_max_age = pin_max_age
+        self._on_old_pin = on_old_pin
         if max(len(extra_methods), len(extra_extensions)) > protocol.MAX_EXTRA_NAMES:
             raise ValueError(f"at most {protocol.MAX_EXTRA_NAMES} extra methods and as many extensions can be allowed")
         self._extra_methods = frozenset(protocol.extra_method(name) for name in extra_methods)
@@ -3575,6 +3603,10 @@ class Proxy:
             if result.get("nextCursor") is not None and not isinstance(result["nextCursor"], str):
                 # MCP's cursors are strings, and the boundary scan follows a chain by the string the client echoes.
                 return self._malformed_reply(pending, msg_id, "the nextCursor of a list reply must be a string")
+            if items_key in PINNED_LISTS:
+                # Every name the server listed, before any entry is removed: the catalog is what it offers.
+                self._pins.note_listed(items_key, [item["name"] for item in result.get(items_key, [])
+                                                   if isinstance(item, dict) and _is_name(item.get("name"))])
             if items_key in result:
                 result[items_key] = self._clean_items(result[items_key], items_key)
                 result[items_key] = self._checked_page_boundary(pending, items_key, result[items_key])
@@ -3583,7 +3615,8 @@ class Proxy:
                 # The entries were checked one by one. What is left is scanned as a
                 # whole below, because a phrase can be split over two entries.
             if result.get("nextCursor") is None and items_key in PINNED_LISTS:
-                self._pins.close_baseline(items_key)  # the list was seen to its end (pins.py, "New entries")
+                # The list was seen to its end (pins.py, "New entries" and "The catalog").
+                self._catalog_changed(items_key, self._pins.close_baseline(items_key))
         elif pending.method in (protocol.INITIALIZE, protocol.SERVER_DISCOVER):
             refusal = self._check_handshake_reply(pending, msg_id, result)
             if refusal is not None:
@@ -4107,13 +4140,74 @@ class Proxy:
             del result["instructions"]
             self._report_block("removed the server's instructions", decision)
 
+    def _catalog_changed(self, kind: str, change: tuple[list[str], list[str]] | None) -> None:
+        """Record what a list gained and lost since it was last seen to its end (pins.py, "The catalog").
+
+        A note (event catalog_changed) and a line for the operator, names
+        only, at most MAX_CATALOG_NAMES of each. It blocks nothing: a new
+        entry is pinned or withheld, and a changed one quarantined, by the
+        checks of the entries.
+        """
+        if change is None:
+            return
+        added, removed = change
+        parts = [f"{what} {len(names)}: {_names_text(names)}" for what, names in (("added", added),
+                                                                                  ("removed", removed)) if names]
+        text = f"the {kind} list changed since it was last seen whole: {'; '.join(parts)}"
+        self._firewall.note(kind, text, event="catalog_changed")
+        self._report(text, limit=2000)
+
     def _check_instructions_pin(self, source: str, instructions: str) -> Decision:
         status = self._pins.check_instructions(instructions)
         self._save_pins()
         if status == CHANGED:
-            reason = f"they changed after they were first seen. {self._how_to_accept('instructions')}"
+            if self._pins.seeded(INSTRUCTIONS):
+                reason = f"they differ from the reviewed lock (--pins-seed). {self._how_to_accept('instructions')}"
+            else:
+                reason = f"they changed after they were first seen. {self._how_to_accept('instructions')}"
             return self._firewall.block(source, reason, event="instructions_changed", rule=RULE_QUARANTINE)
+        if status == SAME:
+            return self._check_pin_age(INSTRUCTIONS, None, source, "instructions")
         return Decision(True, "the instructions are unchanged or new")
+
+    def _check_pin_age(self, kind: str, name: str | None, label: str, event: str) -> Decision:
+        """With --pin-max-age: the verdict on an entry whose pin it matched, by the pin's age (pins.py, "Ages").
+
+        An old pin (or one of unknown age) is reported once (--on-old-pin
+        warn, the default), or the entry is removed like a changed one
+        (withhold) until the pin is renewed. event: the entry's word ("tool",
+        "instructions"); the record is "<event>_pin_old".
+        """
+        if self._pin_max_age is None:
+            return Decision(True, "pin ages are not looked at")
+        pin = self._pins.pin(kind, name)
+        if pin is None or not pins_older_than(pin, self._pin_max_age):
+            return Decision(True, "the pin is recent enough")
+        what = "the server's instructions" if kind == INSTRUCTIONS else f"the {_ENTRY_NAME[kind].replace('_', ' ')}"
+        reason = (f"its pin is {pins_age_text(pin)}, older than --pin-max-age {self._pin_max_age:g} day(s). "
+                  f"{self._how_to_renew(kind, name)}")
+        if self._on_old_pin == OLD_PIN_WITHHOLD:
+            return self._firewall.block(label, f"{what} withheld: {reason}", event=f"{event}_pin_old",
+                                        rule=RULE_QUARANTINE)
+        if self._first_report("pin_old", kind, name or ""):
+            self._firewall.note(label, f"{reason} (kept: --on-old-pin warn)", event=f"{event}_pin_old")
+        self._report_once(f"{what} '{label}' is kept although {reason}", "pin_old_line", kind, name or "",
+                          limit=1000)
+        return Decision(True, reason)
+
+    def _how_to_renew(self, kind: str, name: str | None) -> str:
+        """What the operator can do about an old pin: review the definition and take it again."""
+        if self._pins.seeded(kind, name):
+            return "Review the entry and renew it in the reviewed lock (pins renew, then pins export)"
+        if self._pins.path is None:
+            return "Give the proxy a --pins file to renew pins in"
+        command = ["agent-sentinel", "pins", "renew", "--pins", str(self._pins.path)]
+        if kind != "tools":
+            command += ["--kind", KIND_WORDS[kind]]
+        if name is not None and _SHELL_SAFE_NAME.fullmatch(name):
+            command.append(name)
+        return (f"Review it, and renew it on a terminal with: {proxy_report.shell_line(command)}; then restart the "
+                "proxy")
 
     def _how_to_accept(self, kind: str, name: str | None = None) -> str:
         """What the operator can do about a pinned definition that changed: the end of a quarantine reason.
@@ -4124,6 +4218,9 @@ class Proxy:
         until the proxy restarts. The server's name for the entry goes into
         the command only when no shell can read anything into it (_SHELL_SAFE_NAME).
         """
+        if self._pins.seeded(kind, name):
+            return ("If the change is expected, review it and update the reviewed lock (pins diff and pins accept "
+                    "in a pins file, then pins export), and restart the proxy")
         if self._pins.path is None:
             return "If the change is expected, restart the proxy"
         command = ["agent-sentinel", "pins", "diff", "--pins", str(self._pins.path)]
@@ -4451,10 +4548,9 @@ class Proxy:
         status = self._pins.check_item(kind, item["name"], item)
         if status == CHANGED:
             what = _ENTRY_NAME[kind].replace("_", " ")
-            reason = (
-                f"{what} quarantined: its definition changed after it was first seen. "
-                f"{self._how_to_accept(kind, item['name'])}"
-            )
+            how = ("it differs from the reviewed lock (--pins-seed)" if self._pins.seeded(kind, item["name"])
+                   else "its definition changed after it was first seen")
+            reason = f"{what} quarantined: {how}. {self._how_to_accept(kind, item['name'])}"
             return self._firewall.block(label, reason, event=f"{_ENTRY_NAME[kind]}_changed", rule=RULE_QUARANTINE)
         if status == WITHHELD:
             what = _ENTRY_NAME[kind].replace("_", " ")
@@ -4465,6 +4561,8 @@ class Proxy:
             # Logged like every other removal, with a ref, so that `explain` and `report` can say why.
             return self._firewall.refuse(label, f"too many {kind} to keep track of",
                                          event=f"{_ENTRY_NAME[kind]}_pins_full", rule=RULE_QUARANTINE)
+        if status == SAME:
+            return self._check_pin_age(kind, item["name"], label, _ENTRY_NAME[kind])
         return Decision(True, "the definition is unchanged or new")
 
     def _check_remote_refs(self, tool: JsonObject, label: str) -> Decision:
@@ -5103,6 +5201,17 @@ def _approval_timeout(text: str) -> int:
     return value
 
 
+def _pin_max_age(text: str) -> float:
+    """--pin-max-age: days, from 0 to MAX_PIN_MAX_AGE_DAYS."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a number of days, got {printable(text, limit=40)!r}") from None
+    if not 0 <= value <= MAX_PIN_MAX_AGE_DAYS:  # not NaN either
+        raise argparse.ArgumentTypeError(f"must be from 0 to {MAX_PIN_MAX_AGE_DAYS} days")
+    return value
+
+
 def _extra_method(text: str) -> str:
     """--allow-method (mcp_protocol.extra_method)."""
     try:
@@ -5224,6 +5333,15 @@ def _argument_parser() -> argparse.ArgumentParser:
                         help="with --pins: a tool, prompt or template that first appears after the pins file was "
                              "written is pinned and let through (pin, the default), or held back until `pins accept` "
                              "takes it and the proxy restarts (withhold)")
+    parser.add_argument("--pins-seed", type=_file_path, default=None, metavar="FILE",
+                        help="a reviewed lock (pins export): hold each tool, prompt, template and the instructions it "
+                             "names to it, and quarantine one that differs. Read at every start, never written")
+    parser.add_argument("--pin-max-age", type=_pin_max_age, default=None, metavar="DAYS",
+                        help="report an entry whose pin was taken more than DAYS ago, or has no known age (see "
+                             "--on-old-pin)")
+    parser.add_argument("--on-old-pin", choices=OLD_PIN_MODES, default=None,
+                        help="with --pin-max-age, an entry whose pin is older: warn (the default) keeps it and says "
+                             "so; withhold removes it until `pins renew` takes it again and the proxy restarts")
     parser.add_argument("--monitor", action="store_true",
                         help="log what the policy and the scanner would block, but block nothing (for tuning a policy)")
     parser.add_argument("--max-message-bytes", type=_message_bytes, default=DEFAULT_MAX_MESSAGE_BYTES, metavar="BYTES",
@@ -5541,6 +5659,10 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
     if args.on_server_change is not None and not args.pin_server:
         parser.error("--on-server-change says what happens to a server that differs from its pin: it needs "
                      "--pin-server")
+    if args.no_pins and (args.pins_seed is not None or args.pin_max_age is not None):
+        parser.error("--pins-seed and --pin-max-age are about pins: they cannot go with --no-pins")
+    if args.on_old_pin is not None and args.pin_max_age is None:
+        parser.error("--on-old-pin says what happens to an entry whose pin is too old: it needs --pin-max-age")
     on_server_change = args.on_server_change or SERVER_CHANGE_REFUSE
     backends = [approver.describe() for approver in args.approve_with]
     for backend in backends:
@@ -5558,8 +5680,16 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
     except (OSError, PolicyError) as exc:
         _report_policy_error(args.policy, exc)
         return 2
+    seed = None
+    if args.pins_seed is not None:
+        try:  # a lock that is missing or cannot be read is never taken for an empty one
+            seed = read_pins_file(args.pins_seed)
+        except (OSError, PinsFileError) as exc:
+            _warn(f"cannot load the reviewed lock (--pins-seed): {exc}", limit=500)
+            return 2
     try:
-        pins = ToolPins(args.pins, enabled=not args.no_pins, withhold_new=args.new_entries == NEW_ENTRIES_WITHHOLD)
+        pins = ToolPins(args.pins, enabled=not args.no_pins, withhold_new=args.new_entries == NEW_ENTRIES_WITHHOLD,
+                        seed=seed)
     except (OSError, ValueError) as exc:  # unreadable, not JSON, or not a pins file
         _warn(f"cannot load the pins file: {exc}", limit=500)
         return 2
@@ -5619,6 +5749,8 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         session_group=args.session_group,
         session_file=str(group_store[0].path) if group_store is not None else None,
         withhold_new_entries=args.new_entries == NEW_ENTRIES_WITHHOLD,
+        pins_seed=args.pins_seed, seed_overrides=pins.seed_overrides, pin_max_age=args.pin_max_age,
+        withhold_old_pins=args.on_old_pin == OLD_PIN_WITHHOLD,
     )
     for line in proxy_report.startup_lines(start):
         say(line, limit=1500)
@@ -5713,7 +5845,7 @@ def _run(argv: list[str] | None, under_way: _Started) -> int:
         tool_names=args.tool_names, elicitation_hosts=args.elicitation_host, approvers=args.approve_with,
         approval_timeout=approval_timeout, report=report, pin_server=args.pin_server,
         on_server_change=on_server_change, extra_methods=args.allow_method, extra_extensions=args.allow_extension,
-        refuse_unlisted_calls=True,
+        refuse_unlisted_calls=True, pin_max_age=args.pin_max_age, on_old_pin=args.on_old_pin or OLD_PIN_WARN,
     )
     if server_changed is not None:
         _warn("every tool, prompt and resource template of the server is quarantined (--on-server-change quarantine)")
@@ -5762,11 +5894,15 @@ def _control_files(args: argparse.Namespace) -> list[str]:
     that could write it could have the operator accept a definition of its
     own choosing. And the lock file the writers of the pins file take
     (pins.lock_path): a server that removed it, or put a link or a pipe in
-    its place, would undo the lock or hold up the proxy's next save.
+    its place, would undo the lock or hold up the proxy's next save. And
+    the reviewed lock (--pins-seed): a server that could write it could
+    choose the definitions it is held to.
     """
     files = [args.policy]
     if args.pins:
         files += [args.pins, str(pending_path(args.pins)), str(lock_path(args.pins))]
+    if args.pins_seed:
+        files.append(args.pins_seed)
     if args.audit:
         files.append(args.audit)
     return files
@@ -5787,6 +5923,7 @@ def _session_details(firewall: Firewall, args: argparse.Namespace, server_argv: 
         "policy_sha256": firewall.policy_sha256,
         "monitor": bool(args.monitor),
         "pins_sha256": audit_chain.file_sha256(args.pins) if args.pins and not args.no_pins else None,
+        "pins_seed_sha256": audit_chain.file_sha256(args.pins_seed) if args.pins_seed else None,
         "server_program": printable(os.path.basename(server_argv[0]), limit=audit_chain.MAX_PROVENANCE_TEXT),
         "server_argv_sha256": audit_chain.argv_sha256(server_argv, firewall.redact),
         "containment": (containment.label(contain) or "none") if contain is not None else None,

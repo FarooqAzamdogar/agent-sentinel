@@ -124,6 +124,12 @@ class Startup:
     session_file: str | None = None
     # proxy --new-entries withhold: an entry first seen after the pins were written waits for `pins accept`.
     withhold_new_entries: bool = False
+    # proxy --pins-seed (the reviewed lock), and how many pins of the pins file it overrode (ToolPins.seed_overrides).
+    pins_seed: str | None = None
+    seed_overrides: int = 0
+    # proxy --pin-max-age, in days, and --on-old-pin withhold.
+    pin_max_age: float | None = None
+    withhold_old_pins: bool = False
 
 
 def audit_settings(start: Startup) -> str:
@@ -157,6 +163,13 @@ def startup_lines(start: Startup) -> list[str]:
         lines.append(f"  pins      {os.path.abspath(start.pins_path)}{withheld}")
     else:
         lines.append("  pins      in memory: definitions are compared with those first seen since the proxy started")
+    if start.pins_seed:
+        lines.append(f"  lock      {os.path.abspath(start.pins_seed)}: each entry it names is held to it "
+                     "(--pins-seed)")
+    if start.pin_max_age is not None:
+        does = "removed until pins renew takes it" if start.withhold_old_pins else "reported"
+        lines.append(f"  pin age   an entry whose pin is older than {start.pin_max_age:g} day(s), or of unknown age, "
+                     f"is {does}")
     lines.append(f"  server    {shown_server_command(start.server_command)}")
     if start.containment:
         lines.append(f"  contain   {start.containment}")
@@ -181,7 +194,11 @@ def startup_warnings(start: Startup) -> list[str]:
     found = []
     if not start.audit_path:
         found.append("no --audit file, so blocked calls are reported here but recorded nowhere")
-    for flag, path in (("--policy", start.policy_path), ("--audit", start.audit_path), ("--pins", start.pins_path)):
+    if start.seed_overrides:
+        found.append(f"{start.seed_overrides} pin(s) of the pins file differ from the reviewed lock; the lock's are "
+                     "the ones in force (--pins-seed)")
+    for flag, path in (("--policy", start.policy_path), ("--audit", start.audit_path), ("--pins", start.pins_path),
+                       ("--pins-seed", start.pins_seed)):
         if path and not os.path.isabs(path):
             found.append(
                 f"the {flag} path '{printable(path, limit=200)}' is relative, so it depends on the folder the client "

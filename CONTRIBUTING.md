@@ -47,7 +47,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 |---|---|---|
 | `mcp_proxy.py` | Puts the firewall between an MCP client and server: parses, checks, rebuilds and forwards each message; the `proxy` command's options and its order at startup. | firewall, stderr_lines, the modules below, and launch and home |
 | `mcp_protocol.py` | What the proxy knows about MCP message shapes and protocol revisions; the protocol coverage table (`COVERAGE`). Pure functions. | matchers, templates, textutil |
-| `pins.py` | What the proxy remembers of tools, prompts, templates and instructions, and of the server itself (`--pin-server`): the pins file (version 2) and its `.pending` file. | filelock, jsonutil, textutil |
+| `pins.py` | What the proxy remembers of tools, prompts, templates and instructions, and of the server itself (`--pin-server`): the pins file (version 2) and its `.pending` file, the reviewed lock (`pins export`, `--pins-seed`, `inspect --lock`), pin ages and the catalog of names. | filelock, jsonutil, textutil |
 | `elicitation.py` | What an elicitation may ask the user (URLs, form fields, links in its message and labels). Pure functions. Also used by the Claude Code hook. | matchers, mcp_protocol, textutil |
 | `server_env.py` | The environment the server is started with (`--clean-env`, `--pass-env`, `--env-file`), and which names look secret. | nothing |
 | `containment.py` | Keeping the server's processes in check: `--contain` (a job object on Windows, a process group elsewhere), the limits, and the words for the `bwrap` and `sandbox-exec` sandboxes. | home |
@@ -93,7 +93,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `home.py` | The agent-sentinel home folder (`~/.agent-sentinel`, or `AGENT_SENTINEL_HOME`). |
 | `templates.py` | The policies of `init --template`, the baseline every drafted policy starts from, and the patterns for credential files, agent configuration, control settings and agent-sentinel's own installed code. |
 | `packs.py` | The policy packs of `init --pack`: tool rules for common MCP servers, each written from the server's own tool list for one version, which is recorded beside it in `tests/pack_tool_lists/`. | templates, textutil |
-| `server_probe.py` | Start a server, list its tools through a real `Proxy`, stop it (inspect, init --). |
+| `server_probe.py` | Start a server, list its tools (and for `inspect --lock` its prompts and templates) through a real `Proxy`, stop it (inspect, init --). |
 | `clients.py` | The MCP clients and where their configurations are; snippets for the others. |
 | `config_file.py` | Reading a client's configuration strictly, and changing entries in it without disturbing the rest (backup, atomic write). |
 | `wrapping.py` | One server entry: its kind, wrapping and unwrapping it, reading a wrapped command line. Lists every option of the proxy (`VALUE_OPTIONS`, `FLAG_OPTIONS`). |

@@ -8,6 +8,9 @@ Scenario keys (all optional):
     loop_cursor     true: every page says there is a next page, with the same cursor
     endless         true: every page says there is a next page, with a new cursor
     instructions    the "instructions" of the initialize reply
+    prompts         a list of prompt entries: the server offers prompts, and answers prompts/list with them
+    templates       a list of resource template entries: the server offers resources, and answers
+                    resources/templates/list with them
     server_info     the "serverInfo" of the initialize reply
     list_error      answer tools/list with a JSON-RPC error with this message
     exit_on         a method: exit (code 3) when it arrives, after writing `stderr`
@@ -62,7 +65,10 @@ for line in sys.stdin:
     if "id" not in message or method == scenario.get("hang_on"):
         continue
     if method == "initialize":
-        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+        capabilities = {"tools": {}}
+        capabilities.update({"prompts": {}} if "prompts" in scenario else {})
+        capabilities.update({"resources": {}} if "templates" in scenario else {})
+        result = {"protocolVersion": "2025-06-18", "capabilities": capabilities,
                   "serverInfo": scenario.get("server_info", {"name": "scripted", "version": "1"})}
         if "instructions" in scenario:
             result["instructions"] = scenario["instructions"]
@@ -73,6 +79,10 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": scenario["list_error"]}})
             continue
         result = tools_page(message.get("params") or {})
+    elif method == "prompts/list" and "prompts" in scenario:
+        result = {"prompts": scenario["prompts"]}
+    elif method == "resources/templates/list" and "templates" in scenario:
+        result = {"resourceTemplates": scenario["templates"]}
     else:
         result = {}
     send({"jsonrpc": "2.0", "id": message["id"], "result": result})
