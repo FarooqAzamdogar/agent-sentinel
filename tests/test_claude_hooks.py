@@ -197,7 +197,10 @@ class BeforeACall(HookTest):
                 _, answer, _ = self.pre("pre_tool_use_mcp.json", tool_name="mcp__mail__draft", permission_mode=mode)
                 decision, reason = self.decision(answer)
                 self.assertEqual(decision, "deny")
-                self.assertRegex(reason, "this call is not permitted by the policy " + REF)
+                # Since 0.15 the refusal gives a code a person can allow this one call once with (allow_once.py).
+                self.assertRegex(reason, "this call is not permitted by the policy; a person can allow this one call "
+                                         "once by running agent-sentinel allow-once [2-9A-Z]{4}-[2-9A-Z]{4} in a "
+                                         "terminal " + REF)
                 asked, answered = self.records()[-2:]
                 self.assertEqual((asked["action"], answered["event"], answered["action"]), ("ask", "approval", "block"))
                 self.assertEqual(asked["ref"], answered["ref"])

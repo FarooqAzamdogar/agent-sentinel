@@ -2524,11 +2524,13 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
 
     def test_every_entry_hook_install_writes_is_as_written(self):
         """Under each of its options, and a matcher that means every call spelled another way."""
-        for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}, {"prompt_expansions": True}):
+        for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}, {"prompt_expansions": True},
+                        {"prompt_values": True}):
             with self.subTest(options=options):
                 self.write("user/.claude/settings.json", {"hooks": cli_hook.hook_groups(self.handler, **options)})
                 _, _, text = self.section()
                 self.assertNotIn("weakened", text)
+                self.assertNotIn("has no \"onFailure\"", text)  # the UserPromptSubmit entry needs none
         handler = cli_hook.hook_handler(sys.executable, False, str(self.hook_policy), str(self.home / "a.jsonl"),
                                         str(self.home / "hook-state"), log_args=False,
                                         audit_options=["--audit-required", "--audit-max-bytes", "1000000"])
@@ -2543,7 +2545,8 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         _, _, text = self.section()
         self.assertNotIn("weakened", text)
         matchers, fields = control_plane.written_entries()
-        self.assertEqual(set(matchers), set(cli_hook.hook_groups(self.handler, prompt_expansions=True)))
+        self.assertEqual(set(matchers), set(cli_hook.hook_groups(self.handler, prompt_expansions=True,
+                                                                  prompt_values=True)))
         self.assertEqual(set(fields), set(self.handler))
 
 

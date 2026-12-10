@@ -130,6 +130,26 @@ then applies as an ordinary flow rule: never laxer for not knowing. So does
 a session past MAX_PROVENANCE_VALUES hashes, for the label that went over.
 A session group keeps no provenance: there each proxy holds its own state,
 and content another proxy delivered sets marks it has no values for.
+
+Values the user typed (0.15)
+----------------------------
+A flow rule with args_from_marked may also say "user_values": "exempt" or
+"first_message" (see policy.py). The Claude Code hook then reads each
+prompt the user submits (UserPromptSubmit) and keeps, in the session's
+state, keyed hashes of its candidate values, taken and folded exactly as
+content's are (content_values), with the session's provenance key; never
+the text. "exempt" reads the hashes of every prompt of the session,
+"first_message" those of its first prompt only (the first the hook saw).
+A value of an argument whose hash is among them does not count as a value
+from marked content. At most MAX_PROMPT_VALUES hashes are kept over all
+prompts: a prompt whose values would go past that, or whose text is longer
+than MAX_PROMPT_CHARS characters, keeps none and exempts nothing. A state
+that cannot be read (a damaged or missing file, which counts as every mark
+set) exempts nothing either. What the hook cannot tell is who wrote a
+prompt: Claude Code also sends this event for turns it starts itself (a
+scheduled task, a background subagent's report, a message from another
+session), and text the user pasted is the user's prompt too. SECURITY.md
+says what that leaves open.
 """
 
 from __future__ import annotations
@@ -208,13 +228,18 @@ MAX_WORD_CHARS = 2_048  # a longer run of word characters is read as words of th
 MAX_GROUP_CHARS = 8
 MAX_GROUPS_IN_A_VALUE = 9
 MAX_PROVENANCE_GROUPS = 100_000
+# Values the user typed (0.15): the most hashes kept of the values of the session's prompts (and of its first
+# prompt), and the most characters of one prompt read for them (a longer prompt keeps none). Both lists full
+# fit in the session file beside every other bound (tests/test_session.py, EveryBoundAtOnce).
+MAX_PROMPT_VALUES = 2_048
+MAX_PROMPT_CHARS = 1_000_000
 
 FILE_FORMAT = "agent-sentinel-session"
-FILE_VERSION = 3
+FILE_VERSION = 4
 # Version 1 (0.5) has marks only; version 2 (0.6 to 0.9) adds the rest of the session state but provenance.
-# Both are still read, with no provenance (every marked label's is unknown); they are written as version 3
-# the next time.
-READABLE_FILE_VERSIONS = (1, 2, 3)
+# Both are still read, with no provenance (every marked label's is unknown). Version 3 (0.10 to 0.14) has no
+# values of the user's prompts, and is read with none. All are written as version 4 the next time.
+READABLE_FILE_VERSIONS = (1, 2, 3, 4)
 LOCK_FILE_NAME = "sessions.lock"
 
 # Session groups (GroupSessionStore).
@@ -441,7 +466,10 @@ class SessionState:
     provenance: label -> the keyed hashes of the values of the content delivered with it
                ("Where values came from"), for each label whose provenance is known; a
                label that is marked and not here has an unknown provenance.
-    provenance_key: the key of those hashes ("" until the first is kept).
+    provenance_key: the key of those hashes ("" until the first is kept), and of the next two.
+    prompt_count: how many prompts of the user the session has recorded ("Values the user typed").
+    prompt_values: the keyed hashes of the values of those prompts.
+    first_prompt_values: the keyed hashes of the values of the first of them.
     """
 
     tails: dict[str, list[str]] = field(default_factory=dict)
@@ -451,6 +479,9 @@ class SessionState:
     refusals: list[list[Any]] = field(default_factory=list)
     provenance: dict[str, list[str]] = field(default_factory=dict)
     provenance_key: str = ""
+    prompt_count: int = 0
+    prompt_values: list[str] = field(default_factory=list)
+    first_prompt_values: list[str] = field(default_factory=list)
 
     def copy(self) -> "SessionState":
         return SessionState(
@@ -458,6 +489,7 @@ class SessionState:
             {key: list(values) for key, values in self.distinct.items()}, dict(self.identical),
             [list(entry) for entry in self.refusals],
             {label: list(values) for label, values in self.provenance.items()}, self.provenance_key,
+            self.prompt_count, list(self.prompt_values), list(self.first_prompt_values),
         )
 
     def as_json(self) -> dict[str, Any]:
@@ -468,16 +500,21 @@ class SessionState:
             "refusals": [list(entry) for entry in self.refusals],
             "provenance": {label: list(values) for label, values in self.provenance.items()},
             "provenance_key": self.provenance_key,
+            "prompt_count": self.prompt_count, "prompt_values": list(self.prompt_values),
+            "first_prompt_values": list(self.first_prompt_values),
         }
 
     @classmethod
     def from_json(cls, document: Mapping[str, Any]) -> tuple[str | None, "SessionState"]:
         """Read the state from the session file's members. Returns (what is wrong, or None; the state).
 
-        A file of version 2 has no provenance members: its state has none.
+        A file of version 2 has no provenance members: its state has none. One of version 2 or 3 has no
+        values of the user's prompts: its state has none of them.
         """
         state = cls(document["tails"], document["counts"], document["distinct"], document["identical"],
-                    document["refusals"], document.get("provenance", {}), document.get("provenance_key", ""))
+                    document["refusals"], document.get("provenance", {}), document.get("provenance_key", ""),
+                    document.get("prompt_count", 0), document.get("prompt_values", []),
+                    document.get("first_prompt_values", []))
         problem = state.problem()
         return problem, (cls() if problem else state.copy())
 
@@ -489,6 +526,10 @@ class SessionState:
         provenance = _provenance_problem(self.provenance, self.provenance_key)
         if provenance is not None:
             return provenance
+        prompts = _prompt_problem(self.prompt_count, self.prompt_values, self.first_prompt_values,
+                                  self.provenance_key)
+        if prompts is not None:
+            return prompts
         if not isinstance(tails, dict) or not all(
             channel in TAIL_CHANNELS and _valid_tail(texts) for channel, texts in tails.items()
         ):
@@ -538,6 +579,24 @@ def _provenance_problem(provenance: Any, key: Any) -> str | None:
         return "the provenance holds too many values"
     if provenance and not key:
         return "the provenance has no key"
+    return None
+
+
+def _prompt_problem(count: Any, values: Any, first: Any, key: Any) -> str | None:
+    """What is wrong with the values of the user's prompts a session state keeps, or None (see SessionState)."""
+    if type(count) is not int or not 0 <= count <= MAX_COUNT:
+        return "the count of prompts is malformed"
+    for kept in (values, first):
+        if not isinstance(kept, list) or len(kept) > MAX_PROMPT_VALUES or not all(
+            isinstance(value, str) and _VALUE_HASH.fullmatch(value) for value in kept
+        ):
+            return "the values of the prompts are malformed"
+        if len(set(kept)) != len(kept):
+            return "the values of the prompts repeat a value"
+    if (values or first) and not key:
+        return "the values of the prompts have no key"
+    if first and not count:
+        return "the values of a first prompt are kept without a prompt"
     return None
 
 
@@ -774,6 +833,40 @@ def _url_host(authority: str) -> str:
     return host.rstrip(".")
 
 
+def prompt_values(prompt: Any) -> frozenset[str] | None:
+    """The candidate values of a prompt the user submitted, as content_values finds them in content; None when
+    they cannot all be taken (a prompt longer than MAX_PROMPT_CHARS characters, or more values than content
+    may hold) or the prompt is not text."""
+    if not isinstance(prompt, str) or len(prompt) > MAX_PROMPT_CHARS:
+        return None
+    return content_values([prompt])
+
+
+def record_prompt(state: SessionState, values: frozenset[str] | None) -> None:
+    """Keep in `state` the keyed hashes of the values of one prompt the user submitted ("Values the user typed").
+
+    The prompt is counted whatever it holds. Its values (prompt_values;
+    None: they could not all be taken) are kept with the session's
+    provenance key, among those of every prompt and, for the session's
+    first prompt, as its own; past MAX_PROMPT_VALUES, a list keeps none of
+    them. Called through the store's update_state, under its lock.
+    """
+    first = state.prompt_count == 0
+    state.prompt_count = min(state.prompt_count + 1, MAX_COUNT)
+    if not values or len(values) > MAX_PROMPT_VALUES:
+        return
+    if not state.provenance_key:
+        state.provenance_key = token_hex(PROVENANCE_KEY_CHARS // 2)
+    key = bytes.fromhex(state.provenance_key)
+    hashes = list(dict.fromkeys(_value_hash(key, value) for value in sorted(values)))
+    if first:
+        state.first_prompt_values = hashes
+    every = dict.fromkeys(state.prompt_values)
+    every.update(dict.fromkeys(hashes))
+    if len(every) <= MAX_PROMPT_VALUES:
+        state.prompt_values = list(every)
+
+
 def _value_hash(key: bytes, value: str) -> str:
     return blake2b(value.encode("utf-8", errors="surrogatepass"), key=key,
                    digest_size=PROVENANCE_HASH_CHARS // 2).hexdigest()
@@ -790,11 +883,25 @@ class Provenance:
 
     key: str
     known: Mapping[str, frozenset[str]]
+    # The keyed hashes of the values of the user's prompts ("Values the user typed"): of every prompt, and of
+    # the first.
+    typed: frozenset[str] = frozenset()
+    first_typed: frozenset[str] = frozenset()
 
     @classmethod
     def of(cls, state: SessionState) -> "Provenance":
         return cls(state.provenance_key, MappingProxyType(
-            {label: frozenset(values) for label, values in state.provenance.items()}))
+            {label: frozenset(values) for label, values in state.provenance.items()}),
+            frozenset(state.prompt_values), frozenset(state.first_prompt_values))
+
+    def not_typed_by_the_user(self, values: frozenset[str], mode: str) -> frozenset[str]:
+        """`values` without those the user typed: in any prompt of the session (mode "exempt"), or in its first
+        prompt ("first_message"). Any other mode, or a session with no prompt recorded, exempts none."""
+        typed = {"exempt": self.typed, "first_message": self.first_typed}.get(mode, frozenset())
+        if not typed or not self.key:
+            return values
+        key = bytes.fromhex(self.key)
+        return frozenset(value for value in values if _value_hash(key, value) not in typed)
 
     def source(self, labels: Iterable[str], values: frozenset[str]) -> tuple[str, bool] | None:
         """The first of `labels` whose content may have held one of `values` (argument_values), or None.
@@ -1080,8 +1187,9 @@ class FileSessionStore(SessionStore):
     The file is `<directory>/session-<hash of the id>.json`; every process
     takes the lock file `<directory>/sessions.lock` before it reads or writes.
     Files of version 1 (marks only, written by 0.5) are read as a session with
-    no other state, and files of version 2 (0.6 to 0.9) as one with no
-    provenance; both are written as version 3 the next time.
+    no other state, files of version 2 (0.6 to 0.9) as one with no
+    provenance, and files of version 3 (0.10 to 0.14) as one with no values
+    of the user's prompts; all are written as version 4 the next time.
 
     Call `begin()` once, when the session really starts (for Claude Code: the
     SessionStart hook with source "startup" or "clear"; not "resume" or
@@ -1308,6 +1416,8 @@ _FILE_KEYS = {
     2: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals"},
     3: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
         "provenance", "provenance_key"},
+    4: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
+        "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values"},
 }
 # The members of a mark's cause: version 1 has the tool and the time; version 2 also the server and the channel.
 _CAUSE_KEYS = ({"tool", "time"}, {"tool", "time", "server", "channel"})

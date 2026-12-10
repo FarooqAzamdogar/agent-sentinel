@@ -50,6 +50,17 @@ UserPromptExpansion a command the user typed that expands into a prompt. Only an
                     that text is NOT scanned here; it is where it passes the proxy. A slash
                     command gets no answer and no record. `hook install` adds this event only
                     for a policy that has hook.mcp_prompts.
+UserPromptSubmit    a prompt is submitted (0.15). Only for a policy with a flow rule that has
+                    user_values: the keyed hashes of the prompt's candidate values are kept
+                    in the session file (session.record_prompt), so that the rule does not
+                    count a value the user typed as one from marked content. Never more:
+                    the answer is always nothing on stdout and exit code 0, whatever went
+                    wrong (failed_answer), so the prompt is never blocked or changed, and
+                    nothing is added to Claude's context. A prompt whose values were not
+                    kept exempts nothing. `hook install` adds the event, without
+                    "onFailure": "block", only for such a policy. The event carries no
+                    word of who wrote the prompt: Claude Code also sends it for turns it
+                    starts itself (SECURITY.md).
 PostToolUse         firewall.check_result(tool_name, tool_response), which knows the names of
                     the call's arguments (tool_input): an output that orders a credential file
                     into one of them is high. A clean result sets the session's flow marks (the
@@ -212,7 +223,7 @@ from .policy import (
     source_of_call,
 )
 from .policy_errors import file_error_message
-from .session import MAX_SESSION_ID_CHARS, FileSessionStore, SessionStateError
+from .session import MAX_SESSION_ID_CHARS, FileSessionStore, SessionStateError, prompt_values, record_prompt
 from .templates import CLAUDE_CODE_SANDBOX_SWITCH
 from .textutil import UnscannableError, clean_value_for_forwarding, printable, texts_in
 
@@ -225,10 +236,14 @@ ELICITATION_RESULT = "ElicitationResult"
 CONFIG_CHANGE = "ConfigChange"
 PRE_SKILL_SHELL_COMMAND = "PreSkillShellCommand"
 USER_PROMPT_EXPANSION = "UserPromptExpansion"
+USER_PROMPT_SUBMIT = "UserPromptSubmit"
 HANDLED_EVENTS = (
     PRE_TOOL_USE, POST_TOOL_USE, POST_TOOL_USE_FAILURE, SESSION_START, ELICITATION, ELICITATION_RESULT,
-    CONFIG_CHANGE, PRE_SKILL_SHELL_COMMAND, USER_PROMPT_EXPANSION,
+    CONFIG_CHANGE, PRE_SKILL_SHELL_COMMAND, USER_PROMPT_EXPANSION, USER_PROMPT_SUBMIT,
 )
+# The events whose answer never blocks anything, whatever goes wrong: a prompt the user submitted is only read
+# for the values it holds (failed_answer).
+NEVER_BLOCKING_EVENTS = (USER_PROMPT_SUBMIT,)
 TOOL_EVENTS = (PRE_TOOL_USE, POST_TOOL_USE, POST_TOOL_USE_FAILURE)
 # The events that carry a call which has not been made yet: its tool_input is judged.
 CALL_EVENTS = (PRE_TOOL_USE, PRE_SKILL_SHELL_COMMAND)
@@ -315,6 +330,8 @@ SLASH_COMMAND = "slash_command"
 MCP_PROMPT = "mcp_prompt"
 MAX_EXPANSION_TYPE_CHARS = 64
 PROMPT_EXPANSION_EVENT = "prompt_expansion"
+# What the audit records about a submitted prompt name in "tool" (event_label).
+USER_PROMPT_LABEL = "prompt:submitted"
 # "mcp_source" in an audit record, for an MCP call that names no source, or one that is no word a policy
 # could name (policy.SOURCE_NAME). In brackets, which no source has, so that neither is taken for one.
 NO_SOURCE = "(none)"
@@ -558,6 +575,10 @@ def checked_event(event: Any, *, needs_session: bool = True) -> dict[str, Any]:
         return _checked_config_change(event)
     if name == USER_PROMPT_EXPANSION:
         return _checked_prompt_expansion(event)
+    if name == USER_PROMPT_SUBMIT:
+        if not isinstance(event.get("prompt"), str):
+            raise MalformedEvent("prompt must be text", name)
+        return event
     if not _text(event.get("tool_name"), MAX_TOOL_NAME_CHARS):
         raise MalformedEvent(f"tool_name must be text of 1 to {MAX_TOOL_NAME_CHARS} characters", name)
     if event.get("tool_use_id") is not None and not _text(event["tool_use_id"], MAX_CALL_ID_CHARS):
@@ -696,6 +717,8 @@ def event_label(event: dict[str, Any]) -> str:
     "prompt:<its name>". A field that is missing or of the wrong kind is "?".
     """
     name = event.get("hook_event_name")
+    if name == USER_PROMPT_SUBMIT:
+        return USER_PROMPT_LABEL
     if name == USER_PROMPT_EXPANSION:
         command = event.get("command_name")
         shown = printable(command, limit=_MAX_ORIGIN_FIELD_CHARS) if _text(command, MAX_TOOL_NAME_CHARS) else "?"
@@ -1025,7 +1048,10 @@ def failed_answer(event_name: str | None, ref: str) -> HookAnswer:
     JSON were not read. Elicitation and ElicitationResult: the request, or the
     answer, is declined. ConfigChange: the change is not applied.
     PreSkillShellCommand: the command is not run. UserPromptExpansion: the
-    command the user typed is not run.
+    command the user typed is not run. UserPromptSubmit is the exception: it
+    is never blocked (NEVER_BLOCKING_EVENTS). Nothing goes to stdout, which
+    Claude Code would add to Claude's context, and the exit code is 0; the
+    prompt's values are simply not kept, so they exempt nothing.
     PostToolUse and PostToolUseFailure: the agent is stopped, because the tool
     has already run; with exit code 0, since Claude Code reads the JSON answer
     (continue: false) only then, and on exit code 2 would only show Claude the
@@ -1043,6 +1069,9 @@ def failed_answer(event_name: str | None, ref: str) -> HookAnswer:
         return _skill_command_refused(blocked_text(with_ref(_UNCHECKED_CALL, ref)))
     if event_name == USER_PROMPT_EXPANSION:
         return _expansion_refused(blocked_text(with_ref(_UNCHECKED_EXPANSION, ref)))
+    if event_name in NEVER_BLOCKING_EVENTS:
+        return HookAnswer(message="agent-sentinel: the values of this prompt were not kept, so flow rules with "
+                                  f"user_values exempt none of them (ref {ref})")
     stop = _stop_text(with_ref(_UNCHECKED_OUTPUT, ref))
     if event_name == POST_TOOL_USE:
         notice = blocked_text(with_ref(_UNCHECKED_OUTPUT, ref))
@@ -1181,7 +1210,7 @@ def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     if decision.pending:
         unseen = _why_nobody_would_be_asked(firewall.policy, event.get("permission_mode"), tool)
         if unseen is not None:
-            decision = firewall.finish_approval(decision, False, f"the hook: {unseen}", asked=False)
+            decision = nobody_is_asked(firewall, decision, tool, event["tool_input"], unseen)
     if decision.allowed or decision.pending:
         decision = _marked_before_the_call(firewall, tool, decision, event["tool_input"])
     if decision.allowed:
@@ -1189,6 +1218,53 @@ def _pre_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     if decision.pending:
         return HookAnswer(_pre_tool_use_output("ask", _ask_text(decision)))
     return HookAnswer(_pre_tool_use_output("deny", blocked_text(decision.public_reason)))
+
+
+def nobody_is_asked(firewall: Firewall, decision: Decision, tool: str, tool_input: Any, why: str,
+                    codes: bool = True) -> Decision:
+    """The answer to a pending call that the host would show nobody: refused, unless a person allowed this very
+    call once (allow_once.py).
+
+    With `codes`: a grant a person gave with `agent-sentinel allow-once` for
+    exactly this call (the host, the session, the policy file and the
+    call's whole SHA-256) is used up, and the call is approved through
+    finish_approval, whose record names the code; without one, the call is
+    refused, and the refusal's public reason gives a new code a person can
+    allow it with. Only where the session is kept in files (the hook) and
+    the policy came from a file. Without `codes` (a host's second sighting
+    of a call another event judged), it is refused as before.
+    """
+    if codes and isinstance(firewall.session_store, FileSessionStore) and firewall.policy_sha256 is not None:
+        # Imported here: only an ask nobody can be shown needs it.
+        from . import allow_once
+        from .session_limits import UnwritableValue, call_sha256
+        from .textutil import normalised_arguments
+
+        state_dir = firewall.session_store.directory
+        try:
+            arguments = normalised_arguments(tool_input)
+            whole = call_sha256(tool, arguments)
+        except (UnwritableValue, UnscannableError, TypeError, ValueError):
+            whole = None
+        if whole is not None and decision.call_digest is not None and whole.startswith(decision.call_digest):
+            bound = {"host": firewall.server_name or AUDIT_SERVER_NAME, "session": firewall.session_id,
+                     "policy_sha256": firewall.policy_sha256, "call_sha256": whole}
+            used = allow_once.consume(state_dir, **bound)
+            if used is not None:
+                return firewall.finish_approval(decision, True, f"allow-once code {allow_once.shown_code(used)}",
+                                                approver=allow_once.APPROVER)
+            refused = firewall.finish_approval(decision, False, f"the hook: {why}", asked=False)
+            if refused.allowed or refused.ref is None:
+                return refused
+            code = allow_once.offer(state_dir, tool=tool, arguments=arguments, reason=refused.reason,
+                                    ref=refused.ref, **bound)
+            if code is None:
+                return refused
+            public = refused.public_reason.removesuffix(f" (ref {refused.ref})")
+            return dataclasses.replace(refused, public_reason=(
+                f"{public}; a person can allow this one call once by running agent-sentinel allow-once "
+                f"{allow_once.shown_code(code)} in a terminal"))
+    return firewall.finish_approval(decision, False, f"the hook: {why}", asked=False)
 
 
 def _pre_skill_shell_command(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
@@ -1783,6 +1859,33 @@ def _user_prompt_expansion(firewall: Firewall, event: dict[str, Any]) -> HookAns
     return HookAnswer()
 
 
+# ---- UserPromptSubmit -----------------------------------------------------------------------------
+
+def _user_prompt_submit(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
+    """A prompt is submitted: keep the keyed hashes of its values for the flow rules with user_values.
+
+    Nothing for a policy that has no such rule. The answer is always empty,
+    with exit code 0: the prompt is neither blocked nor changed, and nothing
+    reaches Claude's context. When the values cannot be kept (the session
+    state cannot be used), the audit log says so (event "session_state") and
+    the prompt exempts nothing.
+    """
+    if not any(flow.user_values for flow in firewall.policy.flows):
+        return HookAnswer()
+    try:
+        values = prompt_values(event["prompt"])
+        firewall.session_store.update_state(lambda state: record_prompt(state, values))
+    except Exception as exc:  # the prompt goes on; only its values are not kept
+        problem = f"the values of a prompt the user submitted could not be kept, so they exempt nothing: " \
+                  f"{type(exc).__name__}: {exc}"
+        try:
+            firewall.note(USER_PROMPT_LABEL, problem, event=_STATE_EVENT)
+        except Exception:
+            pass
+        return HookAnswer(message=f"agent-sentinel: {printable(problem, limit=500)}")
+    return HookAnswer()
+
+
 def _expansion_refused(text: str) -> HookAnswer:
     """Refuse a command the user typed: decision "block", and exit code 2, which refuses it by itself."""
     return HookAnswer({"decision": "block", "reason": text}, EXIT_BLOCK, text)
@@ -1798,12 +1901,13 @@ _HANDLERS: dict[str, Callable[[Firewall, dict[str, Any]], HookAnswer]] = {
     CONFIG_CHANGE: _config_change,
     PRE_SKILL_SHELL_COMMAND: _pre_skill_shell_command,
     USER_PROMPT_EXPANSION: _user_prompt_expansion,
+    USER_PROMPT_SUBMIT: _user_prompt_submit,
 }
 # The audit event of the record written when the hook fails on each event.
 _AUDIT_EVENTS = {
     PRE_TOOL_USE: "call", POST_TOOL_USE: "result", POST_TOOL_USE_FAILURE: "tool_error",
     ELICITATION: "server_request", ELICITATION_RESULT: "client_reply", CONFIG_CHANGE: "config_change",
-    PRE_SKILL_SHELL_COMMAND: "call", USER_PROMPT_EXPANSION: PROMPT_EXPANSION_EVENT,
+    PRE_SKILL_SHELL_COMMAND: "call", USER_PROMPT_EXPANSION: PROMPT_EXPANSION_EVENT, USER_PROMPT_SUBMIT: _STATE_EVENT,
 }
 
 

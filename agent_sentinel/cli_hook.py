@@ -20,6 +20,9 @@
         MCP server asks the user, and the answer), and ConfigChange (settings
         files and skills changed during a session). For a policy that has
         hook.mcp_prompts, UserPromptExpansion too (an MCP prompt the user runs).
+        For a policy with a flow rule that has user_values, UserPromptSubmit too
+        (the values of the user's prompts), in an entry without "onFailure":
+        "block": it never blocks a prompt, and one it fails on exempts nothing.
         With --scan-network-output, PostToolUse and PostToolUseFailure get a
         second entry, for Bash|PowerShell, that runs the hook with
         --only-network-output: what a command that talks to another machine
@@ -720,7 +723,8 @@ def install_claude_code(args: argparse.Namespace) -> int:
     hooks = hook_groups(handler, scan_all_results=args.scan_all_results,
                         scan_subagent_reports=args.scan_subagent_reports,
                         prompt_expansions=bool(policy.hook.mcp_prompts),
-                        scan_network_output=args.scan_network_output)
+                        scan_network_output=args.scan_network_output,
+                        prompt_values=any(flow.user_values for flow in policy.flows))
     _print_header(policy_path, policy, audit, state, args)
     if managed_file is not None:
         return _write_managed(managed_file, hooks, handler["command"], python)
@@ -766,7 +770,8 @@ def hook_handler(python: str, isolated: bool, policy: str, audit: str, state: st
 
 
 def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_subagent_reports: bool = False,
-                prompt_expansions: bool = False, scan_network_output: bool = False) -> dict[str, list[dict[str, Any]]]:
+                prompt_expansions: bool = False, scan_network_output: bool = False,
+                prompt_values: bool = False) -> dict[str, list[dict[str, Any]]]:
     """The "hooks" section with only agent-sentinel's entries: event -> matcher groups.
 
     The tool events, SessionStart, both elicitation events (every MCP server)
@@ -784,6 +789,12 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
     policy that judges MCP prompts (hook.mcp_prompts): the hooks reference
     names no version for the event, and an entry for an event a Claude Code
     does not know brings that warning for nothing.
+
+    prompt_values: UserPromptSubmit too, for a policy with a flow rule that
+    has user_values (claude_hooks._user_prompt_submit). Its entry is the
+    handler without "onFailure": "block" (never_blocking): the hook only
+    reads a prompt for the values it holds, and Claude Code would refuse the
+    prompt itself when the hook failed or timed out.
 
     scan_network_output: PostToolUse and PostToolUseFailure get a second
     group, for the shell tools (NETWORK_OUTPUT_MATCHER), whose entry runs the
@@ -810,11 +821,19 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
     if prompt_expansions:
         matchers[claude_hooks.USER_PROMPT_EXPANSION] = ALL
     groups = {event: [{"matcher": matcher, "hooks": [handler]}] for event, matcher in matchers.items()}
+    if prompt_values:
+        groups[claude_hooks.USER_PROMPT_SUBMIT] = [{"matcher": ALL, "hooks": [never_blocking(handler)]}]
     if scan_network_output and not scan_all_results:
         network = {**handler, "args": [*handler["args"], NETWORK_OUTPUT_ONLY]}
         for event in (claude_hooks.POST_TOOL_USE, claude_hooks.POST_TOOL_USE_FAILURE):
             groups[event].append({"matcher": NETWORK_OUTPUT_MATCHER, "hooks": [network]})
     return groups
+
+
+def never_blocking(handler: dict[str, Any]) -> dict[str, Any]:
+    """The hook entry for an event that must never be blocked (claude_hooks.NEVER_BLOCKING_EVENTS): `handler`
+    without "onFailure", so that a hook that cannot start, crashes or times out lets the prompt go on."""
+    return {key: value for key, value in handler.items() if key != "onFailure"}
 
 
 def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]],
@@ -961,6 +980,9 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
     if policy.hook.mcp_prompts:
         print("UserPromptExpansion is installed because the policy has hook.mcp_prompts: an MCP prompt you run is "
               "refused or allowed by its name. Its text is not seen by the hook, so it is not scanned there.")
+    if any(flow.user_values for flow in policy.flows):
+        print("UserPromptSubmit is installed because a flow rule has user_values: the hook keeps keyed hashes of the "
+              "addresses and other values in your prompts, never the text, and never blocks or changes a prompt.")
     if any(rule.sources is not None for rule in policy.tools):
         print(f'Rules with "sources" need v{since(control_plane.MCP_SERVER_SINCE)} or later, which says where an '
               "MCP server comes from; an older version says nothing, and those rules then refuse every call.")

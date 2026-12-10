@@ -213,6 +213,7 @@ class TheSchemaFollowsTheLoader(unittest.TestCase):
         self.assertEqual(top["secrets"]["properties"]["in_results"]["enum"], list(policy_module.SECRETS_IN_RESULTS))
         self.assertEqual(top["hook"]["properties"]["config_changes"]["enum"], list(policy_module.CONFIG_CHANGES))
         self.assertEqual(top["hook"]["properties"]["policy_changes"]["enum"], list(policy_module.POLICY_CHANGES))
+        self.assertEqual(self.defs["flow"]["properties"]["user_values"]["enum"], list(policy_module.USER_VALUES_MODES))
         for key, choices in policy_module.SCHEMA_CHECK_CHOICES.items():
             self.assertEqual(self.defs["schemaChecks"]["properties"][key]["enum"], list(choices))
 

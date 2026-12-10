@@ -1303,10 +1303,18 @@ def _settings_rank(settings_file: SettingsFile) -> int:
     return 0 if settings_file.path.name == "settings.local.json" else 1
 
 
-def entry_problems(handler: dict[str, Any], platform: str | None = None) -> list[str]:
-    """What is weak about one hook entry that runs agent-sentinel: how it fails, and what it starts."""
+# The events whose entry `hook install` writes without "onFailure": "block" (claude_hooks.NEVER_BLOCKING_EVENTS,
+# written out here so that doctor does not load the hook's module): the hook only reads what they carry.
+NEVER_BLOCKING_EVENTS = ("UserPromptSubmit",)
+
+
+def entry_problems(handler: dict[str, Any], platform: str | None = None, event: str | None = None) -> list[str]:
+    """What is weak about one hook entry that runs agent-sentinel: how it fails, and what it starts.
+
+    event: the event the entry is under. One of NEVER_BLOCKING_EVENTS needs no "onFailure": "block".
+    """
     problems = []
-    if handler.get("onFailure") != "block":
+    if handler.get("onFailure") != "block" and event not in NEVER_BLOCKING_EVENTS:
         problems.append("has no \"onFailure\": \"block\", so a hook that cannot start, crashes or times out lets "
                         "the call through")
     if isinstance(handler.get("args"), list):
@@ -1340,7 +1348,7 @@ def written_entries() -> tuple[dict[str, set[str]], dict[str, Any]]:
     handler = hook_handler("", True, "", "", "")
     matchers: dict[str, set[str]] = {}
     for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}, {"scan_network_output": True}):
-        for event, groups in hook_groups(handler, prompt_expansions=True, **options).items():
+        for event, groups in hook_groups(handler, prompt_expansions=True, prompt_values=True, **options).items():
             matchers.setdefault(event, set()).update(group["matcher"] for group in groups)
     return matchers, handler
 
@@ -1707,7 +1715,7 @@ def _entry_lines(own: dict[str, Any], held: dict[str, Any], sources: list[Manage
     for where, entries in [*own.items(), *((shown[key], value) for key, value in held.items())]:
         problems = list(dict.fromkeys(
             found for event, group, handler in entries
-            for found in (*(("warn", problem) for problem in entry_problems(handler, platform)),
+            for found in (*(("warn", problem) for problem in entry_problems(handler, platform, event)),
                           *weakened_problems(event, group, handler, written))))
         problems.sort(key=lambda found: found[0] != "fail")  # the failures first, should the list be cut short
         for level, problem in problems[:MAX_SHOWN]:

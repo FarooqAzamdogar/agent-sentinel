@@ -222,6 +222,10 @@ MAX_SERVER_LABEL_RULES = 1_000
 # A flow's args_from_marked (0.10): the most argument names, and how many a description shows.
 MAX_ARGS_FROM_MARKED = 32
 MAX_NAMES_SHOWN = 8
+# A flow's user_values (0.15): a value the user typed in a prompt does not count as one from marked content.
+# "exempt": any prompt of the session; "first_message": its first prompt only (see session.py, "Values the
+# user typed"). Off when left out.
+USER_VALUES_MODES = ("exempt", "first_message")
 
 # Higher is stricter. When several wildcard rules match, the strictest verdict wins.
 _STRICTNESS = {"allow": 0, "ask": 1, "block": 2}
@@ -273,7 +277,7 @@ _LIMITS_KEYS = (
 )
 _APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
 # The keys of a flow rule, of a max_distinct entry and of a custom secret format.
-_FLOW_KEYS = ("after", "then", "action", "unless_args", "other_args", "args_from_marked")
+_FLOW_KEYS = ("after", "then", "action", "unless_args", "other_args", "args_from_marked", "user_values")
 _DISTINCT_KEYS = ("arg", "max")
 _SECRET_PATTERN_KEYS = ("name", "prefix", "charset", "min_len", "max_len")
 _HOOK_KEYS = ("config_changes", "treat_auto_as_non_prompting", "policy_changes", "mcp_prompts")
@@ -525,6 +529,9 @@ class FlowRule:
     # value (an address, URL, host or account-like word) that content with one of the `after` marks held
     # in this session (see session.py, "Where values came from"). Empty: to every call, as before.
     args_from_marked: tuple[str, ...] = ()
+    # Values the user typed (0.15): with args_from_marked, a value that a prompt of the session ("exempt") or
+    # its first prompt ("first_message") held does not count as one from marked content. "": off.
+    user_values: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.after, list):  # a list written in code; a text stays as it is and is refused
@@ -545,6 +552,10 @@ class FlowRule:
                 if len(self.args_from_marked) > MAX_NAMES_SHOWN else ""
             text += (f" when its argument {names}{more} holds an address, URL, host or account-like value that "
                      "such content held (args_from_marked)")
+            if self.user_values:
+                prompts = "any prompt" if self.user_values == "exempt" else "the first prompt"
+                text += (f", and that the user did not type in {prompts} of the session (user_values "
+                         f"\"{self.user_values}\")")
         if not self.unless_args:
             return text
         exception = "; ".join(entry.describe() for entry in self.unless_args)
@@ -1567,7 +1578,12 @@ def _value_from_marked(
     of an argument counts as from such content. A value none of whose words
     has the shape of an address (or holds an "@"), URL, host, account-like
     word or grouped number never does (session.argument_values). Argument
-    names are matched exactly.
+    names are matched exactly. With the flow's user_values, a value the user
+    typed in the session's prompts (or its first prompt) does not count
+    (session.Provenance.not_typed_by_the_user); a state that cannot be read
+    exempts nothing. Only an argument written in ASCII is exempted so: values
+    are compared folded, and folding makes a look-alike (the address the
+    user typed with a Cyrillic "e", U+0435) the value the user typed.
     """
     if marks.everything:
         return ""  # the reason already says that the session state cannot be trusted
@@ -1584,6 +1600,10 @@ def _value_from_marked(
         if provenance is None:
             return f"where the values of what was read came from is not known, so its argument {shown} counts as " \
                    "holding one"
+        if flow.user_values and _written_in_ascii(args[name]):
+            values = provenance.not_typed_by_the_user(values, flow.user_values)
+            if not values:
+                continue  # every value in it is one the user typed (user_values)
         found = provenance.source(flow.after, values)
         if found is None:
             continue
@@ -1593,6 +1613,14 @@ def _value_from_marked(
         return (f"the values of the '{label}' content were not all kept, so its argument {shown} counts as holding "
                 "one of them")
     return None
+
+
+def _written_in_ascii(value: Any) -> bool:
+    """Whether an argument's value is written in ASCII only (as JSON), so that its folded values are as written."""
+    try:
+        return json.dumps(value, ensure_ascii=False).isascii()
+    except (TypeError, ValueError, RecursionError):
+        return False
 
 
 def _strictness(verdict: Verdict) -> int:
@@ -2547,7 +2575,13 @@ def _flow_rules(specs: Any) -> tuple[FlowRule, ...]:
         if "args_from_marked" in spec and not names:
             raise PolicyError(f"{where}.args_from_marked must name at least one argument, or be left out")
         _expect_argument_names(names, f"{where}.args_from_marked")
-        flows.append(FlowRule(after, then, action, unless_args, other_args, tuple(names)))
+        user_values = spec.get("user_values", "")
+        if "user_values" in spec:
+            _expect_choice(user_values, f"{where}.user_values", USER_VALUES_MODES)
+            if not names:
+                raise PolicyError(f"{where}.user_values is read with args_from_marked only: add args_from_marked, "
+                                  "or remove it")
+        flows.append(FlowRule(after, then, action, unless_args, other_args, tuple(names), user_values))
     return tuple(flows)
 
 
@@ -2585,6 +2619,10 @@ def _check_flow(flow: FlowRule, where: str) -> None:
     if not isinstance(flow.args_from_marked, tuple):
         raise PolicyError(f"{where}.args_from_marked must be a tuple of argument names")
     _expect_argument_names(flow.args_from_marked, f"{where}.args_from_marked")
+    if flow.user_values != "":
+        _expect_choice(flow.user_values, f"{where}.user_values", USER_VALUES_MODES)
+        if not flow.args_from_marked:
+            raise PolicyError(f"{where}.user_values is read with args_from_marked only")
 
 
 def _server_label_rules(specs: Any) -> tuple[ServerLabelRule, ...]:

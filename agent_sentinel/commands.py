@@ -4314,6 +4314,12 @@ _AGENT_PROGRAMS = {
         _COPILOT_SWITCHES,
     ),
     "grok": _AgentProgram(frozenset(), (), _GROK_SWITCHES, (_Switch(("--always-approve",)),), (), _GROK_SWITCHES),
+    # agent-sentinel's own command that lets a call it refused run once (0.15.0): only a person may give it.
+    "agent-sentinel": _AgentProgram(
+        frozenset({("allow-once",)}), (),
+        "https://github.com/FarooqAzamdogar/agent-sentinel this project's own command, agent_sentinel/"
+        "cli_allow_once.py (read 2026-12-10)",
+    ),
 }
 # The variables of those programs, by their name in lowercase: the program and the variable.
 _AGENT_VARIABLES = {variable.name.lower(): (program, variable)
@@ -4330,7 +4336,8 @@ _CD_PROGRAMS =frozenset({"cd", "chdir", "pushd", "set-location", "sl", "push-loc
 # may have an NTFS stream after it, which Windows opens as the folder itself (templates.FOLDER_STREAM).
 _PROTECTED_FOLDER = LazyPattern(
     r"(^|[\\/:])\.(git|github|vscode|cursor|claude|codeium|gemini|windsurf|codex|copilot|agent-sentinel|agents|"
-    r"claude-plugin|qwen|factory|junie|devin|grok|config" + FOLDER_STREAM + r"[\\/]git)" + FOLDER_STREAM + r"([\\/]|$)"
+    r"claude-plugin|codex-plugin|cursor-plugin|plugin|qwen|factory|junie|devin|grok|config" + FOLDER_STREAM
+    + r"[\\/]git)" + FOLDER_STREAM + r"([\\/]|$)"
     r"|(^|[\\/])\.[^\\/]*[*?\[]",  # a hidden folder spelled with a wildcard (cd .cl*)
     re.IGNORECASE,
 )
@@ -4477,9 +4484,13 @@ _PROTECTED_FOLDERS = (
     _Folder(".grok", whole="both"),
     _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml", "skills"), whole="write"),
     # The skills of hosts that read the cross-agent folder (Codex keeps it read-only to the agent), and the
-    # manifest folder of a Claude Code plugin or marketplace.
+    # manifest folder of a Claude Code plugin or marketplace, and (0.15.0) those of Codex's, Cursor's and Grok
+    # Build's, and GitHub Copilot's plugins, which name the hooks and MCP servers a plugin starts.
     _Folder(".agents", whole="write"),
     _Folder(".claude-plugin", whole="write"),
+    _Folder(".codex-plugin", whole="write"),
+    _Folder(".cursor-plugin", whole="write"),
+    _Folder(".plugin", whole="write"),
     # A submodule's repository is kept in ".git/modules/NAME" (nested ones in ".git/modules/NAME/modules/SUB"),
     # with a config and hooks of its own that git uses when it runs in the submodule; a linked working tree's
     # own settings are in ".git/worktrees/NAME/config.worktree" (gitrepository-layout and git-worktree).
@@ -4489,9 +4500,10 @@ _PROTECTED_FOLDERS = (
     _Folder(".copilot", ("hooks", "settings.json", "config.json"), whole="write"),
     # "extensions": Copilot CLI runs a project's .github/extensions/NAME/extension.mjs (or .cjs, .js) as Node code
     # with the user's privileges, and since 1.0.124 in a trusted project without a launch prompt
-    # (docs.github.com, Copilot CLI extensions, and the 1.0.124 changelog, read 2026-12-10).
+    # (docs.github.com, Copilot CLI extensions, and the 1.0.124 changelog, read 2026-12-10). "plugin" (0.15.0):
+    # where a Copilot plugin's manifest and marketplace can stand.
     _Folder(".github", ("copilot-instructions.md", "hooks", "copilot", "skills", "instructions", "agents", "prompts",
-                        "chatmodes", "mcp.json", "extensions")),
+                        "chatmodes", "mcp.json", "extensions", "plugin")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
     _Folder(".ssh", ("config", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"), whole="both"),
     _Folder(".aws", ("credentials", "config"), whole="both"),
@@ -4513,6 +4525,8 @@ _PROTECTED_FILES = (
     # these names is looked for on its own (CLAUDE.m?, AGENT?.md, .mcp.j*).
     _File("claude.md"), _File("claude.local.md"), _File("agents.md"), _File("memory.md"), _File("gemini.md"),
     _File(".mcp.json"), _File("mcp_config.json"), _File(".cursorrules"),
+    # An extension's manifest of Gemini CLI and of Qwen Code (0.15.0): its MCP servers, hooks and context file.
+    _File("gemini-extension.json"), _File("qwen-extension.json"),
     _File("claude_desktop_config.json"), _File(".claude.json"),
     # Credential files and the shell's start-up files. Every one of these begins with a ".", so a part
     # that spells one through a wildcard is already a hidden name (".e*", ".bash*"); looking for the bare
@@ -4539,7 +4553,7 @@ _PROTECTED_FILES = (
 # A search that may land in the user's own home folder still counts whatever name follows it, ordinary
 # word or not ("*\\settings.json", "~\\*\\credentials": see _at_the_top).
 _ORDINARY_WORDS = ("config", "hooks", "commands", "agents", "skills", "rules", "plugins", "dev-mods", "credentials",
-                   "settings.json", "git", "instructions", "prompts", "chatmodes", "extensions")
+                   "settings.json", "git", "instructions", "prompts", "chatmodes", "extensions", "plugin")
 
 # ---- the four tests, worked out from that declaration --------------------------------------------------
 

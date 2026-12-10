@@ -92,7 +92,8 @@ class AsksNobodyWouldSee(HookTest):
     def test_an_ask_for_subagent_handback_in_auto_mode_is_refused(self):
         decision, reason = self.ask("SubagentHandback", "auto")
         self.assertEqual(decision, "deny")
-        self.assertRegex(reason, BLOCKED + "this call is not permitted by the policy " + REF)
+        self.assertRegex(reason, BLOCKED + "this call is not permitted by the policy; a person can allow this one "
+                                           "call once by running agent-sentinel allow-once \\S+ in a terminal " + REF)
         asked, answered = self.records()[-2:]
         self.assertEqual((asked["action"], answered["event"], answered["action"]), ("ask", "approval", "block"))
         self.assertEqual(answered["approval"], "unavailable")

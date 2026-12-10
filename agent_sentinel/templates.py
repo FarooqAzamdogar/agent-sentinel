@@ -221,8 +221,13 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # whose project folder holds hooks (".grok/hooks/*.json"), MCP servers and permissions (".grok/config.toml")
 # (docs.grok.com/build/features/hooks.md and /settings/reference.md, read 2026-12-10). The command reader's
 # list of protected folders (commands._PROTECTED_FOLDERS) names the same folders as whole.
+# Since 0.15.0 also the manifest folders of the other hosts' plugins, which name the hooks and MCP servers a plugin
+# starts, as ".claude-plugin" does Claude Code's: Codex's ".codex-plugin", Cursor's and Grok Build's
+# ".cursor-plugin", and GitHub Copilot's ".plugin" (the places plugins.py and scan-repo read manifests in;
+# Copilot's ".github/plugin" is among ".github"'s entries below, and Gemini CLI's and Qwen Code's manifests are
+# the files gemini-extension.json and qwen-extension.json).
 WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".factory", ".qwen", ".junie", ".devin",
-                       ".grok")
+                       ".grok", ".codex-plugin", ".cursor-plugin", ".plugin")
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
@@ -234,10 +239,11 @@ AGENT_CONFIG_PATTERN = (
     # directory", read 2026-12-09). Since 0.15.0 also ".github/extensions/NAME/" (entry file extension.mjs, .cjs or
     # .js): "Extensions execute on your computer with your privileges", for "sessions working in that repository",
     # once the experimental feature is on (docs.github.com, "Create an extension", read 2026-12-10). The Copilot CLI
-    # 1.0.124 release notes add that a trusted project's extensions start "without a launch prompt".
+    # 1.0.124 release notes add that a trusted project's extensions start "without a launch prompt". And (0.15.0)
+    # ".github/plugin/", where a Copilot plugin's manifest (plugin.json) and marketplace can stand.
     r"|(^|[\\/:])\.github" + FOLDER_STREAM
     + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes|mcp\.json"
-    r"|extensions)\b"
+    r"|extensions|plugin)\b"
     r"|(^|[\\/:])\.copilot" + FOLDER_STREAM
     + r"[\\/](hooks|settings\.json|config\.json|mcp-config\.json|permissions-config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
@@ -256,6 +262,9 @@ AGENT_CONFIG_PATTERN = (
     + r"|(^|[\\/:])\.(" + "|".join(name[1:] for name in WHOLE_AGENT_FOLDERS) + ")" + FOLDER_STREAM
     + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
+    # Since 0.15.0, an extension's manifest of Gemini CLI and of Qwen Code: its MCP servers, its hooks and the
+    # context file it loads (plugins.GEMINI_MANIFEST and QWEN_MANIFEST).
+    r"|(^|[\\/:])(gemini|qwen)-extension\.json\b"
     r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/](config\.toml|hooks\.json|requirements\.toml|skills)\b"
     # Since 0.15.0 also a submodule's own config and hooks (".git/modules/NAME/", nested ones under "modules/"
     # again; NAME may hold "/") and a linked working tree's ".git/worktrees/NAME/config.worktree", which git uses
