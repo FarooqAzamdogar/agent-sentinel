@@ -932,10 +932,12 @@ class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
     """A check that takes longer than the hook's deadline ends in the host's own refusal, written by the hook itself.
 
     Each hook runs in a new Python with a stand-in for the firewall's check that is slow on purpose, and a
-    deadline of one second: the refusal must come long before the host's timeout, whatever the check does.
+    deadline of two seconds: the refusal must come long before the host's timeout, whatever the check does.
+    The audit record of the refusal gets a quarter of the deadline (cli_hook.Deadline._recorded): one second
+    left a quarter too short for a cold Python on a busy Windows runner to write a new log's first record.
     """
 
-    SECONDS = 1.0
+    SECONDS = 2.0
     # Far below the 45 seconds and more between a deadline and the host's timeout: on a busy machine the refusal
     # waits for one step of the check to end, and the start of Python is not counted.
     WITHIN_SECONDS = 20
