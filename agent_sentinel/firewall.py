@@ -114,6 +114,7 @@ from .policy import (
     RULE_SECRETS_IN_RESULTS,
     RULE_SECRETS_KNOWN_VALUES,
     RULE_SESSION,
+    RULE_STOP,
     RULE_UNSCANNABLE,
     SECRET_CHARSETS,
     Policy,
@@ -232,6 +233,10 @@ _WITHHELD_REFUSAL = "the content could not be checked, so it was withheld"
 # A call that could not be checked: its session limits could not be counted (rule "session"), or, under
 # audit_required, its record could not be written (rule "audit_required"). The words the hook uses.
 _UNCHECKED_CALL_REFUSAL = "the call could not be checked, so it was not made"
+# What the agent is told while agent-sentinel is stopped: nothing about how to lift it (only a person may).
+_STOPPED_REFUSAL = "agent-sentinel has been stopped by the person who runs it, so no tool call is made"
+# How much of the reason written into the stop file is shown to the operator.
+MAX_STOP_REASON_CHARS = 200
 # How many hex characters of the policy's SHA-256 a record about a decision keeps, as "policy".
 POLICY_HASH_CHARS = 12
 
@@ -410,6 +415,24 @@ class _RateLimiter:
         return None
 
 
+def stop_reason(stop_file: Path) -> str | None:
+    """What a stop file (agent-sentinel stop) says, as one line for the operator, or None when it is not there.
+
+    A file that is there but cannot be read counts as there. The reason it holds (its first line, made
+    printable) is shown to the operator, never to the agent.
+    """
+    try:
+        with open(stop_file, "rb") as stream:
+            written = stream.read(4 * MAX_STOP_REASON_CHARS)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:  # not readable, a folder, a device: it may be there, so it counts as there
+        return f"agent-sentinel is stopped: its stop file {stop_file} could not be read ({type(exc).__name__})"
+    line = written.decode("utf-8", errors="replace").splitlines()[0].strip() if written.strip() else ""
+    said = f" ({printable(line, limit=MAX_STOP_REASON_CHARS)})" if line else ""
+    return f"agent-sentinel is stopped{said}: run agent-sentinel resume in a terminal to lift it"
+
+
 class Firewall:
     """The firewall: checks calls against a policy, scans what tools return, and writes the audit log.
 
@@ -434,6 +457,7 @@ class Firewall:
         audit_key_file: str | Path | None = None,
         audit_max_bytes: int | None = None,
         audit_required: bool = False,
+        stop_file: str | Path | None = None,
     ) -> None:
         """
         policy:        the Policy that decides each call (Policy.from_file, or built in code).
@@ -483,6 +507,11 @@ class Firewall:
                        (rule "audit_required"), also in monitor mode. It must
                        be True or False: any other value is a ValueError.
         These three need an audit_path (ValueError otherwise).
+        stop_file:     while this file exists, every call is refused (rule "stop"), in
+                       monitor mode too, and so is the approval of a call that waited:
+                       agent-sentinel stop writes it and resume removes it (home.stop_file).
+                       A file that cannot be looked for counts as there. None: no
+                       such file is looked for (the library's default).
         """
         if server_name is not None and (not isinstance(server_name, str) or not SERVER_NAME.fullmatch(server_name)):
             raise ValueError("server_name must be 1 to 64 letters, digits, '_', '-' or '.'")
@@ -491,6 +520,7 @@ class Firewall:
         ):
             raise ValueError(f"session_id must be text of 1 to {MAX_SESSION_ID_CHARS} characters")
         self.policy = policy
+        self.stop_file = Path(stop_file) if stop_file is not None else None
         self.audit_path = Path(audit_path) if audit_path else None
         # Refused, not guessed: 1 or "yes" taken as off would let unrecorded calls through, and "no" taken
         # as on would surprise. The option exists to fail closed.
@@ -635,6 +665,9 @@ class Firewall:
                 printable(tool, limit=80), "the tool name must be text and the arguments an object",
                 rule=RULE_MALFORMED, call_id=call_id,
             )
+        stopped = self.refuse_if_stopped(tool, call_id=call_id)
+        if stopped is not None:
+            return stopped
         try:
             args = normalised_arguments(args)
         except UnscannableError as exc:
@@ -736,6 +769,9 @@ class Firewall:
                 self._remember_refusal(tool, entry[3])
             if not answered:
                 self._refund_session_limits(entry[5], tool, entry[3])
+        elif (stopped := self.stopped()) is not None:
+            final = self._refused_approval(decision, f"{base}; approved by {who}, but {stopped}", approval)
+            final = replace(final, rule=RULE_STOP, public_reason=_STOPPED_REFUSAL)
         else:
             final = self._approved_unless_a_flow_blocks(decision, tool, entry[3], base, who, entry[4])
         # What the answer is bound to: the digest this Firewall worked out for the waiting call (never one
@@ -994,6 +1030,20 @@ class Firewall:
     def redact(self, text: str) -> str:
         """`text` with what this policy's secret guard recognises replaced: the formats, known values and canaries."""
         return self._secret_guard().redact(text)
+
+    def stopped(self) -> str | None:
+        """Why every call is refused now, when the stop file (stop_file) is there or cannot be looked for; else None.
+
+        Looked at for every call, never kept: resume lifts it for the next call.
+        """
+        return None if self.stop_file is None else stop_reason(self.stop_file)
+
+    def refuse_if_stopped(self, tool: str, event: str = "call", call_id: str | None = None) -> Decision | None:
+        """The refusal (rule "stop", recorded) of anything asked while agent-sentinel is stopped, else None."""
+        reason = self.stopped()
+        if reason is None:
+            return None
+        return self.refuse(tool, reason, event=event, public_reason=_STOPPED_REFUSAL, rule=RULE_STOP, call_id=call_id)
 
     def refuse(
         self, tool: str, reason: str, event: str = "call", public_reason: str = "", rule: str = RULE_MALFORMED,

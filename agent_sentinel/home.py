@@ -53,6 +53,8 @@ POLICY_FILE = "policy.json"
 AUDIT_FILE = "audit.jsonl"
 PINS_FOLDER = "pins"
 HOOK_STATE_FOLDER = "hook-state"
+# While this file is in the home folder, the hooks and the proxy refuse every call (agent-sentinel stop / resume).
+STOP_FILE = "STOP"
 SESSIONS_FOLDER = "sessions"
 BACKUPS_FOLDER = "backups"
 # Claude Code's own folder for one user's settings, and the variable that moves it (claude_config_folder).
@@ -169,6 +171,19 @@ def audit_file(home: Path) -> Path:
 
 def pins_folder(home: Path) -> Path:
     return home / PINS_FOLDER
+
+
+def stop_file(home: Path) -> Path:
+    return home / STOP_FILE
+
+
+def current_stop_file() -> Path | None:
+    """The stop file of the home folder this process uses, or None when no home folder can be worked out:
+    agent-sentinel stop, which writes it, could not have worked one out either."""
+    try:
+        return stop_file(home_folder())
+    except HomeError:
+        return None
 
 
 def hook_state_folder(home: Path) -> Path:

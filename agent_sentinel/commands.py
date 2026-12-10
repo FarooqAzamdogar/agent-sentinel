@@ -4529,11 +4529,12 @@ _AGENT_PROGRAMS = {
         _COPILOT_SWITCHES,
     ),
     "grok": _AgentProgram(frozenset(), (), _GROK_SWITCHES, (_Switch(("--always-approve",)),), (), _GROK_SWITCHES),
-    # agent-sentinel's own command that lets a call it refused run once (0.15.0): only a person may give it.
+    # agent-sentinel's own commands that only a person may give: allow-once (0.15.0) lets a call it refused run
+    # once, resume (0.17.0) lifts agent-sentinel stop. stop itself only tightens, and stays ordinary.
     "agent-sentinel": _AgentProgram(
-        frozenset({("allow-once",)}), (),
-        "https://github.com/FarooqAzamdogar/agent-sentinel this project's own command, agent_sentinel/"
-        "cli_allow_once.py (read 2026-12-10)",
+        frozenset({("allow-once",), ("resume",)}), (),
+        "https://github.com/FarooqAzamdogar/agent-sentinel this project's own commands, agent_sentinel/"
+        "cli_allow_once.py and cli_resume.py (read 2026-12-11)",
     ),
 }
 # The variables of those programs, by their name in lowercase: the program and the variable.

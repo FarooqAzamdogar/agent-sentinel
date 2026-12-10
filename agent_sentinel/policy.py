@@ -116,6 +116,7 @@ RULE_CALLER = "caller"  # Firewall.block() called by the program that uses the f
 RULE_SESSION = "session"  # a result withheld because the session's marks could not be recorded (see session.py)
 RULE_HOOK_FAILED = "hook_failed"  # the Claude Code hook could not finish its checks (claude_hooks.py)
 RULE_AUDIT = "audit_required"  # the audit record could not be written, and audit_required refuses what is not recorded
+RULE_STOP = "stop"  # `agent-sentinel stop` was run: every call is refused until a person runs `resume` (home.stop_file)
 # A sampling request (sampling/createMessage) that asks the client to include context from the
 # conversation or other servers (includeContext other than "none"); the proxy refuses it.
 RULE_INCLUDE_CONTEXT = "include_context"
@@ -1398,6 +1399,8 @@ class Policy:
             RULE_SESSION: "the session state (flow marks, session limits) could not be read or kept, so the call was "
                           "refused or the result withheld; the reason says why (a missing or damaged session file, a "
                           "state folder that cannot be written, or more values or counters than a session keeps)",
+            RULE_STOP: "agent-sentinel was stopped (agent-sentinel stop): every call is refused until a person runs "
+                       "agent-sentinel resume",
             RULE_HOOK_FAILED: "the Claude Code hook could not finish its checks (a policy that does not load, or "
                               "session state that cannot be used), so it refused",
             RULE_HOOK_CONFIG_CHANGES: f'hook.config_changes is "{self.hook.config_changes}": the Claude Code hook '
