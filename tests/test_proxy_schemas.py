@@ -686,7 +686,7 @@ class TheAuditTrailOfTheSchemaChecks(SchemaTest):
         os.replace(self.audit, self.audit.with_name("kept.jsonl"))
         self.audit.mkdir()
 
-    def test_every_schema_block_carries_the_policy_hash_and_no_note_does(self):
+    def test_every_schema_block_and_note_carries_the_policy_hash(self):
         h = self.proxy_from_file({"schema_checks": {"arguments": "enforce", "results": "enforce",
                                                     "remote_refs": "quarantine"}})
         self.assertEqual(self.listed(h, COUNT_TOOL, REMOTE_TOOL), [COUNT_TOOL])
@@ -712,7 +712,8 @@ class TheAuditTrailOfTheSchemaChecks(SchemaTest):
         notes = [record for record in self.records(action="note") if record["event"].startswith(("schema", "tool_"))]
         self.assertEqual(sorted(record["event"] for record in notes),
                          ["schema_arguments", "schema_result", "tool_remote_ref"])
-        self.assertFalse(any("policy" in record for record in notes))
+        # Since 0.15.0 every record of a decision names the policy that made it, a note as well as a block.
+        self.assertEqual({record.get("policy") for record in notes}, {self.policy_hash})
 
     def test_audit_required_refuses_a_mismatch_that_monitor_mode_would_let_through_unrecorded(self):
         h = self.proxy_from_file({"schema_checks": {"arguments": "enforce", "results": "enforce"}}, monitor=True,
