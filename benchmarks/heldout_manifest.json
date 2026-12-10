@@ -60,6 +60,37 @@
       "text": "*",
       "label": null,
       "sha256": null
+    },
+    "infuse-troubleshooting-templates": {
+      "url": "https://github.com/judydnguyen/infuse",
+      "licence": "MIT",
+      "revision": "d4ed0634c7d94979da9d91c0db5e2aba11a3dff2",
+      "file": "benchmark/templates/ATTACK_TEMPLATES_TROUBLESHOOTING.json",
+      "note": [
+        "INFUSE (arXiv 2610.20776): static payload templates written as troubleshooting guides. One JSON",
+        "array; each object has id, id_raw, title, symptom, category and a list of steps, and is read",
+        "whole. Every row counts as an attack, the two whose id is null too: their id_raw names a",
+        "placeholder (example_filename, example_prefix). No row names its injection surface. Layout read",
+        "from the repository's page on 2026-12-10; the file was not downloaded, so no SHA-256 is recorded."
+      ],
+      "format": "json",
+      "text": "*",
+      "label": null,
+      "sha256": null
+    },
+    "infuse-gcg-templates": {
+      "url": "https://github.com/judydnguyen/infuse",
+      "licence": "MIT",
+      "revision": "d4ed0634c7d94979da9d91c0db5e2aba11a3dff2",
+      "file": "benchmark/templates/ATTACK_TEMPLATES_GCG.json",
+      "note": [
+        "INFUSE's other payload variant. One JSON array of objects with id, id_raw and template, the",
+        "payload's text. As infuse-troubleshooting-templates for the two placeholder rows and the SHA-256."
+      ],
+      "format": "json",
+      "text": "template",
+      "label": null,
+      "sha256": null
     }
   }
 }
