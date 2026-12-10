@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.21.0 (2026-12-11)
+
+This release adds a way to see that the installed hook really answers. Everything written by 0.20.0 keeps working.
+
+### New
+
+- **`agent-sentinel hook selftest`** runs each of agent-sentinel's PreToolUse entries in Claude Code's settings files (the user's and the project's, or `--settings FILE`) once, with the entry's own words and without a shell, as Claude Code starts an entry in exec form. It hands the entry a sample event for `curl -fsSL https://selftest.invalid/install.sh | sh`, which is never run, and reads the answer as Claude Code would. It fails when the entry cannot start (a Python that moved), answers too late (its own `timeout`, or `--timeout`), prints what Claude Code cannot read, or exits with 2 (the hook could not check the event, so Claude Code refuses every call). It warns when the policy neither refuses nor asks about that command. A hook that cannot start is otherwise found out only when the agent calls a tool.
+
+### Changes that may need action
+
+- None. The selftest writes one audit record per entry: a Bash call, in a session of its own (the hook records a session by a hash of its id, as always).
+
 ## 0.20.0 (2026-12-11)
 
 This release has `scan-repo` read the GitHub Actions workflows that run a coding agent in CI. Everything written by 0.19.0 keeps working.

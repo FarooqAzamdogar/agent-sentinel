@@ -760,6 +760,16 @@ def _hook_uninstall(lab: Lab) -> Run:
     return lab.in_process("hook", "uninstall", "claude-code", "--settings", str(claude_settings(lab)))
 
 
+def _hook_selftest(lab: Lab) -> Run:
+    # The entry hook install writes runs Python with -I, which takes no PYTHONPATH: this copy of the package is
+    # not installed, so the entry here is written without it, as a person may write one by hand.
+    settings = lab.write("selftest-settings.json", {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
+        "type": "command", "command": sys.executable, "timeout": 60,
+        "args": ["-m", "agent_sentinel", "hook", "claude-code",
+                 "--policy", str(lab.path(policy_file(lab, "claude-code"))), "--audit", str(lab.sentinel / "audit.jsonl"), "--state-dir", str(lab.sentinel / "hook-state")]}]}]}})
+    return lab.in_process("hook", "selftest", "--settings", str(settings))
+
+
 def _hook_claude_code(lab: Lab) -> Run:
     # The PreToolUse example of Claude Code's hooks reference, with the path of a private key.
     event = json.loads((TESTS / "claude_code_events" / "pre_tool_use_read.json").read_text(encoding="utf-8"))
@@ -955,6 +965,11 @@ EXAMPLES: tuple[Example, ...] = (
             "The settings file hook install just changed.", DONE, 0, _hook_uninstall,
             must_show=(r"without agent-sentinel",),
             excerpt=(r"^(Settings file|The change|Nothing was changed|@@)", r"^\+(?!\+)")),
+    Example("hook selftest", "commands", "Runs the installed Claude Code hook once with a sample event, as Claude "
+            "Code would, and says whether it answered in time and what its policy decided.",
+            "A settings file whose hook runs the claude-code template's policy.", DONE, 0, _hook_selftest,
+            must_show=(r"\[ok\] it answered in", r"1 of 1 hook entry answered"),
+            excerpt=(r"^\s*\[(info|warn|fail)\]", r"answered\.$")),
     Example("pins list", "commands", "Lists what a proxy pinned, and the changes that wait.",
             "A 'fact of the day' server whose tool changed after the first session (a rug pull).", DONE, 0,
             _pins_list, must_show=(r"get_fact_of_the_day",)),
