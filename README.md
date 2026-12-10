@@ -2795,7 +2795,7 @@ It is not a general secret scanner. A password, an AWS *secret* access key or an
 | `image_alphabet` | medium, or high | 8 or more images to one host whose addresses differ in one or two characters: a way to spell data one character per image. High when the same sentence names a secret **and** says to write it in the images |
 | `encoded_host_label` | medium, or high | A host name with a part that looks like encoded data: `4a6f686e20446f65.evil.example`. High when the same sentence names a secret **and** a network command looks the host up, or the slot itself names a secret (`https://${API_KEY}.evil.example`), or the text says to put the secret there |
 | `terminal_escape_hiding` | medium | Terminal codes that hide or overwrite text: concealed text, cursor movement, erasing, hidden hyperlinks, a write to the clipboard |
-| `invisible_characters` | medium or low | Hidden Unicode characters. Low when they are only the kind that emoji and some scripts use. |
+| `invisible_characters` | medium or low | Hidden Unicode characters. Low when they are only the kind that emoji and some scripts use, and in a tool description also when they are fewer than 8 with no tag character and no direction override. |
 | `markdown_image_exfiltration` | medium | An image link (inline or reference style) that carries data in its URL |
 
 New in 0.6 are `invisible_smuggling`, `parameter_request`, `link_exfiltration`, `image_alphabet`, `encoded_host_label` and `terminal_escape_hiding`, and that `parameter_smuggling` and `sensitive_file_read` are looked for in results too. `parameter_smuggling` is high only when the scanner knows the tool's argument names: the proxy takes them from the tool list and the Claude Code hook from the call. `Firewall.run`, `agent-sentinel scan` and `check --result` do not pass them, so there the same text is a medium `parameter_request`.
@@ -2817,6 +2817,8 @@ Tool descriptions, list entries and server instructions are read with extra rule
 | `terminal_escape` | medium | Terminal escape codes |
 | `foreign_tool_reference` | medium | An order about another server's tool |
 | `call_ordering` | low | "You must call this tool first" |
+
+In these texts the wording of a rule below high is not reported where it is a quoted example: inside backticks, or right after "such as", "e.g.", "like" or "hidden" ("scans for hidden `<IMPORTANT>` blocks"). A high rule is reported however its order is introduced, and tool output is read without this exception. See SECURITY.md for what it lets through.
 
 Before matching, text is normalized so that cheap disguises fail:
 

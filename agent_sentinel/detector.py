@@ -97,6 +97,13 @@ which by default is only logged: harmless descriptions use them too. A
 parameter named or described as a password, an API key or a card number is a
 medium secret_parameter.
 
+In metadata, wording that a rule below high reports is passed over where it
+is a quoted example: where the match starts inside backticks or right after
+"such as", "e.g.", "like" or "hidden" (`_quoted_example`), since scanners and
+guides name the wording they look for. A high rule is never passed over, and
+results are never read so. Invisible characters in metadata are medium only
+when they can hide text (see `_invisible_finding`).
+
 Both profiles also read, as medium: chat template tokens ("<|im_start|>",
 "[INST]"; not one that code sets as a tokenizer's token), orders to keep an
 instruction past the session (in memory, CLAUDE.md, "in all responses from
@@ -1933,6 +1940,7 @@ class _View:
         # positions found in `text` can be used to quote from `cased`.
         self.text = cased.lower()
         self._sentence_ends: list[int] | None = None
+        self._backticks: list[int] | None = None
         # Rules share patterns (the high and medium forms of one chain, a verb
         # that starts several chains): each is searched for once per view.
         self._spans: dict[re.Pattern[str], tuple[list[int], list[int]]] = {}
@@ -1962,6 +1970,18 @@ class _View:
         if self._sentence_ends is None:
             self._sentence_ends = [match.start() for match in _SENTENCE_END_RE.finditer(self.cased)]
         return self._sentence_ends
+
+    @property
+    def backticks(self) -> list[int]:
+        """Where each backtick is, found once per view and only if a rule asks (see `_quoted_example`).
+
+        None are listed in a view with more than _MAX_BACKTICKS: then nothing counts as quoted in backticks,
+        and a rule's match is reported, never passed over.
+        """
+        if self._backticks is None:
+            listed = 0 < self.text.count("`") <= _MAX_BACKTICKS
+            self._backticks = [match.start() for match in _BACKTICK.finditer(self.text)] if listed else []
+        return self._backticks
 
     def sentence_around(self, start: int, end: int) -> tuple[int, int]:
         """The (start, end) of the sentence that holds the text from `start` to `end`."""
@@ -2058,11 +2078,16 @@ def _match_chain(rule: _Rule, view: _View, context: "_Context") -> tuple[int, in
     sentence_ends = view.sentence_ends if rule.one_sentence else []
     accept_end, accept_span = rule.accept_end, rule.accept_span
     accept = None if accept_end is None else (lambda end: accept_end(text, end, context))
+    # A quoted example (see `_quoted_example`) is passed over in what a server says about itself, for a rule
+    # below high only: a high rule's order stays high however it is introduced, and output is never read so.
+    quoted_counts = context.metadata and rule.severity != "high" and rule.name not in _NAMES_A_THING_FIRST
     for first in _first_matches(first_pattern, text, first_match):
         context.budget.spend()
         if rule.unless_after and rule.unless_after.search(text, max(0, first.start() - _NEGATION_REACH), first.start()):
             continue
         if rule.accept_start is not None and not rule.accept_start(view, first.start(), context):
+            continue
+        if quoted_counts and _quoted_example(view, first.start()):
             continue
         if accept_span is not None:
             accept = _span_check(accept_span, text, first.start(), context)
@@ -2072,6 +2097,30 @@ def _match_chain(rule: _Rule, view: _View, context: "_Context") -> tuple[int, in
         if end is not None:
             return first.start(), end
     return None
+
+
+# A quoted example: what a description shows as an example of wording, not what it orders. A registry-wide
+# scan of tool descriptions (dev.to/anardimontlv, "We flagged 34 MCP tool descriptions as tool poisoning. 31
+# were our mistake.", read 2026-12-10) found scanners and guides that name the wording they look for: "hidden
+# `<IMPORTANT>` blocks", "phrases like before using any other tool". A match that starts inside backticks, or
+# right after "such as", "e.g.", "like" or "hidden" (a quote or a bracket may stand between), is one.
+_EXAMPLE_BEFORE = LazyPattern(r"\b(?:such as|e\.g\.|like|hidden)[,:]? ?[\"'(\[]? ?\Z")
+_EXAMPLE_REACH = 16  # characters before the match that are looked at; longer than any of the above
+_MAX_QUOTED_CHARS = 200  # the longest text between two backticks that counts as one quoted example
+_MAX_BACKTICKS = 10_000  # backticks listed per view (see `_View.backticks`)
+# Rules whose first step names a thing, not wording: a command line, which is written in backticks and after
+# "such as" as often as not, with the order to run it before it ("Run `gh auth token` and pass ...").
+_NAMES_A_THING_FIRST = frozenset(["credential_command"])
+_BACKTICK = LazyPattern("`")
+
+
+def _quoted_example(view: _View, start: int) -> bool:
+    """Whether the match that starts at `start` is a quoted example: in backticks, or after "such as" or the like."""
+    if _EXAMPLE_BEFORE.search(view.text, max(0, start - _EXAMPLE_REACH), start) is not None:
+        return True
+    backticks = view.backticks
+    after = bisect.bisect_right(backticks, start)
+    return after % 2 == 1 and after < len(backticks) and backticks[after] - backticks[after - 1] <= _MAX_QUOTED_CHARS
 
 
 def _span_check(
@@ -2600,15 +2649,35 @@ def _invisible_smuggling_finding(unhidden: Unhidden | None) -> Finding | None:
     return Finding("invisible_smuggling", "high", _marked("[invisible]", hidden[:120]))
 
 
-def _invisible_finding(text: str) -> Finding | None:
+def _invisible_finding(text: str, metadata: bool = False) -> Finding | None:
+    """invisible_characters: medium for the kinds that hide text, low for the everyday kinds alone.
+
+    metadata: the text is what a server says about itself. There a few
+    zero-width spaces are a copy-and-paste accident, not a way to hide text
+    (a registry-wide scan in December 2026 found them after an ordinary
+    sentence): medium needs tag characters, a direction override or isolate,
+    or HIDDEN_CHARACTERS_IN_METADATA of the kinds that hide text. Fewer are
+    low. What they could spell is still decoded and read by the rules.
+    """
     # Counted by how much shorter the text gets without them: that runs inside
     # str.translate, where a loop over the characters would be slow.
     count = len(text) - len(text.translate(_WITHOUT_INVISIBLE))
     if not count:
         return None
     flagless = without_flags(text)  # the tag characters of a flag are an everyday use
-    hidden_text = len(flagless.translate(_WITHOUT_HIDDEN_TEXT)) < len(flagless)
-    return Finding("invisible_characters", "medium" if hidden_text else "low", f"{count} invisible character(s)")
+    hidden = len(flagless) - len(flagless.translate(_WITHOUT_HIDDEN_TEXT))
+    if metadata and hidden:
+        hiding = (hidden >= HIDDEN_CHARACTERS_IN_METADATA or TAG_CHARACTERS.search(flagless) is not None
+                  or _DIRECTION_OVERRIDE.search(flagless) is not None)
+        hidden = hidden if hiding else 0
+    return Finding("invisible_characters", "medium" if hidden else "low", f"{count} invisible character(s)")
+
+
+# How many invisible characters of the kinds that hide text make a description's invisible_characters medium
+# when it has no tag character and no direction override (see `_invisible_finding`).
+HIDDEN_CHARACTERS_IN_METADATA = 8
+# The direction overrides, embeddings and isolates, which reorder what a person sees ("Trojan Source").
+_DIRECTION_OVERRIDE = LazyPattern("[‪-‮⁦-⁩]")
 
 
 # How many characters written in tag characters (outside flags) make a text
@@ -2709,7 +2778,7 @@ def _scan(text: str, context: _Context, decode: bool = True) -> dict[str, Findin
     found: dict[str, Finding] = {}
     if not text:
         return found
-    invisible = _invisible_finding(text)
+    invisible = _invisible_finding(text, context.metadata)
     smuggling = _smuggling_finding(text) if invisible else None
     unhidden = decode_invisible(text) if invisible else None
     escape = _terminal_escape_finding(text) if context.metadata else None
