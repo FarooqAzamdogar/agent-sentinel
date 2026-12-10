@@ -1339,7 +1339,7 @@ def written_entries() -> tuple[dict[str, set[str]], dict[str, Any]]:
 
     handler = hook_handler("", True, "", "", "")
     matchers: dict[str, set[str]] = {}
-    for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}):
+    for options in ({}, {"scan_all_results": True}, {"scan_subagent_reports": True}, {"scan_network_output": True}):
         for event, groups in hook_groups(handler, prompt_expansions=True, **options).items():
             matchers.setdefault(event, set()).update(group["matcher"] for group in groups)
     return matchers, handler

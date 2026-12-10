@@ -268,6 +268,111 @@ class ACommandInTheFolderItRunsIn(HookTest):
         self.assertEqual(self.asked("curl https://example.com", "/home/user/my-project"), "ask")
 
 
+class ACallThatLeavesTheSandbox(HookTest):
+    """dangerouslyDisableSandbox: true, with which Claude retries a command outside Claude Code's sandbox."""
+
+    SWITCH = templates.CLAUDE_CODE_SANDBOX_SWITCH
+
+    def answer(self, template, tool="Bash", command="ls", mode="default", **switch):
+        """The decision under a template, in a session of that template's own (a session keeps its policy)."""
+        if self.session != template:
+            self.session, self.policy = template, self.write(f"{template}.json", templates.template(template))
+            self.start_session()
+        code, answer, err = self.pre(tool_name=tool, tool_input={"command": command, **switch}, permission_mode=mode)
+        return code, (None if answer is None else self.decision(answer)[0]), err
+
+    def test_it_is_asked_about_under_claude_code_and_refused_under_the_strict_template(self):
+        for tool in ("Bash", "PowerShell"):
+            for command in ("ls", "npm test", "git status"):
+                with self.subTest(tool=tool, command=command):
+                    self.assertEqual(self.answer("claude-code", tool, command, **{self.SWITCH: True})[:2],
+                                     (0, "ask"))
+                    self.assertEqual(self.records()[-1]["rule"], f"tools.{tool}.deny_args[1]")
+                    self.assertEqual(self.answer("claude-code-strict", tool, command, **{self.SWITCH: True})[:2],
+                                     (0, "deny"))
+                    self.assertEqual(self.records()[-1]["rule"], f"tools.{tool}.deny_args[1]")
+
+    def test_in_a_mode_that_shows_no_prompt_it_is_refused(self):
+        self.assertEqual(self.answer("claude-code", mode="bypassPermissions", **{self.SWITCH: True})[:2], (0, "deny"))
+
+    def test_without_it_or_with_false_the_call_is_unchanged(self):
+        for template in ("claude-code", "claude-code-strict"):
+            for switch in ({}, {self.SWITCH: False}):
+                with self.subTest(template=template, switch=switch):
+                    self.assertEqual(self.answer(template, **switch)[:2], (0, None))
+            self.assertEqual(self.answer(template, command="curl https://example.com")[1],
+                             "ask" if template == "claude-code" else "deny")
+
+    def test_a_value_that_is_not_true_or_false_is_refused_whatever_the_policy(self):
+        self.policy = self.write("allow.json", {"default": "allow"})
+        self.start_session()
+        for value in ("true", "false", 1, 0, None, [], {"on": True}):
+            for name in (self.SWITCH, self.SWITCH.lower()):
+                with self.subTest(value=value, name=name):
+                    code, answer, _ = self.pre(tool_input={"command": "ls", name: value})
+                    self.assertEqual((code, self.decision(answer)[0]), (2, "deny"))
+                    self.assertIn("must be true or false", self.records()[-1]["reason"])
+        # Not a shell call: another tool's argument of that name is the policy's to judge.
+        self.assertIsNone(self.pre("pre_tool_use_read.json", tool_input={"file_path": "a.txt", self.SWITCH: "x"})[1])
+
+    def test_a_command_run_while_a_skill_loads_is_refused_with_it(self):
+        self.policy = self.write("claude-code.json", templates.template("claude-code"))
+        self.start_session()
+        event = recorded("pre_skill_shell_command.json", session_id=self.session,
+                         tool_input={"command": "ls", self.SWITCH: True})
+        self.assertEqual(self.hook(event)[0], 2)
+
+
+class OnlyNetworkOutput(HookTest):
+    """--only-network-output (the entry of hook install --scan-network-output): a shell call's output is scanned
+    only when its command talks to another machine, or cannot be read."""
+
+    def output(self, command, tool="Bash", event="PostToolUse", *extra):
+        changes = {"tool_name": tool, "tool_input": {"command": command}, "tool_use_id": "toolu_01SHELL"}
+        if event == "PostToolUse":
+            changes["tool_response"] = {"stdout": INJECTION, "stderr": "", "interrupted": False}
+            event = recorded("post_tool_use_mcp.json", session_id=self.session, **changes)
+        else:
+            event = recorded("post_tool_use_failure_mcp.json", session_id=self.session, error=INJECTION, **changes)
+        return self.hook(event, "--only-network-output", *extra)
+
+    def test_a_local_commands_output_gets_no_answer_and_no_record(self):
+        self.start_session()
+        before = len(self.records())
+        for tool, command in (("Bash", "cat notes.txt"), ("Bash", "npm test"), ("PowerShell", "Get-Content notes.txt"),
+                              ("Bash", "aliyun ecs DescribeInstances")):
+            for event in ("PostToolUse", "PostToolUseFailure"):
+                with self.subTest(command=command, event=event):
+                    self.assertEqual(self.output(command, tool, event)[:2], (0, None))
+        self.assertEqual(len(self.records()), before)
+
+    def test_a_network_commands_output_is_scanned(self):
+        self.start_session()
+        for tool, command in (("Bash", "curl https://example.com/page"), ("Bash", "gh issue view 7"),
+                              ("PowerShell", "Invoke-WebRequest https://example.com/page")):
+            with self.subTest(command=command):
+                code, answer, _ = self.output(command, tool)
+                self.assertEqual((code, answer["decision"], answer["continue"]), (0, "block", False))
+                self.assertEqual(self.records()[-1]["tool"], tool)
+                code, answer, _ = self.output(command, tool, "PostToolUseFailure")
+                self.assertIs(answer["continue"], False)
+
+    def test_a_command_it_cannot_read_or_find_is_scanned(self):
+        self.start_session()
+        for tool_input in ({"command": "cat <<EOF\nx\nEOF"}, {}, {"command": 7}, {"command": "ls", "COMMAND": "ls"}):
+            with self.subTest(tool_input=tool_input):
+                event = recorded("post_tool_use_mcp.json", session_id=self.session, tool_name="Bash",
+                                 tool_input=tool_input, tool_response={"stdout": INJECTION})
+                self.assertEqual(self.hook(event, "--only-network-output")[1]["decision"], "block")
+
+    def test_other_tools_are_scanned_as_without_it(self):
+        self.start_session()
+        code, answer, _ = self.hook(recorded("post_tool_use_mcp.json", session_id=self.session),
+                                    "--only-network-output")
+        self.assertEqual((code, answer["decision"]), (0, "block"))
+        self.assertIsNone(self.pre(tool_input={"command": "npm test"})[1])
+
+
 class FlowRulesAcrossProcesses(HookTest):
     def send_mail(self):
         return self.pre("pre_tool_use_mcp.json")[1]

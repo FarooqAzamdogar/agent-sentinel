@@ -216,6 +216,13 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # the programs git runs and the folder it takes its hooks from. The sandbox of
 # `proxy --sandbox` keeps the same files (containment.PERSISTENCE_PATHS), and a
 # test holds the two lists together.
+# The agents' folders that are protected whole, every entry in them: Gemini CLI's and Windsurf's, ".agents" and
+# ".claude-plugin", those of Factory Droid, Qwen Code, Junie and Devin (0.12), and (0.15) Grok Build's ".grok",
+# whose project folder holds hooks (".grok/hooks/*.json"), MCP servers and permissions (".grok/config.toml")
+# (docs.grok.com/build/features/hooks.md and /settings/reference.md, read 2026-12-10). The command reader's
+# list of protected folders (commands._PROTECTED_FOLDERS) names the same folders as whole.
+WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".factory", ".qwen", ".junie", ".devin",
+                       ".grok")
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
@@ -224,9 +231,13 @@ AGENT_CONFIG_PATTERN = (
     # GitHub Copilot CLI's MCP servers: a project's ".github/mcp.json" and the user's "~/.copilot/mcp-config.json";
     # and "permissions-config.json", where it keeps the tool approvals a person gave so as not to ask again
     # (docs.github.com, "Adding MCP servers for GitHub Copilot CLI" and "GitHub Copilot CLI configuration
-    # directory", read 2026-12-09).
+    # directory", read 2026-12-09). Since 0.15.0 also ".github/extensions/NAME/" (entry file extension.mjs, .cjs or
+    # .js): "Extensions execute on your computer with your privileges", for "sessions working in that repository",
+    # once the experimental feature is on (docs.github.com, "Create an extension", read 2026-12-10). The Copilot CLI
+    # 1.0.124 release notes add that a trusted project's extensions start "without a launch prompt".
     r"|(^|[\\/:])\.github" + FOLDER_STREAM
-    + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes|mcp\.json)\b"
+    + r"[\\/](copilot-instructions\.md|hooks|copilot|skills|instructions|agents|prompts|chatmodes|mcp\.json"
+    r"|extensions)\b"
     r"|(^|[\\/:])\.copilot" + FOLDER_STREAM
     + r"[\\/](hooks|settings\.json|config\.json|mcp-config\.json|permissions-config\.json)\b"
     r"|(^|[\\/:])\.vscode" + FOLDER_STREAM + r"[\\/](settings|tasks|launch)\.json\b"
@@ -241,11 +252,16 @@ AGENT_CONFIG_PATTERN = (
     r"|policies)\b"
     r"|AppData" + FOLDER_STREAM + r"[\\/]Roaming" + FOLDER_STREAM + r"[\\/]devin" + FOLDER_STREAM + r"([\\/]|$))"
     r"|(^|[\\/:])\.cursorrules\b"
-    # The folders of Factory Droid, Qwen Code, Junie and Devin came with 0.12, whole, as Gemini CLI's.
-    r"|(^|[\\/:])\.(gemini|windsurf|agents|claude-plugin|factory|qwen|junie|devin)" + FOLDER_STREAM + r"([\\/]|$)"
+    # The folders of WHOLE_AGENT_FOLDERS, every entry in them.
+    + r"|(^|[\\/:])\.(" + "|".join(name[1:] for name in WHOLE_AGENT_FOLDERS) + ")" + FOLDER_STREAM
+    + r"([\\/]|$)"
     r"|(^|[\\/:])mcp_config\.json\b"
     r"|(^|[\\/:])\.codex" + FOLDER_STREAM + r"[\\/](config\.toml|hooks\.json|requirements\.toml|skills)\b"
-    r"|(^|[\\/:])\.git" + FOLDER_STREAM + r"[\\/](hooks|config)\b"
+    # Since 0.15.0 also a submodule's own config and hooks (".git/modules/NAME/", nested ones under "modules/"
+    # again; NAME may hold "/") and a linked working tree's ".git/worktrees/NAME/config.worktree", which git uses
+    # when it runs there (gitrepository-layout, git-worktree). The bound of 16 parts keeps the search linear.
+    r"|(^|[\\/:])\.git" + FOLDER_STREAM + r"[\\/](hooks|config|modules[\\/](?:[^\\/]+[\\/]){1,16}(config|hooks)"
+    r"|worktrees[\\/][^\\/]+[\\/]config\.worktree)\b"
     r"|(^|[\\/:])\.(gitconfig|gitmodules)\b"
     # git's configuration in the home folder, and (0.12) Devin's user folder, ~/.config/devin.
     r"|(^|[\\/:])\.config" + FOLDER_STREAM + r"[\\/](git|devin)" + FOLDER_STREAM + r"([\\/]|$)"
@@ -457,6 +473,15 @@ CLAUDE_CODE_DOCUMENTED_TOOLS = (
 # and BashOutput before it: an older Claude Code still calls them. Whether today's reference still lists
 # Task, MultiEdit and KillShell was not checked; their rules are kept as they were.
 CLAUDE_CODE_FORMER_TOOLS = ("TaskOutput", "BashOutput", "KillShell", "MultiEdit", "Task")
+# The input with which Claude retries a Bash command outside Claude Code's sandbox: "Claude analyzes the failure and
+# may retry the command with the `dangerouslyDisableSandbox` parameter", and "add an ask rule for
+# `Bash(dangerouslyDisableSandbox:true)` to be prompted on Bash retries" (code.claude.com/docs/en/sandboxing, read
+# 2026-12-10). In bypassPermissions mode, or under an allow rule for the command, the retry runs without a prompt.
+# Both hook templates ask about (claude-code) or refuse (claude-code-strict) a Bash or PowerShell call that has it
+# set to true, whatever its command, and the hook refuses one where it is not true or false
+# (claude_hooks.checked_event). The hooks reference shows no PreToolUse input with it: it is read where it is
+# present, and that page does not say whether PowerShell has it.
+CLAUDE_CODE_SANDBOX_SWITCH = "dangerouslyDisableSandbox"
 # Codex CLI's own tools as a hook's input names them (hook mode), from its hooks guide ("Tool coverage") and
 # its source at rust-v0.173.0, read on the day below; a test holds the codex template to the table: each
 # name has a rule there or is in CODEX_TOOLS_WITHOUT_A_RULE, never both and never neither. NOT every tool
@@ -855,7 +880,11 @@ def _claude_code(strict: bool) -> dict[str, Any]:
         else:
             command["ask_classes"] = list(COMMAND_CLASSES_ASKED)
         command["labels_by_class"] = copy.deepcopy(COMMAND_LABELS)
-        tools[name] = {"action": "allow", "labels": ["private"], "deny_args": [setting], "command": command}
+        # Leaving the sandbox: after the setting, so that its entry keeps the position its rule id names.
+        sandbox: dict[str, Any] = {"arg": CLAUDE_CODE_SANDBOX_SWITCH, "one_of": ["true"]}
+        if not strict:
+            sandbox["action"] = "ask"
+        tools[name] = {"action": "allow", "labels": ["private"], "deny_args": [setting, sandbox], "command": command}
     tools["WebFetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
                          "deny_args": fetch_denies(STRICT_URL_LIMITS if strict else None)}
     # A search query, a resource URI and a server name all leave the machine.

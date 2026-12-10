@@ -771,6 +771,65 @@ class AManagedInstall(InstallTest):
         self.assertIn(f"agent-sentinel's hooks are in managed settings (the managed settings file {path})", lines[0])
 
 
+class ScanningNetworkOutput(InstallTest):
+    """--scan-network-output: a second PostToolUse entry for the shell tools, run with --only-network-output."""
+
+    def hooks(self, *args):
+        code, out, err = self.install(*args)
+        self.assertEqual(code, 0, err)
+        return json.loads(out[out.index("{"):out.index("\nWhich file:")])["hooks"], out
+
+    def test_it_adds_an_entry_for_the_shell_tools_that_scans_network_output_only(self):
+        hooks, out = self.hooks("--scan-network-output")
+        handler = hooks["PreToolUse"][0]["hooks"][0]
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            with self.subTest(event=event):
+                first, second = hooks[event]
+                self.assertEqual(first, {"matcher": cli_hook.RESULTS_MATCHER, "hooks": [handler]})
+                self.assertEqual(second["matcher"], "Bash|PowerShell")
+                self.assertEqual(second["hooks"], [{**handler, "args": [*handler["args"], "--only-network-output"]}])
+        for event in ("SessionStart", "PreToolUse", "Elicitation", "ConfigChange", "PreSkillShellCommand"):
+            self.assertEqual(len(hooks[event]), 1, event)
+        self.assertIn("MCP resources and what a Bash or PowerShell command that talks to another machine prints)", out)
+        hooks, out = self.hooks("--scan-network-output", "--scan-subagent-reports")
+        self.assertEqual(hooks["PostToolUse"][0]["matcher"], cli_hook.SUBAGENT_RESULTS_MATCHER)
+        self.assertEqual(hooks["PostToolUse"][1]["matcher"], "Bash|PowerShell")
+        self.assertIn("MCP resources, subagent reports and what a Bash", out)
+
+    def test_without_it_nothing_changes(self):
+        hooks, out = self.hooks()
+        self.assertEqual(len(hooks["PostToolUse"]), 1)
+        self.assertIn("(WebFetch, WebSearch, mcp__*, MCP resources).", out)
+
+    def test_it_does_not_go_with_scan_all_results_or_another_host(self):
+        code, _, err = self.install("--scan-network-output", "--scan-all-results")
+        self.assertNotEqual(code, 0)
+        self.assertIn("--scan-all-results scans every output already", err)
+        code, _, err = run_cli("hook", "install", "codex", "--policy", self.policy, "--scan-network-output")
+        self.assertNotEqual(code, 0)
+        self.assertIn("--scan-network-output is for claude-code only", err)
+
+    def test_applied_it_is_ours_doctor_calls_it_unweakened_and_installing_without_it_takes_it_out(self):
+        self.place()
+        code, _, err = self.install("--settings", self.settings, "--apply", "--scan-network-output")
+        self.assertEqual(code, 0, err)
+        written = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(self.our_handlers(written)), 10)
+        code, out, err = run_cli("doctor", "--format", "json")
+        texts = [line["text"] for line in json.loads(out)["claude_code"]]
+        self.assertFalse([text for text in texts if "weakened" in text], texts)
+        self.assertIn("Nothing to change", self.install("--settings", self.settings, "--scan-network-output")[1])
+        self.install("--settings", self.settings, "--apply")
+        written = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(len(self.our_handlers(written)), 8)
+        self.assertEqual(len(written["hooks"]["PostToolUse"]), 1)
+
+    def test_the_hook_command_takes_the_option(self):
+        args = cli_hook.event_parser().parse_args(["--policy", "p.json", "--only-network-output"])
+        self.assertTrue(args.only_network_output)
+        self.assertFalse(cli_hook.event_parser().parse_args(["--policy", "p.json"]).only_network_output)
+
+
 class TheEventsAddedIn07(InstallTest):
     def hooks(self, policy=None):
         if policy is not None:
