@@ -1,11 +1,16 @@
 """`agent-sentinel hook`: enforce the policy inside Claude Code, and inside the other hosts, through their hooks.
 
     agent-sentinel hook claude-code --policy FILE [--audit FILE] [--state-dir DIR] [--no-log-args]
+                                    [--only-network-output]
         What Claude Code runs. Reads one hook event as JSON on stdin and prints
         the answer (see claude_hooks.py). Exits 0, or 2 to block; never anything else.
+        --only-network-output: the output of a Bash or PowerShell call is scanned
+        only when the command reader classes its command network, or cannot read
+        it; anything else is answered with nothing (the entry of --scan-network-output).
 
     agent-sentinel hook install claude-code --policy FILE [--settings FILE] [--audit FILE] [--state-dir DIR]
-                                            [--scan-all-results | --scan-subagent-reports] [--no-log-args] [--apply]
+                                            [--scan-all-results | --scan-subagent-reports] [--scan-network-output]
+                                            [--no-log-args] [--apply]
         Prints the hooks to add to a Claude Code settings file. With --settings,
         shows the change to that file; with --apply as well, makes it, after a
         backup (config_file.py: the rest of the file is kept byte for byte).
@@ -15,6 +20,13 @@
         MCP server asks the user, and the answer), and ConfigChange (settings
         files and skills changed during a session). For a policy that has
         hook.mcp_prompts, UserPromptExpansion too (an MCP prompt the user runs).
+        For a policy with a flow rule that has user_values, UserPromptSubmit too
+        (the values of the user's prompts), in an entry without "onFailure":
+        "block": it never blocks a prompt, and one it fails on exempts nothing.
+        With --scan-network-output, PostToolUse and PostToolUseFailure get a
+        second entry, for Bash|PowerShell, that runs the hook with
+        --only-network-output: what a command that talks to another machine
+        printed is scanned, and what a local command printed is not.
 
     agent-sentinel hook install claude-code --policy FILE --managed --out FILE [the options above but --settings
                                             and --apply]
@@ -156,6 +168,9 @@ LATE_REASON = "the check did not finish in time"
 RESULTS_MATCHER = claude_hooks.RESULTS_MATCHER
 # With --scan-subagent-reports: the default, and the tools that hand Claude a subagent's report.
 SUBAGENT_RESULTS_MATCHER = "|".join((RESULTS_MATCHER, *claude_hooks.SUBAGENT_REPORT_TOOLS))
+# With --scan-network-output: the shell tools, whose PostToolUse entry runs the hook with NETWORK_OUTPUT_ONLY.
+NETWORK_OUTPUT_MATCHER = "|".join(claude_hooks.SKILL_COMMAND_TOOLS)
+NETWORK_OUTPUT_ONLY = "--only-network-output"
 # ConfigChange: every source Claude Code reports. Letters, "_" and "|" only, so an exact list, not a pattern.
 CONFIG_MATCHER = "|".join(claude_hooks.CONFIG_SOURCES)
 ALL = "*"
@@ -183,7 +198,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "claude-code", help="answer one Claude Code hook event (what Claude Code runs; the event comes on stdin)",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
     )
-    _add_paths(run_parser)
+    _add_claude_code_options(run_parser)
     for name in OTHER_HOSTS:
         _add_host_options(commands.add_parser(
             name, help="answer one hook event of this host, in its own form (what it runs; the event comes on stdin)",
@@ -218,6 +233,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     results.add_argument("--scan-subagent-reports", action="store_true",
                          help="also scan a subagent's report (Agent, SubagentHandback). A flagged report stops the "
                               "whole agent, so this is off by default")
+    install.add_argument("--scan-network-output", action="store_true",
+                         help="claude-code: also scan what a Bash or PowerShell command printed, when the command "
+                              "talks to another machine (the reader's class network) or cannot be read. A flagged "
+                              "output stops the whole agent, so this is off by default")
     install.add_argument("--apply", action="store_true", help="write the change (after a backup); needs --settings")
     install.add_argument("--managed", action="store_true",
                          help="write the hooks as a managed-settings file to --out FILE, for an administrator to put "
@@ -264,6 +283,15 @@ def _add_paths(parser: argparse.ArgumentParser) -> None:
                              f"({audit_chain.MIN_MAX_BYTES} to {audit_chain.MAX_MAX_BYTES})")
 
 
+def _add_claude_code_options(parser: argparse.ArgumentParser) -> None:
+    """The options of `hook claude-code`: the paths and audit options, and --only-network-output."""
+    _add_paths(parser)
+    parser.add_argument(NETWORK_OUTPUT_ONLY, action="store_true",
+                        help="scan the output of a Bash or PowerShell call only when its command talks to another "
+                             "machine (the reader's class network) or cannot be read (hook install "
+                             "--scan-network-output writes it)")
+
+
 def _add_host_options(parser: argparse.ArgumentParser) -> None:
     """The options of `hook <host>` for a host of OTHER_HOSTS: those of `hook claude-code`, and the event's name."""
     _add_paths(parser)
@@ -289,6 +317,8 @@ def run(args: argparse.Namespace) -> int:
             return uninstall_claude_code(args)
         return _installation(args.client).uninstall(args)
     if args.client != "claude-code":
+        if args.scan_network_output:
+            raise CommandError("--scan-network-output is for claude-code only")
         return _installation(args.client).install(args)
     return install_claude_code(args)
 
@@ -313,7 +343,7 @@ def event_parser() -> argparse.ArgumentParser:
         prog="agent-sentinel hook claude-code",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
     )
-    _add_paths(parser)
+    _add_claude_code_options(parser)
     shortened_options.keep("hook claude-code", parser)
     return parser
 
@@ -634,6 +664,8 @@ def _hook_settings(args: argparse.Namespace) -> HookSettings:
         audit_key_file=Path(full_path(args.audit_key_file)) if args.audit_key_file else None,
         audit_required=bool(args.audit_required),
         audit_max_bytes=args.audit_max_bytes,
+        # Only `hook claude-code` has the option; the other hosts' commands share these settings.
+        only_network_output=bool(getattr(args, "only_network_output", False)),
     )
 
 
@@ -660,6 +692,9 @@ def _send(answer: HookAnswer, line: str | None, held: str, stdout: TextIO) -> No
 def install_claude_code(args: argparse.Namespace) -> int:
     if args.apply and args.settings is None:
         raise CommandError("--apply needs --settings FILE: agent-sentinel changes only a settings file it is given")
+    if args.scan_network_output and args.scan_all_results:
+        raise CommandError("--scan-network-output and --scan-all-results do not go together: --scan-all-results "
+                           "scans every output already")
     managed_file = _managed_target(args)  # refused, if it must be, before anything is read or written
     policy_path = full_path(args.policy)
     policy = load_policy(policy_path)
@@ -687,7 +722,9 @@ def install_claude_code(args: argparse.Namespace) -> int:
                            audit_options=audit_options(key_file, args.audit_required, args.audit_max_bytes))
     hooks = hook_groups(handler, scan_all_results=args.scan_all_results,
                         scan_subagent_reports=args.scan_subagent_reports,
-                        prompt_expansions=bool(policy.hook.mcp_prompts))
+                        prompt_expansions=bool(policy.hook.mcp_prompts),
+                        scan_network_output=args.scan_network_output,
+                        prompt_values=any(flow.user_values for flow in policy.flows))
     _print_header(policy_path, policy, audit, state, args)
     if managed_file is not None:
         return _write_managed(managed_file, hooks, handler["command"], python)
@@ -733,7 +770,8 @@ def hook_handler(python: str, isolated: bool, policy: str, audit: str, state: st
 
 
 def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_subagent_reports: bool = False,
-                prompt_expansions: bool = False) -> dict[str, list[dict[str, Any]]]:
+                prompt_expansions: bool = False, scan_network_output: bool = False,
+                prompt_values: bool = False) -> dict[str, list[dict[str, Any]]]:
     """The "hooks" section with only agent-sentinel's entries: event -> matcher groups.
 
     The tool events, SessionStart, both elicitation events (every MCP server)
@@ -751,6 +789,18 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
     policy that judges MCP prompts (hook.mcp_prompts): the hooks reference
     names no version for the event, and an entry for an event a Claude Code
     does not know brings that warning for nothing.
+
+    prompt_values: UserPromptSubmit too, for a policy with a flow rule that
+    has user_values (claude_hooks._user_prompt_submit). Its entry is the
+    handler without "onFailure": "block" (never_blocking): the hook only
+    reads a prompt for the values it holds, and Claude Code would refuse the
+    prompt itself when the hook failed or timed out.
+
+    scan_network_output: PostToolUse and PostToolUseFailure get a second
+    group, for the shell tools (NETWORK_OUTPUT_MATCHER), whose entry runs the
+    hook with NETWORK_OUTPUT_ONLY: the output of a command the reader
+    classes network (or cannot read) is scanned, the rest gets no answer.
+    Nothing more with scan_all_results, which scans every output already.
     """
     if scan_all_results:
         results = ALL
@@ -770,7 +820,20 @@ def hook_groups(handler: dict[str, Any], scan_all_results: bool = False, scan_su
     }
     if prompt_expansions:
         matchers[claude_hooks.USER_PROMPT_EXPANSION] = ALL
-    return {event: [{"matcher": matcher, "hooks": [handler]}] for event, matcher in matchers.items()}
+    groups = {event: [{"matcher": matcher, "hooks": [handler]}] for event, matcher in matchers.items()}
+    if prompt_values:
+        groups[claude_hooks.USER_PROMPT_SUBMIT] = [{"matcher": ALL, "hooks": [never_blocking(handler)]}]
+    if scan_network_output and not scan_all_results:
+        network = {**handler, "args": [*handler["args"], NETWORK_OUTPUT_ONLY]}
+        for event in (claude_hooks.POST_TOOL_USE, claude_hooks.POST_TOOL_USE_FAILURE):
+            groups[event].append({"matcher": NETWORK_OUTPUT_MATCHER, "hooks": [network]})
+    return groups
+
+
+def never_blocking(handler: dict[str, Any]) -> dict[str, Any]:
+    """The hook entry for an event that must never be blocked (claude_hooks.NEVER_BLOCKING_EVENTS): `handler`
+    without "onFailure", so that a hook that cannot start, crashes or times out lets the prompt go on."""
+    return {key: value for key, value in handler.items() if key != "onFailure"}
 
 
 def merged_hooks(existing: Any, ours: dict[str, list[dict[str, Any]]],
@@ -852,8 +915,12 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
     if args.scan_all_results:
         scanned = "every tool returns."
     else:
-        scanned = ("web and MCP tools return (WebFetch, WebSearch, mcp__*, MCP resources"
-                   + (" and subagent reports)." if args.scan_subagent_reports else ")."))
+        extras = ["subagent reports"] if args.scan_subagent_reports else []
+        if args.scan_network_output:
+            extras.append("what a Bash or PowerShell command that talks to another machine prints")
+        items = ["WebFetch, WebSearch, mcp__*, MCP resources", *extras]
+        listed = ", ".join(items[:-1]) + " and " + items[-1] if extras else items[0]
+        scanned = f"web and MCP tools return ({listed})."
     print("Claude Code hooks: agent-sentinel checks every tool call before it runs, and what " + scanned)
     print("                   It also checks what MCP servers ask the user (elicitation) and the answer, and "
           "records changes to Claude Code's settings during a session.")
@@ -913,6 +980,9 @@ def _print_header(policy_path: str, policy: Policy, audit: str, state: str, args
     if policy.hook.mcp_prompts:
         print("UserPromptExpansion is installed because the policy has hook.mcp_prompts: an MCP prompt you run is "
               "refused or allowed by its name. Its text is not seen by the hook, so it is not scanned there.")
+    if any(flow.user_values for flow in policy.flows):
+        print("UserPromptSubmit is installed because a flow rule has user_values: the hook keeps keyed hashes of the "
+              "addresses and other values in your prompts, never the text, and never blocks or changes a prompt.")
     if any(rule.sources is not None for rule in policy.tools):
         print(f'Rules with "sources" need v{since(control_plane.MCP_SERVER_SINCE)} or later, which says where an '
               "MCP server comes from; an older version says nothing, and those rules then refuse every call.")

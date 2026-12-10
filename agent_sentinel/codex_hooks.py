@@ -1,8 +1,10 @@
 """The firewall inside OpenAI's Codex CLI: its hook contract, read in and written out. The judgement is hosts.py's.
 
 Written from Codex's hooks guide and its source at the release tag
-rust-v0.173.0, as they were read on 2026-12-03. It has NOT been run against
-Codex: nothing here was tried with a real `codex`.
+rust-v0.173.0, as they were read on 2026-12-03, and brought in line with the
+hook changes merged up to 2026-12-09 (see "Tool names" below and #65077
+under Bash). It has NOT been run against Codex: nothing here was tried with a
+real `codex`.
 
 What Codex sends (one JSON object on stdin) and what this module reads of it
 ----------------------------------------------------------------------------
@@ -51,6 +53,25 @@ mcp__SERVER__TOOL  An MCP tool: `tool_input` is the tool's arguments. Codex send
                    from, so a tool rule with "sources" refuses every call.
 anything else      Codex's other function tools (update_plan, spawn_agent ...): the arguments, which
                    must be a JSON object. A tool the policy has no rule for gets its default.
+
+Tool names. A function tool that Codex keeps in a namespace reaches the hooks
+under its qualified name, with two exceptions merged since rust-v0.173.0: the
+goal tools keep their plain names in PreToolUse and PostToolUse payloads
+(`get_goal`, `create_goal`, `update_goal`), because "Prefixing those names would
+break exact-match hook configurations" (#65938, merged 2026-12-05); and
+permission requests moved into a `permissions` namespace, named
+`tools.permissions__request_permissions` in Code Mode, while the change says it
+"preserve[s] the `request_permissions` hook name" (#66134, 2026-12-07). Both
+were read on 2026-12-10. A rule is matched against the name the payload
+carries, so a rule for a plain name keeps matching; a tool that a later release
+qualifies gets the policy's default until a rule names it as it now comes.
+
+While a hook decides. In Code Mode a cell can go on while a PreToolUse hook is
+still deciding about a nested `exec_command` or `apply_patch` call. Since #66517
+(merged 2026-12-09, read 2026-12-10) the model is not sent that call's
+arguments in the meantime, and a denial puts the hook's reason in the tool's
+output without the blocked input: the refusal text written here is what the
+model reads in the call's place.
 
 What this module answers
 ------------------------

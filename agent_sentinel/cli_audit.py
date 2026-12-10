@@ -23,8 +23,16 @@ start; with several files the command stops with exit code 2, because the
 log has one more file now. Files given in another order than oldest first
 are broken as given; the command then prints the order their names give.
 
+It also says what the chained records name (named_lines): the policy files
+that decided them, by the start of each one's SHA-256 (up to
+MAX_POLICIES_COUNTED), how many records about a decision name none (a log
+written before 0.15.0, or a policy built in code), and how many carry a
+client's W3C traceparent ("trace"). That is what the records say, not proof
+that the policy named was the one in force.
+
 --format json prints one JSON document: the state, the counts, the problems,
-the last seq and hash, and the lines the text output gives. The exit code is
+the last seq and hash, "policies" and "traced_records", and the lines the
+text output gives. The exit code is
 the same.
 """
 
@@ -38,6 +46,7 @@ from .audit_chain import (
     BROKEN,
     EMPTY,
     INTACT,
+    MAX_POLICIES_COUNTED,
     MAX_PROBLEMS_KEPT,
     PARTIAL,
     AuditKeyError,
@@ -90,6 +99,8 @@ wrote them, or they replace records that were removed), or when a process that c
 SHOWN_PROBLEMS = 10
 # How many file names the hint about their order prints.
 SHOWN_ORDER = 12
+# How many of the policies the records name the text names (the JSON names every one counted).
+SHOWN_POLICIES = 5
 _ROTATED_NAME = re.compile(r"(.+)\.([1-9][0-9]{0,4})", re.DOTALL)
 
 
@@ -155,7 +166,10 @@ def _as_json(report: ChainReport, names: list[str], passed: bool, text: list[str
         "unlinked_restarts": report.unlinked, "macs": macs, "mac_mismatches": report.mac_mismatches,
         "problem_count": report.problem_count,
         "problems": [printable(problem, limit=500) for problem in report.problems[:1 + SHOWN_PROBLEMS]],
-        "notes": [printable(note, limit=500) for note in report.notes], "text": text,
+        "notes": [printable(note, limit=500) for note in report.notes],
+        "policies": {"named": dict(sorted(report.policies.items())), "others": report.other_policies,
+                     "none": report.without_policy},
+        "traced_records": report.traced, "text": text,
     }
 
 
@@ -200,6 +214,8 @@ def print_report(report: ChainReport, names: list[str], allow_unchecked: bool = 
     print(f"  MACs: {_mac_state(report)}")
     for note in report.notes:
         print(f"  Note: {note}")
+    for line in named_lines(report):
+        print(f"  {line}")
     if report.state == INTACT:
         print("INTACT: every record is as it was written and follows the one before it.")
     elif report.state == PARTIAL:
@@ -227,6 +243,33 @@ def print_report(report: ChainReport, names: list[str], allow_unchecked: bool = 
     if report.last_seq is not None and report.last_hash is not None:
         print(f"Last record: seq {report.last_seq}, hash {report.last_hash}. Records cut from the end of the log "
               "cannot be detected: keep these two values somewhere the agent cannot write, and compare later.")
+
+
+def named_lines(report: ChainReport) -> list[str]:
+    """What the chained records name: the policies that decided them, and how many carry a client's trace.
+
+    Only what the records say: the chain shows they are as written, not that the policy named is the one
+    that was in force, and a record a writer never wrote is not counted at all.
+    """
+    lines = []
+    counted = sorted(report.policies.items(), key=lambda item: (-item[1], item[0]))
+    if counted:
+        shown = ", ".join(f"{policy} in {count}" for policy, count in counted[:SHOWN_POLICIES])
+        hidden = len(counted) - SHOWN_POLICIES
+        lines.append(f"Policies: the records about a decision name {len(counted)} policy file(s), by the start of "
+                     f"each one's SHA-256: {shown}" + (f" and {hidden} more (--format json lists them)" if hidden > 0
+                                                       else "")
+                     + (f"; {report.other_policies} name still others, past the {MAX_POLICIES_COUNTED} counted"
+                        if report.other_policies else "")
+                     + (f"; {report.without_policy} name none" if report.without_policy else "") + ".")
+    elif report.without_policy:
+        lines.append(f"Policies: none of the {report.without_policy} records about a decision names one.")
+    if report.without_policy:
+        lines.append("  A record that names no policy was written before 0.15.0 (which named it on blocks only), "
+                     "or under a policy that was not read from a file.")
+    if report.traced:
+        lines.append(f"Traces: {report.traced} record(s) carry the W3C traceparent a client sent (\"trace\").")
+    return lines
 
 
 def _mac_state(report: ChainReport) -> str:

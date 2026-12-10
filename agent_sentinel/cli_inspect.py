@@ -2,6 +2,7 @@
 
     agent-sentinel inspect -- npx -y @modelcontextprotocol/server-filesystem C:/work
     agent-sentinel inspect --policy policy.json -- python my_server.py
+    agent-sentinel inspect --lock mcp-lock.json -- python my_server.py
 
 Starts the server, runs the MCP handshake and tools/list through a real
 proxy (server_probe.py), stops the server, and lists every tool: whether the
@@ -13,16 +14,27 @@ Before the server is started, its command gets doctor's launch checks
 (cli_doctor.launch_lines): what they warn about is printed on stderr, and a
 package that advisories.py lists as malware is not started at all.
 
+--lock FILE holds the server to a reviewed lock (pins export; pins.py, "A
+reviewed lock"): the prompts and resource templates are listed too, and
+every tool, prompt, template and the instructions are compared with the
+lock, as the proxy would pin them (server_probe.pinned_definition). An entry
+whose definition differs, one the lock does not name and one the server no
+longer offers are drift; a list that could not be read whole is said to be
+unchecked. Drift of any kind exits 1. The lock is only read.
+
 --format sarif writes one SARIF 2.1.0 log (sarif.py): a result for each tool
 the proxy removed, for removed instructions, a refused or unreadable tool
 list, entries that are no tools, a list cut short, and each launch warning
-(SARIF_RULES). A server is not a file, so these results have no file, and
-GitHub's code scanning shows only results that have one: the log is for
-other readers of SARIF.
+(SARIF_RULES), and with --lock each difference from the lock. A server is
+not a file, so these results have no file, and GitHub's code scanning shows
+only results that have one: the log is for other readers of SARIF. The
+results about the lock are the exception: they name the lock file, so a
+lock kept in the repository gets them shown.
 
 Exit codes: 0 nothing was removed; 1 the proxy removed a tool, the server's
-instructions or the whole list; 2 the server could not be started or did
-not answer, or its package is known malware.
+instructions or the whole list, or with --lock the server differs from the
+lock; 2 the server could not be started or did not answer, its package is
+known malware, or the lock cannot be read.
 """
 
 from __future__ import annotations
@@ -45,6 +57,8 @@ from .cli_common import (
     shown_command,
     shown_path,
 )
+from .pins import DRIFT_CHANGED, DRIFT_MISSING, DRIFT_NEW, INSTRUCTIONS, KIND_WORDS, Drift, PinsFile, lock_drift
+from .pins import read_pins_file
 from .policy import Policy
 from .server_probe import ListedTool, ProbeResult
 from .session import labels_from_annotations
@@ -60,10 +74,12 @@ EPILOG = """\
 examples:
   agent-sentinel inspect -- npx -y @modelcontextprotocol/server-filesystem C:/work
   agent-sentinel inspect --policy policy.json -- python my_server.py
+  agent-sentinel inspect --lock mcp-lock.json -- python my_server.py     drift from a reviewed lock exits 1
 
-exit codes: 0 nothing removed, 1 the proxy removed something, 2 the server could not be inspected
+exit codes: 0 nothing removed, 1 the proxy removed something (or the server differs from --lock), 2 the server
+could not be inspected
 """
-USAGE = ("agent-sentinel inspect [--policy POLICY] [--timeout SECONDS] [--format {text,json,sarif}] "
+USAGE = ("agent-sentinel inspect [--policy POLICY] [--lock LOCK] [--timeout SECONDS] [--format {text,json,sarif}] "
          "-- SERVER_COMMAND ...")
 # The command line has a server command after "--" (see __main__.py).
 TAKES_SERVER_COMMAND = True
@@ -92,6 +108,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              f"(default {server_probe.DEFAULT_TIMEOUT_SECONDS:g})")
     parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
                         help="output format (default text); sarif: a SARIF 2.1.0 log")
+    parser.add_argument("--lock", metavar="LOCK",
+                        help="compare every tool, prompt, template and the instructions with this reviewed lock "
+                             "(pins export); a difference exits 1")
 
 
 def timeout_seconds(text: str) -> float:
@@ -118,25 +137,119 @@ def run(args: argparse.Namespace) -> int:
         policy = load_policy(args.policy)
         if policy is None:
             return EXIT_ERROR
+    lock = None
+    args.lock = full_path(args.lock) if getattr(args, "lock", None) is not None else None
+    if args.lock is not None:
+        try:  # before the server starts: a lock that cannot be read is never taken for an empty one
+            lock = read_pins_file(args.lock)
+        except FileNotFoundError:
+            raise CommandError(f"there is no lock at {args.lock}") from None
+        except (OSError, ValueError) as exc:
+            raise CommandError(f"cannot use the lock: {printable(exc, limit=300)}") from None
     launch = launch_lines(command)
     malware = [line.text for line in launch if line.level == "fail"]
     if malware:
         raise CommandError(f"the server was not started: {malware[0]}")
     for line in launch:  # before the server starts, so that a person can still stop it
         stderr_lines.say(f"agent-sentinel: warning: {line.text}")
-    result = server_probe.probe(command, policy, args.timeout)
+    result = server_probe.probe(command, policy, args.timeout, every_list=lock is not None)
+    drift = held_to(lock, result) if lock is not None else None
+    code = EXIT_FAIL if result.found_problems or (drift is not None and drift.found) else EXIT_OK
     if args.format == "json":
         data = as_json(result, policy)
         data["launch"] = [{"level": line.level, "text": line.text} for line in launch]
+        if drift is not None:
+            data["lock"] = lock_json(args.lock, drift)
         print(json_document(data))
     elif args.format == "sarif":
         from . import sarif  # here: only this output needs it
 
-        code = EXIT_FAIL if result.found_problems else EXIT_OK
-        print(sarif.dumps(sarif.log("inspect", sarif_findings(result, launch), sarif_rules(), exit_code=code)))
+        findings = sarif_findings(result, launch)
+        if drift is not None:
+            findings += lock_findings(args.lock, drift, result)
+        print(sarif.dumps(sarif.log("inspect", findings, sarif_rules(), exit_code=code)))
     else:
         print_result(result, policy, args.policy)
-    return EXIT_FAIL if result.found_problems else EXIT_OK
+        if drift is not None:
+            print_lock(args.lock, drift)
+    return code
+
+
+# ---- the reviewed lock (--lock) ----------------------------------------------------------------
+
+@dataclass
+class LockCheck:
+    """How a server differs from a lock: the differences, and the lists that could not be read whole (and why)."""
+
+    drift: list[Drift]
+    unread: dict[str, str]
+    compared: int  # the entries of the lock and the server that were compared, the instructions counted
+
+    @property
+    def found(self) -> bool:
+        """Anything that inspect reports with exit code 1: a difference, or a list that could not be compared."""
+        return bool(self.drift or self.unread)
+
+
+def held_to(lock: PinsFile, result: ProbeResult) -> LockCheck:
+    """Compare what the probe read (with every_list) with a lock (pins.lock_drift)."""
+    drift = lock_drift(lock, result.definitions, result.raw_instructions, result.unread_lists)
+    names = {(kind, name) for kind in result.definitions if kind not in result.unread_lists
+             for name in [*result.definitions[kind], *lock.lists.get(kind, {})]}
+    has_instructions = lock.instructions is not None or result.raw_instructions is not None
+    return LockCheck(drift, dict(result.unread_lists), len(names) + int(has_instructions))
+
+
+_DRIFT_WORDS = {
+    DRIFT_CHANGED: "its definition differs from the lock",
+    DRIFT_NEW: "the server offers it, and the lock does not name it",
+    DRIFT_MISSING: "the lock names it, and the server no longer offers it",
+}
+
+
+# The rule id of each kind of difference from the lock (SARIF_RULES says what each means).
+_DRIFT_RULES = {
+    DRIFT_CHANGED: "inspect.lock-changed",
+    DRIFT_NEW: "inspect.lock-new",
+    DRIFT_MISSING: "inspect.lock-missing",
+}
+
+
+def _entry_words(item: Drift) -> str:
+    if item.kind == INSTRUCTIONS:
+        return "the server's instructions"
+    return f"{KIND_WORDS[item.kind]} {printable(item.name or '?', limit=200)!r}"
+
+
+def print_lock(path: str, check: LockCheck) -> None:
+    print(f"\nLock {shown_path(path)}: {check.compared} entry(ies) compared; {len(check.drift)} differ.")
+    for item in check.drift:
+        print(f"  {item.change.upper():8} {_entry_words(item)}: {_DRIFT_WORDS[item.change]}")
+    for kind, why in check.unread.items():
+        print(f"  UNCHECKED the {KIND_WORDS[kind]} list: {printable(why, limit=300)}")
+    if check.found:
+        print("If the change is expected, review it, then write the lock again from a proxy's pins file (pins "
+              "export) and have the change reviewed.")
+
+
+def lock_json(path: str, check: LockCheck) -> dict[str, Any]:
+    return {
+        "file": printable(path, limit=500),
+        "compared": check.compared,
+        "drift": [{"kind": KIND_WORDS[item.kind], "name": printable(item.name, limit=256) if item.name else None,
+                   "change": item.change} for item in check.drift],
+        "unchecked": {KIND_WORDS[kind]: printable(why, limit=300) for kind, why in check.unread.items()},
+    }
+
+
+def lock_findings(path: str, check: LockCheck, result: ProbeResult) -> list[tuple[str, str, str, str, None]]:
+    """The differences from the lock, for sarif.log: each names the lock file, so code scanning can show it."""
+    server = shown_command([without_address_credentials(word) for word in result.command], limit=200)
+    found = [(_DRIFT_RULES[item.change], "fail", f"{_entry_words(item)}: {_DRIFT_WORDS[item.change]}")
+             for item in check.drift]
+    found += [("inspect.lock-unchecked", "warn", f"the {KIND_WORDS[kind]} list was not compared with the lock: "
+                                                 f"{printable(why, limit=300)}") for kind, why in check.unread.items()]
+    return [(rule, level, f"{text} (server: {server})", path, None) for rule, level, text in found]
 
 
 # ---- what a policy says about a tool ------------------------------------------------------
@@ -307,6 +420,10 @@ SARIF_RULES = {
     "inspect.tool-list-error": "The server answered tools/list with an error",
     "inspect.malformed-entries": "Entries of the tool list are not a tool with a usable name; the proxy drops them",
     "inspect.list-truncated": "The tool list is longer than inspect looks at",
+    "inspect.lock-changed": "A tool, prompt, template or the instructions differ from the reviewed lock (--lock)",
+    "inspect.lock-new": "The server offers a tool, prompt or template that the reviewed lock (--lock) does not name",
+    "inspect.lock-missing": "The reviewed lock (--lock) names a tool, prompt or template the server no longer offers",
+    "inspect.lock-unchecked": "A list could not be read whole, so it was not compared with the reviewed lock (--lock)",
 }
 _SARIF_HELP = (
     "agent-sentinel inspect started the server and read its tool list through the proxy. This is what the proxy "

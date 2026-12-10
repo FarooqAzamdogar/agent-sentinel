@@ -18,8 +18,15 @@ annotations, its error messages and its stderr. Callers print all of it
 through `printable`, and treat annotations as the server's claims, never as
 facts: a server can call any tool "read-only".
 
-Bounds: one overall timeout, at most MAX_PAGES pages and MAX_TOOLS tools, the
-proxy's message size limit, and the last MAX_STDERR_LINES lines of stderr.
+With every_list (inspect --lock), the prompts and the resource templates
+are listed too, when the server's capabilities offer them, and each entry's
+definition is kept as the proxy would pin it (pinned_definition: the members
+pins.py pins, its icons cleaned as the proxy cleans them), from the server's
+own reply, with its instructions: what inspect compares with a reviewed lock.
+
+Bounds: one overall timeout, at most MAX_PAGES pages and MAX_TOOLS tools (and
+as many prompts and templates), the proxy's message size limit, and the last
+MAX_STDERR_LINES lines of stderr.
 """
 
 from __future__ import annotations
@@ -41,8 +48,10 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, auditlog, mcp_proxy
+from . import mcp_protocol as protocol
 from .cli_common import CommandError
 from .firewall import BLOCKED_PREFIX, Firewall
+from .pins import definition_of
 from .policy import Policy
 from .textutil import printable
 
@@ -65,6 +74,8 @@ _HINT_WORDS = {
     "readOnlyHint": "read-only", "destructiveHint": "destructive",
     "idempotentHint": "idempotent", "openWorldHint": "open world",
 }
+# The other lists every_list reads: (the result member and the pins section, the method, the capability).
+OTHER_LISTS = (("prompts", "prompts/list", "prompts"), ("resourceTemplates", "resources/templates/list", "resources"))
 # The events and actions of the audit records that say why the proxy removed something.
 _REMOVAL_EVENTS = ("tool_description", "tool_changed", "tool_name", "tool_lookalike", "tool_pins_full")
 _PROXY_PREFIX = BLOCKED_PREFIX
@@ -109,6 +120,12 @@ class ProbeResult:
     list_error: str | None = None  # the tool list could not be read: why
     list_refused_by_proxy: bool = False
     proxy_messages: list[str] = field(default_factory=list)
+    # With every_list: each list's entries as the proxy would pin them (pinned_definition), by the pins section
+    # and the name; the server's instructions as it sent them (None: none); and the lists that could not be read
+    # whole, with why. A list the server's capabilities do not offer is read as an empty one.
+    definitions: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    raw_instructions: str | None = None
+    unread_lists: dict[str, str] = field(default_factory=dict)
 
     @property
     def removed(self) -> list[ListedTool]:
@@ -120,8 +137,12 @@ class ProbeResult:
         return bool(self.removed) or self.instructions == "removed" or self.list_refused_by_proxy
 
 
-def probe(command: list[str], policy: Policy | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> ProbeResult:
+def probe(command: list[str], policy: Policy | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
+          every_list: bool = False) -> ProbeResult:
     """Start the server, list its tools through a proxy with this policy (a block-all one if None), stop it.
+
+    every_list: also list the prompts and the resource templates, and keep
+    every entry's definition as the proxy would pin it (see the module docstring).
 
     The policy's hide_blocked_tools is turned off for the run, so that the
     list shows every tool the scan keeps; callers say which ones the policy
@@ -139,7 +160,7 @@ def probe(command: list[str], policy: Policy | None = None, timeout: float = DEF
         with contextlib.redirect_stderr(messages):
             session = _ServerSession(command, scan_policy, audit_path, timeout)
             try:
-                result = _talk(session, command)
+                result = _talk(session, command, every_list)
             finally:
                 session.close()
         result.proxy_messages = [line for line in messages.getvalue().splitlines() if line.strip()][:50]
@@ -151,7 +172,7 @@ def probe(command: list[str], policy: Policy | None = None, timeout: float = DEF
 
 # ---- the conversation ---------------------------------------------------------------
 
-def _talk(session: _ServerSession, command: list[str]) -> ProbeResult:
+def _talk(session: _ServerSession, command: list[str], every_list: bool = False) -> ProbeResult:
     raw_init, reply = session.request("initialize", {
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": {},
@@ -161,24 +182,84 @@ def _talk(session: _ServerSession, command: list[str]) -> ProbeResult:
     session.notify("notifications/initialized")
     result = ProbeResult(command=list(command))
     _read_server_info(result, raw_init, init)
+    if every_list:
+        result.definitions["tools"] = {}
+        if isinstance(raw_init, dict) and isinstance(raw_init.get("instructions"), str):
+            result.raw_instructions = raw_init["instructions"]
+    _list_tools(session, result)
+    if every_list:
+        if (result.list_error and not result.list_refused_by_proxy) or result.truncated:
+            result.unread_lists["tools"] = result.list_error or "the list is longer than inspect looks at"
+        capabilities = raw_init.get("capabilities") if isinstance(raw_init, dict) else None
+        for key, method, capability in OTHER_LISTS:
+            result.definitions[key] = {}
+            if isinstance(capabilities, dict) and capability in capabilities:
+                _list_other(session, result, key, method)
+    return result
 
+
+def _list_tools(session: _ServerSession, result: ProbeResult) -> None:
+    """tools/list, page by page, into result.tools (and result.definitions, with every_list)."""
     seen_cursors: set[str] = set()
     cursor: str | None = None
     for _ in range(MAX_PAGES):
         raw, reply = session.request("tools/list", {} if cursor is None else {"cursor": cursor})
         if not isinstance(reply.get("result"), dict):
             _read_list_error(result, raw, reply)
-            return result
+            return
         _add_page(result, raw, reply["result"])
         cursor = reply["result"].get("nextCursor")
         if not isinstance(cursor, str) or not 0 < len(cursor) <= MAX_CURSOR_CHARS or cursor in seen_cursors:
-            return result
+            return
         if len(result.tools) >= MAX_TOOLS:
             result.truncated = True
-            return result
+            return
         seen_cursors.add(cursor)
     result.truncated = True  # the server still had pages after MAX_PAGES
-    return result
+
+
+def _list_other(session: _ServerSession, result: ProbeResult, key: str, method: str) -> None:
+    """prompts/list or resources/templates/list, page by page, into result.definitions[key] (every_list).
+
+    The server's own reply is read, as for the tools: an entry the proxy
+    removes is still one the server offers. A list that cannot be read
+    whole is named in result.unread_lists.
+    """
+    found = result.definitions[key]
+    seen_cursors: set[str] = set()
+    cursor: str | None = None
+    for _ in range(MAX_PAGES):
+        raw, reply = session.request(method, {} if cursor is None else {"cursor": cursor})
+        entries = raw.get(key) if isinstance(raw, dict) else None
+        if not isinstance(reply.get("result"), dict) or not isinstance(entries, list):
+            result.unread_lists[key] = f"the server answered {method} with an error: {_error_text(reply)}" \
+                if not isinstance(reply.get("result"), dict) else f"the reply to {method} holds no list"
+            return
+        for entry in entries:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if isinstance(name, str) and 0 < len(name) <= mcp_proxy.MAX_NAME_CHARS and name not in found:
+                if len(found) >= MAX_TOOLS:
+                    result.unread_lists[key] = "the list is longer than inspect looks at"
+                    return
+                found[name] = pinned_definition(key, entry)
+        cursor = raw.get("nextCursor")
+        if not isinstance(cursor, str) or not 0 < len(cursor) <= MAX_CURSOR_CHARS or cursor in seen_cursors:
+            return
+        seen_cursors.add(cursor)
+    result.unread_lists[key] = "the list is longer than inspect looks at"
+
+
+def pinned_definition(kind: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """An entry of a list as the proxy pins it: its icons cleaned as the proxy cleans them
+    (mcp_protocol.clean_icons), then the members pins.py pins (pins.definition_of)."""
+    item = dict(entry)
+    if "icons" in item:
+        kept, _ = protocol.clean_icons(item["icons"])
+        if kept:
+            item["icons"] = kept
+        else:
+            del item["icons"]
+    return definition_of(kind, item)
 
 
 def _result_of(reply: dict[str, Any], method: str) -> dict[str, Any]:
@@ -247,6 +328,8 @@ def _add_page(result: ProbeResult, raw: Any, delivered: dict[str, Any], reason: 
             result.truncated = True
             return
         known.add(name)
+        if "tools" in result.definitions and isinstance(entry, dict):
+            result.definitions["tools"][name] = pinned_definition("tools", entry)
         description = entry.get("description")
         result.tools.append(ListedTool(
             name=name,

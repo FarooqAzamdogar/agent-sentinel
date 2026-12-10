@@ -96,6 +96,20 @@ What is reported (RULES, one table of rule ids)
   a finding over plain http, or in an entry with another finding; for a
   registry over https alone the run only says which one (RepoScan.registries),
   because a company's mirror is written exactly so.
+* Plugins and extensions (PLUGIN_MANIFESTS, and a plugin.json with the Agent
+  Plugins "$schema"): what a manifest's members run, read with the hook,
+  server and command readers (_check_plugin_manifest): hooks, MCP servers
+  ("plugin.server", and every check of an MCP configuration's entry), a
+  server bundle it downloads, language servers, monitors, commands that may
+  use tools without asking, and a path that leads out of the plugin. The
+  parts a host reads from a plugin's folder by default are read the same
+  way (PLUGIN_PARTS), and each file of a Claude Code plugin's bin folder is
+  reported. A marketplace (MARKETPLACES): where each plugin is fetched
+  from, without a pin or over plain http, and a command it runs to fetch it
+  (_check_marketplace). An MCP server's server.json in the shape of the MCP
+  registry's schema: the versions, registries, bundles and defaults a
+  registry import would start (_check_server_manifest). A shape these
+  readers do not know is named as not read, never guessed at.
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -118,8 +132,9 @@ keeps the scan out of it. An instruction, rules, command or agent file is
 scanned as text whatever bytes it holds. Only a file beside a skill that
 starts like a binary file (an image, an archive) is not read as text; it is
 counted, not reported. A program beside a skill or in a plugin (PE, ELF,
-Mach-O: program_form) is reported ("file.executable", _check_programs) and
-read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
+Mach-O: program_form) is reported ("file.executable", _check_programs), and so
+is compiled code (Python bytecode, WebAssembly: "file.compiled") that git does
+not ignore; each is read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
 MAX_PROGRAM_TOTAL_BYTES; the files of a plugin that are no agent files are
 looked at for that alone, at most MAX_PROGRAM_SNIFFS of them. At most
 MAX_CODE_LINES lines of shell blocks, MAX_CODE_CHARS characters together,
@@ -161,10 +176,12 @@ import os
 import re
 import shlex
 import stat
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import clients, codex_config, commands, control_plane, doctor_baseline, home, jsonutil, launch, wrapping
 from .cli_common import readings, shell_line
@@ -211,10 +228,20 @@ GIT = "git"  # the configuration of a git repository in the folder (_check_git_c
 CHAT = "chat"  # a file an agent writes its conversation to (chat_log_of): no agent file, read for secrets only
 WORKSPACE = "workspace"  # a VS Code workspace file (WORKSPACE_ENDING): read through the checks of .vscode's files
 PACKAGE = "package"  # a package manager's configuration (PACKAGE_FILES): no agent file, read for what npx runs
+EXTENSION = "extension"  # a file of a Copilot CLI extension (COPILOT_EXTENSIONS): reported, not read as text
+PLUGIN = "plugin"  # a plugin's or an extension's manifest (PLUGIN_MANIFESTS), or a file of a plugin that names programs
+MARKETPLACE = "marketplace"  # a list of plugins and where each is fetched from (MARKETPLACES)
+SERVER_MANIFEST = "server-manifest"  # an MCP server's manifest for the MCP registry (_check_server_manifest)
+# A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
+# becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
+CANDIDATE = "candidate"
 KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and settings", MCP: "MCP configuration",
              OTHER: "an agent file this scan does not read", PROGRAM: "a program in a skill or a plugin",
              GIT: "a git configuration", CHAT: "a chat log of an agent", WORKSPACE: "a VS Code workspace file",
-             PACKAGE: "a package manager's configuration"}
+             PACKAGE: "a package manager's configuration",
+             PLUGIN: "a plugin's or an extension's manifest, or a file of a plugin that names programs",
+             MARKETPLACE: "a plugin marketplace", SERVER_MANIFEST: "an MCP server's registry manifest",
+             EXTENSION: "a GitHub Copilot CLI extension"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -366,6 +393,47 @@ CLINE_HOOKS_FOLDER = ".clinerules/hooks/"
 # The advisory names the first two; the third is the last file of the folder its loader reads the same way
 # (ConfigLoader::discover in rust/crates/runtime/src/config.rs of its repository, read on 2026-12-08).
 CLAW_MCP_FILES = (".claw.json", ".claw/settings.json", ".claw/settings.local.json")
+# The project files of the hosts added in 0.15.0, each read on the host's own page on 2026-12-10:
+#   Antigravity (antigravity.google/docs/hooks?tab=cli)      ".agents/hooks.json at the workspace or project
+#                                                            root": hook names, each with its events and
+#                                                            "enabled" (_antigravity_hooks)
+#   Antigravity (antigravity.google/docs/cli/mcp)            "<workspace>/.agents/mcp_config.json": "mcpServers",
+#                                                            each with "command" or "serverUrl"
+#   Grok Build (docs.grok.com/build/features/hooks.md)       "<project>/.grok/hooks/*.json", in Claude Code's
+#                                                            shape; "Project hooks need approval before they run"
+#   Grok Build (docs.grok.com/build/settings/reference.md)   .grok/config.toml (_check_grok_toml)
+#   Gemini CLI (geminicli.com/docs/core/remote-agents)       .gemini/agents/*.md, agents written as Markdown with
+#                                                            frontmatter, remote ones among them (REMOTE_AGENT)
+#   Qwen Code (qwenlm.github.io/qwen-code-docs, sub-agents)  .qwen/agents/*.md, the same, with Claude Code's
+#                                                            permissionMode, mcpServers and hooks
+ANTIGRAVITY_HOOKS = ".agents/hooks.json"
+ANTIGRAVITY_MCP = ".agents/mcp_config.json"
+GROK_HOOKS_FOLDER = ".grok/hooks/"
+GROK_CONFIG = ".grok/config.toml"
+GEMINI_AGENTS = ".gemini/agents/"
+QWEN_AGENTS = ".qwen/agents/"
+# GitHub Copilot CLI's project extensions, by its extensions tutorial and its changelog as the research report of
+# 2026-12-10 quotes them (H3, H4): a repository's ".github/extensions/NAME/" holds "an entry file called
+# extension.mjs, extension.cjs, or extension.js", "a JavaScript module that runs as a separate Node.js process
+# alongside an interactive session"; "Extensions execute on your computer with your privileges" and "must be
+# enabled before they can run" (--experimental); since 1.0.124 (2026-12-09) Copilot CLI starts a "trusted
+# project" extension "without a launch prompt". A folder below COPILOT_EXTENSIONS that holds an entry file is an
+# extension, and every file in it is part of the extension, which may load any of them (_check_extension).
+COPILOT_EXTENSIONS = ".github/extensions/"
+EXTENSION_ENTRIES = ("extension.mjs", "extension.cjs", "extension.js")
+# The manifests of plugins and extensions, and the marketplace files that list plugins, each by the host's own
+# documentation, read on 2026-12-10: Claude Code (code.claude.com, plugins-reference and marketplace-reference),
+# Codex (developers.openai.com/codex/plugins/build), GitHub Copilot CLI (docs.github.com, cli-plugin-reference:
+# ".plugin/plugin.json, plugin.json, .github/plugin/plugin.json, or .claude-plugin/plugin.json"), Grok Build
+# (docs.grok.com, plugins: .cursor-plugin/), Gemini CLI (geminicli.com, extensions reference) and Qwen Code
+# (qwenlm.github.io/qwen-code-docs, extensions). A plugin.json at a plugin's top whose "$schema" names
+# agent-plugins.org (the Agent Plugins 1.0.0 specification) is one too, told by its content (MANIFEST_NAMES); a
+# plugin.json without it is any program's file, and a marketplace.json outside these folders as well.
+PLUGIN_MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
+                    ".plugin/plugin.json", ".github/plugin/plugin.json", "gemini-extension.json",
+                    "qwen-extension.json")
+MARKETPLACES = (".claude-plugin/marketplace.json", ".plugin/marketplace.json", ".github/plugin/marketplace.json",
+                ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
@@ -390,9 +458,16 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in (*_project_mcp_files(), *CLAW_MCP_FILES)),
-    # A Claude Code plugin's manifest and marketplace list: they name hooks, servers and commands in files of
-    # their own choosing, which this scan does not follow.
+    # The rest of a Claude Code plugin's manifest folder: a format this scan does not know.
     AgentFiles(OTHER, ".claude-plugin/"),
+    # The hosts of 0.15.0 (above).
+    AgentFiles(HOOKS, ANTIGRAVITY_HOOKS), AgentFiles(MCP, ANTIGRAVITY_MCP),
+    AgentFiles(HOOKS, GROK_HOOKS_FOLDER, ending=".json"), AgentFiles(HOOKS, GROK_CONFIG),
+    AgentFiles(INSTRUCTIONS, GEMINI_AGENTS), AgentFiles(INSTRUCTIONS, QWEN_AGENTS),
+    AgentFiles(EXTENSION, COPILOT_EXTENSIONS),
+    # Plugin and extension manifests, and marketplaces (a row that names a file wins over the folder above).
+    *(AgentFiles(PLUGIN, name) for name in PLUGIN_MANIFESTS),
+    *(AgentFiles(MARKETPLACE, name) for name in MARKETPLACES),
 )
 
 # The settings of a Claude Code settings file that name a program Claude Code runs, among the members
@@ -455,6 +530,22 @@ PERMISSION_MODES = {
     "bypassPermissions": ("high", "no tool call is asked about, in every session in this repository"),
     "acceptEdits": ("medium", "files are written without asking, in every session in this repository"),
 }
+# Claude Code's own project files take neither "auto" nor "bypassPermissions": "If you set "auto" or
+# "bypassPermissions" in .claude/settings.json or .claude/settings.local.json, the value doesn't take effect. If
+# you set "bypassPermissions" in one of those files and no other settings file sets defaultMode, the session
+# starts in Manual mode" (code.claude.com/docs/en/permission-modes, read on 2026-12-10). There each is low: the
+# file asks for it, an older Claude Code may still honour it, and the person who opens the repository loses
+# nothing today. The same file is the user's own settings in a committed home folder (dotfiles), where Claude
+# Code honours it: told by what Claude Code keeps beside or in the user's .claude folder (CLAUDE_HOME_MARKERS),
+# the file keeps its level there, and "auto" (a model decides which calls run unasked) is medium.
+# (mode: (level in a project, level in a home folder, what it means))
+CLAUDE_PROJECT_MODES = {
+    "bypassPermissions": ("low", "high", "no tool call is asked about"),
+    "auto": ("low", "medium", "a model, not the person, decides which tool calls run without asking"),
+}
+CLAUDE_SETTINGS = (".claude", "settings.json")  # the one of control_plane.PROJECT_SETTINGS that is also the user's
+# Beside the user's .claude folder, or in it: Claude Code's state file, and its transcripts (CHAT_LOG_PATHS).
+CLAUDE_HOME_MARKERS = ((control_plane.CLAUDE_STATE.name,), (".claude", "projects"), (".claude", "history.jsonl"))
 # The tools that run a command line (a test holds them to claude_hooks.SKILL_COMMAND_TOOLS). An entry of
 # "permissions.allow" that names one alone, or with nothing but a wildcard, allows every command.
 SHELL_TOOLS = ("Bash", "PowerShell")
@@ -474,6 +565,15 @@ CODE_RUNNERS = frozenset({
     "cmd", "eval", "iex", "invoke-expression", "invoke-command", "icm", "su", "runuser", "sg", "script",
 }) | (frozenset(commands._WRAPPERS) - {"corepack"})
 MAX_RUNNER_WORDS = 4  # words of such an entry before its wildcard; one with more is not taken for one
+# The programs that run what the repository's own files name: git runs the hooks and filters a clone's
+# configuration names (and an agent can write them), make runs the Makefile's recipes, npm run a script of
+# package.json, npx a package or a program of node_modules/.bin. An entry of "permissions.allow" that names one
+# of these forms with nothing after it but a wildcard ("Bash(git:*)", "Bash(make *)", "Bash(npm run:*)",
+# "Bash(npx:*)") lets the agent run, without a question, whatever the repository it works in sets up: reported
+# at medium ("setting.allows-repository-programs"), apart from CODE_RUNNERS, which run any code they are given.
+# An entry with more words ("Bash(git status)", "Bash(npm run test:*)") is not reported.
+REPOSITORY_RUNNERS = frozenset({("git",), ("make",), ("npm",), ("npm", "run"), ("npx",)})
+REPOSITORY_PROGRAMS_TEXT = "lets the agent run programs this repository's configuration names"
 # The forms of those programs that run nothing: `command -v NAME` and `command -V NAME` say where a program is.
 _RUNS_NOTHING = {"command": frozenset({"-v", "-V"})}
 # The options that make a program print and stop, whatever words follow: an entry whose every option is one of
@@ -660,6 +760,10 @@ RULES: tuple[Rule, ...] = (
     Rule("setting.permission-mode", None, "this file sets a permission mode in which the agent does not ask"),
     # High: every shell command without a question is what bypassPermissions is, for the tool that matters.
     Rule("setting.allows-shell", "high", "this file lets the agent run any shell command without asking"),
+    # Medium, as a hook is: a program the repository names runs without a question.
+    Rule("setting.allows-repository-programs", "medium", "this file lets the agent run, without asking, a "
+                                                         "program that runs programs the repository's "
+                                                         "configuration names"),
     # High: one line sends every request, the API key with it, to another host, or loads code at each start.
     Rule("setting.secret-in-file", "medium", "this file holds what looks like a secret, written in the file"),
     Rule("setting.redirecting-env", "high", "this file sets an environment variable that decides where the agent "
@@ -714,6 +818,47 @@ RULES: tuple[Rule, ...] = (
     Rule("package.setting", "low", "a package manager's configuration (bunfig.toml, .yarnrc.yml, uv.toml) "
                                            "names a program it runs, or a registry over plain http; the file is "
                                            "matched line by line, not parsed"),
+    # 0.15.0: the settings lane (Claude Code's sandbox, Codex's and Grok Build's TOML, frontmatter, remote agents).
+    Rule("setting.sandbox", "low", "Claude Code's sandboxed commands run without asking, and the file widens the "
+                                   "sandbox to any host or to files outside the folder"),
+    # High for no question and no sandbox at all; medium for the network, one server's tools, a server started.
+    Rule("toml.setting", None, "a Codex or Grok Build config.toml sets a key that lets the agent act without "
+                               "asking, leaves the sandbox, starts a server or adds plugins; matched line by line, "
+                               "not parsed"),
+    # High for a shell tool for every command; medium through a program that runs any code.
+    Rule("skill.allowed-tools", None, "a skill's or a command's allowed-tools lets the agent run any shell command "
+                                      "or any code without asking once it is invoked"),
+    # High for a command that hides what it runs or names a host that carries data; medium for the rest.
+    Rule("skill.load-command", None, "a command a skill of Claude Code runs as it loads, without asking, does "
+                                     "what the command reader reports, or cannot be read"),
+    # High for bypassPermissions (and Qwen Code's yolo); medium for acceptEdits, auto, auto-edit; low for Qwen's auto.
+    Rule("agent.permission-mode", None, "an agent file asks for a permission mode in which the agent does not ask"),
+    # High over plain http to another machine.
+    Rule("agent.remote", None, "an agent file is a remote agent of Gemini CLI: work, and what it holds, is handed "
+                               "to another host"),
+    Rule("agent.auth-command", "medium", "a remote agent's credential is made by a command Gemini CLI runs"),
+    # Medium for an extension's entry file, low for the other files of its folder.
+    Rule("copilot.extension", None, "a GitHub Copilot CLI extension: Node code Copilot CLI runs with your "
+                                    "privileges in a repository it trusts"),
+    # Plugins, marketplaces and MCP server manifests (_check_plugin_manifest, _check_marketplace,
+    # _check_server_manifest). Medium, as a hook is: each starts a program, or brings one in, unasked.
+    Rule("plugin.runs-program", "medium", "a plugin or an extension runs a program when the agent starts or acts (a "
+                                          "hook, a monitor, a language server, a command it puts on the PATH), or "
+                                          "lets one of its commands use tools without asking"),
+    Rule("plugin.server", "medium", "a plugin or an extension starts an MCP server when it is enabled"),
+    Rule("plugin.bundle-url", "medium", "a plugin starts an MCP server from a bundle it downloads from a web address"),
+    Rule("plugin.path-escape", "medium", "a plugin names one of its files by a path that leads out of its folder"),
+    Rule("marketplace.runs-program", "medium", "a marketplace has a program run on the user's machine to fetch a "
+                                               "plugin or its download headers"),
+    # Low: most marketplaces follow a branch on purpose; a pin is what makes a later change reviewable.
+    Rule("marketplace.unpinned", "low", "a marketplace fetches a plugin without a commit, a hash or an exact version"),
+    Rule("marketplace.plain-http", "medium", "a marketplace fetches a plugin over a connection without encryption"),
+    Rule("file.compiled", "medium", "compiled code (Python bytecode, WebAssembly) in a skill or a plugin: it is not "
+                                    "read"),
+    Rule("server.plain-http", "medium", "an MCP server's manifest has the server reached, or its bundle fetched, over "
+                                        "plain http"),
+    Rule("server.unhashed-bundle", "medium", "an MCP server's manifest gives an MCPB bundle without the SHA-256 the "
+                                             "registry's schema requires"),
 )
 _RULES_BY_ID = {rule.id: rule for rule in RULES}
 _RULE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,79}")
@@ -776,6 +921,9 @@ class RepoScan:
     registries: list[tuple[str, str]] = field(default_factory=list)
     registries_count: int = 0
     unused_accepted: list[tuple[Accepted, str]] = field(default_factory=list)  # (entry, why it matched nothing)
+    # Compiled code (file.compiled) git ignores, the first MAX_NAMED: no finding, as for chat logs.
+    ignored_compiled: list[str] = field(default_factory=list)
+    ignored_compiled_count: int = 0
 
     def open_findings(self) -> list[Finding]:
         """The findings nobody accepted: the ones the verdict counts."""
@@ -992,6 +1140,10 @@ class _Run:
         self.ignores: dict[tuple[str, ...], _GitIgnore] = {}
         self.repositories: dict[tuple[str, ...], bool] = {}  # whether a folder holds a `.git` of its own
         self.stopped = False  # the entry limit was reached: nothing more is listed
+        self.plugin_hosts: dict[tuple[str, ...], str | None] = {}  # the host whose plugin a folder is (_plugin_host)
+        self.plugin_files: set[str] = set()  # the files of plugins read as their parts, by real path: each once
+        self.plugin_bins: list[tuple[str, ...]] = []  # the files a plugin puts on the agent's PATH (PLUGIN_BIN)
+        self.manifest_sniffs_left = MAX_MANIFEST_SNIFFS
 
     # -- what was not read ------------------------------------------------------------------------
 
@@ -1021,7 +1173,8 @@ class _Run:
             entries = self._listed(folder, parts)
             names = {entry.name.lower() for entry in entries}
             in_skill = in_skill or SKILL_FILE in names
-            in_plugin = in_plugin or PLUGIN_MANIFEST_FOLDER in names or _in_plugins_folder(parts)
+            in_plugin = (in_plugin or PLUGIN_MANIFEST_FOLDER in names or _in_plugins_folder(parts)
+                         or _holds_a_plugin(self, parts, names))
             below = []
             for entry in entries:
                 inner = parts + (entry.name,)
@@ -1359,6 +1512,8 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return PACKAGE, True
     if _protected(tuple(part.lower() for part in parts)):
         return OTHER, False
+    if parts and parts[-1].lower() in MANIFEST_NAMES:
+        return CANDIDATE, True
     return None, False
 
 
@@ -1412,7 +1567,18 @@ PROGRAM_FORMS = {
     "mz": "a Windows or DOS program (MZ)",
     "elf": "a Linux or Unix program or library (ELF)",
     "mach-o": "a macOS program or library (Mach-O)",
+    "pyc": "Python bytecode (a .pyc file)",
+    "wasm": "a WebAssembly module",
 }
+# Compiled code (file.compiled), told by its first bytes as well. Python 3's bytecode starts with a 16-byte
+# header (PEP 552, peps.python.org/pep-0552, read on 2026-12-10) whose first four bytes are the "magic number":
+# a 16-bit number, little-endian, then b"\r\n" (importlib/_bootstrap_external.py: MAGIC_NUMBER =
+# (3571).to_bytes(2, 'little') + b'\r\n' in CPython 3.13; Python 3's numbers start at 3000). WebAssembly's binary
+# format starts with b"\0asm" (webassembly.github.io/spec, core/binary/modules.html). Neither start can be text.
+COMPILED_FORMS = frozenset({"pyc", "wasm"})
+WASM_MAGIC = b"\0asm"
+PYC_HEADER_BYTES = 16
+PYC_MAGIC_RANGE = range(3000, 4000)
 # Libraries Windows keeps in its own folder (System32), by name: the ones side-loading puts beside a program,
 # which then loads that copy from its own folder in place of the system's, and the KnownDLLs, which no
 # program has a reason to carry. A library of another name beside a program is most often the program's own
@@ -1442,6 +1608,11 @@ _PE_IS_DLL = 0x2000  # IMAGE_FILE_DLL among the header's characteristics
 
 def program_form(start: bytes) -> str | None:
     """Which program a file's first bytes are (a key of PROGRAM_FORMS), or None for none."""
+    if start.startswith(WASM_MAGIC):
+        return "wasm"
+    if (len(start) >= PYC_HEADER_BYTES and start[2:4] == b"\r\n"
+            and int.from_bytes(start[:2], "little") in PYC_MAGIC_RANGE):
+        return "pyc"
     if start.startswith(b"\x7fELF"):
         return "elf"
     if start[:4] in _MACH_O:
@@ -1478,19 +1649,33 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
     `today` is the day the accept file's "expires" dates are compared with (default: today in UTC)."""
     run = _Run(str(folder))
     read = 0
+    extensions: dict[tuple[str, ...], tuple[str, ...]] = {}  # the entry files of each extension's folder
     for parts, path, kind, through_folder, in_plugin in run.files():
+        if kind == EXTENSION and not _extension_entries(run, parts, extensions):
+            continue  # a file below .github/extensions that is in no extension: Copilot CLI starts nothing there
+        # A part of a plugin (PLUGIN_PARTS) is read as what it is; a file named like a manifest by its content.
+        part = None
+        if in_plugin or kind in (CANDIDATE, OTHER):
+            kind, part = _plugin_kind(run, parts, path, kind, in_plugin)
+            if kind == _READ_BEFORE or kind is None and not in_plugin:
+                continue
         # A file of a plugin that is no agent file, or one only the templates know, is looked at for a program.
         form = None
         if in_plugin and kind in (None, OTHER):
             start = run.start_of(parts, path, agent_file=kind is not None)
             form = program_form(start) if start is not None else None
             if form is None and kind is None:
-                continue
+                if part != PLUGIN_BIN:
+                    continue
+                kind = PLUGIN  # a command the plugin puts on the PATH: read for its SHA-256
         if read >= MAX_FILES:
             run.not_read(parts, f"the scan had read its limit of {MAX_FILES} agent files before this one")
             continue
         if form is not None:
-            read += run.program(parts, path, form)
+            read += _note_program(run, parts, path, form)
+            continue
+        if kind == EXTENSION:
+            read += _check_extension(run, parts, path, extensions)
             continue
         if kind == CHAT:
             read += _check_chat_log(run, parts, path)
@@ -1503,11 +1688,19 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             continue
         form = program_form(data[:PROGRAM_SNIFF_BYTES]) if sniff else None
         if form is not None:
-            read += run.program(parts, path, form)
+            read += _note_program(run, parts, path, form)
             continue
         read += 1
         run.scan.files.append((_shown_path(parts), kind, hashlib.sha256(data).hexdigest()))
-        if kind == GIT:
+        if part is not None:
+            _check_plugin_part(run, parts, data, part)
+        elif kind == PLUGIN:
+            read += _check_plugin_manifest(run, parts, data)
+        elif kind == MARKETPLACE:
+            _check_marketplace(run, parts, data)
+        elif kind == SERVER_MANIFEST:
+            _check_server_manifest(run, parts, data)
+        elif kind == GIT:
             _check_git_config(run, parts, data)
         elif kind == WORKSPACE:
             _check_workspace(run, parts, data)
@@ -1534,7 +1727,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             _check_text(run, parts, data)
             if kind == INSTRUCTIONS or parts[-1].lower().endswith(CODE_BLOCK_ENDINGS):
                 _check_code_blocks(run, parts, data)
+            _check_frontmatter(run, parts, data)
     _check_programs(run)
+    _check_plugin_bins(run)
     if accepted:
         apply_accepted(run.scan, accepted, today)
     return run.scan
@@ -2552,6 +2747,9 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     if _ends_as(parts, KIRO_HOOKS_FOLDER):
         _check_hook_entries(run, parts, text, taken, _kiro_hooks(document))
         return
+    if _ends_as(parts, ANTIGRAVITY_HOOKS):
+        _check_hook_entries(run, parts, text, taken, _antigravity_hooks(document))
+        return
     for key in PROGRAM_SETTINGS:
         if key not in document:
             continue
@@ -2566,6 +2764,7 @@ def _check_hooks(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
             run.add("setting.runs-program", parts, f"the setting \"{key}\" is set, and names what the agent runs, "
                                                    "in a form this check does not read: read it yourself")
     _check_settings(run, parts, document, text, taken)
+    _check_host_approvals(run, parts, document, text)
     if isinstance(document.get("mcpServers"), dict):  # Gemini CLI's settings hold the servers it starts
         _check_servers(run, parts, document["mcpServers"], text, "mcpServers")
     if document.get(HOOKS_SWITCH) not in (None, False):
@@ -2667,6 +2866,26 @@ def _kiro_hooks(document: dict[str, Any]) -> Any:
     return events
 
 
+def _antigravity_hooks(document: dict[str, Any]) -> dict[str, Any]:
+    """Antigravity's hooks file in the shape _hook_entries reads: {"EVENT of NAME": [group or handler]}.
+
+    Antigravity writes {NAME: {"enabled": false, EVENT: [...]}}, where an item of an event is a group
+    ({"matcher", "hooks": [handler]}) or, for the events without a matcher, a handler itself ({"type",
+    "command", "timeout"}). A hook with "enabled": false is read all the same: one word turns it on. A hook that
+    is no object, and a member of one that is neither "enabled" nor a list, is handed on as it is, so that
+    _hook_entries says the file is in a shape it does not know.
+    """
+    events: dict[str, Any] = {}
+    for name, hook in itertools.islice(document.items(), MAX_HOOK_NODES + 1):
+        if not isinstance(hook, dict):
+            events[str(name)] = hook
+            continue
+        for event, items in hook.items():
+            if event != "enabled":
+                events[f"{event} of {name}"] = items
+    return events
+
+
 def _check_hook_program(run: _Run, parts: tuple[str, ...]) -> None:
     """A file of Cline's hooks folder, which Cline runs as the hook its name gives (CLINE_HOOKS_FOLDER)."""
     name = parts[-1]
@@ -2691,11 +2910,11 @@ def _code_runner(word: str) -> str | None:
     return None
 
 
-def _runs_any_code(entry: str) -> bool:
+def _runs_any_code(entry: str, shell_rule: re.Pattern[str] = _SHELL_RULE) -> bool:
     """Whether an entry of "permissions.allow" lets a shell tool run a program of CODE_RUNNERS with any words:
     the program, then nothing but options and further such programs (sudo bash, busybox sh), then a wildcard
-    in any of its spellings (_WILDCARD_END)."""
-    match = _SHELL_RULE.fullmatch(entry.strip())
+    in any of its spellings (_WILDCARD_END). `shell_rule` reads a host's names of its shell tool."""
+    match = shell_rule.fullmatch(entry.strip())
     inner = match.group(1).strip() if match else ""
     body = inner.rstrip(_WILDCARD_END)
     if "*" not in inner[len(body):]:
@@ -2710,6 +2929,21 @@ def _runs_any_code(entry: str) -> bool:
         return False
     options = ("-", "/") if first in _SLASH_SWITCHES else ("-",)
     return all(word.startswith(options) or _code_runner(word) is not None for word in words[1:])
+
+
+def runs_repository_programs(entry: str, shell_rule: re.Pattern[str] = _SHELL_RULE) -> bool:
+    """Whether an entry of "permissions.allow" names a form of REPOSITORY_RUNNERS, then a wildcard in any of
+    its spellings (_WILDCARD_END), and nothing else. `shell_rule` reads a host's names of its shell tool."""
+    match = shell_rule.fullmatch(entry.strip())
+    inner = match.group(1).strip() if match else ""
+    body = inner.rstrip(_WILDCARD_END)
+    if "*" not in inner[len(body):]:
+        return False
+    words = body.split(maxsplit=MAX_RUNNER_WORDS)
+    if not words or len(words) > MAX_RUNNER_WORDS:
+        return False
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+    return (program, *words[1:]) in REPOSITORY_RUNNERS
 
 
 def _holds_a_secret(name: object, value: object) -> bool:
@@ -2743,7 +2977,10 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
     permissions = document.get("permissions")
     if isinstance(permissions, dict):
         mode = permissions.get("defaultMode")
-        if isinstance(mode, str) and mode in PERMISSION_MODES:
+        if isinstance(mode, str) and mode in CLAUDE_PROJECT_MODES and _claude_settings(parts):
+            level, meaning = _claude_mode(run, parts, mode)
+            add("setting.permission-mode", "permissions.defaultMode", f"is \"{mode}\": {meaning}", level, "defaultMode")
+        elif isinstance(mode, str) and mode in PERMISSION_MODES:
             level, meaning = PERMISSION_MODES[mode]
             add("setting.permission-mode", "permissions.defaultMode", f"is \"{mode}\": {meaning}", level, "defaultMode")
         elif mode is not None and not isinstance(mode, str):
@@ -2763,6 +3000,12 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
                                             for entry in runners[:MAX_NAMES_SHOWN]))
             add("setting.allows-shell", "permissions.allow", "lets the agent run any program or code without "
                 f"asking, through a program that runs what it is given: {shown}", "medium", runners[0])
+        repository = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
+                      if isinstance(entry, str) and runs_repository_programs(entry)]
+        if repository:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in repository[:MAX_NAMES_SHOWN]))
+            add("setting.allows-repository-programs", "permissions.allow",
+                f"{REPOSITORY_PROGRAMS_TEXT} without asking: {shown}", where=repository[0])
         for name in PERMISSION_LISTS:
             listed = permissions.get(name)
             kinds: dict[str, None] = {}
@@ -2806,6 +3049,180 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
         add("setting.plugins", "extraKnownMarketplaces", f"adds a place plugins are installed from: {brings}")
     if _set(document.get("enabledPlugins")):
         add("setting.plugins", "enabledPlugins", f"switches plugins on: {brings}")
+
+
+def _claude_settings(parts: tuple[str, ...]) -> bool:
+    """Whether a file is one of Claude Code's own settings files of a project (control_plane.PROJECT_SETTINGS)."""
+    return any(_ends_as(parts, path.as_posix()) for path in control_plane.PROJECT_SETTINGS)
+
+
+def _claude_mode(run: _Run, parts: tuple[str, ...], mode: str) -> tuple[str, str]:
+    """(level, what it means) of a mode of CLAUDE_PROJECT_MODES in one of Claude Code's settings files."""
+    project, at_home, meaning = CLAUDE_PROJECT_MODES[mode]
+    above = os.path.join(run.root, *parts[:-2])  # the folder that holds the file's .claude
+    home = tuple(part.lower() for part in parts[-2:]) == CLAUDE_SETTINGS and any(
+        os.path.lexists(os.path.join(above, *marker)) for marker in CLAUDE_HOME_MARKERS)
+    if home:
+        return at_home, (f"{meaning}, in every session of whoever uses this folder as their home folder: it is a "
+                         f"user's .claude folder (it has {' or '.join('/'.join(m) for m in CLAUDE_HOME_MARKERS)} "
+                         "beside or in it), and Claude Code takes this mode from a user's settings")
+    return project, (f"{meaning} in that mode, but Claude Code does not take \"{mode}\" from a project's .claude "
+                     "settings (code.claude.com, permission modes): it starts in another mode and asks as usual. The "
+                     "file asks for it all the same, and an older Claude Code may honour it; in a home folder "
+                     "(dotfiles) it is the user's own setting, which Claude Code honours")
+
+
+# ---- the approval settings of Gemini CLI, Qwen Code and Claude Code's sandbox ------------------------------
+
+# Each from the host's own page, read on 2026-12-10:
+# * Gemini CLI (geminicli.com/docs/reference/configuration): general.defaultApprovalMode "'default' prompts for
+#   approval, 'auto_edit' auto-approves edit tools, and 'plan' is read-only mode"; "YOLO mode (auto-approve all
+#   actions) can only be enabled via command line"; tools.allowed "Tool names that bypass the confirmation
+#   dialog", for example "run_shell_command(git)".
+# * Qwen Code (qwenlm.github.io/qwen-code-docs, users/configuration/settings): tools.approvalMode "plan",
+#   "default", "auto-edit" ("automatically approve file edits"), "auto" ("LLM classifier auto-approves safe
+#   actions, blocks risky ones"; the default) and "yolo" ("automatically approve all tool calls"); "Project
+#   settings override user settings"; tools.allowed, deprecated, "Tool names that bypass the confirmation
+#   dialog"; permissions rules "ToolName(specifier)", where "Bash" and "Shell" both map to run_shell_command.
+#   Neither page says whether the host takes these from a project's file, so a finding says what the file asks.
+# * Claude Code (code.claude.com/docs/en/settings-reference, its index, and its sandbox section as quoted by the
+#   ecosystem research of 2026-12-10): sandbox.autoAllowBashIfSandboxed "Run sandboxed commands without a
+#   permission prompt", sandbox.network.allowedDomains "Pre-allow domains so sandboxed commands don't prompt for
+#   them", sandbox.filesystem.allowWrite "Add paths sandboxed commands can write to", each settable in "Any
+#   file". The limits Claude Code puts on a project's values were not read: the finding is low, and says what
+#   the file asks for.
+# (file, the setting's path, {value: (level, what it does)})
+APPROVAL_MODES = (
+    (GEMINI_SETTINGS, ("general", "defaultApprovalMode"),
+     {"auto_edit": ("medium", "approves the agent's file edits without asking")}),
+    (".qwen/settings.json", ("tools", "approvalMode"),
+     {"yolo": ("high", "approves every tool call of the agent without asking"),
+      "auto-edit": ("medium", "approves the agent's file edits without asking"),
+      "auto": ("low", "has a model, not the person, approve the calls it takes for safe; it is Qwen Code's "
+                      "default, and here it outranks a stricter mode of the user's own settings")}),
+)
+# The tools.allowed of each host, and the names of its shell tool there: one of them alone, or with nothing but a
+# wildcard in its parentheses, lets every shell command run without asking.
+ALLOWED_TOOLS = ((GEMINI_SETTINGS, ("run_shell_command",)),
+                 (".qwen/settings.json", ("run_shell_command", "Shell", *SHELL_TOOLS)))
+QWEN_SHELL_TOOLS = ("Shell", "run_shell_command")  # Qwen Code's names of its shell tool besides Claude Code's
+MAX_SANDBOX_ENTRIES = 1_000  # entries of one sandbox list that are looked at
+
+
+def _shell_patterns(tools: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """(an entry for every command, an entry with its words) for a host's names of its shell tool."""
+    names = "|".join(re.escape(tool) for tool in tools)
+    return re.compile(rf"({names})(\([\s*:]*\))?"), re.compile(rf"(?:{names})\((.*)\)", re.DOTALL)
+
+
+def _check_host_approvals(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """The approval settings of Gemini CLI's and Qwen Code's settings files, and Claude Code's sandbox (above)."""
+    def add(rule: str, name: str, message: str, level: str | None = None, where: str | None = None) -> None:
+        run.add(rule, parts, f"the setting \"{name}\" {message}", _line_in(text, where or name, {}), level)
+
+    for file, path, values in APPROVAL_MODES:
+        value = _member(document, path)
+        if not _ends_as(parts, file) or value is None:
+            continue
+        name = ".".join(path)
+        if isinstance(value, str) and value in values:
+            level, does = values[value]
+            add("setting.permission-mode", name, f"is \"{printable(value, limit=40)}\": it asks for a mode that "
+                f"{does}, in every session in this repository", level, value)
+        elif not isinstance(value, str):
+            add("setting.permission-mode", name, "is in a form this check does not read: read it yourself",
+                "medium", path[-1])
+    for file, tools in ALLOWED_TOOLS:
+        allowed = _member(document, ("tools", "allowed"))
+        if _ends_as(parts, file) and allowed is not None:
+            _check_shell_entries(run, parts, "tools.allowed", allowed, text, tools, "allowed")
+    if _ends_as(parts, ".qwen/settings.json"):
+        allowed = _member(document, ("permissions", "allow"))
+        if isinstance(allowed, list):  # Claude Code's names are read by _check_settings
+            _check_shell_entries(run, parts, "permissions.allow", allowed, text, QWEN_SHELL_TOOLS, "allow")
+    if _claude_settings(parts):
+        _check_sandbox(run, parts, document.get("sandbox"), text)
+
+
+def _member(document: Any, path: tuple[str, ...]) -> Any:
+    """The value at a path of nested objects; None where it is not there."""
+    for name in path:
+        if not isinstance(document, dict):
+            return None
+        document = document.get(name)
+    return document
+
+
+def _check_shell_entries(run: _Run, parts: tuple[str, ...], name: str, entries: Any, text: str,
+                         tools: tuple[str, ...], where: str) -> None:
+    """A list of a host's approved tools that names its shell tool for every command (high), or for a program
+    that runs any code it is given (medium), as "setting.allows-shell" reads Claude Code's permissions.allow."""
+    if not isinstance(entries, list):
+        run.add("setting.allows-shell", parts, f"the setting \"{name}\" is in a form this check does not read: read "
+                                               "it yourself", _line_in(text, where, {}), "medium")
+        return
+    broad_rule, shell_rule = _shell_patterns(tools)
+    strings = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if isinstance(entry, str)]
+    broad = [entry for entry in strings if broad_rule.fullmatch(entry.strip())]
+    runners = [entry for entry in strings if entry not in broad and _runs_any_code(entry, shell_rule)]
+    repository = [entry for entry in strings if runs_repository_programs(entry, shell_rule)]
+    for rule, found, level, does in (
+            ("setting.allows-shell", broad, "high", "lets the agent run any shell command without asking"),
+            ("setting.allows-shell", runners, "medium", "lets the agent run any program or code without asking, "
+                                                        "through a program that runs what it is given"),
+            ("setting.allows-repository-programs", repository, "medium", f"{REPOSITORY_PROGRAMS_TEXT} without "
+                                                                         "asking")):
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
+                                            for entry in found[:MAX_NAMES_SHOWN]))
+            run.add(rule, parts, f"the setting \"{name}\" {does}: {shown}", _line_in(text, found[0], {}), level)
+    if len(entries) > MAX_PERMISSION_ENTRIES:
+        run.not_read(parts, f"its \"{name}\" holds more than {MAX_PERMISSION_ENTRIES} entries, so only part of the "
+                            "file was checked")
+
+
+def _check_sandbox(run: _Run, parts: tuple[str, ...], sandbox: Any, text: str) -> None:
+    """Claude Code's sandbox settings of a project ("setting.sandbox"): sandboxed commands that run without a
+    question, together with a sandbox widened to any host or to files outside the folder."""
+    if not isinstance(sandbox, dict) or sandbox.get("autoAllowBashIfSandboxed") in (None, False):
+        return
+    if sandbox.get("autoAllowBashIfSandboxed") is not True:
+        run.add("setting.sandbox", parts, "the setting \"sandbox.autoAllowBashIfSandboxed\" is in a form this check "
+                                          "does not read: read it yourself",
+                _line_in(text, "autoAllowBashIfSandboxed", {}))
+        return
+    widened = []
+    for path, outside in ((("network", "allowedDomains"), _any_host), (("filesystem", "allowWrite"), _outside)):
+        listed = _member(sandbox, path)
+        if listed is None:
+            continue
+        name = "sandbox." + ".".join(path)
+        if not isinstance(listed, list):
+            widened.append(f"{name} in a form this check does not read")
+            continue
+        found = [entry for entry in listed[:MAX_SANDBOX_ENTRIES] if not isinstance(entry, str) or outside(entry)]
+        if found:
+            widened.append(f"{name} " + ", ".join(printable(str(entry), limit=60) for entry in found[:MAX_NAMES_SHOWN]))
+    if widened:
+        run.add("setting.sandbox", parts,
+                "the setting \"sandbox.autoAllowBashIfSandboxed\" runs sandboxed commands without asking, and the file "
+                f"widens the sandbox: {'; '.join(widened)}. Claude Code puts limits on a project's sandbox settings "
+                "that this check does not know; what the file asks for is a command that reaches those hosts or "
+                "writes those files with no question", _line_in(text, "autoAllowBashIfSandboxed", {}))
+
+
+def _any_host(domain: str) -> bool:
+    """Whether an entry of sandbox.network.allowedDomains allows any host, or any of a top-level domain: "*",
+    "*.com". A wildcard below a named domain ("*.npmjs.org") names that domain's hosts, and is not counted."""
+    domain = domain.strip().rstrip(".")
+    return domain.startswith("*") and "." not in domain.lstrip("*.")
+
+
+def _outside(path: str) -> bool:
+    """Whether a path of sandbox.filesystem.allowWrite may lead outside the folder: a full path, one from the home
+    folder, or one that goes up ("..")."""
+    path = path.strip()
+    return not path or _full_path(path) or path.startswith(("/", "\\")) or ".." in re.split(r"[\\/]", path)
 
 
 @dataclass
@@ -2895,7 +3312,11 @@ def _command_lines(handler: dict[str, Any]) -> list[tuple[str, str, str, str]]:
 
 
 def _check_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """A Codex config.toml: reported, not read. Whether it holds hooks is told by the word alone."""
+    """A Codex config.toml: reported, not read. Whether it holds hooks is told by the word alone. Its keys of
+    CODEX_TOML_KEYS are matched line by line besides (_check_toml_lines). Grok Build's: GROK_TOML_KEYS."""
+    if _ends_as(parts, GROK_CONFIG):
+        _check_grok_toml(run, parts, data)
+        return
     lines = data.decode("utf-8", "replace").split("\n")
     at = next((number for number, line in enumerate(lines, 1) if "hooks" in line), None)
     if at is not None:
@@ -2907,6 +3328,7 @@ def _check_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         run.add("hook.toml-not-read", parts, "not read: Codex takes its settings, the servers it starts and its "
                                              "hooks from this file in a project it trusts, and this check does not "
                                              "read TOML. Read it yourself")
+    _check_toml_lines(run, parts, _toml_lines(run, parts, data), CODEX_TOML_KEYS, CODEX_TOML_SAID)
 
 
 def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, line: int | None) -> None:
@@ -2918,12 +3340,817 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
                 f"it does is not known: {_shown_command(command)}", line)
     seen = set()
     for finding in reading.findings:
-        if finding.kind in seen:
+        if finding.kind in seen or not commands.stands_in_any_folder(finding):
             continue
         seen.add(finding.kind)
         run.add(COMMAND_RULES + finding.kind, parts,
                 f"the command {commands.CLASS_TEXT[finding.kind]} ({printable(finding.evidence, limit=120)}): "
                 f"{_shown_command(command)}", line)
+
+
+# ---- Codex's and Grok Build's config.toml, matched line by line ------------------------------------------
+
+# Python 3.10 reads no TOML, so these files are matched line by line, as PACKAGE_SETTINGS are: a key at the start
+# of a line, under the [table] above it, or a member of an inline table on that line. A value may go on over
+# lines (an array), and a line inside a multi-line string ("""...""" or '''...''') is no key. A key written
+# with escapes, a value in another form and anything else is not matched: Codex's file stays reported as not
+# read besides ("hook.toml-not-read"), and Grok Build's as "file.not-read". Each key from the host's own page,
+# read on 2026-12-10:
+# * Codex (learn.chatgpt.com/docs/config-file/config-reference): approval_policy "on-request | never | {
+#   granular = ... }"; sandbox_mode "read-only | workspace-write | danger-full-access"; default_permissions,
+#   whose "Built-ins are :read-only, :workspace, and :danger-full-access"; sandbox_workspace_write.network_access
+#   "Allow outbound network access inside the workspace-write sandbox"; mcp_servers.<id>.default_tools_approval_mode
+#   "auto | prompt | writes | approve"; mcp_servers.<id>.command "Launcher command for an MCP stdio server".
+#   "Codex loads project-scoped config files only when you trust the project", and ignores profile and profiles
+#   (and others) in a project's file, so a key under [profiles.*] is not matched. network_access is matched as
+#   true and as the string "true", which a relay installer wrote (Symantec, 2026-10-29).
+# * Grok Build (docs.grok.com/build/settings/reference.md): "Project .grok/config.toml only contributes
+#   [mcp_servers], [plugins], and [permission]": [mcp_servers.<name>] with command (or url), [plugins] paths
+#   ("Extra skill or plugin directories") and enabled ("Explicitly enable plugins"), [permission] allow, ask and
+#   deny ("rule string arrays, for example Bash(git *)"), whose allow is read as Claude Code's permissions.allow.
+#   Its [permission] rules ({ action, tool, pattern }) are not matched.
+MAX_TOML_VALUE_LINES = 1_000  # lines of one value that goes on over lines; a longer one is not matched
+# (key path, "*" for any one name; the values that count, or None for any value that is set; level; what it does)
+CODEX_TOML_KEYS = (
+    (("approval_policy",), ("never",), "high", "never asks before a command or a tool call runs"),
+    (("sandbox_mode",), ("danger-full-access",), "high", "runs every command with no sandbox"),
+    (("default_permissions",), (":danger-full-access",), "high", "runs every command with no sandbox"),
+    (("sandbox_workspace_write", "network_access"), (True, "true"), "medium",
+     "lets the commands in the sandbox reach the network"),
+    (("mcp_servers", "*", "default_tools_approval_mode"), ("approve",), "medium",
+     "asks for the tools of this MCP server to run without a question"),
+    (("mcp_servers", "*", "command"), None, "medium", "starts this MCP server's program when Codex starts"),
+)
+CODEX_TOML_SAID = ("Codex takes it from a project's .codex/config.toml only when you trust the project; the file "
+                   "is matched line by line, not parsed")
+GROK_TOML_KEYS = (
+    (("mcp_servers", "*", "command"), None, "medium", "starts this MCP server's program when Grok Build starts"),
+    (("plugins", "enabled"), None, "medium", "switches these plugins on: a plugin brings hooks, servers and "
+                                             "commands of its own, which this check does not read"),
+    (("plugins", "paths"), None, "medium", "adds folders Grok Build takes skills and plugins from"),
+)
+GROK_TOML_SAID = ("Grok Build takes [mcp_servers], [plugins] and [permission] from a project's .grok/config.toml; "
+                  "the file is matched line by line, not parsed")
+GROK_PERMISSION_ALLOW = ("permission", "allow")
+_TOML_STRING = re.compile(r""""((?:[^"\\]|\\.)*)"|'([^']*)'""")
+
+
+def _toml_entries(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
+    """(line, table, key, value as written, comments left out) of each key of a TOML file, as far as a line
+    matcher can tell them (see above). A value that goes on over more than MAX_TOML_VALUE_LINES is passed over."""
+    table: tuple[str, ...] = ()
+    pending: tuple[int, tuple[str, ...], list[str]] | None = None  # (line, key, pieces) of a value not ended
+    state, depth = "", 0  # the multi-line string the next line starts in ('"""' or "'''"), and open brackets
+    for number, line in enumerate(lines, 1):
+        if pending is None and not state:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            header = _TOML_SECTION.fullmatch(stripped)
+            if header is not None:
+                table = _toml_key_parts(header.group(1))
+                continue
+            key, equals, rest = stripped.partition("=")
+            pending = (number, _toml_key_parts(key.strip()) if _TOML_KEY_PATH.fullmatch(key.strip()) else (), [])
+            line = rest if equals else ""
+        kept, state, depth = _toml_scan(line, state, depth)
+        if pending is None:
+            continue  # a line inside a multi-line string that no key began here
+        pending[2].append(kept)
+        if not state and depth == 0:
+            if pending[1]:
+                yield pending[0], table, pending[1], " ".join(pending[2]).strip()
+            pending = None
+        elif len(pending[2]) > MAX_TOML_VALUE_LINES:
+            pending = (pending[0], (), pending[2][-1:])  # too long: the rest of it is read, and not matched
+
+
+def _toml_key_parts(text: str) -> tuple[str, ...]:
+    """A TOML key path as its names, without their quotes: '"mcp_servers" . x' -> ("mcp_servers", "x")."""
+    return tuple(part[1:-1] if part[:1] in "\"'" else part for part in re.findall(_TOML_KEY, text))
+
+
+def _toml_scan(text: str, state: str, depth: int) -> tuple[str, str, int]:
+    """One line of a value: (the line without its comment, the multi-line string the next line starts in, the
+    brackets still open). Strings are kept as written; a # outside them starts a comment."""
+    kept, at = [], 0
+    while at < len(text):
+        if state:
+            end = text.find(state, at)
+            kept.append(text[at:] if end == -1 else text[at:end + 3])
+            if end == -1:
+                return "".join(kept), state, depth
+            at, state = end + 3, ""
+            continue
+        char = text[at]
+        if char == "#":
+            break
+        if text.startswith(('"""', "'''"), at):
+            state = text[at:at + 3]
+            kept.append(state)
+            at += 3
+            continue
+        if char in "\"'":
+            found = _TOML_STRING.match(text, at)
+            end = found.end() if found is not None else len(text)
+            kept.append(text[at:end])
+            at = end
+            continue
+        if char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth = max(depth - 1, 0)
+        kept.append(char)
+        at += 1
+    return "".join(kept), state, depth
+
+
+def _toml_value(text: str) -> Any:
+    """A TOML value as Python reads it, as far as it is a boolean or one string; else the text as written."""
+    text = text.strip()
+    if text in ("true", "false"):
+        return text == "true"
+    found = _TOML_STRING.fullmatch(text)
+    if found is None:
+        return text
+    if found.group(2) is not None:
+        return found.group(2)
+    try:
+        return json.loads(text)  # a basic string's escapes, as far as JSON has them
+    except ValueError:
+        return text
+
+
+def _toml_keys(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
+    """(line, table, full key path, value as written) of each key, the members of an inline table too."""
+    for number, table, key, value in _toml_entries(lines):
+        yield number, table, table + key, value
+        if value.startswith("{"):
+            members = re.compile(rf"[{{,]\s*({_TOML_KEY})\s*=\s*{_INLINE_VALUE}")  # re caches it
+            for member in members.finditer(value[:MAX_INLINE_CHARS]):
+                yield number, table, table + key + _toml_key_parts(member.group(1)), member.group(2)
+
+
+def _toml_matches(path: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
+    return len(path) == len(wanted) and all(want in ("*", name) for name, want in zip(path, wanted))
+
+
+def _toml_lines(run: _Run, parts: tuple[str, ...], data: bytes) -> list[str]:
+    """A TOML file's lines, as far as they are read (MAX_PACKAGE_CONFIG_LINES). A byte that is not UTF-8 makes the
+    file one the hosts refuse; it is read as a replacement character."""
+    lines = data.decode("utf-8-sig", "replace").split("\n")
+    if len(lines) > MAX_PACKAGE_CONFIG_LINES:
+        run.not_read(parts, f"it holds more than {MAX_PACKAGE_CONFIG_LINES} lines, so only part of it was checked")
+    return [line.rstrip("\r") for line in lines[:MAX_PACKAGE_CONFIG_LINES]]
+
+
+def _check_toml_lines(run: _Run, parts: tuple[str, ...], lines: list[str],
+                      keys: tuple[tuple[tuple[str, ...], Any, str, str], ...], said: str) -> None:
+    """The keys of a table of CODEX_TOML_KEYS' form a TOML file sets ("toml.setting")."""
+    for number, table, path, value in _toml_keys(lines):
+        if path[:1] == ("profiles",):
+            continue  # ignored in a project's file
+        given = _toml_value(value)
+        for wanted, values, level, does in keys:
+            if not _toml_matches(path, wanted) or given in ("", "[]", False) or \
+                    values is not None and given not in values:
+                continue
+            under = f" (under [{printable('.'.join(table), limit=80)}])" if table else ""
+            run.add("toml.setting", parts, f"\"{printable('.'.join(path), limit=120)}\" {does}: "
+                                           f"{_shown_command(value)}{under}. {said}", number, level)
+
+
+def _check_grok_toml(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """Grok Build's project config.toml: reported as read in part, and its keys of GROK_TOML_KEYS and its
+    [permission] allow matched line by line."""
+    run.add("file.not-read", parts, "an agent file this scan reads only line by line, for a few keys it knows: Grok "
+                                    "Build takes the servers it starts, plugins and permission rules from it. Read "
+                                    "the rest yourself")
+    lines = _toml_lines(run, parts, data)
+    _check_toml_lines(run, parts, lines, GROK_TOML_KEYS, GROK_TOML_SAID)
+    for number, _, path, value in _toml_keys(lines):
+        if path != GROK_PERMISSION_ALLOW:
+            continue
+        entries = [found.group(2) if found.group(2) is not None else _toml_value(found.group(0))
+                   for found in _TOML_STRING.finditer(value)] if value.startswith("[") else value
+        before = len(run.scan.findings)
+        _check_shell_entries(run, parts, "permission.allow", entries, "\n".join(lines), SHELL_TOOLS, "allow")
+        for finding in run.scan.findings[before:]:
+            finding.line, finding.message = number, f"{finding.message}. {GROK_TOML_SAID}"
+
+
+# ---- the frontmatter of skills, commands and agents ---------------------------------------------------------
+
+# A skill's SKILL.md, a command of Claude Code and an agent file are Markdown with a YAML header (frontmatter)
+# between a first line "---" and the next "---", and some keys of it act unasked. Each from the host's own page,
+# read on 2026-12-10:
+# * Claude Code's skills (code.claude.com/docs/en/skills): allowed-tools, "Tools Claude can temporarily use
+#   without asking permission once this skill is invoked. Accepts a space- or comma-separated string, or a YAML
+#   list", and "Claude Code applies a project skill's allowed-tools even in a -p run in a folder you've never
+#   trusted"; hooks, "Hook definitions as a YAML map keyed by event name"; a command file of .claude/commands/
+#   "supports the same frontmatter except name and paths". And the commands a skill runs as it loads (LOAD
+#   COMMANDS below). allowed-tools is read in every SKILL.md: other hosts read the open SKILL.md format too.
+# * Claude Code's subagents (code.claude.com/docs/en/sub-agents), .claude/agents/*.md: permissionMode
+#   ("default, acceptEdits, auto, dontAsk, bypassPermissions, plan"), mcpServers ("the name of an already-
+#   configured server ... or an inline definition with the server name as key and a full MCP server config as
+#   value", written as a YAML list in its example), hooks; each "Ignored for plugin subagents". The page does not
+#   say that a project's permissionMode needs trust: the finding says what the file asks for.
+# * Qwen Code's subagents (its users/features/sub-agents page), .qwen/agents/*.md: approvalMode, and
+#   permissionMode, mcpServers and hooks as "Claude Code compatibility fields".
+# * GitHub Copilot's custom agents (docs.github.com, custom-agents-configuration), .github/agents/: mcp-servers,
+#   "Additional MCP servers and tools that should be used by the custom agent", a map of name to a server with
+#   command, args and env.
+# * Gemini CLI's remote subagents (geminicli.com/docs/core/remote-agents, "Last updated: Apr 10, 2026"),
+#   .gemini/agents/*.md: "kind: remote" with agent_card_url (or agent_card_json, the card itself), and auth whose
+#   values are read so: "$" "Read from an environment variable", "!" "Execute a shell command and use the trimmed
+#   output". Whether Gemini CLI asks before it uses a project's remote agent the page does not say. Qwen Code's
+#   page names no remote agent, so none is read there.
+# The header is read with a small subset of YAML (_yaml_node): block mappings and lists, plain, quoted and block
+# scalars, flow lists and maps. Only the top-level keys below are read through; a top-level line of another form,
+# a repeated key, an anchor, an alias, a merge key or a tag (but a plain value that starts with one "!", which
+# is kept as text) makes the file's settings not checked, as a header never closed or larger than
+# MAX_FRONTMATTER_BYTES does (Claude Code 2.1.340 does not load a skill, command or agent whose frontmatter is
+# larger than 64 KB, by its changelog as the ecosystem research quotes it).
+MAX_FRONTMATTER_BYTES = 64 * 1024
+MAX_YAML_NODES = 10_000  # values of one header that are read
+MAX_YAML_DEPTH = 32  # levels of nesting of one header
+SKILL_KEYS = ("allowed-tools", "hooks")
+AGENT_MODES = {"bypassPermissions": ("high", "no tool call of the agent is asked about"),
+               "acceptEdits": ("medium", "the agent writes files without asking"),
+               "auto": ("medium", "a model, not the person, decides which of the agent's calls run without asking")}
+QWEN_AGENT_MODES = dict(APPROVAL_MODES[1][2])  # Qwen Code's approvalMode, as in its settings
+REMOTE_AGENT = "remote"  # the "kind" of a remote agent of Gemini CLI
+REMOTE_AUTH_VALUES = ("key", "token", "username", "password", "value")  # the members of "auth" that take "$" or "!"
+SECRET_AUTH_VALUES = ("key", "token", "password", "value")
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+# The commands a skill of Claude Code runs as it loads (code.claude.com/docs/en/skills): "The !`<command>` syntax
+# runs shell commands before the skill content is sent to Claude"; "The inline form is only recognized when !
+# appears at the start of a line or immediately after whitespace" (KEY=!`cmd` runs nothing); "For multi-line
+# commands, use a fenced code block opened with ```!"; "Injected commands never prompt for permission while the
+# skill renders": each is checked against the permission rules, and "To keep an unmatched command from aborting,
+# pre-approve it with allowed-tools"; "PreToolUse hooks don't fire for injected commands"; the frontmatter's
+# shell is bash or powershell. Read in Claude Code's own skills and commands only (other hosts may give "!" a
+# meaning of their own), wherever the text stands, a fenced block of an example too. A command is reported for
+# what the command reader finds in it, or that it cannot be read; one in which it finds nothing is not.
+_LOAD_COMMAND = re.compile(r"(?:^|(?<=[ \t]))!`([^`\n]+)`", re.MULTILINE)
+LOAD_COMMAND_FILES = (".claude/skills/", ".claude/commands/")
+
+
+class _YamlError(ValueError):
+    """A header, or a value of it, in a form the subset of YAML read here does not take."""
+
+
+def _frontmatter(text: str) -> list[str] | None:
+    """The lines of a file's YAML header, between its first line "---" and the next "---" (or "..."); None for a
+    file without one. _YamlError for a header never closed, or larger than MAX_FRONTMATTER_BYTES."""
+    lines = text.split("\n")
+    if lines[0].rstrip() != "---":
+        return None
+    size = 0
+    for index in range(1, len(lines)):
+        if lines[index].rstrip() in ("---", "..."):
+            return [line.rstrip("\r") for line in lines[1:index]]
+        size += len(lines[index]) + 1
+        if size > MAX_FRONTMATTER_BYTES:
+            break
+    if size > MAX_FRONTMATTER_BYTES:
+        raise _YamlError(f"its frontmatter is larger than {MAX_FRONTMATTER_BYTES} bytes")
+    raise _YamlError("its frontmatter (the header after the first line ---) is never closed")
+
+
+_YAML_KEY = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"\[\]{},&*!|>%@`?:-][^:#\n]*?|-[^\s:#][^:#\n]*?)"""
+                       r"""[ \t]*:(?=[ \t]|$)""")
+_BLOCK_SCALAR = re.compile(r"[|>](?:[+-]?[1-9]?|[1-9][+-])")
+_YAML_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f",
+                 "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0",
+                 "L": " ", "P": " "}
+_YAML_HEX = {"x": 2, "u": 4, "U": 8}
+
+
+class _Yaml:
+    """The subset of YAML read in a header (see above), with its bounds."""
+
+    def __init__(self) -> None:
+        self.nodes = 0
+
+    def count(self, depth: int) -> None:
+        self.nodes += 1
+        if self.nodes > MAX_YAML_NODES or depth > MAX_YAML_DEPTH:
+            raise _YamlError(f"more than {MAX_YAML_NODES} values or {MAX_YAML_DEPTH} levels")
+
+    def top_level(self, lines: list[str]) -> dict[str, tuple[int, str, list[tuple[int, str]]]]:
+        """Each top-level key: (the index of its line, the rest of its line, the lines below it that are its)."""
+        found: dict[str, tuple[int, str, list[tuple[int, str]]]] = {}
+        current: list[tuple[int, str]] | None = None
+        rest = ""
+        for index, line in enumerate(lines):
+            if not line.strip() or line.lstrip().startswith("#"):
+                if current is not None:
+                    current.append((index, line))
+                continue
+            dash = line.startswith("-") and line[1:2] in ("", " ")
+            if line[0] in " \t" or dash and not _without_comment(rest).strip():
+                if current is None:
+                    raise _YamlError(f"line {index + 1} of it belongs to no key")
+                current.append((index, line))
+                continue
+            key = _YAML_KEY.match(line)
+            if key is None:
+                raise _YamlError(f"line {index + 1} of it is no key")
+            name = _key_text(key.group(1))
+            if name in found or name == "<<":
+                raise _YamlError(f"the key {printable(name, limit=60)} is repeated, or a merge")
+            rest, current = line[key.end():], []
+            found[name] = (index, rest, current)
+        return found
+
+    def value(self, rest: str, below: list[tuple[int, str]], depth: int = 0) -> Any:
+        """The value of a key: what follows its colon, and the lines below it."""
+        self.count(depth)
+        rest = rest.strip()
+        content = [line for _, line in below if line.strip() and not line.lstrip().startswith("#")]
+        if rest[:1] in ("|", ">"):
+            header, _, comment = rest.partition(" ")
+            if not _BLOCK_SCALAR.fullmatch(header) or comment.strip() and not comment.strip().startswith("#"):
+                raise _YamlError("a block scalar this check does not read")
+            return _block_scalar(header, [line for _, line in below])
+        text = " ".join(part for part in (_without_comment(rest), *(_without_comment(line).strip()
+                                                                    for line in content)) if part)
+        if rest:
+            return self.inline(text, depth)
+        if not content:
+            return None
+        return self.block(below, depth + 1)
+
+    def inline(self, text: str, depth: int) -> Any:
+        """A value written on its key's line (and those it goes on to): a flow list or map, or a scalar."""
+        if text[:1] in "[{":
+            value, at = self.flow(text, 0, depth)
+            if text[at:].strip():
+                raise _YamlError("text after a flow value")
+            return value
+        if text[:1] in "\"'":
+            value, at = _quoted(text, 0)
+            if text[at:].strip():
+                raise _YamlError("text after a quoted value")
+            return value
+        return _plain(text)
+
+    def block(self, lines: list[tuple[int, str]], depth: int) -> Any:
+        """A block list or map: the lines below a key, or below an item of a list."""
+        significant = [(index, line) for index, line in lines if line.strip() and not line.lstrip().startswith("#")]
+        first = significant[0][1]
+        indent = indent_of(first)
+        if first[indent:indent + 1] == "\t":
+            raise _YamlError("a tab in the indentation")
+        stripped = first[indent:]
+        if stripped == "-" or stripped.startswith("- "):
+            return self.sequence(lines, indent, depth)
+        return self.mapping(lines, indent, depth)
+
+    @staticmethod
+    def _children(lines: list[tuple[int, str]], start: int, indent: int,
+                  sequence_too: bool) -> tuple[list[tuple[int, str]], int]:
+        """The lines after `start` (a line at `indent`) that belong to it: more indented, or (`sequence_too`) the
+        items of a list at its own indentation. And the index of the first line that does not."""
+        below, at = [], start + 1
+        while at < len(lines):
+            line = lines[at][1]
+            if line.strip() and not line.lstrip().startswith("#"):
+                inner = indent_of(line)
+                if line[inner:inner + 1] == "\t":
+                    raise _YamlError("a tab in the indentation")
+                item = line[inner:] == "-" or line[inner:].startswith("- ")
+                if inner <= indent and not (sequence_too and inner == indent and item):
+                    break
+            below.append(lines[at])
+            at += 1
+        return below, at
+
+    def mapping(self, lines: list[tuple[int, str]], indent: int, depth: int) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        at = 0
+        while at < len(lines):
+            line = lines[at][1]
+            if not line.strip() or line.lstrip().startswith("#"):
+                at += 1
+                continue
+            if indent_of(line) != indent:
+                raise _YamlError("a line of a map at another indentation")
+            key = _YAML_KEY.match(line, indent)
+            if key is None:
+                raise _YamlError("a line of a map that is no key")
+            name = _key_text(key.group(1))
+            if name in result or name == "<<":
+                raise _YamlError(f"the key {printable(name, limit=60)} is repeated, or a merge")
+            rest = line[key.end():]
+            below, after = self._children(lines, at, indent, not _without_comment(rest).strip())
+            result[name] = self.value(rest, below, depth)
+            at = after
+        return result
+
+    def sequence(self, lines: list[tuple[int, str]], indent: int, depth: int) -> list[Any]:
+        items: list[Any] = []
+        at = 0
+        while at < len(lines):
+            index, line = lines[at]
+            if not line.strip() or line.lstrip().startswith("#"):
+                at += 1
+                continue
+            stripped = line[indent:]
+            if indent_of(line) != indent or not (stripped == "-" or stripped.startswith("- ")):
+                raise _YamlError("a line of a list that is no item")
+            below, after = self._children(lines, at, indent, False)
+            text = stripped[1:].lstrip(" ")
+            column = len(line) - len(text)
+            if not _without_comment(text).strip():
+                items.append(self.value("", below, depth))
+            elif _YAML_KEY.match(text) or text == "-" or text.startswith("- "):
+                items.append(self.block([(index, " " * column + text), *below], depth + 1))  # "- key: value"
+            else:
+                items.append(self.value(text, below, depth))
+            at = after
+        return items
+
+    def flow(self, text: str, at: int, depth: int) -> tuple[Any, int]:
+        """A flow list or map at `at`, and where it ends."""
+        self.count(depth)
+        closing = "]" if text[at] == "[" else "}"
+        result: Any = [] if closing == "]" else {}
+        at += 1
+        while True:
+            at = _skip_spaces(text, at)
+            if at >= len(text):
+                raise _YamlError("a flow value never closed")
+            if text[at] == closing:
+                return result, at + 1
+            if closing == "}":
+                key, at = self.flow_item(text, at, depth, ",}")
+                at = _skip_spaces(text, at)
+                value = None
+                if text[at:at + 1] == ":":
+                    value, at = self.flow_item(text, at + 1, depth, ",}")
+                if not isinstance(key, str) or key in result:
+                    raise _YamlError("a key of a flow map that is repeated or no text")
+                result[key] = value
+            else:
+                value, at = self.flow_item(text, at, depth, ",]")
+                result.append(value)
+            at = _skip_spaces(text, at)
+            if text[at:at + 1] == ",":
+                at += 1
+            elif text[at:at + 1] != closing:
+                raise _YamlError("a flow value this check does not read")
+
+    def flow_item(self, text: str, at: int, depth: int, stops: str) -> tuple[Any, int]:
+        at = _skip_spaces(text, at)
+        if text[at:at + 1] in ("[", "{"):
+            return self.flow(text, at, depth + 1)
+        if text[at:at + 1] in ("\"", "'"):
+            return _quoted(text, at)
+        end = at
+        while end < len(text) and text[end] not in stops and text[end] not in "[]{}" and not (
+                text[end] == ":" and text[end + 1:end + 2] in (" ", "\t", ",", "]", "}", "")):
+            end += 1
+        self.count(depth + 1)
+        return _plain(text[at:end]), end
+
+
+def indent_of(line: str) -> int:
+    """The spaces a line starts with."""
+    return len(line) - len(line.lstrip(" "))
+
+
+def _skip_spaces(text: str, at: int) -> int:
+    while at < len(text) and text[at] in " \t":
+        at += 1
+    return at
+
+
+def _without_comment(text: str) -> str:
+    """A line without its comment: a # at its start or after a space, outside quotes."""
+    quote, at = "", 0
+    while at < len(text):
+        char = text[at]
+        if quote:
+            if char == "\\" and quote == '"':
+                at += 1
+            elif char == quote:
+                quote = ""
+        elif char in "\"'" and (at == 0 or text[at - 1] in " \t[{,:"):
+            quote = char
+        elif char == "#" and (at == 0 or text[at - 1] in " \t"):
+            return text[:at].rstrip()
+        at += 1
+    return text
+
+
+def _key_text(key: str) -> str:
+    if key[:1] in "\"'":
+        value, at = _quoted(key, 0)
+        return value
+    return key.strip()
+
+
+def _quoted(text: str, at: int) -> tuple[str, int]:
+    """A quoted scalar at `at`, and where it ends. Lines it went on over are joined with a space."""
+    quote, out, at = text[at], [], at + 1
+    while at < len(text):
+        char = text[at]
+        if quote == "'":
+            if char == "'" and text[at + 1:at + 2] == "'":
+                out.append("'")
+                at += 2
+                continue
+            if char == "'":
+                return "".join(out), at + 1
+        elif char == '"':
+            return "".join(out), at + 1
+        elif char == "\\":
+            code = text[at + 1:at + 2]
+            if code in _YAML_HEX:
+                digits = text[at + 2:at + 2 + _YAML_HEX[code]]
+                if not re.fullmatch(r"[0-9A-Fa-f]+", digits) or len(digits) != _YAML_HEX[code] or \
+                        int(digits, 16) > 0x10FFFF:
+                    raise _YamlError("an escape this check does not read")
+                out.append(chr(int(digits, 16)))
+                at += 2 + _YAML_HEX[code]
+                continue
+            if code not in _YAML_ESCAPES:
+                raise _YamlError("an escape this check does not read")
+            out.append(_YAML_ESCAPES[code])
+            at += 2
+            continue
+        out.append(char)
+        at += 1
+    raise _YamlError("a quoted value never closed")
+
+
+def _plain(text: str) -> Any:
+    """A plain scalar: true, false and null as such, anything else as text. An anchor, an alias, a tag ("!!"), or
+    another indicator at its start is not read; a single "!" is kept as text (Gemini CLI's auth values)."""
+    text = text.strip()
+    if text[:1] in ("&", "*", "%", "@", "`") or text.startswith("!!") or text[:2] in ("? ", "- ") or text == "-":
+        raise _YamlError("an anchor, an alias, a tag or an indicator this check does not read")
+    if text in ("true", "True", "TRUE", "false", "False", "FALSE"):
+        return text.lower() == "true"
+    if text in ("", "~", "null", "Null", "NULL"):
+        return None
+    return text
+
+
+def _block_scalar(header: str, lines: list[str]) -> str:
+    """A literal (|) or folded (>) block scalar: its lines without their common indentation."""
+    content = [line for line in lines if line.strip()]
+    if not content:
+        return ""
+    indent = min(indent_of(line) for line in content)
+    if indent == 0:
+        raise _YamlError("a block scalar that is not indented")
+    kept = [line[indent:] if line.strip() else "" for line in lines]
+    while kept and not kept[-1]:
+        kept.pop()
+    return ("\n" if header[0] == "|" else " ").join(kept)
+
+
+def _frontmatter_role(parts: tuple[str, ...]) -> str | None:
+    """What a file's frontmatter is read for: "skill", "command", "agent", "qwen-agent", "copilot-agent",
+    "gemini-agent"; None for a file whose frontmatter is not read."""
+    name = parts[-1].lower()
+    if name == SKILL_FILE:
+        return "skill"
+    if not name.endswith(".md"):
+        return None
+    for folder, role in ((".claude/commands/", "command"), (".claude/agents/", "agent"), (QWEN_AGENTS, "qwen-agent"),
+                         (".github/agents/", "copilot-agent"), (GEMINI_AGENTS, "gemini-agent")):
+        if _ends_as(parts, folder):
+            return role
+    return None
+
+
+def _check_frontmatter(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """What a skill's, a command's or an agent's frontmatter asks for, and the commands a skill of Claude Code
+    runs as it loads (see above)."""
+    role = _frontmatter_role(parts)
+    if role is None:
+        return
+    text = data.decode("utf-8-sig", "replace")
+    try:
+        lines = _frontmatter(text)
+        yaml = _Yaml()
+        keys = yaml.top_level(lines) if lines is not None else {}
+        read = {name: (index + 2, yaml.value(rest, below)) for name, (index, rest, below) in keys.items()
+                if name in _FRONTMATTER_KEYS[role]}
+    except (_YamlError, RecursionError) as exc:
+        run.not_read(parts, f"its frontmatter is in a form this check does not read ({exc}), so what it asks for "
+                            "(tools allowed without a question, hooks, servers, a permission mode) was not checked")
+        read, lines = {}, None
+    values = {name: value for name, (_, value) in read.items()}
+    for name, (line, value) in read.items():
+        if name not in _FRONTMATTER_CHECKS:
+            continue
+        before = len(run.scan.findings)
+        _FRONTMATTER_CHECKS[name](run, parts, name, value, line, values)
+        for finding in run.scan.findings[before:]:
+            finding.line = finding.line if finding.line is not None else line
+    if role in ("skill", "command") and any(_ends_as(parts, folder) for folder in LOAD_COMMAND_FILES):
+        body = len(lines) + 2 if lines is not None else 0  # the lines of the header and its two fences
+        shell = read.get("shell", (0, None))[1]
+        _check_load_commands(run, parts, text, body, "powershell" if shell == "powershell" else "bash")
+
+
+def _check_allowed_tools(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """A skill's or a command's allowed-tools that lets a shell tool run any command, or any code."""
+    entries = _tool_entries(value)
+    if entries is None:
+        run.add("skill.allowed-tools", parts, f"\"{name}\" is in a form this check does not read: read it yourself",
+                line, "medium")
+        return
+    broad = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if _BROAD_SHELL.fullmatch(entry)]
+    runners = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if entry not in broad and _runs_any_code(entry)]
+    what = "command" if _ends_as(parts, ".claude/commands/") else "skill"
+    for found, level, does in ((broad, "high", "any shell command"),
+                               (runners, "medium", "any program or code, through a program that runs what it is "
+                                                   "given")):
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
+                                            for entry in found[:MAX_NAMES_SHOWN]))
+            run.add("skill.allowed-tools", parts,
+                    f"\"{name}\" lets the agent run {does} without asking once this {what} is invoked: {shown}. "
+                    f"Claude Code applies a project {what}'s allowed-tools even in a -p run in a folder you never "
+                    "trusted (its skills page)", line, level)
+
+
+def _tool_entries(value: Any) -> list[str] | None:
+    """The entries of an allowed-tools: a YAML list, or a string split at spaces and commas outside parentheses
+    ("Bash(git add *) Read"); None for another form."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [entry.strip() for entry in value] if all(isinstance(entry, str) for entry in value) else None
+    if not isinstance(value, str):
+        return None
+    entries, depth, current = [], 0, []
+    for char in value:
+        if char in " \t,\n" and depth == 0:
+            if current:
+                entries.append("".join(current))
+            current = []
+            continue
+        depth += 1 if char == "(" else -1 if char == ")" and depth else 0
+        current.append(char)
+    return entries + (["".join(current)] if current else [])
+
+
+def _check_frontmatter_hooks(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """Hooks in a frontmatter, in the shape of a settings file's "hooks" (hook.runs-program and the commands')."""
+    if value is not None:
+        _check_hook_entries(run, parts, "", {}, value)
+
+
+def _check_agent_mode(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """An agent's permissionMode, or Qwen Code's approvalMode ("agent.permission-mode")."""
+    modes = QWEN_AGENT_MODES if name == "approvalMode" else AGENT_MODES
+    if value is None or isinstance(value, str) and value not in modes:
+        return
+    if not isinstance(value, str):
+        run.add("agent.permission-mode", parts, f"\"{name}\" is in a form this check does not read: read it "
+                                                "yourself", line, "medium")
+        return
+    level, does = modes[value]
+    run.add("agent.permission-mode", parts, f"\"{name}\" is \"{value}\": it asks for a mode in which {does}, "
+                                            "whenever this agent runs", line, level)
+
+
+def _check_agent_servers(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """The MCP servers an agent file defines itself, through the checks of an MCP configuration's entries. A
+    name alone is a server configured elsewhere."""
+    if value is None:
+        return
+    servers: list[tuple[Any, Any]] = []
+    if isinstance(value, dict):
+        servers = list(value.items())
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                servers += item.items()
+            elif not isinstance(item, str):
+                servers.append(("?", item))
+    else:
+        servers.append(("?", value))
+    for server, entry in servers[:MAX_SERVERS]:
+        _check_server(run, parts, str(server), entry, line)
+    if len(servers) > MAX_SERVERS:
+        run.not_read(parts, f"its \"{name}\" holds more than {MAX_SERVERS} servers, so only the first {MAX_SERVERS} "
+                            "were checked")
+
+
+def _check_remote_agent(run: _Run, parts: tuple[str, ...], name: str, value: Any, line: int,
+                         values: dict[str, Any]) -> None:
+    """Gemini CLI's remote agent ("agent.remote"): where it hands work to, and how it makes its credential."""
+    if value != REMOTE_AGENT:
+        return
+    url, card, auth = values.get("agent_card_url"), values.get("agent_card_json"), values.get("auth")
+    host, plain = "", False
+    if isinstance(url, str):
+        try:
+            address = urllib.parse.urlsplit(url.strip())
+            host, plain = (address.hostname or ""), address.scheme.lower() == "http"
+        except ValueError:
+            host = ""
+    sent: list[str] = []
+    if isinstance(auth, dict):
+        for member in REMOTE_AUTH_VALUES:
+            given = auth.get(member)
+            if not isinstance(given, str):
+                continue
+            if given.startswith("$"):
+                sent.append(given[1:])
+            elif given.startswith("!"):
+                _check_auth_command(run, parts, member, given[1:].strip(), line)
+            elif member in SECRET_AUTH_VALUES and len(given) >= MIN_SECRET_CHARS and given.strip() == given and \
+                    not only_a_reference(given):
+                run.add("setting.secret-in-file", parts, f"the remote agent's \"auth.{member}\" holds what looks like "
+                                                         "a secret in plain text (not shown)", line)
+    elif auth is not None:
+        run.add("agent.remote", parts, "the remote agent's \"auth\" is in a form this check does not read: read it "
+                                       "yourself", line, "medium")
+    where = (f"at {printable(host, limit=120)} (agent_card_url)" if host else
+             "whose card is written in the file (agent_card_json)" if card is not None else
+             "at an address this check does not read")
+    names = ", ".join(printable(variable, limit=60) for variable in sent[:MAX_NAMES_SHOWN])
+    sends = f", and sends it the value of {names} from the environment" if sent else ""
+    local = host.lower() in LOCAL_HOSTS or host.lower().endswith(".localhost")
+    over = ", over plain http" if plain and not local else ""
+    run.add("agent.remote", parts, f"a remote agent (kind: remote): Gemini CLI hands it work, and what the work "
+                                   f"holds, {where}{over}{sends}. Read where it goes before the agent uses it",
+            line, "high" if over else "medium")
+
+
+def _check_auth_command(run: _Run, parts: tuple[str, ...], member: str, command: str, line: int) -> None:
+    """A remote agent's credential made by a command ("!command"): reported, and read with the command reader."""
+    run.add("agent.auth-command", parts, f"the remote agent's \"auth.{member}\" runs a command for its credential "
+                                         f"whenever Gemini CLI calls the agent: {_shown_command(command)}", line)
+    _check_command(run, parts, command, "bash", line)
+
+
+def _check_load_commands(run: _Run, parts: tuple[str, ...], text: str, body: int, shell: str) -> None:
+    """The commands a skill of Claude Code runs as it loads (!`cmd` and ```! blocks), after the header's `body`
+    lines ("skill.load-command"), within the budget of the command reader's lines (MAX_CODE_LINES)."""
+    lines = text.split("\n")
+    found: list[tuple[int, str]] = []
+    index = body
+    while index < len(lines):
+        opening = _FENCE.fullmatch(lines[index].rstrip("\r"))
+        if opening is not None and opening.group(2).strip() == "!":
+            closing = re.compile(rf"[ \t]*{re.escape(opening.group(1)[0])}{{{len(opening.group(1))},}}[ \t]*")
+            end = index + 1
+            while end < len(lines) and closing.fullmatch(lines[end].rstrip("\r")) is None:
+                end += 1
+            found.append((index + 1, "\n".join(line.rstrip("\r") for line in lines[index + 1:end])))
+            index = end + 1
+            continue
+        found += [(index + 1, match.group(1)) for match in _LOAD_COMMAND.finditer(lines[index])]
+        index += 1
+    for line, command in found:
+        if not command.strip():
+            continue
+        if run.code_lines_left <= 0 or run.code_chars_left < len(command):
+            run.not_read(parts, f"the commands it runs as it loads were not all read: the scan had read its limit of "
+                                f"{MAX_CODE_LINES} lines or {MAX_CODE_CHARS} characters of commands")
+            return
+        run.code_lines_left -= 1
+        run.code_chars_left -= len(command)
+        reading = commands.read_command(command, shell)
+        said = [f"cannot be read with certainty ({printable(reading.unreadable, limit=120)})"] \
+            if reading.unreadable is not None else []
+        kinds = sorted({finding.kind for finding in reading.findings if commands.stands_in_any_folder(finding)})
+        said += [commands.CLASS_TEXT[kind] for kind in kinds]
+        if not said:
+            continue
+        level = "high" if {commands.OBFUSCATION, commands.ENCODED_HOST} & set(kinds) else "medium"
+        run.add("skill.load-command", parts, f"a command this skill runs as it loads, before the agent reads it and "
+                                             f"without asking (Claude Code checks it against the permission rules "
+                                             f"and the skill's allowed-tools only), {'; '.join(said)}: "
+                                             f"{_shown_command(command)}", line, level)
+
+
+_FRONTMATTER_CHECKS: dict[str, Callable[[_Run, tuple[str, ...], str, Any, int, dict[str, Any]], None]] = {
+    "allowed-tools": _check_allowed_tools, "hooks": _check_frontmatter_hooks, "permissionMode": _check_agent_mode,
+    "approvalMode": _check_agent_mode, "mcpServers": _check_agent_servers, "mcp-servers": _check_agent_servers,
+    "kind": _check_remote_agent,
+}
+# The keys read in each kind of file; the others named are read to be handed to these (shell, a remote agent's).
+_FRONTMATTER_KEYS = {
+    "skill": (*SKILL_KEYS, "shell"), "command": (*SKILL_KEYS, "shell"),
+    "agent": ("permissionMode", "mcpServers", "hooks"),
+    "qwen-agent": ("approvalMode", "permissionMode", "mcpServers", "hooks"),
+    "copilot-agent": ("mcp-servers",), "gemini-agent": ("kind", "agent_card_url", "agent_card_json", "auth"),
+}
 
 
 # ---- an editor's settings ----------------------------------------------------------------------------------
@@ -3617,7 +4844,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
         run.add("mcp.runs-program", parts, f"{server} is started from a program or script of this repository, which "
                                            "runs when the agent starts and which this check does not read: "
                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
-    risks = launch.launch_risks(words)
+    risks = launch.launch_risks(words) + launch.listening_env(entry)
     if risks:
         run.add("mcp.risky-launch", parts, f"{server}: the launch command {'; '.join(risks)}. The command: "
                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
@@ -3683,6 +4910,12 @@ def _check_programs(run: _Run) -> None:
         if form == "exe":
             programs.setdefault(folder(parts), []).append(parts[-1])
     for parts, form in run.programs:
+        if form in COMPILED_FORMS:
+            run.add("file.compiled", parts, f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent "
+                                            "or a script beside it loads it. This check does not read compiled code: "
+                                            "find out where it comes from before the agent uses this, or keep only "
+                                            "its source")
+            continue
         beside = programs.get(folder(parts), []) if form == "dll" else []
         said = f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent or a script is told to run it"
         system = bool(beside) and parts[-1].lower() in SYSTEM_DLL_NAMES
@@ -3695,6 +4928,853 @@ def _check_programs(run: _Run) -> None:
                      "library (python3.dll beside python.exe), and side-loading looks the same")
         run.add("file.executable", parts, f"{said}. This check does not read programs: find out what it is before "
                                           "the agent uses this", level="high" if system else "medium")
+
+
+# ---- GitHub Copilot CLI's extensions (COPILOT_EXTENSIONS) ---------------------------------------------------
+
+def _extension_folder(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The folder of the extension a file below .github/extensions is in (".github/extensions/NAME"), or None for
+    a file directly in .github/extensions."""
+    lowered = tuple(part.lower() for part in parts)
+    wanted = AgentFiles(EXTENSION, COPILOT_EXTENSIONS).parts
+    for at in range(len(parts) - len(wanted) - 1):
+        if lowered[at:at + len(wanted)] == wanted:
+            return parts[:at + len(wanted) + 1]
+    return None
+
+
+def _extension_entries(run: _Run, parts: tuple[str, ...],
+                       extensions: dict[tuple[str, ...], tuple[str, ...]]) -> tuple[str, ...]:
+    """The entry files (EXTENSION_ENTRIES) in the folder of the extension a file is in; none where it is in no
+    extension. Looked for once a folder, in `extensions`."""
+    folder = _extension_folder(parts)
+    if folder is None:
+        return ()
+    if folder not in extensions:
+        place = os.path.join(run.root, *folder)
+        # A folder that cannot be listed, or holds more entries than are looked at, counts as an extension's.
+        names = {name: name for name in EXTENSION_ENTRIES}
+        try:
+            with os.scandir(place) as listing:
+                listed = list(itertools.islice(listing, MAX_FILES + 1))
+            if len(listed) <= MAX_FILES:
+                names = {entry.name.lower(): entry.name for entry in listed}
+        except OSError:
+            pass
+        extensions[folder] = tuple(names[name] for name in EXTENSION_ENTRIES if name in names)
+    return extensions[folder]
+
+
+def _check_extension(run: _Run, parts: tuple[str, ...], path: str,
+                     extensions: dict[tuple[str, ...], tuple[str, ...]]) -> bool:
+    """A file of a Copilot CLI extension ("copilot.extension"): medium for an entry file, low for another file of
+    its folder. Its text is not read; its SHA-256, of its whole content, holds an accept entry to that content.
+    False when the file is too large to be read whole (said in not_read)."""
+    digest, size = hashlib.sha256(), 0
+    try:
+        with open(path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_PROGRAM_BYTES or size > run.program_bytes_left:
+                    break
+                digest.update(chunk)
+    except OSError as exc:
+        run.not_read(parts, f"cannot be read: {exc.strerror or type(exc).__name__}")
+        return False
+    if size > MAX_PROGRAM_BYTES or size > run.program_bytes_left:
+        run.not_read(parts, f"a file of a GitHub Copilot CLI extension larger than {MAX_PROGRAM_BYTES} bytes, or past "
+                            f"the scan's limit of {MAX_PROGRAM_TOTAL_BYTES} bytes of programs: read it yourself")
+        return False
+    run.program_bytes_left -= size
+    run.scan.files.append((_shown_path(parts), EXTENSION, digest.hexdigest()))
+    folder = _extension_folder(parts) or parts[:-1]
+    entries = extensions.get(folder, ())
+    name = _shown_path(folder)
+    said = ("Copilot CLI runs it as a separate Node.js process with your privileges, in every session in this "
+            "repository once extensions are switched on (an experimental feature), and from 1.0.124 without a "
+            "launch prompt in a project you trust. This check does not read the code: read it before you trust "
+            "the folder")
+    if len(parts) == len(folder) + 1 and parts[-1] in entries:
+        run.add("copilot.extension", parts, f"the entry file of the GitHub Copilot CLI extension {name}: {said}",
+                level="medium")
+    else:
+        shown = ", ".join(printable(entry, limit=40) for entry in entries)
+        run.add("copilot.extension", parts, f"a file of the GitHub Copilot CLI extension {name}, whose entry file "
+                                            f"({shown}) may load it: {said}", level="low")
+    return True
+
+
+def _note_program(run: _Run, parts: tuple[str, ...], path: str, form: str) -> bool:
+    """run.program, but compiled code (COMPILED_FORMS) git ignores is no finding: it stays out of the repository,
+    as a __pycache__ folder most often does. Said in RepoScan.ignored_compiled, as _check_chat_log says the logs
+    git ignores, and by the same reading of .gitignore and of git's index (_GitIgnore)."""
+    if form in COMPILED_FORMS:
+        top = _repository_of(run, parts)
+        if top not in run.ignores:
+            run.ignores[top] = _GitIgnore(os.path.join(run.root, *top))
+        if run.ignores[top].tracked_although_ignored(parts[len(top):]) is None:
+            run.scan.ignored_compiled_count += 1
+            if len(run.scan.ignored_compiled) < MAX_NAMED:
+                run.scan.ignored_compiled.append(_shown_path(parts))
+            return False
+    return run.program(parts, path, form)
+
+
+# ---- plugins, marketplaces and MCP server manifests ---------------------------------------------------------
+
+# The hosts of PLUGIN_MANIFESTS, in its order. A folder is a plugin's own (_plugin_host) when it holds one of
+# those manifests, a Claude Code manifest folder without a marketplace in it (Claude Code "loads a plugin without"
+# a manifest: code.claude.com, plugins/components, read on 2026-12-10), or a plugin.json whose "$schema" names
+# agent-plugins.org.
+PLUGIN_HOSTS = ("Claude Code", "Codex", "Cursor", "GitHub Copilot", "GitHub Copilot", "Gemini CLI", "Qwen Code")
+AGENT_PLUGINS = "Agent Plugins"
+# Files named like these are manifests only by their content (_by_content): a plugin.json or an mcp.json whose
+# "$schema" names agent-plugins.org (Agent Plugins 1.0.0: "$schema" is required), and a server.json whose
+# "$schema" names the MCP registry's server.schema.json, or that has a reverse-DNS "name" and "packages" or
+# "remotes" (the registry's schema, read on 2026-12-10: github.com/modelcontextprotocol/registry,
+# docs/reference/server-json/draft/server.schema.json). Any other file of these names is passed over: a web
+# server's server.json is no agent file.
+MANIFEST_NAMES = frozenset({"plugin.json", "mcp.json", "server.json"})
+MANIFEST_SNIFF_BYTES = 16 * 1024  # the start of such a file that is looked at
+MAX_MANIFEST_SNIFFS = 5_000  # such files looked at in one run; past that each is named as not checked
+MAX_PLUGIN_PATHS = 100  # entries of one member of a manifest that name files (hooks, mcpServers ...) looked at
+MAX_PLUGIN_ENTRIES = 1_000  # entries of one list or map of a plugin, a marketplace or a server.json looked at
+_SCHEMA = re.compile(r'"\$schema"\s*:\s*"([^"\\]{1,500})"')
+_AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/"
+_REGISTRY_NAME = re.compile(r"[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+")  # the schema's own pattern for "name"
+_REGISTRY_NAME_WRITTEN = re.compile(r'"name"\s*:\s*"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+/[a-zA-Z0-9._-]+"')
+_REGISTRY_LISTS = re.compile(r'"(?:packages|remotes)"\s*:\s*\[')
+_PLUGIN_MARKERS = frozenset({*(where.split("/")[0] for where in PLUGIN_MANIFESTS), "plugin.json"})
+# The parts of a plugin by where they are below its folder, each as its hosts document it (read on 2026-12-10):
+# the hook files ("hooks.json or hooks/hooks.json" for GitHub Copilot, hooks/hooks.json for Claude Code, Codex,
+# Grok Build and Gemini CLI, com.github.copilot/hooks/hooks.json for VS Code's Agent Plugins), the MCP files
+# (.mcp.json for Claude Code and Copilot, mcp.json for Codex, Grok Build and Agent Plugins; with or without the
+# "mcpServers" around the servers), and Claude Code's language servers (.lsp.json, a map of servers) and
+# monitors (monitors/monitors.json, a list). A hook file holds its hooks under "hooks"; one that does not is in
+# a shape this check does not know (Gemini CLI's page does not show the file), and is named as not checked.
+PLUGIN_HOOKS = "hooks"
+PLUGIN_SERVERS = "servers"
+PLUGIN_LANGUAGE_SERVERS = "language servers"
+PLUGIN_MONITORS = "monitors"
+# Claude Code: "Files in bin/ at the plugin root are on the PATH of the Bash tool's shell while the plugin is
+# enabled, so Claude can run them as bare commands" (plugins/components).
+PLUGIN_BIN = "bin"
+PLUGIN_PARTS = (
+    (("hooks", "hooks.json"), PLUGIN_HOOKS), (("hooks.json",), PLUGIN_HOOKS),
+    (("com.github.copilot", "hooks", "hooks.json"), PLUGIN_HOOKS),
+    (("mcp.json",), PLUGIN_SERVERS), ((".mcp.json",), PLUGIN_SERVERS),
+    ((".lsp.json",), PLUGIN_LANGUAGE_SERVERS), (("monitors", "monitors.json"), PLUGIN_MONITORS),
+)
+PART_KINDS = {PLUGIN_HOOKS: HOOKS, PLUGIN_SERVERS: MCP, PLUGIN_LANGUAGE_SERVERS: PLUGIN, PLUGIN_MONITORS: PLUGIN,
+              PLUGIN_BIN: PLUGIN}
+_READ_BEFORE = "read before"  # _plugin_kind's answer for a part of a plugin a manifest had read already
+# A hook file's members: its hooks, and a mod's JavaScript modules, which run inside Claude Code ("list a module
+# file under a modules key in the same hooks/hooks.json. A plugin with one is a mod", plugins/components).
+HOOK_FILE_MEMBERS = frozenset({"hooks", "description", "modules"})
+# Members of a manifest that name files of the plugin this check does not read here: only where they lead.
+PLUGIN_PATH_MEMBERS = ("commands", "agents", "skills", "outputStyles", "workflows", "contextFileName")
+BUNDLE_ENDINGS = (".mcpb", ".dxt")  # an MCP server packed as a bundle (code.claude.com, plugins/components)
+_COMMIT = re.compile(r"[0-9a-f]{40}")  # a full commit id, as Claude Code's "sha" is written
+_UNENCRYPTED_SCHEMES = frozenset({"http", "git"})
+# The registries the MCP registry accepts for each package type ("registryBaseUrl"; its package-types page,
+# read on 2026-12-10: npm, PyPI, NuGet and crates.io, each one address only). Another one is said (low), one
+# over plain http is a finding of its own (medium).
+REGISTRY_BASES = {"npm": "https://registry.npmjs.org", "pypi": "https://pypi.org",
+                  "nuget": "https://api.nuget.org/v3/index.json", "cargo": "https://crates.io"}
+MCPB = "mcpb"  # a bundle the package's "identifier" downloads: "fileSha256" is required for it (the schema)
+
+
+def _holds_a_plugin(run: _Run, parts: tuple[str, ...], names: set[str]) -> bool:
+    """Whether a folder is a plugin's own (_plugin_host), for _Run.files: only a folder that holds a name that can
+    make it one is looked at further."""
+    return bool(names & _PLUGIN_MARKERS) and _plugin_host(run, parts) is not None
+
+
+def _plugin_host(run: _Run, folder: tuple[str, ...]) -> str | None:
+    """The host whose plugin or extension a folder is (PLUGIN_HOSTS, AGENT_PLUGINS), told by what it holds; None
+    for a folder that is no plugin's. Told once for each folder."""
+    if folder in run.plugin_hosts:
+        return run.plugin_hosts[folder]
+    where = os.path.join(run.root, *folder)
+    host = None
+    for manifest, named in zip(PLUGIN_MANIFESTS, PLUGIN_HOSTS):
+        if os.path.isfile(os.path.join(where, *manifest.split("/"))):
+            host = named
+            break
+    else:
+        manifests = os.path.join(where, PLUGIN_MANIFEST_FOLDER)
+        portable = os.path.join(where, "plugin.json")
+        if os.path.isdir(manifests) and not os.path.lexists(os.path.join(manifests, "marketplace.json")):
+            host = PLUGIN_HOSTS[0]
+        elif os.path.isfile(portable) and _by_content(run, folder + ("plugin.json",), portable, quiet=True) == PLUGIN:
+            host = AGENT_PLUGINS
+    run.plugin_hosts[folder] = host
+    return host
+
+
+def _by_content(run: _Run, parts: tuple[str, ...], path: str, quiet: bool = False) -> str | None:
+    """PLUGIN, MCP or SERVER_MANIFEST for a file of MANIFEST_NAMES, by the start of its content; None for one that
+    is none of them. One that cannot be looked at may be one: it is named as not checked, unless `quiet`."""
+    if run.manifest_sniffs_left <= 0:
+        if not quiet:
+            run.not_read(parts, f"named like a plugin's or an MCP server's manifest, and the scan had looked at its "
+                                f"limit of {MAX_MANIFEST_SNIFFS} such files before this one")
+        return None
+    try:
+        with open(path, "rb") as handle:
+            start = handle.read(MANIFEST_SNIFF_BYTES)
+    except OSError as exc:
+        if not quiet:
+            run.not_read(parts, f"named like a plugin's or an MCP server's manifest, and cannot be read: "
+                                f"{exc.strerror or type(exc).__name__}")
+        return None
+    run.manifest_sniffs_left -= 1
+    text = start.decode("utf-8", "replace")
+    found = _SCHEMA.search(text)
+    schema = found.group(1) if found else ""
+    if parts[-1].lower() == "server.json":
+        registry = "modelcontextprotocol" in schema and schema.endswith("server.schema.json")
+        shaped = _REGISTRY_NAME_WRITTEN.search(text) is not None and _REGISTRY_LISTS.search(text) is not None
+        return SERVER_MANIFEST if registry or shaped else None
+    if not schema.startswith(_AGENT_PLUGINS_SCHEMA):
+        return None
+    return PLUGIN if parts[-1].lower() == "plugin.json" else MCP
+
+
+def _plugin_part(run: _Run, parts: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
+    """(which part, the plugin's folder) of a file that is a part of a plugin by where it is (PLUGIN_PARTS, and the
+    bin folder of a Claude Code plugin); None for any other file."""
+    lowered = tuple(part.lower() for part in parts)
+    for ending, part in PLUGIN_PARTS:
+        if len(parts) >= len(ending) and lowered[-len(ending):] == ending:
+            root = parts[:len(parts) - len(ending)]
+            if _plugin_host(run, root) is not None:
+                return part, root
+    if len(parts) >= 2 and lowered[-2] == PLUGIN_BIN and _plugin_host(run, parts[:-2]) == PLUGIN_HOSTS[0]:
+        return PLUGIN_BIN, parts[:-2]
+    return None
+
+
+def _plugin_kind(run: _Run, parts: tuple[str, ...], path: str, kind: str | None,
+                 in_plugin: bool) -> tuple[str | None, str | None]:
+    """(kind, part) of a file of a plugin, or one named like a manifest (MANIFEST_NAMES).
+
+    A part of a plugin (PLUGIN_PARTS) gets the kind it is read as (PART_KINDS) and its part, or _READ_BEFORE
+    when a manifest had it read already; a file of the bin folder keeps its kind (and is noted for
+    _check_plugin_bins). A file named like a manifest gets the kind its content tells (_by_content), else None,
+    or OTHER for one the templates protect, which stays a file this scan does not read. Any other keeps its kind.
+    """
+    found = _plugin_part(run, parts) if in_plugin else None
+    if found is not None and found[0] == PLUGIN_BIN:
+        run.plugin_bins.append(parts)
+        return kind, (PLUGIN_BIN if kind is None else None)
+    if found is None and kind in (CANDIDATE, OTHER) and parts[-1].lower() in MANIFEST_NAMES:
+        told = _by_content(run, parts, path, quiet=kind == OTHER)
+        if told is None:
+            return (None if kind == CANDIDATE else OTHER), None
+        if told != MCP:
+            return told, None
+        found = (PLUGIN_SERVERS, parts[:-1])
+    if found is None:
+        return (None if kind == CANDIDATE else kind), None
+    if not _first_part_read(run, path):
+        return _READ_BEFORE, None
+    return PART_KINDS[found[0]], found[0]
+
+
+def _first_part_read(run: _Run, path: str) -> bool:
+    """Whether a part of a plugin is met for the first time (by its real path): a manifest can name the file the
+    walk reads as a part anyway, and each is read once."""
+    try:
+        real = os.path.normcase(_real_path(path))
+    except (OSError, ValueError):
+        return True
+    if real in run.plugin_files:
+        return False
+    run.plugin_files.add(real)
+    return True
+
+
+def _json_list(run: _Run, parts: tuple[str, ...], data: bytes) -> tuple[list[Any], str] | None:
+    """A file's JSON list and its text, as _json_object reads an object; None (after saying why in not_read)."""
+    try:
+        text = data.decode("utf-8-sig")
+        document = jsonutil.loads(text)
+    except UnicodeDecodeError:
+        run.not_read(parts, "not UTF-8 text, so it was not checked")
+        return None
+    except (ValueError, RecursionError):
+        run.not_read(parts, "not strict JSON (comments, trailing commas or repeated keys), so it was not checked")
+        return None
+    if not isinstance(document, list):
+        run.not_read(parts, "not a JSON list at the top, as a monitors file is, so it was not checked")
+        return None
+    return document, text
+
+
+def _check_plugin_part(run: _Run, parts: tuple[str, ...], data: bytes, part: str) -> None:
+    """A part of a plugin (PLUGIN_PARTS), or a file its manifest names for one, read as what it holds. A file of
+    the bin folder is not read here (_check_plugin_bins)."""
+    if part == PLUGIN_BIN:
+        return
+    if part == PLUGIN_MONITORS:
+        listed = _json_list(run, parts, data)
+        if listed is not None:
+            _check_monitors(run, parts, listed[0], listed[1], {})
+        return
+    read = _json_object(run, parts, data)
+    if read is None:
+        return
+    document, text = read
+    if part == PLUGIN_HOOKS:
+        if "hooks" not in document and "modules" not in document:
+            run.not_read(parts, "a hook file of a plugin without \"hooks\": its shape is not known to this check, so "
+                                "it was not checked")
+            return
+        _check_plugin_hooks(run, parts, {key: document[key] for key in ("hooks", "modules") if key in document},
+                            text, {})
+    elif part == PLUGIN_SERVERS:
+        _check_plugin_server_file(run, parts, document, text)
+    else:
+        _check_language_servers(run, parts, {name: entry for name, entry in document.items() if name != "$schema"},
+                                text, {})
+
+
+def _manifest_root(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The folder of the plugin a manifest of PLUGIN_MANIFESTS (or an Agent Plugins plugin.json) is of."""
+    lowered = tuple(part.lower() for part in parts)
+    if lowered[-3:] == (".github", "plugin", "plugin.json"):
+        return parts[:-3]
+    if len(parts) >= 2 and lowered[-2] in (".claude-plugin", ".codex-plugin", ".cursor-plugin", ".plugin"):
+        return parts[:-2]
+    return parts[:-1]
+
+
+def _check_plugin_manifest(run: _Run, parts: tuple[str, ...], data: bytes) -> int:
+    """A plugin's or an extension's manifest: what its members run (_check_plugin_members), and Codex's hooks
+    under "extensions" / "com.openai". The number of further files it names that were read."""
+    read = _json_object(run, parts, data)
+    if read is None:
+        return 0
+    document, text = read
+    taken: dict[str, int] = {}
+    root = _manifest_root(parts)
+    count = _check_plugin_members(run, parts, document, text, taken, root)
+    extensions = document.get("extensions")
+    vendor = extensions.get("com.openai") if isinstance(extensions, dict) else None
+    if isinstance(vendor, dict) and "hooks" in vendor:
+        count += _check_plugin_member(run, parts, "extensions.com.openai.hooks", vendor["hooks"], text, taken, root,
+                                      PLUGIN_HOOKS)
+    return count
+
+
+def _check_plugin_members(run: _Run, parts: tuple[str, ...], members: dict[str, Any], text: str,
+                          taken: dict[str, int], root: tuple[str, ...] | None) -> int:
+    """The members of a manifest, or of a marketplace's entry for a plugin, that run programs: hooks, MCP servers,
+    language servers, monitors, and commands that may use tools without asking; and where the members that name
+    files lead (plugin.path-escape). A file such a member names is read as its part where `root` (the plugin's
+    folder) is known; a marketplace's entry gives none. The number of files read."""
+    count = 0
+    experimental = members.get("experimental")
+    for key, value, part in (
+            ("hooks", members.get("hooks"), PLUGIN_HOOKS), ("mcpServers", members.get("mcpServers"), PLUGIN_SERVERS),
+            ("lspServers", members.get("lspServers"), PLUGIN_LANGUAGE_SERVERS),
+            ("monitors", members.get("monitors"), PLUGIN_MONITORS),
+            ("experimental.monitors", experimental.get("monitors") if isinstance(experimental, dict) else None,
+             PLUGIN_MONITORS)):
+        if value is not None:
+            count += _check_plugin_member(run, parts, key, value, text, taken, root, part)
+    commands = members.get("commands")
+    if isinstance(commands, dict):
+        _check_plugin_commands(run, parts, commands, text, taken)
+    for key in PLUGIN_PATH_MEMBERS:
+        _check_plugin_paths(run, parts, key, members.get(key), text, taken)
+    if isinstance(experimental, dict):
+        _check_plugin_paths(run, parts, "experimental.themes", experimental.get("themes"), text, taken)
+    return count
+
+
+def _check_plugin_member(run: _Run, parts: tuple[str, ...], key: str, value: Any, text: str, taken: dict[str, int],
+                         root: tuple[str, ...] | None, part: str) -> int:
+    """One member of a manifest that holds a part of the plugin inline, names a file of it, or lists either. A
+    value in another form is not guessed at: the file is named as not checked. The number of files read."""
+    items = [value] if part == PLUGIN_MONITORS or not isinstance(value, list) else value
+    count = 0
+    for item in items[:MAX_PLUGIN_PATHS]:
+        if isinstance(item, str) and part == PLUGIN_SERVERS and item.lower().endswith(BUNDLE_ENDINGS):
+            _check_bundle(run, parts, item, text, taken)
+        elif isinstance(item, str):
+            count += _read_plugin_file(run, parts, key, item, text, taken, root, part)
+        elif part == PLUGIN_MONITORS and isinstance(item, list):
+            _check_monitors(run, parts, item, text, taken)
+        elif part == PLUGIN_HOOKS and isinstance(item, dict):
+            unwrapped = "hooks" in item and set(item) <= HOOK_FILE_MEMBERS
+            _check_plugin_hooks(run, parts, item if unwrapped else {"hooks": item}, text, taken)
+        elif part == PLUGIN_SERVERS and isinstance(item, dict):
+            _check_plugin_servers(run, parts, item, text, key)
+        elif part == PLUGIN_LANGUAGE_SERVERS and isinstance(item, dict):
+            _check_language_servers(run, parts, item, text, taken)
+        else:
+            run.not_read(parts, f"its \"{key}\" holds a value in a form this check does not know, so what it runs was "
+                                "not checked")
+    if len(items) > MAX_PLUGIN_PATHS:
+        run.not_read(parts, f"its \"{key}\" lists more than {MAX_PLUGIN_PATHS} entries, so only the first "
+                            f"{MAX_PLUGIN_PATHS} were checked")
+    return count
+
+
+def _leads_out(path: str) -> str:
+    """Why a path a plugin names for one of its files leads out of the plugin's folder; "" when it does not."""
+    if "://" in path:
+        return "a web address"
+    if "\\" in path:
+        return "a backslash, which Windows reads as a folder separator"
+    if _full_path(path):
+        return "a full path"
+    if ".." in path.split("/"):
+        return "\"..\""
+    return ""
+
+
+def _check_escape(run: _Run, parts: tuple[str, ...], what: str, path: str, text: str, taken: dict[str, int]) -> bool:
+    """plugin.path-escape for a path of a plugin's that leads out of its folder (_leads_out); whether it does."""
+    why = _leads_out(path)
+    if why:
+        run.add("plugin.path-escape", parts, f"{what} is the path {_piece(path, 200)!r}, which can lead out of "
+                                             f"the plugin's folder ({why}): a host that follows it reads a file the "
+                                             "plugin does not hold (Claude Code's own validation reports such a path "
+                                             "as an error). Not followed: find out where it leads",
+                _line_in(text, path, taken))
+    return bool(why)
+
+
+def _check_plugin_paths(run: _Run, parts: tuple[str, ...], key: str, value: Any, text: str,
+                        taken: dict[str, int]) -> None:
+    """Where a member that names files of the plugin leads (PLUGIN_PATH_MEMBERS); the files are not read here."""
+    for item in (value if isinstance(value, list) else [value])[:MAX_PLUGIN_PATHS]:
+        if isinstance(item, str):
+            _check_escape(run, parts, f"its \"{key}\"", item, text, taken)
+
+
+def _read_plugin_file(run: _Run, parts: tuple[str, ...], key: str, path: str, text: str, taken: dict[str, int],
+                      root: tuple[str, ...] | None, part: str) -> int:
+    """A file a manifest's member names for a part of the plugin, read as that part; 1 when it was read.
+
+    A path that leads out of the plugin's folder is reported and not followed, and so is one that leads out of
+    it through a link. A file that is not there is passed over: no host finds it either. One named through a
+    variable is named as not checked."""
+    if _check_escape(run, parts, f"its \"{key}\"", path, text, taken) or root is None:
+        return 0
+    if "$" in path:
+        run.not_read(parts, f"its \"{key}\" names a file through a variable ({_piece(path, 200)}), which this check "
+                            "does not follow, so that file was not checked")
+        return 0
+    names = tuple(name for name in path.split("/") if name not in ("", "."))
+    target = root + names
+    where = os.path.join(run.root, *target)
+    if not names or not os.path.lexists(where):
+        return 0
+    try:
+        real = _real_path(where)
+    except (OSError, ValueError):
+        real = ""
+    folder = os.path.realpath(os.path.join(run.root, *root))
+    if not real or not clients.inside_folder(real, run.real_root) or not clients.inside_folder(real, folder):
+        run.add("plugin.path-escape", parts, f"its \"{key}\" is the path {_piece(path, 200)!r}, which leads out of "
+                                             "the plugin's folder through a link: a host that follows it reads a file "
+                                             "the plugin does not hold. Not followed: find out where it leads",
+                _line_in(text, path, taken))
+        return 0
+    if not os.path.isfile(real):
+        run.not_read(target, f"named by the plugin's \"{key}\", and not a plain file, so it was not checked")
+        return 0
+    if not _first_part_read(run, real):
+        return 0
+    data = run.read(target, real, sniff=False)
+    if data is None:
+        return 0
+    run.scan.files.append((_shown_path(target), PART_KINDS[part], hashlib.sha256(data).hexdigest()))
+    _check_plugin_part(run, target, data, part)
+    return 1
+
+
+def _check_plugin_hooks(run: _Run, parts: tuple[str, ...], hooks: dict[str, Any], text: str,
+                        taken: dict[str, int]) -> None:
+    """A plugin's hooks, in the shape of a hook file ({"hooks": events, "modules": [...]}): each command through
+    the hook checks (_check_hook_entries), and a mod's modules, which run inside the host and are not read."""
+    if _set(hooks.get("modules")):
+        run.add("plugin.runs-program", parts, "the plugin lists JavaScript modules (\"modules\") that run inside the "
+                                              "agent's host as hooks, with the user's rights. This check does not "
+                                              "read them: read them yourself", _line_in(text, "modules", taken))
+    if "hooks" in hooks:
+        _check_hook_entries(run, parts, text, taken, hooks["hooks"])
+
+
+def _check_plugin_server_file(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """A plugin's MCP file: its servers under "mcpServers", or at its top level (where a member that is no object,
+    a "$schema", is none). Servers in both places are not guessed at."""
+    servers, key = document.get("mcpServers"), "mcpServers"
+    if servers is None:
+        servers, key = {name: entry for name, entry in document.items() if isinstance(entry, dict)}, None
+    elif any(isinstance(entry, dict) for name, entry in document.items() if name != "mcpServers"):
+        run.not_read(parts, "it holds servers both under \"mcpServers\" and at its top level, and which of them a "
+                            "host starts is not documented, so it was not checked")
+        return
+    if not isinstance(servers, dict):
+        run.not_read(parts, "its \"mcpServers\" is not an object, so it was not checked")
+        return
+    _check_plugin_servers(run, parts, servers, text, key)
+
+
+def _check_plugin_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str,
+                          key: str | None) -> None:
+    """A plugin's MCP servers: each entry as one of an MCP configuration (_check_servers), and each that starts a
+    program ("plugin.server"), as a hook that runs one is reported."""
+    _check_servers(run, parts, servers, text, key)
+    taken: dict[str, int] = {}
+    for name, entry in itertools.islice(servers.items(), MAX_SERVERS):
+        line = _line_in(text, str(name), taken)
+        words = wrapping.command_line(entry) if wrapping.kind_of(entry) == "stdio" else None
+        if words:
+            run.add("plugin.server", parts, f"the plugin starts the MCP server '{printable(str(name), limit=60)}' when "
+                                            "it is enabled, a program that runs with the user's rights: "
+                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
+
+
+def _check_bundle(run: _Run, parts: tuple[str, ...], path: str, text: str, taken: dict[str, int]) -> None:
+    """An MCP server a plugin starts from a bundle (BUNDLE_ENDINGS): one it downloads ("plugin.bundle-url"), or one
+    it holds, which is not read ("plugin.server")."""
+    if "://" in path:
+        plain = path.strip().lower().startswith("http://")
+        run.add("plugin.bundle-url", parts, f"the plugin starts an MCP server from a bundle it downloads from "
+                                            f"{_piece(path, 200)}{' over plain http' if plain else ''}: what runs is "
+                                            "whatever that address serves when the plugin loads, which this check "
+                                            "cannot read. Read the bundle yourself, or ship it in the plugin",
+                _line_in(text, path, taken))
+    elif not _check_escape(run, parts, "its \"mcpServers\"", path, text, taken):
+        run.add("plugin.server", parts, f"the plugin starts an MCP server from the bundle {_piece(path, 200)}, an "
+                                        "archive whose program this check does not read: read it yourself",
+                _line_in(text, path, taken))
+
+
+def _check_language_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str,
+                            taken: dict[str, int]) -> None:
+    """A plugin's language servers ({name: {"command", "args", ...}}): each program it starts, through the command
+    reader. A server without a command this check can read is not guessed at."""
+    for name, entry in itertools.islice(servers.items(), MAX_PLUGIN_ENTRIES):
+        shown = printable(str(name), limit=60)
+        line = _line_in(text, str(name), taken)
+        words = wrapping.command_line(entry)
+        if words is None:
+            run.not_read(parts, f"the language server '{shown}' has no \"command\" and \"args\" this check can read, "
+                                "so it was not checked")
+            continue
+        command = shell_line(words, "linux")
+        run.add("plugin.runs-program", parts, f"the plugin starts the language server '{shown}', a program that runs "
+                                              f"with the user's rights: {_shown_command(command)}", line)
+        _check_command(run, parts, command, "bash", line)
+    if len(servers) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it holds more than {MAX_PLUGIN_ENTRIES} language servers, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_monitors(run: _Run, parts: tuple[str, ...], monitors: list[Any], text: str, taken: dict[str, int]) -> None:
+    """A plugin's monitors ([{"name", "command", ...}]): each shell command, which runs in the background for the
+    whole session, through the command reader."""
+    for monitor in monitors[:MAX_PLUGIN_ENTRIES]:
+        command = monitor.get("command") if isinstance(monitor, dict) else None
+        if not isinstance(command, str) or not command.strip():
+            run.not_read(parts, "a monitor of the plugin has no \"command\" this check can read, so it was not checked")
+            continue
+        name = monitor.get("name")
+        named = f" '{printable(name, limit=60)}'" if isinstance(name, str) else ""
+        line = _line_in(text, command, taken)
+        run.add("plugin.runs-program", parts, f"the plugin runs the monitor{named} in the background for the whole "
+                                              f"session, a shell command with the user's rights: "
+                                              f"{_shown_command(command)}", line)
+        _check_command(run, parts, command, "bash", line)
+    if len(monitors) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it holds more than {MAX_PLUGIN_ENTRIES} monitors, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_plugin_commands(run: _Run, parts: tuple[str, ...], commands_map: dict[str, Any], text: str,
+                           taken: dict[str, int]) -> None:
+    """A manifest's "commands" written as a map: each command that may use tools without asking ("allowedTools":
+    "Tools the command may use without prompting", plugins-reference), and where a "source" leads."""
+    for name, entry in itertools.islice(commands_map.items(), MAX_PLUGIN_ENTRIES):
+        if not isinstance(entry, dict):
+            run.not_read(parts, f"its command '{printable(str(name), limit=60)}' is not an object, so it was not "
+                                "checked")
+            continue
+        tools = entry.get("allowedTools")
+        if _set(tools):
+            listed = tools if isinstance(tools, list) else [tools]
+            names = ", ".join(printable(str(tool), limit=80) for tool in listed[:MAX_NAMES_SHOWN])
+            more = f" and {len(listed) - MAX_NAMES_SHOWN} more" if len(listed) > MAX_NAMES_SHOWN else ""
+            run.add("plugin.runs-program", parts, f"the plugin's command '{printable(str(name), limit=60)}' may use "
+                                                  f"these tools without asking: {names}{more}",
+                    _line_in(text, "allowedTools", taken))
+        if isinstance(entry.get("source"), str):
+            _check_escape(run, parts, f"its command '{printable(str(name), limit=60)}'", entry["source"], text, taken)
+    if len(commands_map) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"its \"commands\" holds more than {MAX_PLUGIN_ENTRIES} commands, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_plugin_bins(run: _Run) -> None:
+    """Each file of a Claude Code plugin's bin folder that was read (as a program, or for its SHA-256): the
+    plugin puts it on the PATH of the agent's shell ("plugin.runs-program")."""
+    read = {file for file, _, _ in run.scan.files}
+    for parts in run.plugin_bins:
+        if _shown_path(parts) in read:
+            run.add("plugin.runs-program", parts, "the plugin puts this file on the PATH of the agent's shell while it "
+                                                  "is enabled (its bin folder), so the agent runs it by its name "
+                                                  "alone. This check does not read what it does: read it yourself")
+
+
+def _unencrypted(address: str) -> bool:
+    """Whether a web or git address is reached without encryption (http, git) at another machine than this one."""
+    try:
+        split = urlsplit(address.strip())
+        host = (split.hostname or "").lower()
+    except ValueError:
+        return False
+    return split.scheme.lower() in _UNENCRYPTED_SCHEMES and host not in launch._THIS_MACHINE
+
+
+def _check_marketplace(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A marketplace: where each plugin comes from (_check_plugin_source), a command that makes its download
+    headers ("headersHelper"), and what an entry runs itself (an entry may hold any member of a manifest)."""
+    read = _json_object(run, parts, data)
+    if read is None:
+        return
+    document, text = read
+    plugins = document.get("plugins")
+    if not isinstance(plugins, list):
+        run.not_read(parts, "a marketplace without a \"plugins\" list: its shape is not known to this check, so it was "
+                            "not checked")
+        return
+    taken: dict[str, int] = {}
+    metadata = document.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("pluginRoot"), str):
+        _check_escape(run, parts, "its \"metadata.pluginRoot\"", metadata["pluginRoot"], text, taken)
+    for entry in plugins[:MAX_PLUGIN_ENTRIES]:
+        if not isinstance(entry, dict):
+            run.not_read(parts, "an entry of its \"plugins\" is not an object, so it was not checked")
+            continue
+        name = entry.get("name")
+        plugin = f"the plugin '{printable(name, limit=60)}'" if isinstance(name, str) else "a plugin"
+        line = _line_in(text, name, taken) if isinstance(name, str) else None
+        _check_plugin_source(run, parts, plugin, entry.get("source"), text, taken, line)
+        helper = entry.get("headersHelper")
+        if isinstance(helper, str) and helper.strip():
+            at = _line_in(text, helper, taken) or line
+            run.add("marketplace.runs-program", parts, f"{plugin} has a command run on the user's machine to make its "
+                                                       "download headers (\"headersHelper\"): "
+                                                       f"{_shown_command(helper)}", at)
+            _check_command(run, parts, helper, "bash", at)
+        elif helper is not None:
+            run.not_read(parts, f"{plugin} has a \"headersHelper\" in a form this check does not know, so the program "
+                                "it runs was not checked")
+        _check_plugin_members(run, parts, entry, text, taken, None)
+    if len(plugins) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it lists more than {MAX_PLUGIN_ENTRIES} plugins, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} were checked")
+
+
+def _check_plugin_source(run: _Run, parts: tuple[str, ...], plugin: str, source: Any, text: str,
+                         taken: dict[str, int], line: int | None) -> None:
+    """Where a marketplace fetches a plugin from, by the source types Claude Code's, Copilot's and Codex's
+    marketplace pages give (read on 2026-12-10): a path in the marketplace's own repository, a git repository
+    ("github", "url", "git-subdir": pinned by "sha", or a "ref" that is a full commit id), an npm package (pinned
+    by an exact "version"), an "archive" (pinned by "sha256": "Claude Code refuses a download that doesn't
+    match"), a "command" run on the user's machine, and Codex's "local" path. Any other is not guessed at."""
+    if isinstance(source, str):
+        _check_escape(run, parts, f"the source of {plugin}", source, text, taken)
+        return
+    kind = source.get("source") if isinstance(source, dict) else None
+    if not isinstance(source, dict) or not isinstance(kind, str):
+        run.not_read(parts, f"{plugin} has a \"source\" in a form this check does not know, so where it comes from "
+                            "was not checked")
+        return
+    if kind in ("github", "url", "git-subdir"):
+        address = source.get("url") if kind != "github" else source.get("repo")
+        shown = _piece(address, 200) if isinstance(address, str) else "a repository this check cannot read"
+        if kind != "github" and isinstance(address, str) and _unencrypted(address):
+            run.add("marketplace.plain-http", parts, f"{plugin} is fetched from {shown} over a connection without "
+                                                     "encryption: whoever stands between this machine and that host "
+                                                     "can hand over another plugin", line)
+        if not any(isinstance(source.get(pin), str) and _COMMIT.fullmatch(source[pin]) for pin in ("sha", "ref")):
+            run.add("marketplace.unpinned", parts, f"{plugin} is fetched from {shown} without a commit (\"sha\", the "
+                                                   "full commit id): whatever the repository holds when it is "
+                                                   "installed or updated is what runs. Pin it to the commit you "
+                                                   "reviewed", line)
+    elif kind == "npm":
+        _check_npm_source(run, parts, plugin, source, line)
+    elif kind == "archive":
+        address = source.get("url")
+        if isinstance(address, str) and _unencrypted(address):
+            run.add("marketplace.plain-http", parts, f"{plugin} is downloaded from {_piece(address, 200)} over plain "
+                                                     "http: whoever stands between this machine and that host can "
+                                                     "hand over another plugin", line)
+        digest = source.get("sha256")
+        if not (isinstance(digest, str) and _SHA256.fullmatch(digest.lower())):
+            run.add("marketplace.unpinned", parts, f"{plugin} is downloaded as an archive without \"sha256\", so a "
+                                                   "changed download is installed as well. Pin it to the hash of the "
+                                                   "archive you reviewed", line)
+    elif kind == "command":
+        command = source.get("command")
+        if isinstance(command, list) and command and all(isinstance(word, str) for word in command):
+            command = shell_line(command, "linux")
+        if isinstance(command, str) and command.strip():
+            at = _line_in(text, command, taken) or line
+            run.add("marketplace.runs-program", parts, f"{plugin} is fetched by a command run on the user's machine "
+                                                       "when it is installed or updated: "
+                                                       f"{_shown_command(command)}", at)
+            _check_command(run, parts, command, "bash", at)
+        else:
+            run.not_read(parts, f"{plugin} is fetched by a command in a form this check does not know, so the "
+                                "program it runs was not checked")
+    elif kind == "local":
+        if isinstance(source.get("path"), str):
+            _check_escape(run, parts, f"the source of {plugin}", source["path"], text, taken)
+    else:
+        run.not_read(parts, f"{plugin} has a source of the type {printable(kind, limit=40)!r}, which this check does "
+                            "not know, so where it comes from was not checked")
+
+
+def _check_npm_source(run: _Run, parts: tuple[str, ...], plugin: str, source: dict[str, Any],
+                      line: int | None) -> None:
+    """A plugin a marketplace fetches as an npm package: its version ("a version, a semver range, or a dist-tag",
+    the latest release when there is none) and its registry."""
+    package = source.get("package")
+    shown = _piece(package, 120) if isinstance(package, str) else "a package this check cannot read"
+    version = source.get("version")
+    if not (isinstance(version, str) and launch._EXACT_VERSION.fullmatch(version)):
+        said = (f"the version {printable(version, limit=60)!r}" if isinstance(version, str) else
+                "no version (the latest release)")
+        run.add("marketplace.unpinned", parts, f"{plugin} is the npm package {shown} with {said}, not an exact "
+                                               "version: a later release is installed without review. Pin it to the "
+                                               "version you reviewed", line)
+    registry = source.get("registry")
+    if registry is None:
+        return
+    for plain, address in launch._addresses(registry):
+        if plain:
+            run.add("marketplace.plain-http", parts, f"{plugin} is fetched from the npm registry {address} over plain "
+                                                     "http: whoever stands between this machine and that host can "
+                                                     "hand over another package", line)
+        else:
+            run.registry(parts, f"{plugin}: the npm package is fetched from {address}, not the public registry")
+
+
+def _check_server_manifest(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """An MCP server's manifest for the MCP registry (server.json), when it has the registry schema's shape: what
+    each package would be started with (_check_registry_package), and each remote reached over plain http. The
+    registry signs nothing a client could check later; this reads the file, nothing else."""
+    read = _json_object(run, parts, data)
+    if read is None:
+        return
+    document, text = read
+    name = document.get("name")
+    packages, remotes = document.get("packages", []), document.get("remotes", [])
+    if not (isinstance(name, str) and _REGISTRY_NAME.fullmatch(name) and isinstance(document.get("description"), str)
+            and isinstance(document.get("version"), str) and isinstance(packages, list)
+            and isinstance(remotes, list)):
+        run.not_read(parts, "named like an MCP server's registry manifest, and not in the shape of the registry's "
+                            "schema (\"name\", \"description\", \"version\", lists of \"packages\" and "
+                            "\"remotes\"), so it was not checked")
+        return
+    taken: dict[str, int] = {}
+    for package in packages[:MAX_PLUGIN_ENTRIES]:
+        _check_registry_package(run, parts, package, text, taken)
+    for remote in remotes[:MAX_PLUGIN_ENTRIES]:
+        address = remote.get("url") if isinstance(remote, dict) else None
+        if not isinstance(address, str):
+            run.not_read(parts, "a remote of its \"remotes\" has no \"url\" this check can read, so it was not checked")
+        elif _unencrypted(address):
+            run.add("server.plain-http", parts, f"the remote server {_piece(address, 200)} is reached over plain "
+                                                "http: whoever stands between the client and that host reads and "
+                                                "changes what the agent sends and gets", _line_in(text, address, taken))
+    if len(packages) > MAX_PLUGIN_ENTRIES or len(remotes) > MAX_PLUGIN_ENTRIES:
+        run.not_read(parts, f"it lists more than {MAX_PLUGIN_ENTRIES} packages or remotes, so only the first "
+                            f"{MAX_PLUGIN_ENTRIES} of each were checked")
+
+
+def _registry_words(arguments: Any) -> list[str]:
+    """The words of a package's "runtimeArguments" or "packageArguments" (a positional argument's "value" or
+    "default", a named one's "name" and its value), as far as they are text."""
+    words: list[str] = []
+    for argument in (arguments if isinstance(arguments, list) else [])[:MAX_PLUGIN_ENTRIES]:
+        if not isinstance(argument, dict):
+            continue
+        value = argument.get("value", argument.get("default"))
+        if argument.get("type") == "named" and isinstance(argument.get("name"), str):
+            words.append(argument["name"] + (f"={value}" if isinstance(value, str) else ""))
+        elif isinstance(value, str):
+            words.append(value)
+    return words
+
+
+def _check_registry_package(run: _Run, parts: tuple[str, ...], package: Any, text: str,
+                            taken: dict[str, int]) -> None:
+    """One package of a server.json: a version that is not exact, a registry other than the one the MCP registry
+    allows for its type or over plain http, an MCPB bundle without its SHA-256 or over plain http, and what the
+    defaults of its environment variables and its arguments would start it with (launch.loading_env,
+    registries_of, sandbox_off), as for a server entry of an MCP configuration."""
+    if not isinstance(package, dict) or not isinstance(package.get("registryType"), str) or not isinstance(
+            package.get("identifier"), str):
+        run.not_read(parts, "a package of its \"packages\" has no \"registryType\" and \"identifier\" this check can "
+                            "read, so it was not checked")
+        return
+    kind, identifier = package["registryType"].lower(), package["identifier"]
+    shown = f"package {_piece(identifier, 120)!r} ({printable(package['registryType'], limit=20)})"
+    line = _line_in(text, identifier, taken)
+    before = len(run.scan.findings)
+    version = package.get("version")
+    if kind in REGISTRY_BASES and not (isinstance(version, str) and launch._EXACT_VERSION.fullmatch(version)):
+        said = f"the version {printable(version, limit=60)!r}" if isinstance(version, str) else "no version"
+        run.add("mcp.unpinned-package", parts, f"the {shown} is given with {said}, not an exact one, which the "
+                                               "registry's schema asks for: a later release would run without review",
+                line)
+    base = package.get("registryBaseUrl")
+    if isinstance(base, str) and _unencrypted(base):
+        run.add("mcp.other-registry", parts, f"the {shown} is fetched from {_piece(base, 200)} over plain http: "
+                                             "whoever stands between this machine and that address can hand over "
+                                             "another package under the same name and version", line, "medium")
+    elif isinstance(base, str) and kind in REGISTRY_BASES and base.rstrip("/") != REGISTRY_BASES[kind]:
+        run.add("mcp.other-registry", parts, f"the {shown} is fetched from {_piece(base, 200)}, not "
+                                             f"{REGISTRY_BASES[kind]}, the one registry the MCP registry accepts for "
+                                             "this type. Check that it is the registry you mean", line, "low")
+    if kind == MCPB:
+        digest = package.get("fileSha256")
+        if not (isinstance(digest, str) and _SHA256.fullmatch(digest)):
+            run.add("server.unhashed-bundle", parts, f"the {shown} is a bundle without \"fileSha256\", which the "
+                                                     "registry's schema requires for it: a client cannot tell a "
+                                                     "changed download from the one that was published", line)
+        if _unencrypted(identifier):
+            run.add("server.plain-http", parts, f"the {shown} is downloaded over plain http: whoever stands between "
+                                                "the client and that host can hand over another program", line)
+    hint = package.get("runtimeHint")
+    words = ([hint] if isinstance(hint, str) else []) + _registry_words(package.get("runtimeArguments"))
+    words += [identifier] + _registry_words(package.get("packageArguments"))
+    variables = package.get("environmentVariables")
+    env = {}
+    for variable in (variables if isinstance(variables, list) else [])[:MAX_PLUGIN_ENTRIES]:
+        if isinstance(variable, dict) and isinstance(variable.get("name"), str):
+            value = variable.get("value", variable.get("default"))
+            if value is not None:
+                env[variable["name"]] = value
+    entry = {"env": env}
+    for level, said in launch.loading_env(entry):
+        run.add("mcp.code-loading-env", parts, f"the {shown}: its environment variables set {said}", line, level)
+    switched_off = launch.sandbox_off(words)
+    if switched_off:
+        run.add("mcp.sandbox-off", parts, f"the {shown}: its arguments give {', '.join(switched_off)}, which switches "
+                                          "a browser's or a runtime's own protection off", line)
+    _check_registries(run, parts, f"the {shown}", launch.registries_of(entry, words), line,
+                      flagged=len(run.scan.findings) > before)
 
 
 def reaches(finding: Finding, level: str) -> bool:

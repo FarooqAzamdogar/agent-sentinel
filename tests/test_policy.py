@@ -754,6 +754,18 @@ class FindingsOfTheSecondReview(unittest.TestCase):
         self.assertEqual(closed.evaluate("send_email", {"to": "boss@example.com", "bcc": "x@evil.example"}).action,
                          "block")
 
+    def test_one_of_denies_in_any_case_and_allows_only_the_exact_value(self):
+        # A tool that reads its argument without regard to case runs "deleteBucket" as "DeleteBucket"
+        # (awslabs.aws-api-mcp-server before 1.5.1): a deny must not depend on the agent's spelling.
+        policy = rules({"aws": {"action": "allow", "deny_args": [{"arg": "operation", "one_of": ["DeleteBucket"]}],
+                                "allow_args": [{"arg": "region", "one_of": ["eu-west-1"]}], "other_args": "allow"}})
+        for spelling in ("DeleteBucket", "deleteBucket", "DELETEBUCKET", "deletebucket"):
+            with self.subTest(operation=spelling):
+                self.assertEqual(policy.evaluate("aws", {"operation": spelling, "region": "eu-west-1"}).action,
+                                 "block")
+        self.assertEqual(policy.evaluate("aws", {"operation": "ListBuckets", "region": "eu-west-1"}).action, "allow")
+        self.assertEqual(policy.evaluate("aws", {"operation": "ListBuckets", "region": "EU-WEST-1"}).action, "block")
+
     def test_an_argument_name_is_shortened_and_escaped_before_it_is_repeated(self):
         policy = rules({"mail": {"action": "allow", "allow_args": [{"arg": "to", "pattern": ".+"}], "other_args": "block"}})
         verdict = policy.evaluate("mail", {"to": "a@example.com", "x\x1b[2J" + "y" * 5000: 1})

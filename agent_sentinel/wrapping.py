@@ -97,7 +97,7 @@ VALUE_OPTIONS = frozenset({
     "--policy", "--audit", "--pins", "--name", "--pass-env", "--env-file", "--approve-with",
     "--approval-timeout", "--max-message-bytes", "--tool-names", "--elicitation-host", "--session-group",
     "--on-server-change", "--allow-method", "--allow-extension",
-    "--audit-key-file", "--audit-max-bytes", "--new-entries",
+    "--audit-key-file", "--audit-max-bytes", "--new-entries", "--pins-seed", "--pin-max-age", "--on-old-pin",
     "--server-memory-mb", "--server-processes", "--server-cpu-seconds", "--sandbox", "--sandbox-allow",
     "--sandbox-read",
 })

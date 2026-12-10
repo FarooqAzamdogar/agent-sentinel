@@ -1144,11 +1144,13 @@ def doctor_lines(version: tuple[int, int, int] | None = None, environ: Mapping[s
         lines.append(("fail", "none of agent-sentinel's entries is under PreToolUse, so no tool call is checked "
                               "before it runs. Install the hooks again: agent-sentinel hook install codex"))
     lines += _version_lines(version)
-    lines.append(("info", "doctor reads hooks.json files only: it does not see hooks written inline in a config.toml, "
-                          "a plugin's hooks, switches set by device management or Codex's cloud, a project's own "
-                          "config.toml, or whether Codex was started with --dangerously-bypass-hook-trust. Codex's "
-                          "hooks do not cover its hosted tools (web search), input sent to a running command, or "
-                          "cloud tasks. This adapter was written from Codex's documentation and source "
+    lines.append(("info", "doctor looks for agent-sentinel's entries in hooks.json files only: it does not see hooks "
+                          "written inline in a config.toml, switches set by device management or Codex's cloud, a "
+                          "project's own config.toml, or whether Codex was started with "
+                          "--dangerously-bypass-hook-trust. The hooks of the plugins in Codex's plugin cache are "
+                          "listed under \"Plugins and extensions\", which cannot tell whether Codex trusts them. "
+                          "Codex's hooks do not cover its hosted tools (web search), input sent to a running "
+                          "command, or cloud tasks. This adapter was written from Codex's documentation and source "
                           f"({version_text(WRITTEN_AGAINST)}) and has not run against Codex"))
     return lines
 

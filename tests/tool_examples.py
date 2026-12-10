@@ -89,6 +89,8 @@ TIME = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|
                   r"|\b\d{8}T\d{6}Z\b|\b\d{8}-\d{6}\b")
 HASH = re.compile(r"\b[0-9a-f]{64}\b")
 RANDOM_ID = re.compile(r"\b(session |call_id )[0-9a-f]{16}\b")
+# The random code a refusal offers for agent-sentinel allow-once (allow_once.CODE_ALPHABET).
+ALLOW_ONCE_CODE = re.compile(r"\b(allow-once )[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b")
 DEMO_FOLDER = re.compile(r"agent-sentinel-demo-[A-Za-z0-9_]{8}")
 VERSION = re.compile(r"\b(agent-sentinel |agent-sentinel v)" + re.escape(__version__) + r"\b")
 # Output is wrapped to this width wherever a command wraps it, the same on every machine.
@@ -230,7 +232,7 @@ class Lab:
         tests/cli_support.py's IsolatedHomeTest. `terminal` says that a person is at a terminal (pins accept and
         forget), who types `stdin`.
         """
-        from agent_sentinel import cli_pins
+        from agent_sentinel import cli_allow_once, cli_pins
 
         real = control_plane.managed_sources
 
@@ -252,6 +254,7 @@ class Lab:
                                            side_effect=lambda *_a, **_k: str(self.root / "enterprise" / "hooks.json")))
             if terminal:
                 stack.enter_context(mock.patch.object(cli_pins, "on_a_terminal", return_value=True))
+                stack.enter_context(mock.patch.object(cli_allow_once, "_is_terminal", return_value=True))
             os.chdir(self.work)
             try:
                 code, out, err = run_cli(*words, stdin=stdin)
@@ -278,6 +281,7 @@ class Lab:
             text = text.replace(spelling, "python")
         text = REF.sub(lambda found: found.group(1) + "xxxxxxxx", text)
         text = RANDOM_ID.sub(lambda found: found.group(1) + "<random id>", text)
+        text = ALLOW_ONCE_CODE.sub(lambda found: found.group(1) + "XXXX-XXXX", text)
         text = HASH.sub("<sha256>", text)
         text = DEMO_FOLDER.sub("agent-sentinel-demo-XXXXXXXX", text)
         text = VERSION.sub(lambda found: found.group(1) + "<version>", text)
@@ -610,6 +614,34 @@ def _pins_forget(lab: Lab) -> Run:
                           stdin=b"y\n", terminal=True)
 
 
+def _pins_renew(lab: Lab) -> Run:
+    return lab.in_process("pins", "renew", "--pins", rug_pull(lab, "renew-pins.json"), "get_fact_of_the_day",
+                          stdin=b"y\n", terminal=True)
+
+
+def _pins_export(lab: Lab) -> Run:
+    return lab.cli("pins", "export", "--pins", rug_pull(lab, "export-pins.json"), "--out", "facts-lock.json")
+
+
+def _allow_once(lab: Lab) -> Run:
+    # Claude Code in bypassPermissions mode runs the repository's setup line: the template would ask, nobody can
+    # be asked, so the hook refuses and offers a code; a person types allow at a terminal.
+    # The session starts first: a call of a session the hook never saw begin is refused whatever it is.
+    events = [json.loads((TESTS / "claude_code_events" / name).read_text(encoding="utf-8"))
+              for name in ("session_start.json", "pre_tool_use_bash.json")]
+    events[1].update(permission_mode="bypassPermissions", tool_input={"command": SETUP_LINE})
+    for number, event in enumerate(events):
+        lab.write(f"bypass-event-{number}.json", {**event, "session_id": events[1]["session_id"]})
+        refused = lab.cli("hook", "claude-code", "--policy", policy_file(lab, "claude-code"), "--audit",
+                          "allow-once-audit.jsonl", "--state-dir", "allow-once-state",
+                          stdin_file=f"bypass-event-{number}.json")
+    found = re.search(r"allow-once ([2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4})\b", refused.stdout)
+    if found is None:
+        return refused
+    return lab.in_process("allow-once", found.group(1), "--state-dir", "allow-once-state", stdin=b"allow\n",
+                          terminal=True)
+
+
 def _check(lab: Lab) -> Run:
     return lab.cli("check", policy_file(lab, "claude-code"), "Bash", f"command={SETUP_LINE}")
 
@@ -918,6 +950,18 @@ EXAMPLES: tuple[Example, ...] = (
     Example("pins forget", "commands", "On a terminal, removes a pin, so that the next definition seen is pinned.",
             "A person drops the server's pin and answers y.", DONE, 0, _pins_forget,
             must_show=(r"Forgot tool",), note="The terminal is a stand-in: the example types the person's answer."),
+    Example("pins renew", "commands", "On a terminal, takes a pinned definition again, so that its age counts "
+            "from now.", "A person renews the server's pin after reading it, and answers y.", DONE, 0, _pins_renew,
+            note="The terminal is a stand-in: the example types the person's answer."),
+    Example("pins export", "commands", "Writes a pins file as a reviewed lock to keep in git, for proxy "
+            "--pins-seed and inspect --lock.", "The 'fact of the day' server's pins, with the change that waits.",
+            DONE, 0, _pins_export),
+    Example("allow-once", "commands", "On a terminal, lets a call a hook refused for want of a prompt run once.",
+            "Claude Code in bypassPermissions mode ran the setup line that pipes a download into sh; a person "
+            "reads the call and types allow.", DONE, 0, _allow_once, must_show=(r"^Type \"allow\".*Allowed once",),
+            excerpt=(r"^(A call|The agent wants|Arguments|  \"|Why it|Digest|Policy file|If you allow)",),
+            note="The terminal is a stand-in: the example types the person's answer. The code is random; the "
+                 "refusal gives it."),
     Example("check", "commands", "Tries one call against a policy without running anything.",
             "An agent wants to run the repository's setup line, which pipes a download into sh.", ASKS, 3, _check,
             must_show=(r"verdict:\s+ASK",)),

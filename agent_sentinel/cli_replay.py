@@ -27,6 +27,10 @@ that failed). Results are taken as the log has them: their text is not in
 the log, so a result is never decided again. What the replay cannot know is
 listed under "Limits" in the README and in SECURITY.md.
 
+A line says how many calls were decided then under the policy file being
+replayed, under another, or naming none, by the "policy" each record names
+(on every decision since 0.15.0; a record before names it on a block only).
+
 The requests the client and the servers sent that the log has (those the
 policy's client_requests or server_requests refused, and a server's that
 the scan logged) are decided again by those sections alone, and listed and
@@ -50,6 +54,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -75,6 +80,7 @@ from .detector import SEVERITY_ORDER
 from .elicitation import ELICITATION_CREATE
 from .firewall import APPROVAL_UNAVAILABLE, MAX_CALL_ID_CHARS, MAX_LOGGED_ARGS_CHARS, SERVER_NAME, Decision, Firewall
 from .hosts import HOSTS
+from .mcp_protocol import MAX_METHOD_CHARS
 from .mcp_proxy import MAX_LABEL_CHARS
 from .policy import (
     RULE_AUDIT,
@@ -143,7 +149,12 @@ _REQUEST_ACTIONS = {"allow": "allow", "block": "block", "would_block": "block"} 
 _SERVER_LABEL = "server:"  # how the proxy names what a server sends in the log (mcp_proxy, _label(f"server:..."))
 _CHANGE_FIELDS = (
     "event", "time", "server", "session", "tool", "call_id", "ref", "old", "new", "rule_then", "rule_now",
+    "policy_then",
 )
+# Which policy decided a call then, as its record names it ("policy", on every record since 0.15.0): the policy
+# replayed now, another one, or none named (a record of an older release, or a policy not read from a file).
+SAME_POLICY, OTHER_POLICY, NO_POLICY = "same", "other", "none"
+_POLICY_HASH = re.compile(r"[0-9a-f]{12}")
 LIMITS_NOTE = (
     "Replayed from the log alone: the agent might have gone on differently after a changed verdict, and what the "
     "log does not hold (a hook's folder, MCP annotations, the marks a session group shares) is not replayed. "
@@ -243,6 +254,8 @@ class Replayed(_Counts):
 
     before_since: int = 0  # calls before --since
     results: int = 0  # result records, taken as the log has them
+    # The calls from --since on, by the policy their records name (SAME_POLICY, OTHER_POLICY, NO_POLICY).
+    policies_then: Counter[str] = field(default_factory=Counter)
     requests: _Counts = field(default_factory=_Counts)  # client_requests and server_requests, decided again
 
     @property
@@ -257,6 +270,8 @@ class _Replay:
         self.policy = policy
         self.since = since
         self.found = Replayed()
+        # The start of the replayed policy file's SHA-256, as a record names its policy (None: not from a file).
+        self.policy_hash = policy.source_sha256[:12] if isinstance(policy.source_sha256, str) else None
         self.sessions: dict[tuple[str, str], _Session] = {}
         self.records = 0
         self.argument_chars = 0  # of the calls checked
@@ -311,6 +326,7 @@ class _Replay:
 
     def _call(self, session: _Session, record: dict[str, Any]) -> None:
         self.found.count += 1
+        self.found.policies_then[_policy_then(record, self.policy_hash)] += 1
         old = _old_verdict(record)
         why, size = _why_not_replayed(record, old)
         if why is not None:
@@ -505,12 +521,25 @@ def _why_not_replayed(record: dict[str, Any], old: str | None) -> tuple[str | No
     return None, len(text)
 
 
-def _request_method(record: dict[str, Any], event: str) -> str | None:
-    """The method of a request record, as the log names it in "tool"; None when it cannot be told.
+def _policy_then(record: dict[str, Any], replayed: str | None) -> str:
+    """Whether a call's record names the replayed policy, another one, or none (SAME_POLICY, ...)."""
+    named = record.get("policy")
+    if not isinstance(named, str) or not _POLICY_HASH.fullmatch(named):
+        return NO_POLICY
+    return SAME_POLICY if named == replayed else OTHER_POLICY
 
-    The proxy names a client's request by its method and a server's as "server:<method>", both shortened past
-    MAX_LABEL_CHARS; the Claude Code hook names an elicitation "<MCP server>:elicitation/create".
+
+def _request_method(record: dict[str, Any], event: str) -> str | None:
+    """The method of a request record, as the log names it; None when it cannot be told.
+
+    Since 0.15.0 a proxy's record names it in "mcp_method", whole or not at all (mcp_proxy._message_fields).
+    Before, only "tool" does: the proxy names a client's request by its method and a server's as
+    "server:<method>", both shortened past MAX_LABEL_CHARS; the Claude Code hook names an elicitation
+    "<MCP server>:elicitation/create".
     """
+    method = record.get("mcp_method")
+    if isinstance(method, str) and 0 < len(method) <= MAX_METHOD_CHARS:
+        return method
     label = record.get("tool")
     if not isinstance(label, str) or not label or len(label) > MAX_LABEL_CHARS:
         return None
@@ -547,6 +576,7 @@ def _change(record: dict[str, Any], old: str, new: str, rule_now: str | None,
         "tool": text("tool", 120), "call_id": text("call_id", 80), "ref": text("ref", 20), "old": old, "new": new,
         "rule_then": text("rule", 200),
         "rule_now": printable(rule_now, limit=200) if rule_now else None,
+        "policy_then": text("policy", 12) if event == "call" else None,
     }
 
 
@@ -574,6 +604,7 @@ def _print_text(args: argparse.Namespace, found: Replayed, notes: list[str]) -> 
     print()
     if found.calls:
         _print_counts("Calls", found)
+        print(_policies_then_line(found.policies_then))
     if requests.count:
         _print_counts("Requests (client_requests, server_requests)", requests)
     if found.results:
@@ -592,6 +623,16 @@ def _print_counts(what: str, counts: _Counts) -> None:
     if counts.not_replayed:
         reasons = "; ".join(f"{why}: {count}" for why, count in sorted(counts.not_replayed.items()))
         print(f"Not replayed (never guessed): {reasons}.")
+
+
+def _policies_then_line(counts: Counter[str]) -> str:
+    """Which policies decided the calls then, by what their records name."""
+    line = (f"Decided then under this policy file: {counts[SAME_POLICY]}; under another: {counts[OTHER_POLICY]}; "
+            f"naming no policy: {counts[NO_POLICY]}")
+    if counts[NO_POLICY]:
+        line += (" (a record of a release before 0.15.0 names the policy on a block only, and one decided by a "
+                 "policy not read from a file names none)")
+    return line + "."
 
 
 _REQUEST_WORDS = {"client_request": "client request", "server_request": "server request"}
@@ -623,6 +664,7 @@ def _as_json(args: argparse.Namespace, found: Replayed, integrity: ChainReport, 
         "not_replayed": sum(found.not_replayed.values()),
         "not_replayed_by_reason": dict(sorted(found.not_replayed.items())),
         "results": found.results, "before_since": found.before_since,
+        "policies_then": {kind: found.policies_then[kind] for kind in (SAME_POLICY, OTHER_POLICY, NO_POLICY)},
         "changes": [{name: change[name] for name in _CHANGE_FIELDS} for change in found.changes],
         "requests": {
             "in_log": requests.count, "replayed": requests.replayed, "unchanged": requests.unchanged,

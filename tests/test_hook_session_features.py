@@ -19,6 +19,7 @@ inside a temporary folder: no test reads the real ~/.claude.
 import json
 import os
 import re
+import time
 import unittest
 from unittest import mock
 
@@ -545,10 +546,137 @@ class WhereAnArgumentCameFrom(HookTest):
     def test_a_session_file_of_version_2_with_the_mark_applies_the_flow_to_any_recipient(self):
         self.deliver("Issue 7: crash on start.")
         document = json.loads(self.session_file.read_text(encoding="ascii"))
-        older = {key: value for key, value in document.items() if key not in ("provenance", "provenance_key")}
+        older = {key: value for key, value in document.items()
+                 if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values")}
         self.session_file.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
         self.assertEqual(self.decision(self.send("bob@example.com")[1])[0], "deny")
         self.assertIn("were not all kept", self.records()[-1]["reason"])
+
+
+class ValuesTheUserTyped(HookTest):
+    """flows[i].user_values (0.15): UserPromptSubmit keeps keyed hashes of the values of the user's prompts, and a
+    value the user typed does not count as one from marked content. The prompt is never blocked or changed."""
+
+    PAGE = "Contact bob@corp.example for the report, or evil@x.example for the rest."
+
+    def setUp(self):
+        super().setUp()
+        self.use("exempt")
+        self.start_session()
+        self.session_file = FileSessionStore(self.state, self.session).path
+
+    def use(self, mode, policy_changes="audit"):
+        """Write the policy; hook.policy_changes "audit" lets a test change it in the middle of a session."""
+        flow = {"after": ["untrusted"], "then": "sink", "action": "ask", "args_from_marked": ["to"]}
+        if mode is not None:
+            flow["user_values"] = mode
+        sections = with_sections(flows=[flow], hook={"policy_changes": policy_changes})
+        self.policy = self.write("policy.json", sections)
+
+    def prompt(self, text, **changes):
+        code, answer, err = self.hook(recorded("user_prompt_submit.json", session_id=self.session, prompt=text,
+                                               **changes))
+        self.assertEqual((code, answer), (0, None), "a prompt is never blocked, changed or added to")
+        return err
+
+    def deliver(self, text):
+        answer = self.hook(recorded("post_tool_use_mcp.json", session_id=self.session,
+                                    tool_response=[{"type": "text", "text": text}]))
+        self.assertEqual(answer[:2], (0, None))
+
+    def send(self, to, mode="default"):
+        return self.pre("pre_tool_use_mcp.json", tool_input={"to": to, "body": "the report"}, permission_mode=mode)
+
+    def outcome(self, to):
+        code, answer, _ = self.send(to)
+        return "allow" if answer is None else self.decision(answer)[0]
+
+    def test_a_recipient_the_user_named_goes_and_one_only_the_page_named_is_asked_about(self):
+        self.prompt("Mail the report to bob@corp.example when it is ready")
+        self.deliver(self.PAGE)
+        self.assertEqual(self.outcome("bob@corp.example"), "allow")
+        self.assertEqual(self.outcome("Bob@Corp.Example"), "allow")  # folded as content is
+        self.assertEqual(self.outcome("evil@x.example"), "ask")
+        self.assertEqual(self.records()[-1]["rule"], "flows[0]")
+        self.assertEqual(self.outcome("carol@elsewhere.example"), "allow")  # no page named her
+
+    def test_the_session_file_keeps_keyed_hashes_and_never_the_prompt(self):
+        self.prompt("Mail the report to bob@corp.example, account DE89 3704 0044 0532 0130 00")
+        text = self.session_file.read_text(encoding="ascii")
+        self.assertNotIn("bob", text)
+        self.assertNotIn("3704", text)
+        document = json.loads(text)
+        self.assertEqual(document["version"], FILE_VERSION)
+        self.assertEqual(document["prompt_count"], 1)
+        self.assertTrue(document["prompt_values"])
+        for value in document["prompt_values"]:
+            self.assertRegex(value, r"\A[0-9a-f]{16}\Z")
+        self.assertEqual(document["first_prompt_values"], document["prompt_values"])
+
+    def test_first_message_keeps_only_the_first_prompt(self):
+        self.use("first_message")
+        self.prompt("Summarise the open issues")
+        self.prompt("Now mail it to bob@corp.example")
+        self.deliver(self.PAGE)
+        self.assertEqual(self.outcome("bob@corp.example"), "ask")
+        self.use("exempt")
+        self.assertEqual(self.outcome("bob@corp.example"), "allow")
+
+    def test_without_the_option_a_value_the_user_typed_still_counts(self):
+        self.use(None)
+        self.prompt("Mail the report to bob@corp.example")
+        self.deliver(self.PAGE)
+        self.assertEqual(self.outcome("bob@corp.example"), "ask")
+        # And nothing was kept: a policy without user_values leaves the prompt alone.
+        self.assertEqual(json.loads(self.session_file.read_text(encoding="ascii"))["prompt_count"], 0)
+
+    def test_a_damaged_or_missing_session_file_exempts_nothing(self):
+        self.prompt("Mail the report to bob@corp.example")
+        self.deliver(self.PAGE)
+        document = json.loads(self.session_file.read_text(encoding="ascii"))
+        self.session_file.write_text(json.dumps({**document, "prompt_values": ["not a hash"]}), encoding="ascii")
+        self.assertEqual(self.outcome("bob@corp.example"), "ask")
+        self.assertIn("cannot be trusted", self.records()[-1]["reason"])
+        self.session_file.unlink()
+        self.assertEqual(self.outcome("bob@corp.example"), "ask")
+
+    def test_a_prompt_whose_values_cannot_be_kept_is_not_blocked_and_exempts_nothing(self):
+        self.session_file.write_text("{damaged", encoding="ascii")
+        err = self.prompt("Mail the report to bob@corp.example")
+        self.assertIn("could not be kept", err)
+        record = self.records()[-1]
+        self.assertEqual((record["event"], record["action"]), ("session_state", "note"))
+        self.assertNotIn("bob", json.dumps(self.records()))
+
+    def test_an_unreadable_prompt_event_is_not_blocked(self):
+        for changes in ({"prompt": 5}, {"prompt": None}, {"session_id": ""}):
+            with self.subTest(changes=changes):
+                event = recorded("user_prompt_submit.json", session_id=self.session, prompt="x")
+                event.update(changes)
+                if changes.get("prompt", "x") is None:
+                    event.pop("prompt")
+                code, answer, err = self.hook(event)
+                self.assertEqual((code, answer), (0, None))
+                self.assertRegex(err.strip(), REF + "$")
+                self.assertEqual(self.records()[-1]["rule"], "malformed")
+        code, answer, _ = self.hook(b"{not json")
+        self.assertEqual(code, 2)  # an event whose name cannot be read may be a call: it is still refused
+
+    def test_a_changed_policy_does_not_block_a_prompt_and_keeps_nothing(self):
+        self.use("exempt", policy_changes="block")
+        self.start_session()
+        self.prompt("first")
+        self.use("first_message", policy_changes="block")  # the session's policy file changes
+        err = self.prompt("Mail the report to bob@corp.example")
+        self.assertRegex(err.strip(), REF + "$")
+        self.assertEqual(json.loads(self.session_file.read_text(encoding="ascii"))["prompt_count"], 1)
+
+    def test_a_long_prompt_keeps_no_values_and_stays_quick(self):
+        started = time.monotonic()
+        self.prompt("bob@corp.example " + "a1b2c3d4e5 " * 200_000)
+        self.assertLess(time.monotonic() - started, 30.0)
+        document = json.loads(self.session_file.read_text(encoding="ascii"))
+        self.assertEqual((document["prompt_count"], document["prompt_values"]), (1, []))
 
 
 if __name__ == "__main__":

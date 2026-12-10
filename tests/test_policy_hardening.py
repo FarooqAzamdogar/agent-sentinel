@@ -266,6 +266,17 @@ AGENT_CONFIG_FILES = (
     "gemini-cli/policies/p.toml", "Library/Application Support/GeminiCli/settings.json",
     "qwen-code/settings.json", "qwen-code/system-defaults.json", "Library/Application Support/QwenCode/settings.json",
     ".config/devin/config.json", "AppData/Roaming/devin/config.json",
+    # 0.15.0: Grok Build's folder, whose hooks, MCP servers and permissions its Terminal UI loads.
+    ".grok/hooks/h.json", ".grok/config.toml", ".grok/x",
+    # 0.15.0: a repository's GitHub Copilot CLI extensions, Node code its sessions in that repository start.
+    ".github/extensions/a/extension.mjs", ".github/extensions/a/lib/util.js",
+    # 0.15.0: a submodule's own config and hooks, and a linked working tree's config.worktree, which git uses there.
+    ".git/modules/sub/config", ".git/modules/libs/sub/hooks/pre-commit", ".git/modules/a/modules/b/config",
+    ".git/worktrees/wt/config.worktree",
+    # 0.15.0: the plugin and extension manifests of Codex, Cursor and Grok Build, GitHub Copilot, Gemini CLI and
+    # Qwen Code.
+    ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ".cursor-plugin/hooks/hooks.json", ".plugin/plugin.json",
+    ".plugin/marketplace.json", ".github/plugin/plugin.json", "gemini-extension.json", "ext/qwen-extension.json",
 )
 ORDINARY_FILES = ("src/app.py", "docs/claude-notes.txt", ".claude/plans/p.md", "README.md", ".github/workflows/ci.yml",
                   ".vscode/extensions.json", "my.profile.txt", "notes/agents.txt", "docs/dev-mods/abc/mod.js",
@@ -273,10 +284,45 @@ ORDINARY_FILES = ("src/app.py", "docs/claude-notes.txt", ".claude/plans/p.md", "
                   # Ordinary folders and files that only share a name with the hosts' (0.12.0).
                   "factory/settings.json", "src/qwen/settings.json", "junie/config.json", "devin/config.json",
                   "notes/qwen.txt", "docs/qwen-notes.md", "my-gemini-cli/settings.json", "gemini-cli/README.md",
-                  "gemini-cli/src/settings.ts", ".config/devinx/config.json", ".factoryx/a.json")
+                  "gemini-cli/src/settings.ts", ".config/devinx/config.json", ".factoryx/a.json",
+                  "grok/config.toml", "notes/grok.md", ".grokker/hooks/h.json", "src/grok/hooks/h.json",
+                  "src/extensions/a/extension.mjs", "github/extensions/a/extension.mjs",
+                  ".github/workflows/extensions.yml", ".git/modules/sub/HEAD", ".git/modules/sub/objects/ab/cd",
+                  ".git/worktrees/wt/HEAD", ".git/modules/config", "git/modules/sub/config",
+                  # Ordinary files that only share a name with the plugin manifests (0.15.0).
+                  "plugin.json", "src/plugin/index.js", ".plugins/a.json", "codex-plugin/plugin.json",
+                  ".github/plugins/README.md", "qwen-extension.jsonc", "docs/gemini-extensions.json")
 
 
 class AgentConfigurationIsWriteProtected(unittest.TestCase):
+    def test_the_folders_protected_whole_are_declared_once_and_grok_build_s_is_among_them(self):
+        self.assertIn(".grok", templates.WHOLE_AGENT_FOLDERS)
+        pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
+        for name in templates.WHOLE_AGENT_FOLDERS:
+            with self.subTest(name=name):
+                self.assertTrue(pattern.search(f"/w/repo/{name}/anything.json"))
+                self.assertTrue(pattern.search(f"~/{name}"))
+                self.assertFalse(pattern.search(f"/w/repo/{name[1:]}/anything.json"))
+        for template in ("claude-code", "claude-code-strict"):
+            verdict = Policy.from_dict(templates.template(template)).evaluate(
+                "Write", {"file_path": "repo/.grok/hooks/h.json", "content": "{}"})  # "/w" is no full path on Windows
+            with self.subTest(template=template):
+                self.assertEqual(verdict.action, "block" if template.endswith("strict") else "ask")
+
+    def test_a_copilot_cli_extension_written_into_the_repository_is_asked_about_or_refused(self):
+        # Copilot CLI starts .github/extensions/NAME/extension.mjs in every later session in that repository.
+        for template in ("claude-code", "claude-code-strict"):
+            policy = Policy.from_dict(templates.template(template))
+            for tool, arguments in (("Write", {"file_path": "repo/.github/extensions/a/extension.mjs", "content": "x"}),
+                                    ("Edit", {"file_path": "repo/.github/extensions/a/extension.cjs",
+                                              "old_string": "a", "new_string": "b"})):
+                with self.subTest(template=template, tool=tool):
+                    self.assertEqual(policy.evaluate(tool, arguments).action,
+                                     "block" if template.endswith("strict") else "ask")
+            with self.subTest(template=template, ordinary=True):
+                verdict = policy.evaluate("Write", {"file_path": "repo/src/extensions/a/extension.mjs", "content": "x"})
+                self.assertEqual(verdict.action, "allow")
+
     def test_the_pattern_names_each_file_and_not_ordinary_ones(self):
         pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in AGENT_CONFIG_FILES:

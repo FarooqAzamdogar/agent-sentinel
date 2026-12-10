@@ -232,7 +232,7 @@ _WITHHELD_REFUSAL = "the content could not be checked, so it was withheld"
 # A call that could not be checked: its session limits could not be counted (rule "session"), or, under
 # audit_required, its record could not be written (rule "audit_required"). The words the hook uses.
 _UNCHECKED_CALL_REFUSAL = "the call could not be checked, so it was not made"
-# How many hex characters of the policy's SHA-256 a block record keeps, as "policy".
+# How many hex characters of the policy's SHA-256 a record about a decision keeps, as "policy".
 POLICY_HASH_CHARS = 12
 
 
@@ -1913,9 +1913,11 @@ class Firewall:
             value = getattr(decision, name)
             if value is not None:
                 record[name] = value
-        # Which policy decided a block: the start of its file's SHA-256 (session_start has all of it).
+        # Which policy decided: the start of its file's SHA-256 (session_start has all of it). On every record
+        # about a decision since 0.15.0 (before, on blocks only), so that replay and audit verify can tie an
+        # allow to the policy version too.
         policy_hash = self.policy_sha256
-        if action in ("block", "would_block") and policy_hash is not None:
+        if policy_hash is not None:
             record["policy"] = policy_hash[:POLICY_HASH_CHARS]
         record["reason"] = decision.reason
         if decision.redacted:

@@ -416,15 +416,18 @@ def judge_call(firewall: Firewall, event: dict[str, Any], *, why_nobody_is_asked
     policy asks a person about comes back pending when the host can show
     its own prompt for it (why_nobody_is_asked None), and is refused, with
     that reason in the audit record, when it cannot: a call that needs a
-    person never goes ahead unseen. A call that goes ahead to a tool whose
+    person never goes ahead unseen, unless a person allowed that very call
+    once with an allow-once code (claude_hooks.nobody_is_asked). A call that goes ahead to a tool whose
     output no hook may see sets its flow marks here, and is refused when
     they cannot be recorded.
     """
     tool = event["tool_name"]
     decision = claude_hooks._call_decision(firewall, event, count)
     if decision.pending and why_nobody_is_asked is not None:
-        # At most 100 characters reach the record (finish_approval shortens who answered).
-        decision = firewall.finish_approval(decision, False, f"the hook: {why_nobody_is_asked}", asked=False)
+        # At most 100 characters reach the record (finish_approval shortens who answered). A person may have
+        # allowed this very call once (allow_once.py); a second sighting neither uses nor offers a code.
+        decision = claude_hooks.nobody_is_asked(firewall, decision, tool, event["tool_input"], why_nobody_is_asked,
+                                                codes=count)
     if decision.allowed or decision.pending:
         decision = claude_hooks._marked_before_the_call(firewall, tool, decision, event["tool_input"])
     return decision

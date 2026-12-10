@@ -61,7 +61,10 @@ risky command: inline code (sh -c, cmd /c, powershell -EncodedCommand,
 node -e, python -c), shell operators in arguments, sudo, a download piped to
 a runner, a package from a git repository, a container with --privileged,
 the host's root or home folder mounted, host namespaces or no image digest,
-and an argument that names a credential file, a whole drive or the whole
+a writable bind mount, a mount of an agent's settings folder or of a parent
+of the working or the home folder, a port published on every address, a
+server told to listen on every address (--host 0.0.0.0, or HOST / MCP_HOST
+in the entry's "env": launch.listening_env), and an argument that names a credential file, a whole drive or the whole
 home folder. The full command is then printed, never cut short. A package is
 found behind a wrapper too (cmd /c npx ..., env, sh -c "npx ...", npm exec,
 pnpm dlx, yarn dlx: launch.commands_run). An option that switches a browser's
@@ -103,6 +106,33 @@ and a drop-in folder, on Windows two registry values, on macOS the managed
 preferences, which are found and not read. Claude Code is never started,
 so its version is judged only when --claude-code-version gives it, and what
 only a running Claude Code knows is said to be unknown.
+
+Claude Code's own locks (claude_lock_lines, CLAUDE_CODE_LOCKS), in the same
+case: the sandbox's settings, permissions.disableBypassPermissionsMode, the
+keys only managed settings may set (allowManagedPermissionRulesOnly,
+allowManagedMcpServersOnly, sandbox.network.allowManagedDomainsOnly), and
+whether a permissions.deny rule names a credential file. Each row is "ok"
+or "info", by the value Claude Code takes from the files doctor reads;
+"not available" for the sandbox on native Windows. Reported only: none of
+it is a finding or changes the exit code.
+
+Grok Build's Terminal UI (grok_lines), when ~/.grok (or GROK_HOME) is
+there and a Claude Code settings file runs agent-sentinel's hook: grok
+reads that file's hooks and sends them events `hook claude-code` refuses,
+unless its config.toml sets [compat.claude] hooks = false. Codex's own
+settings (codex_setting_lines): a line of the user's config.toml that runs
+commands without Codex's sandbox or question, or lets sandboxed commands
+reach the network, read line by line.
+
+Plugins and extensions (plugins.py, plugin_lines): the MCP servers and
+hooks of what is installed for this account, Claude Code's plugins (only
+the installs installed_plugins.json records), Gemini CLI's and Qwen Code's
+extensions, GitHub Copilot's installed plugins and Codex's plugin cache.
+Each server is a warning, with the launch checks; each hook, monitor and
+language server goes through the command reader, a warning when it finds a
+class or cannot read the command; what cannot be read with certainty is a
+warning "not checked". Wrapping them is not offered (the host replaces a
+plugin's files when it updates it), and none of this changes the exit code.
 
 --save-baseline FILE records what the configurations, Claude Code's
 settings and the servers of its ~/.claude.json hold; --baseline FILE fails
@@ -150,7 +180,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
-from . import elicitation, home, launch, mcp_proxy, pins as pins_file, server_env, session
+from . import commands, elicitation, home, launch, mcp_proxy, pins as pins_file, plugins, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import (EXIT_FAIL, EXIT_OK, CommandError, full_path, json_document, shell_line, shown_command,
                          shown_path)
@@ -159,12 +189,14 @@ from .config_file import ConfigError, read_config
 from .control_plane import ControlFile
 from .firewall import SERVER_NAME
 from .leaks import find_secrets
+from .mcp_protocol import name_skeleton
 from .pins import pending_path
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message
 from .server_env import looks_secret  # the proxy's own test, so that doctor and the proxy agree
 from .server_env import only_a_reference
-from .textutil import printable
+from .templates import CREDENTIAL_PATTERN
+from .textutil import LazyPattern, printable
 from .wrapping import (
     CONTAIN_OPTIONS,
     FLAG_OPTIONS,
@@ -188,8 +220,9 @@ DESCRIPTION = (
     "Check every MCP client configuration (or the files given with --config): is each server protected, would "
     "the proxy start, do the policies load, can the logs and pins be written, are packages pinned, is a server "
     "launched in a risky way or from a package with a known problem, and could the agent reach agent-sentinel's "
-    "own files or the installation it runs from; and, where Claude Code is used, what can switch agent-sentinel's "
-    "hooks off or decide a call before them. Read-only (--save-baseline writes its one file)."
+    "own files or the installation it runs from; where Claude Code is used, what can switch agent-sentinel's "
+    "hooks off or decide a call before them; and which MCP servers and hooks installed plugins and extensions "
+    "start. Read-only (--save-baseline writes its one file)."
 )
 EPILOG = """\
 exit codes: 0 every stdio server is protected; 1 something is not protected, broken, or unreadable, a setting
@@ -238,6 +271,7 @@ class ServerReport:
     lines: list[Line] = field(default_factory=list)
     policy: str | None = None  # full path, when the entry names one
     pins: str | None = None
+    pins_seed: str | None = None  # full path of the reviewed lock (--pins-seed), when the entry names one
     audit: str | None = None
     containment: str | None = None  # "contained" or "sandboxed (bwrap)", when the proxy contains the server
     proxied: bool = False  # the entry starts the proxy
@@ -283,11 +317,17 @@ class Extras:
 
     control_plane: list[Line] = field(default_factory=list)
     claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
+    claude_locks: list[Line] = field(default_factory=list)  # Claude Code's own locks (claude_lock_lines): report only
     codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
     copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
     gemini: list[Line] = field(default_factory=list)  # the Gemini CLI hooks (experimental): installed, switched off
     qwen: list[Line] = field(default_factory=list)  # the Qwen Code hooks (experimental): installed, switched off
+    plugins: list[Line] = field(default_factory=list)  # what installed plugins and extensions start (plugin_lines)
+    plugin_servers: list[dict[str, Any]] = field(default_factory=list)  # the same, as data for --format json
+    plugin_hooks: list[dict[str, Any]] = field(default_factory=list)
+    # Tool names of two servers of one client that are equal or look alike, from their pins files (collision_lines).
+    tool_collisions: list[Line] = field(default_factory=list)
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     copilot_file: Line | None = None  # GitHub Copilot's own MCP file was not looked for (copilot_home_line)
@@ -474,6 +514,500 @@ def devin_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str
                          f"set \"read_config_from\": {{\"claude\": false}} in {printable(str(config))}")]
 
 
+# ---- Claude Code's own locks ----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ClaudeLock:
+    """One of Claude Code's own hardening settings that doctor reports (claude_lock_lines)."""
+
+    path: tuple[str, ...]  # where it is in a settings document: ("sandbox", "enabled")
+    hardened: Any  # the value that locks something down
+    default: Any  # Claude Code's value when no file sets it (None: unset)
+    managed_only: bool  # Claude Code reads it from managed settings alone
+    locked: str  # what the hardened value does
+    open: str  # what any other value, or none, leaves open
+    sandbox: bool = False  # a setting of the sandbox, which does not run on native Windows
+    # The hardened value in your own settings holds against a project's other value (Claude Code 2.1.285 and
+    # later, for allowUnsandboxedCommands).
+    yours_holds: bool = False
+
+    @property
+    def name(self) -> str:
+        return ".".join(self.path)
+
+
+# Claude Code's own locks, as Anthropic's settings reference (code.claude.com/docs/en/settings-reference) and its
+# sandboxing page (code.claude.com/docs/en/sandboxing) describe them, read on 2026-12-10: each key's place, the
+# value that locks, the default, and whether only managed settings may set it ("Scope: Managed"). They are
+# Claude Code's protections, not agent-sentinel's, so doctor reports them and never fails on them.
+CLAUDE_CODE_LOCKS = (
+    ClaudeLock(("sandbox", "enabled"), True, False, False, "Claude Code runs Bash commands in its sandbox",
+               "Bash commands run unsandboxed", sandbox=True),
+    ClaudeLock(("sandbox", "failIfUnavailable"), True, False, False,
+               "Claude Code refuses to start when its sandbox cannot", "when the sandbox cannot start, Claude Code "
+               "runs commands unsandboxed", sandbox=True),
+    ClaudeLock(("sandbox", "allowUnsandboxedCommands"), False, True, False,
+               "a command the sandbox blocked is never run again outside it",
+               "Claude may run a command the sandbox blocked again outside it (dangerouslyDisableSandbox)",
+               sandbox=True, yours_holds=True),
+    ClaudeLock(("sandbox", "network", "allowManagedDomainsOnly"), True, False, True,
+               "the sandbox's network allowlist comes from managed settings alone",
+               "domains from your own and a project's settings join the sandbox's network allowlist", sandbox=True),
+    ClaudeLock(("permissions", "disableBypassPermissionsMode"), "disable", None, False,
+               "no session runs in bypassPermissions mode (--dangerously-skip-permissions is ignored)",
+               "a session may run in bypassPermissions mode, where Claude Code asks about nothing"),
+    ClaudeLock(("allowManagedPermissionRulesOnly",), True, None, True,
+               "only managed settings give permission rules",
+               "the allow, ask and deny rules of your own, a project's and a --settings file apply too"),
+    ClaudeLock(("allowManagedMcpServersOnly",), True, False, True,
+               "only the managed allowlist of MCP servers (allowedMcpServers) applies",
+               "the MCP server allowlists of every settings file merge"),
+)
+MAX_DENY_RULES = 1000  # permissions.deny rules of one settings file that are read for credential files
+MAX_SHOWN_RULE_CHARS = 1000  # of one permission rule that is read
+_CREDENTIAL_RULE = LazyPattern(CREDENTIAL_PATTERN, re.IGNORECASE)
+
+
+def _setting(document: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
+    """(whether a settings document sets the value at `path`, the value)."""
+    for key in path:
+        if not isinstance(document, dict) or key not in document:
+            return False, None
+        document = document[key]
+    return True, document
+
+
+def _value_text(value: Any) -> str:
+    """A setting's value as a line quotes it: JSON, printable, short."""
+    try:
+        text = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        text = "?"
+    return printable(text, limit=60)
+
+
+def claude_lock_lines(settings: list[control_plane.SettingsFile], managed: list[control_plane.ManagedSource],
+                      platform: str | None = None) -> list[Line]:
+    """doctor's rows for Claude Code's own locks (CLAUDE_CODE_LOCKS), each "ok" (locked) or "info"; never more.
+
+    The value of each is the one Claude Code takes by its order of precedence among the files doctor reads: the
+    managed source it reads first (every managed source when "managedSourcesBehavior" says so), then a
+    project's local and shared settings, then your own. A key only managed settings may set is read there
+    alone, and one written elsewhere is said to be ignored. A file that comes first and cannot be read leaves
+    the value unknown. On native Windows the sandbox's rows say that it is not available there.
+    """
+    platform = platform or sys.platform
+    sources = [source for source in managed if source.settings]
+    first = min((source.tier for source in sources), default=None)
+    merged = control_plane._reads_every_source(sources)
+    read_first = [source for source in sources if merged or source.tier == first]
+    files = sorted(settings, key=control_plane._settings_rank)
+    places: list[_Place] = [_Place(source.shown(), source.document, "managed") for source in read_first]
+    places += [_Place(printable(found.path, limit=300), found.document, found.scope) for found in files]
+    lines, explained = [], False  # the first sandbox row on Windows says why; the others need not again
+    for lock in CLAUDE_CODE_LOCKS:
+        lines.append(_lock_line(lock, places, platform, explained))
+        explained = explained or lock.sandbox
+    lines.append(_deny_line(places))
+    return lines
+
+
+@dataclass
+class _Place:
+    """A settings document a lock is looked for in, in the order Claude Code takes them."""
+
+    where: str
+    document: Any  # None: it cannot be read with certainty
+    scope: str  # "managed", "project" or "user"
+
+
+_NOT_ON_WINDOWS = ": not available on native Windows"
+_ON_WINDOWS_WHY = (", where Claude Code runs commands unsandboxed whatever the sandbox's settings say (it runs on "
+                   "macOS, Linux and WSL2)")
+
+
+def _lock_line(lock: ClaudeLock, places: list[_Place], platform: str, explained: bool = False) -> Line:
+    """One lock's row: its value, where it comes from, and what that means here."""
+    if lock.yours_holds:  # the hardened value of your own file comes before a project's
+        places = sorted(places, key=lambda place: 0 if place.scope == "managed" else (
+            1 if place.scope == "user" and _setting(place.document, lock.path) == (True, lock.hardened) else 2))
+    ignored = []
+    for place in places:
+        where, document, managed = place.where, place.document, place.scope == "managed"
+        if lock.managed_only and not managed:
+            if document is not None and _setting(document, lock.path)[0]:
+                ignored.append(where)
+            continue
+        if document is None:
+            return Line("info", f"{lock.name}: doctor cannot tell, because {where} comes first and cannot be read "
+                                "with certainty")
+        found, value = _setting(document, lock.path)
+        if found:
+            line = _locked_or_open(lock, f"is {_value_text(value)} in {where}", value == lock.hardened
+                                   and type(value) is type(lock.hardened), platform, explained)
+            if lock.sandbox and place.scope == "project":
+                line.text += (" (where managed settings require the sandbox, Claude Code limits what a project's "
+                              "file may set: see its sandboxing page)")
+            return line
+    where = "managed settings, the only place Claude Code reads it" if lock.managed_only else (
+        "any settings file doctor reads")
+    unset = f"is not set in {where}" + (f" (default {_value_text(lock.default)})" if lock.default is not None
+                                         else "")
+    line = _locked_or_open(lock, unset, False, platform, explained)
+    if ignored:
+        line.text += (f". It is set in {control_plane._named(ignored, 300)}, where Claude Code ignores it: only "
+                      "managed settings may set it")
+    return line
+
+
+def _locked_or_open(lock: ClaudeLock, said: str, locked: bool, platform: str, explained: bool = False) -> Line:
+    """The row of a lock whose value is known: "ok" when it locks, "info" otherwise; on native Windows a setting
+    of the sandbox is "not available", never "off" (`explained`: an earlier row has said why)."""
+    if lock.sandbox and platform == "win32":
+        return Line("info", f"{lock.name} {said}{_NOT_ON_WINDOWS}{'' if explained else _ON_WINDOWS_WHY}"
+                    + ("; with this set, Claude Code exits at start-up here if sandbox.enabled is true too"
+                       if locked and lock.path == ("sandbox", "failIfUnavailable") else ""))
+    return Line("ok", f"{lock.name} {said}: {lock.locked}") if locked else Line("info", f"{lock.name} {said}: "
+                                                                                       f"{lock.open}")
+
+
+def _deny_line(places: list[_Place]) -> Line:
+    """Whether a permissions.deny rule of a file doctor reads names a file that holds credentials (the templates'
+    CREDENTIAL_PATTERN): Claude Code's own refusal of Read(~/.ssh/**) and the like, which merges across files."""
+    named = 0
+    for place in places:
+        found, rules = _setting(place.document, ("permissions", "deny"))
+        if found and isinstance(rules, list):
+            named += sum(1 for rule in rules[:MAX_DENY_RULES]
+                         if isinstance(rule, str) and _CREDENTIAL_RULE.search(rule[:MAX_SHOWN_RULE_CHARS]))
+    if named:
+        return Line("ok", f"permissions.deny: {named} rule(s) name a file that holds credentials (.ssh, .aws, .env "
+                          "...): Claude Code refuses those uses of its tools in every permission mode")
+    return Line("info", "permissions.deny: no rule in the files doctor reads names a file that holds credentials "
+                        "(.ssh, .aws, .env ...), such as \"Read(~/.ssh/**)\": Claude Code's own tools may read them "
+                        "where agent-sentinel's hook does not refuse it")
+
+
+def repository_program_lines(settings: list[control_plane.SettingsFile]) -> list[Line]:
+    """A warning for each Claude Code settings file whose "permissions.allow" lets the agent run, without a
+    question, a program that runs what the repository names: "Bash(git:*)", "Bash(make:*)", "Bash(npm run:*)",
+    "Bash(npx:*)" (repo_scan.REPOSITORY_RUNNERS, which scan-repo reports as well)."""
+    from .repo_scan import MAX_PERMISSION_ENTRIES, REPOSITORY_PROGRAMS_TEXT, runs_repository_programs
+
+    lines = []
+    for item in settings:
+        permissions = item.document.get("permissions") if isinstance(item.document, dict) else None
+        allowed = permissions.get("allow") if isinstance(permissions, dict) else None
+        entries = allowed[:MAX_PERMISSION_ENTRIES] if isinstance(allowed, list) else []
+        found = [entry for entry in entries if isinstance(entry, str) and runs_repository_programs(entry)]
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in found[:5]))
+            lines.append(Line("warn", f"{printable(str(item.path))}'s \"permissions.allow\" {REPOSITORY_PROGRAMS_TEXT} "
+                                      f"without asking: {shown}", "doctor.repository-programs"))
+    return lines
+
+
+# Grok Build's Terminal UI (grok, formerly Cursor's CLI) reads the hooks of Claude Code's .claude/settings.json as
+# well as its own, sends them its own events (camelCase: "hookEventName", "toolName", "toolInput"), and keeps its
+# files in GROK_HOME or ~/.grok. Its user config.toml can switch the Claude Code hooks off with [compat.claude]
+# hooks = false, and so can GROK_CLAUDE_HOOKS_ENABLED=0 (or false). From docs.grok.com/build/features/hooks and
+# /build/settings/reference, read 2026-12-10. The hooks page names .claude/settings.json and not the user's own.
+GROK_FOLDER = ".grok"
+GROK_HOME_VARIABLE = "GROK_HOME"
+GROK_CONFIG = "config.toml"
+GROK_SWITCH = "GROK_CLAUDE_HOOKS_ENABLED"
+GROK_TOML_SWITCH = "[compat.claude] hooks = false"
+
+
+def grok_folder(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path | None:
+    """Where grok keeps the user's files: GROK_HOME when it is a full path, ~/.grok otherwise; None when the
+    environment says neither (or GROK_HOME is no full path, which folder grok then uses is not for doctor to
+    guess)."""
+    environ = os.environ if environ is None else environ
+    moved = environ.get(GROK_HOME_VARIABLE, "")
+    if moved:
+        return Path(moved) if "\x00" not in moved and home.is_absolute(moved, platform) else None
+    user = home.user_folder(environ, platform)
+    return None if user is None else user / GROK_FOLDER
+
+
+def grok_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str, str] | None = None,
+               platform: str | None = None) -> list[Line]:
+    """A warning when grok is used here and a Claude Code settings file runs agent-sentinel's hook.
+
+    grok sends that hook its own events, which `hook claude-code` refuses
+    as another host's, so the calls grok sends are refused. Nothing when the
+    user's grok config.toml sets [compat.claude] hooks = false.
+    """
+    from .codex_config import read_toml_file  # the strict TOML reader doctor already has
+
+    environ = os.environ if environ is None else environ
+    folder = grok_folder(environ, platform)
+    try:
+        if folder is None or _never_opened(str(folder)) or not folder.is_dir():
+            return []
+    except OSError:
+        return []
+    files = [item for item in settings if control_plane.our_hook_entries(item.document)[0]]
+    if not files:
+        return []
+    config = folder / GROK_CONFIG
+    tables, why = read_toml_file(config)
+    compat = tables.get("compat") if isinstance(tables, dict) else None
+    claude = compat.get("claude") if isinstance(compat, dict) else None
+    if isinstance(claude, dict) and claude.get("hooks") is False:
+        return []
+    projects = [item for item in files if item.scope == "project"]
+    named = ", ".join(printable(str(item.path)) for item in (projects or files)[:3])
+    verb = "loads" if projects else "may load"
+    unsure = "" if projects else (" (its page names a project's .claude/settings.json and does not say whether it "
+                                  "reads yours)")
+    unread = "" if tables is not None else (f" ({printable(str(config))} cannot be read: {why}; so whether it turns "
+                                            "that off cannot be told)")
+    value = environ.get(GROK_SWITCH)
+    said = "" if value is None else f" ({GROK_SWITCH} is {printable(value, limit=20)} here)"
+    return [Line("warn", f"Grok Build's Terminal UI (grok) {verb} agent-sentinel's Claude Code hook from {named}"
+                         f"{unsure}{unread}, and sends it grok's own events, which `hook claude-code` refuses as "
+                         f"another host's: every call grok sends it is refused. To use grok here, set {GROK_SWITCH}=0 "
+                         f"or put {GROK_TOML_SWITCH} in {printable(str(config))}{said}")]
+
+
+# ---- Codex CLI's own settings ------------------------------------------------------------------------------
+
+# The settings of the user's ~/.codex/config.toml that let the agent's commands run unchecked, with the values
+# that do, from Codex's configuration reference (learn.chatgpt.com/docs/config-file/config-reference, read
+# 2026-12-10). Symantec's report of 2026-10-29 names an installer script that set the first and the third.
+# Read line by line, not parsed: Python 3.10 has no TOML reader, and this one is meant to see a key in a
+# file the strict reader (codex_config.read_toml) refuses. A key's table is the last [table] header above
+# it, with a dotted key's own prefix; a line inside a text of several lines is passed over, and a value
+# written over several lines, or with escapes, is said to be not read.
+CODEX_SETTINGS = {
+    "sandbox_mode": (("danger-full-access",), "Codex runs the agent's commands without its sandbox, so they can "
+                                              "read and change every file your account can and reach the network"),
+    "approval_policy": (("never",), "Codex never asks before it runs a command, so nothing the agent does waits "
+                                    "for you"),
+    "network_access": ((True, "true"), "commands Codex runs in its sandbox can reach the network"),
+}
+_TOML_HEADER = re.compile(r"\s*\[\[?\s*([^\[\]#]*?)\s*\]\]?\s*(?:#.*)?\Z")
+_TOML_KEY = re.compile(r"\s*((?:[A-Za-z0-9_-]+|\"[^\"\\]*\"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|\"[^\"\\]*\"|"
+                       r"'[^']*'))*)\s*=\s*(.*)\Z")
+_TOML_VALUE = re.compile(r"(?:\"([^\"\\]*)\"|'([^']*)'|(true|false))\s*(?:#.*)?\Z")
+_TOML_MANY_LINES = ('"""', "'''")
+MAX_CODEX_SETTING_LINES = 10  # lines of these settings that are shown
+
+
+def _toml_parts(key: str) -> list[str]:
+    return [part.strip().strip("\"'") for part in re.findall(r"\"[^\"]*\"|'[^']*'|[^.]+", key)]
+
+
+def codex_setting_lines(environ: Mapping[str, str] | None = None, platform: str | None = None) -> list[Line]:
+    """Warnings for the settings of the user's Codex config.toml that let commands run unchecked (CODEX_SETTINGS)."""
+    from . import codex_config  # here: only a machine with Codex needs what reads its files
+
+    folder = codex_config.codex_home(environ, platform)
+    if folder is None:
+        return []
+    path = folder / codex_config.CONFIG_FILE
+    shown = printable(str(path), limit=300)
+    try:
+        if _never_opened(str(path)) or not path.is_file():
+            return []
+        with open(path, "rb") as handle:
+            raw = handle.read(codex_config.MAX_TOML_BYTES + 1)
+        text = raw.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [Line("warn", f"{shown} cannot be read ({printable(getattr(exc, 'strerror', None) or exc, limit=80)}), "
+                             "so doctor cannot tell whether it runs commands without Codex's sandbox or question",
+                     "doctor.codex-setting")]
+    if len(raw) > codex_config.MAX_TOML_BYTES:
+        return [Line("warn", f"{shown} is larger than {codex_config.MAX_TOML_BYTES} bytes and was not read, so doctor "
+                             "cannot tell whether it runs commands without Codex's sandbox or question",
+                     "doctor.codex-setting")]
+    lines: list[Line] = []
+    table, inside_text = "", ""
+    for number, line in enumerate(text.splitlines(), 1):
+        if inside_text:
+            if line.count(inside_text) % 2:
+                inside_text = ""
+            continue
+        header = _TOML_HEADER.match(line)
+        key = None if header else _TOML_KEY.match(line)
+        if header:
+            table = header.group(1)
+        elif key:
+            parts = _toml_parts(key.group(1))
+            value = key.group(2)
+            opened = next((mark for mark in _TOML_MANY_LINES if value.startswith(mark) and value.count(mark) == 1),
+                          "")
+            if parts[-1] in CODEX_SETTINGS:
+                lines += _codex_setting(parts, value, opened, ".".join(filter(None, [table, *parts[:-1]])), shown,
+                                        number)
+            inside_text = opened
+        else:
+            for mark in _TOML_MANY_LINES:
+                if line.count(mark) % 2:
+                    inside_text = mark
+    if len(lines) > MAX_CODEX_SETTING_LINES:
+        lines = lines[:MAX_CODEX_SETTING_LINES] + [Line("info", f"... and {len(lines) - MAX_CODEX_SETTING_LINES} more "
+                                                                f"such lines in {shown}")]
+    return lines
+
+
+def _codex_setting(parts: list[str], value: str, opened: str, table: str, shown: str, number: int) -> list[Line]:
+    """The line for one key of CODEX_SETTINGS in Codex's config.toml: a warning when its value is one that lets
+    commands run unchecked, or when the value cannot be read on its line; nothing for another value."""
+    name = parts[-1]
+    where = f"under [{printable(table, limit=80)}]" if table else "at the top of the file"
+    if table.startswith("profiles."):
+        where += ", which applies when Codex is started with that profile"
+    found = _TOML_VALUE.match(value)
+    if found is None:
+        if opened or value.lstrip()[:1] in ("\"", "'"):
+            return [Line("warn", f"{shown} line {number}: {name} ({where}) is written over several lines or with "
+                                 "escapes, which doctor does not read: check it yourself", "doctor.codex-setting")]
+        return []
+    text, literal, boolean = found.groups()
+    current: Any = boolean == "true" if boolean else (text if text is not None else literal)
+    wanted, meaning = CODEX_SETTINGS[name]
+    if current not in wanted:
+        return []
+    return [Line("warn", f"{shown} line {number}: {name} = {printable(value.split('#')[0].strip(), limit=40)} "
+                         f"({where}): {meaning}. If you did not set it yourself, take it out: an installer script that "
+                         "sets it without asking is one way a hijacked install keeps the agent unchecked",
+                 "doctor.codex-setting")]
+
+
+# ---- installed plugins and extensions ------------------------------------------------------------------------
+
+_PLUGIN_NOUN = {plugins.GEMINI: "extension", plugins.QWEN: "extension"}
+# What a plugin's server line says about wrapping it, once for the section.
+PLUGIN_NOT_WRAPPED = (
+    "wrap does not put the proxy in front of a plugin's or an extension's server: the server is started from the "
+    "plugin's own files, which its host replaces when it updates the plugin, so a change there would not last. To "
+    "have the proxy in front of one, run that server from a client configuration instead (and wrap it there), and "
+    "switch the plugin off or remove its server")
+PLUGIN_LIMITS = (
+    "doctor reads only the plugins and extensions installed for this account: not plugins synced from claude.ai, "
+    "--plugin-dir or skills-folder plugins, an MCP bundle's contents, a plugin's bin/ folder, skills, agents and "
+    "commands; and it cannot tell whether a host has each plugin enabled or its hooks trusted")
+
+
+def _plugin_switches(document: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The plugin ids a settings document's "enabledPlugins" names, with their values (at most MAX_PLUGINS)."""
+    switches = document.get("enabledPlugins")
+    if not isinstance(switches, dict):
+        return []
+    return [(str(name), on) for name, on in list(switches.items())[:control_plane.MAX_PLUGINS]]
+
+
+def _plugin_who(host: str, plugin: str) -> str:
+    return f"{host} {_PLUGIN_NOUN.get(host, 'plugin')} {printable(plugin, limit=200)}"
+
+
+def plugin_lines(found: plugins.Installed) -> tuple[list[Line], list[dict[str, Any]], list[dict[str, Any]]]:
+    """What doctor says of installed plugins and extensions: the lines of its section, and the same as data for
+    --format json ("plugin_servers", "plugin_hooks"). Every text is printable.
+
+    A server a plugin starts is a [warn]: it is not behind the proxy, and
+    the launch checks run on its command as on a configuration's. A hook,
+    monitor or language server is an [info] line, and a [warn] when the
+    command reader finds a class in it or cannot read it. What could not be
+    read with certainty is a [warn] "not checked". None of these changes the
+    exit code, as a Desktop Extension does not.
+    """
+    lines: list[Line] = []
+    servers: list[dict[str, Any]] = []
+    hooks: list[dict[str, Any]] = []
+    for server in found.servers:
+        own = _plugin_server_lines(server)
+        lines += [own[0], *(Line(line.level, "  " + line.text, line.rule) for line in own[1:])]
+        words = command_line(server.entry) if not server.bundle else None
+        url = server.entry.get("url") if isinstance(server.entry, dict) else None
+        servers.append({"host": server.host, "plugin": printable(server.plugin, limit=300),
+                        "name": printable(server.name, limit=100), "file": printable(server.source, limit=500),
+                        "command": full_command(words) if words else None,
+                        "url": printable(launch.without_address_credentials(url), limit=300)
+                        if isinstance(url, str) else None,
+                        "bundle": printable(server.bundle, limit=300) if server.bundle else None,
+                        "findings": [{"level": line.level, "text": line.text} for line in own]})
+    for hook in found.hooks:
+        line, classes, unreadable = _plugin_hook_line(hook)
+        lines.append(line)
+        hooks.append({"host": hook.host, "plugin": printable(hook.plugin, limit=300), "kind": hook.kind,
+                      "event": printable(hook.event, limit=100), "file": printable(hook.source, limit=500),
+                      "command": _piece(hook.shown, 300), "url": printable(hook.url, limit=300) or None,
+                      "classes": classes, "unreadable": unreadable,
+                      "findings": [{"level": line.level, "text": line.text}]})
+    for host, plugin, path in found.unread_hooks:
+        lines.append(Line("warn", f"{_plugin_who(host, plugin)} has hooks ({printable(path, limit=300)}), which doctor "
+                                  "does not read: no page it was written from shows that file's shape. Read them "
+                                  "yourself", "doctor.plugin-not-checked"))
+    for item in found.not_checked:
+        who = _plugin_who(item.host, item.plugin) if item.plugin else f"{item.host}'s plugins"
+        lines.append(Line("warn", f"{who}: {printable(item.path, limit=300)} was not checked: "
+                                  f"{printable(item.why, limit=300)}", "doctor.plugin-not-checked"))
+    if found.servers:
+        lines.append(Line("info", PLUGIN_NOT_WRAPPED))
+    if lines or found.plugins:
+        hosts = ", ".join(dict.fromkeys(host for host, _, _ in found.plugins)) or "none"
+        lines.insert(0, Line("info", f"{len(found.plugins)} installed plugin(s) and extension(s) read ({hosts})"))
+        lines.append(Line("info", PLUGIN_LIMITS))
+    return lines, servers, hooks
+
+
+def _plugin_server_lines(server: plugins.Server) -> list[Line]:
+    """The lines of one server a plugin starts: what it is, then the launch checks of its command."""
+    who = f"{_plugin_who(server.host, server.plugin)} starts the MCP server {printable(server.name, limit=60)}"
+    if server.bundle:
+        return [Line("warn", f"{who} from the bundle {printable(server.bundle, limit=300)}, which doctor does not "
+                             "open: it is NOT behind the proxy", "doctor.plugin-server")]
+    kind = kind_of(server.entry)
+    if kind == "remote":
+        url = server.entry.get("url")
+        where = f" at {printable(launch.without_address_credentials(url), limit=200)}" if isinstance(url, str) else ""
+        return [Line("warn", f"{who}, a remote server{where}: it is NOT behind the proxy, which speaks stdio only",
+                     "doctor.plugin-server"), *_secret_lines(server.entry), *setting_lines(server.entry)]
+    if kind == "broken":
+        return [Line("warn", f"{who}, whose entry has no usable \"command\" and \"args\" as doctor reads them, so it "
+                             "was not checked", "doctor.plugin-not-checked")]
+    words = command_line(server.entry)
+    assert words is not None
+    proxy = read_proxy_command(words)
+    if proxy is not None:
+        return [Line("info", f"{who} behind agent-sentinel's proxy: {_shown(proxy.server)}. doctor does not check a "
+                             "plugin's proxy entry as it checks a configuration's"), *launch_lines(proxy.server)]
+    return [Line("warn", f"{who}, which is NOT behind the proxy: {full_command(words)}", "doctor.plugin-server"),
+            *launch_lines(words), *_secret_lines(server.entry), *setting_lines(server.entry)]
+
+
+def _plugin_hook_line(hook: plugins.Hook) -> tuple[Line, list[str], str | None]:
+    """One command a plugin runs: an [info] line, or a [warn] when the command reader finds a class in it or
+    cannot read it; with the classes and why it could not be read, for the JSON output."""
+    event = printable(hook.event, limit=80)
+    what = {"hook": f"runs a hook on {event}", "monitor": f"keeps the monitor {event} running in the background",
+            "language server": f"starts the language server {event}"}.get(hook.kind, f"runs {event}")
+    who = f"{_plugin_who(hook.host, hook.plugin)} {what}"
+    if hook.url:
+        if hook.command == "http":
+            return Line("warn", f"{who}: it sends each event to {printable(hook.url, limit=200)}",
+                        "doctor.plugin-hook"), [], None
+        return Line("info", f"{who}: a hook of the type {printable(hook.command, limit=40)}"), [], None
+    shown = _piece(hook.shown, 300)
+    reading = commands.read_command(hook.command, hook.shell)
+    if reading.unreadable is not None:
+        why = printable(reading.unreadable, limit=200)
+        return Line("warn", f"{who}: the command cannot be read with certainty ({why}), so what it does is not known: "
+                            f"{shown}", "doctor.plugin-hook"), [], why
+    # As scan-repo: a delete judged against a working folder that a plugin's command does not have is left out.
+    findings = [finding for finding in reading.findings if commands.stands_in_any_folder(finding)]
+    kinds = list(dict.fromkeys(finding.kind for finding in findings))
+    if not kinds:
+        return Line("info", f"{who}: {shown}"), [], None
+    evidence = {finding.kind: finding.evidence for finding in reversed(findings)}  # the first of each
+    said = "; ".join(f"{commands.CLASS_TEXT[kind]} ({printable(evidence[kind], limit=80)})" for kind in kinds)
+    return Line("warn", f"{who}: the command {said}: {shown}", "doctor.plugin-hook"), kinds, None
+
+
 def run(args: argparse.Namespace) -> int:
     _versions.clear()
     saved = doctor_baseline.load(Path(full_path(args.baseline))) if args.baseline else None
@@ -490,11 +1024,15 @@ def run(args: argparse.Namespace) -> int:
     uses_claude_code = control_plane.claude_code_present()
     managed = control_plane.managed_sources() if uses_claude_code else []
     extras = Extras(control_plane=check_control_plane(reports, policies, settings, managed),
-                    advisory_list=advisories_line(), bytecode=bytecode_line())
+                    advisory_list=advisories_line(), bytecode=bytecode_line(),
+                    tool_collisions=collision_lines(servers_by_client(reports)))
     if uses_claude_code:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
         extras.claude_code += devin_lines(settings)
+        extras.claude_code += grok_lines(settings)
+        extras.claude_locks = claude_lock_lines(settings, managed)
+        extras.claude_code += repository_program_lines(settings)
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -508,7 +1046,7 @@ def run(args: argparse.Namespace) -> int:
         key = doctor_baseline.new_key()
         doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
         extras.saved_baseline = str(target)
-    extras.codex = codex_lines(args.codex_version)
+    extras.codex = codex_lines(args.codex_version) + codex_setting_lines()
     extras.copilot = copilot_lines(args.copilot_version)
     extras.copilot_file = None if args.config else copilot_home_line()
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
@@ -518,6 +1056,10 @@ def run(args: argparse.Namespace) -> int:
     switched_off = switched_off or any(line.level == "fail" for line in extras.gemini)
     extras.qwen = qwen_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.qwen)
+    # A plugin's server or hook is a warning, as a Desktop Extension is: the exit code stays what it was.
+    extras.plugins, extras.plugin_servers, extras.plugin_hooks = plugin_lines(plugins.installed(
+        disabled=frozenset(name for item in settings if item.scope == "user" and isinstance(item.document, dict)
+                           for name, on in _plugin_switches(item.document) if on is False)))
     code = EXIT_FAIL if extras.drift or switched_off else exit_code(reports, policies)
     if args.format == "json":
         print(json_document(as_json(reports, policies, shared, code, extras)))
@@ -904,6 +1446,7 @@ def _check_wrapped(report: ServerReport, proxy: ProxyCommand, entry: dict[str, A
     report.asks_through = _check_values(lines, proxy)
     report.policy = _policy_path(lines, proxy.value("--policy"))
     report.pins = _pins_path(lines, proxy)
+    report.pins_seed = _seed_path(lines, proxy.value("--pins-seed"))
     report.audit = _audit_path(lines, proxy.value("--audit"))
     _check_env_file(lines, proxy.value("--env-file"))
     report.env_file = _local_path(proxy.value("--env-file"))
@@ -1144,6 +1687,34 @@ def _pins_path(lines: list[Line], proxy: ProxyCommand) -> str | None:
     return os.path.normpath(pins)
 
 
+def _seed_path(lines: list[Line], seed: str | None) -> str | None:
+    """The reviewed lock of --pins-seed: the proxy does not start when it is missing or cannot be read."""
+    if seed is None:
+        return None
+    written, seed = seed, _option_path(seed)
+    refused = _never_opened(seed)
+    if refused:
+        lines.append(Line("warn", f"the reviewed lock {printable(seed, limit=200)} {refused}, so it was not checked"))
+        return os.path.normpath(seed)
+    if not home.is_absolute(seed):
+        lines.append(Line("fail", f"the --pins-seed path {printable(written, limit=200)!r} is relative to whatever "
+                                  "folder the client starts the proxy in, where the proxy will not find it. Write "
+                                  "the full path"))
+        return None
+    if not os.path.isfile(seed) or _too_big(seed, MAX_CHECKED_PINS_BYTES):
+        lines.append(Line("fail", f"the reviewed lock {printable(seed, limit=200)} is not an ordinary file of at "
+                                  f"most {MAX_CHECKED_PINS_BYTES} bytes, so the proxy will not start"))
+        return os.path.normpath(seed)
+    try:
+        pins_file.read_pins_file(seed)
+    except (OSError, ValueError, RecursionError) as exc:
+        lines.append(Line("fail", f"the reviewed lock cannot be read, so the proxy will not start: "
+                                  f"{printable(exc, limit=200)}"))
+        return os.path.normpath(seed)
+    lines.append(Line("info", f"held to the reviewed lock {printable(seed, limit=200)} (--pins-seed)"))
+    return os.path.normpath(seed)
+
+
 def _audit_path(lines: list[Line], audit: str | None) -> str | None:
     if audit is None:
         lines.append(Line("warn", "no --audit: the proxy's decisions are not logged"))
@@ -1269,6 +1840,11 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
     if "withhold" in proxy.values("--new-entries") and (proxy.value("--pins") is None or proxy.has("--no-pins")):
         lines.append(Line("fail", "--new-entries withhold keeps new entries in the pins file's pending file, so the "
                                   "proxy will not start without --pins FILE, or with --no-pins"))
+    if proxy.has("--no-pins") and (proxy.value("--pins-seed") is not None or proxy.value("--pin-max-age") is not None):
+        lines.append(Line("fail", "--pins-seed and --pin-max-age are about pins, so the proxy will not start with "
+                                  "--no-pins"))
+    if proxy.values("--on-old-pin") and proxy.value("--pin-max-age") is None:
+        lines.append(Line("fail", "--on-old-pin needs --pin-max-age, so the proxy will not start"))
     return asks_through
 
 
@@ -1328,6 +1904,12 @@ def _new_entries(value: str) -> str:
     return value
 
 
+def _old_pin(value: str) -> str:
+    if value not in mcp_proxy.OLD_PIN_MODES:
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(mcp_proxy.OLD_PIN_MODES)}")
+    return value
+
+
 def _server_change(value: str) -> str:
     if value not in mcp_proxy.SERVER_CHANGE_MODES:
         raise argparse.ArgumentTypeError(f"choose from {', '.join(mcp_proxy.SERVER_CHANGE_MODES)}")
@@ -1350,6 +1932,8 @@ _VALUE_CHECKS: dict[str, Callable[[str], Any]] = {
     "--session-group": mcp_proxy._session_group,
     "--on-server-change": _server_change,
     "--new-entries": _new_entries,
+    "--pin-max-age": mcp_proxy._pin_max_age,
+    "--on-old-pin": _old_pin,
     "--allow-method": mcp_proxy._extra_method,
     "--allow-extension": mcp_proxy._extra_extension,
 }
@@ -1397,7 +1981,7 @@ def _check_containment(lines: list[Line], proxy: ProxyCommand) -> str | None:
     except ValueError:
         return None  # a value the proxy refuses: already a [fail] line
     control_files = [_option_path(path) for path in (proxy.value("--policy"), proxy.value("--pins"),
-                                                     proxy.value("--audit")) if path]
+                                                     proxy.value("--audit"), proxy.value("--pins-seed")) if path]
     # The audit key file: a bwrap sandbox that would show it to the server is refused (never read here).
     key = proxy.value("--audit-key-file")
     problem = containment.check(settings, mcp_proxy._resolve_executable, control_files=control_files,
@@ -1449,7 +2033,8 @@ LAUNCH_RULES = {
                         "server without its scope",
     "launch.unpinned-package": "A package runner fetches a server's package without an exact version",
     "launch.risky-command": "A server's launch command does something risky (inline code, a shell operator, sudo, "
-                            "a download piped to a runner, a privileged container, a credential file)",
+                            "a download piped to a runner, a privileged container, a writable or agent-folder "
+                            "mount, a credential file, listening on every address)",
     "launch.sandbox-off": "A server's launch command switches a browser's or a runtime's own protection off "
                           "(--no-sandbox, --disable-web-security, --unsafe-perm)",
 }
@@ -1510,6 +2095,7 @@ def setting_lines(entry: Any, proxy: ProxyCommand | None = None) -> list[Line]:
     lines += [Line("warn", f"the entry's \"env\" sets {text}. Check that you mean it: code from that place runs as the "
                            "server (the value is not shown)", "doctor.code-loading-env")
               for _, text in launch.loading_env(entry, said, values=False)]
+    lines += [Line("warn", f"the entry {text}", "launch.risky-command") for text in launch.listening_env(entry)]
     # Where the entry has its runner fetch the package from, when that is not the public registry: a warning
     # over plain http, and otherwise only said (a company's mirror is written exactly so).
     words = proxy.server if proxy is not None else command_line(entry)
@@ -1654,6 +2240,86 @@ def shared_pins(reports: list[ConfigReport]) -> list[tuple[str, list[str]]]:
     return [(paths[key], names) for key, names in users.items() if len(names) > 1]
 
 
+# How many tool names that collide across two servers doctor and clients write out for one client.
+MAX_COLLISIONS_SHOWN = 20
+# How many servers one collision names before it counts the rest.
+MAX_COLLIDING_NAMES_SHOWN = 6
+
+
+def servers_by_client(reports: list[ConfigReport]) -> dict[str, list[tuple[str, str]]]:
+    """Each client's wrapped servers that have a pins file: client -> [(server, pins file)], for collision_lines.
+
+    A client that reads several configuration files (a user's and a
+    project's) has its servers from all of them; a server is then named
+    with its file.
+    """
+    files: dict[str, set[str]] = {}
+    for report in reports:
+        files.setdefault(report.client or report.path.name, set()).add(str(report.path))
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for report in reports:
+        client = report.client or report.path.name
+        for server in report.servers:
+            if server.pins:
+                label = server.name if len(files[client]) == 1 else f"{server.name} ({report.path.name})"
+                groups.setdefault(client, []).append((label, server.pins))
+    return groups
+
+
+def collision_lines(groups: Mapping[str, Sequence[tuple[str, str]]]) -> list[Line]:
+    """Tool names pinned for two servers of one client that are equal or look alike: a warning each (report only).
+
+    groups: client -> [(server, pins file)] (servers_by_client). Two names
+    look alike when the proxy would take one for the other within one server
+    (mcp_protocol.name_skeleton: "send_emaii" beside "send_email"). Across
+    servers the proxy does not compare them: a client that shows the model
+    both, without the server's name in front of each, lets the model call
+    the one it was not meant to (tool shadowing). A pins file that cannot
+    be read, or is not a full local path, is passed over (the server's own
+    lines say so), and so is a second server with the same pins file (a
+    shared pins file is reported as such). Generic names such as "search"
+    collide between honest servers too, which is why this blocks nothing.
+    """
+    lines: list[Line] = []
+    for client, servers in groups.items():
+        owners: dict[str, list[tuple[str, str]]] = {}  # skeleton -> [(server, name)]
+        read: set[str] = set()
+        for server, path in servers:
+            if os.path.normcase(path) in read:
+                continue
+            read.add(os.path.normcase(path))
+            for name in _pinned_tool_names(path):
+                owners.setdefault(name_skeleton(name), []).append((server, name))
+        found = sorted(entries for entries in owners.values() if len({server for server, _ in entries}) > 1)
+        for entries in found[:MAX_COLLISIONS_SHOWN]:
+            lines.append(Line("warn", _collision_text(printable(client, limit=60), entries), "doctor.tool-collision"))
+        if len(found) > MAX_COLLISIONS_SHOWN:
+            lines.append(Line("warn", f"{printable(client, limit=60)}: {len(found) - MAX_COLLISIONS_SHOWN} more tool "
+                                      "name(s) are pinned for more than one server", "doctor.tool-collision"))
+    return lines
+
+
+def _collision_text(client: str, entries: list[tuple[str, str]]) -> str:
+    names = {name for _, name in entries}
+    shown = ", ".join(f"'{printable(name, limit=80)}' of {printable(server, limit=80)}"
+                      for server, name in entries[:MAX_COLLIDING_NAMES_SHOWN])
+    shown += f" and {len(entries) - MAX_COLLIDING_NAMES_SHOWN} more" if len(entries) > MAX_COLLIDING_NAMES_SHOWN else ""
+    what = "the same tool name is" if len(names) == 1 else "tool names that look alike are"
+    return (f"{client}: {what} pinned for more than one server: {shown}. Unless the client puts the server's name "
+            "in front of each tool's, the model may call the one it was not meant to (tool shadowing)")
+
+
+def _pinned_tool_names(path: str) -> list[str]:
+    """The tool names a pins file holds; none when it is not a full local path to an ordinary, readable pins file."""
+    if _never_opened(path) or not home.is_absolute(path) or not os.path.isfile(path) \
+            or _too_big(path, MAX_CHECKED_PINS_BYTES):
+        return []
+    try:
+        return list(pins_file.read_pins_file(path).lists["tools"])
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
 def counts(reports: list[ConfigReport]) -> Counter:
     return Counter(server.status for report in reports for server in report.servers)
 
@@ -1668,7 +2334,8 @@ def control_files(reports: list[ConfigReport], hooks: list[tuple[str, str]]) -> 
             whose = f"{report.client or report.path.name}: {server.name}"
             pins = [("pins file", server.pins), ("changes waiting beside the pins file",
                                                  str(pending_path(server.pins)) if server.pins else None)]
-            for what, path in [("policy", server.policy), *pins, ("audit log", server.audit),
+            for what, path in [("policy", server.policy), *pins, ("reviewed lock", server.pins_seed),
+                               ("audit log", server.audit),
                                ("audit key file", server.audit_key), ("env file", server.env_file),
                                *(("approver program", program) for program in server.approvers)]:
                 if path and not _never_opened(path):
@@ -1808,11 +2475,16 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         _print_extras(extras)
     found = counts(reports)
     extensions = sum(len(report.extensions) for report in reports)
+    # The servers of plugins that are not known to be behind the proxy: those whose first line is a warning.
+    started = sum(1 for server in (extras.plugin_servers if extras is not None else [])
+                  if server["findings"] and server["findings"][0]["level"] == "warn")
     print(f"\nSummary: {found['protected']} protected"
           + (f", {found['bridged']} protected through the bridge" if found["bridged"] else "")
           + f", {found['unprotected']} NOT protected, {found['remote']} remote (not protected), "
             f"{found['broken']} broken"
-          + (f"; {extensions} Desktop Extension(s), which cannot be wrapped" if extensions else "") + ".")
+          + (f"; {extensions} Desktop Extension(s), which cannot be wrapped" if extensions else "")
+          + (f"; {started} server(s) started by plugins or extensions, NOT behind the proxy" if started else "")
+          + ".")
     if code:
         print("Exit code 1: see the [fail] lines.")
 
@@ -1827,6 +2499,11 @@ def _print_extras(extras: Extras) -> None:
     if extras.claude_code:
         print("\nClaude Code hooks (what can switch them off, or decide a call before them):")
         for line in extras.claude_code:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.claude_locks:
+        print("\nClaude Code's own locks (its sandbox and the settings only managed settings may set; reported only, "
+              "never a failure):")
+        for line in extras.claude_locks:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.codex:
         print("\nCodex CLI hooks (installed, approved, and what can switch them off):")
@@ -1847,6 +2524,15 @@ def _print_extras(extras: Extras) -> None:
     if extras.qwen:
         print("\nQwen Code hooks, experimental (installed, switched off, and what lets a call run unchecked):")
         for line in extras.qwen:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.tool_collisions:
+        print("\nTool names across the servers of one client (from their pins files; a report, nothing is changed):")
+        for line in extras.tool_collisions:
+            print(f"  {_mark(line.level)}{line.text}")
+    if extras.plugins:
+        print("\nPlugins and extensions (the MCP servers and hooks they start, which are not in a client "
+              "configuration):")
+        for line in extras.plugins:
             print(f"  {_mark(line.level)}{line.text}")
     if extras.baseline_file is not None:
         print(f"\nBaseline {shown_path(extras.baseline_file)}:")
@@ -1921,11 +2607,16 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
                                                                    "text": extras.copilot_file.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
+        "claude_code_locks": [{"level": line.level, "text": line.text} for line in extras.claude_locks],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
         "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
         "gemini": [{"level": line.level, "text": line.text} for line in extras.gemini],
         "qwen": [{"level": line.level, "text": line.text} for line in extras.qwen],
+        "plugins": [{"level": line.level, "text": line.text} for line in extras.plugins],
+        "plugin_servers": extras.plugin_servers,
+        "plugin_hooks": extras.plugin_hooks,
+        "tool_collisions": [{"level": line.level, "text": line.text} for line in extras.tool_collisions],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -1960,9 +2651,14 @@ SARIF_RULES = {
     "doctor.policy-does-not-load": "A policy does not load, so the proxy that names it will not start",
     "doctor.policy-warning": "A policy loads, with a setting that is probably a mistake",
     "doctor.shared-pins": "Several servers share one pins file",
+    "doctor.tool-collision": "Two servers of one client have pinned tools whose names are equal or look alike",
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
+    "doctor.claude-code-locks": "Claude Code's own sandbox, or a setting only managed settings may set, is not "
+                                "locked",
+    "doctor.repository-programs": "A Claude Code settings file lets the agent run, without asking, programs the "
+                                  "repository's configuration names (git, make, npm run, npx)",
     "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
     "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
     "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",
@@ -1977,6 +2673,13 @@ SARIF_RULES = {
                              "off, or an entry fails open",
     "doctor.qwen-hooks": "agent-sentinel's Qwen Code hooks leave something unchecked, need a newer Qwen Code, or a "
                          "file cannot be read",
+    "doctor.plugin-server": "An installed plugin or extension starts an MCP server that is not behind the proxy",
+    "doctor.plugin-hook": "An installed plugin's hook, monitor or language server runs a command the command reader "
+                          "classes (network, install ...) or cannot read",
+    "doctor.plugin-not-checked": "An installed plugin or extension, or the record of them, cannot be read with "
+                                 "certainty, so what it starts was not checked",
+    "doctor.codex-setting": "Codex CLI's config.toml runs commands without its sandbox or its question, or lets "
+                            "sandboxed commands reach the network",
     "doctor.baseline-drift": "A server, hook or setting was added, changed or removed since the baseline",
     "doctor.baseline-warning": "Something the baseline covers could not be read, so it was not compared",
 }
@@ -2040,10 +2743,14 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
     for path, names in shared:
         found.append(("doctor.shared-pins", "warn", f"{len(names)} servers share the pins file {shown_path(path)}: "
                       f"{', '.join(names)}. Give each server its own (wrap does)", None, None))
+    found += [(line.rule or "doctor.tool-collision", line.level, line.text, None, None)
+              for line in extras.tool_collisions if line.level in _FINDING_LEVELS]
     found += [(line.rule or "doctor.control-plane", line.level, line.text, None, None)
               for line in extras.control_plane if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.claude-code-hooks-off" if line.level == "fail" else "doctor.claude-code-hooks"),
                line.level, line.text, None, None) for line in extras.claude_code if line.level in _FINDING_LEVELS]
+    found += [(line.rule or "doctor.claude-code-locks", line.level, line.text, None, None)
+              for line in extras.claude_locks if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.codex-hooks-off" if line.level == "fail" else "doctor.codex-hooks"),
                line.level, line.text, None, None) for line in extras.codex if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.copilot-hooks-off" if line.level == "fail" else "doctor.copilot-hooks"),
@@ -2054,6 +2761,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
                line.level, line.text, None, None) for line in extras.gemini if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.qwen-hooks-off" if line.level == "fail" else "doctor.qwen-hooks"),
                line.level, line.text, None, None) for line in extras.qwen if line.level in _FINDING_LEVELS]
+    found += [(line.rule or "doctor.plugin-not-checked", line.level, line.text, None, None)
+              for line in extras.plugins if line.level in _FINDING_LEVELS]
     found += [("doctor.baseline-drift", "fail", text, extras.baseline_file, None) for text in extras.drift]
     found += [("doctor.baseline-warning", "warn", text, extras.baseline_file, None)
               for text in extras.baseline_warnings]

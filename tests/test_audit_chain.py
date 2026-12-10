@@ -1015,20 +1015,66 @@ class AuditRequired(LogTest):
 # ---- provenance -------------------------------------------------------------------------------------------
 
 class Provenance(LogTest):
-    def test_a_block_names_the_policy_file_it_was_decided_by(self):
-        policy_file = self.write("policy.json", {"default": "block", "tools": {"read_file": "allow"}})
+    def test_every_decision_names_the_policy_file_it_was_decided_by(self):
+        # Since 0.15.0 an allow, an ask and a note name the policy too, not only a block: replay and
+        # audit verify tie each record to the policy that decided it.
+        policy_file = self.write("policy.json", {"default": "block",
+                                                 "tools": {"read_file": "allow", "edit_file": "ask"}})
         digest = hashlib.sha256(policy_file.read_bytes()).hexdigest()
         policy = Policy.from_file(policy_file)
         self.assertEqual(policy.source_sha256, digest)
         firewall = self.firewall(policy, monitor=False)
         firewall.check_call("read_file", {"path": "a"})
         firewall.check_call("write_file", {"path": "a"})
-        allowed, blocked = audit_records(self.audit)
-        self.assertNotIn("policy", allowed)
-        self.assertEqual(blocked["policy"], digest[:12])
+        firewall.check_call("edit_file", {"path": "a"}, defer_ask=True)
+        firewall.note("read_file", "kept", "tool_hidden")
+        allowed, blocked, asked, noted = audit_records(self.audit)
+        self.assertEqual((allowed["action"], asked["action"], noted["action"]), ("allow", "ask", "note"))
+        for record in (allowed, blocked, asked, noted):
+            self.assertEqual(record["policy"], digest[:12])
         self.assertEqual(Firewall(policy).policy_sha256, digest)
         self.assertIsNone(Policy.from_dict({}).source_sha256)
         self.assertIsNone(Firewall(Policy()).policy_sha256)
+
+    def test_audit_verify_names_the_policies_the_records_were_decided_by(self):
+        one = self.write("one.json", {"default": "allow"})
+        two = self.write("two.json", {"default": "block"})
+        old_style = self.firewall(Policy.from_dict({"default": "allow"}))  # built in code: no file, no hash
+        old_style.check_call("read_file", {"path": "a"})
+        for policy_file, calls in ((one, 3), (two, 1)):
+            firewall = self.firewall(Policy.from_file(policy_file))
+            for number in range(calls):
+                firewall.check_call("read_file", {"path": str(number)})
+        first, second = (hashlib.sha256(path.read_bytes()).hexdigest()[:12] for path in (one, two))
+        code, out, _ = run_cli("audit", "verify", self.audit)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"name 2 policy file(s), by the start of each one's SHA-256: {first} in 3, {second} in 1; "
+                      "1 name none.", out)
+        self.assertIn("written before 0.15.0", out)
+        data = json.loads(run_cli("audit", "verify", self.audit, "--format", "json")[1])
+        self.assertEqual(data["policies"], {"named": {first: 3, second: 1}, "others": 0, "none": 1})
+        self.assertEqual(data["traced_records"], 0)
+
+    def test_a_log_of_an_older_release_still_verifies_and_names_no_policy_for_its_allows(self):
+        policy_file = self.write("policy.json", {"default": "block", "tools": {"read_file": "allow"}})
+        firewall = self.firewall(Policy.from_file(policy_file))
+        with mock.patch.object(Firewall, "policy_sha256", None):  # as 0.14.0 wrote an allow: no "policy"
+            firewall.check_call("read_file", {"path": "a"})
+        firewall.check_call("write_file", {"path": "a"})
+        code, out, _ = run_cli("audit", "verify", self.audit)
+        self.assertEqual(code, 0, out)
+        self.assertIn("INTACT", out)
+        self.assertIn("; 1 name none.", out)
+
+    def test_the_policies_counted_are_bounded(self):
+        report = audit_chain.ChainReport()
+        checker = audit_chain.ChainChecker()
+        checker.report = report
+        for number in range(audit_chain.MAX_POLICIES_COUNTED + 10):
+            checker._tally({"event": "call", "policy": f"{number:012x}"})
+        checker._tally({"event": ["a list"], "policy": ["not text"], "trace": {"x": 1}})
+        self.assertEqual(len(report.policies), audit_chain.MAX_POLICIES_COUNTED)
+        self.assertEqual((report.other_policies, report.without_policy, report.traced), (10, 1, 0))
 
     def test_a_session_record_has_the_identity_fields_and_its_details(self):
         firewall = self.firewall(server_name="files", session_id="s-1")

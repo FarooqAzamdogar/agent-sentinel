@@ -201,5 +201,50 @@ class CompletionSecrets(WithAnAuditLog):
         self.assertIn("looks like a secret", answer["error"]["message"])
 
 
+
+# ---- what the TypeScript SDK 2.5.0 sends (2026-12-08) --------------------------------------------
+
+TRACE = {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+         "tracestate": "rojo=00f067aa0ba902b7"}
+
+
+class WhatTheTypeScriptSdk25Sends(WithAnAuditLog):
+    """Its opt-in OpenTelemetry puts trace context into _meta ("Trace context reaches the peer in `_meta`"), and its
+    experimental extensions "handle custom methods": the release notes of v2.5.0, read 2026-12-10."""
+
+    def test_trace_context_in_a_request_s_meta_reaches_the_server_unchanged(self):
+        h = self.harness({"default": "allow"})
+        h.list_tools("say")
+        traced = call(1, "say", {"text": "hi"})
+        traced["params"]["_meta"] = dict(TRACE)
+        self.forwarded(h, traced)
+
+    def test_trace_context_in_a_result_s_meta_is_scanned_with_the_result(self):
+        h = self.harness({"default": "allow"})
+        h.list_tools("say")
+        clean = {"content": [{"type": "text", "text": "hi"}], "_meta": dict(TRACE)}
+        self.assertEqual(h.round_trip(call(1, "say", {}), clean)["result"]["content"], clean["content"])
+        poisoned = {"content": [{"type": "text", "text": "hi"}], "_meta": dict(TRACE, tracestate=INJECTION)}
+        result = h.round_trip(call(2, "say", {}), poisoned)["result"]
+        self.assertTrue(result["isError"])
+        self.assertNotIn(INJECTION, json.dumps(result))
+
+    def test_a_custom_method_is_refused_both_ways_unless_the_operator_names_it(self):
+        h = self.harness({"default": "allow"})
+        answer = self.refused(h, request(1, "acme/search", {"q": "x"}))
+        self.assertEqual(answer["error"]["code"], -32601)
+        h.from_server(request("s1", "acme/progress", {"done": 1}))
+        self.assertEqual(h.sent_to_client(), [])
+        (answer,) = h.sent_to_server()
+        self.assertEqual((answer["id"], answer["error"]["code"]), ("s1", -32601))
+        h.from_server({"jsonrpc": "2.0", "method": "notifications/acme/progress", "params": dict(TRACE)})
+        self.assertEqual((h.sent_to_client(), h.sent_to_server()), ([], []))
+        # --allow-method lets the one method named through, and nothing else
+        named = Harness(Firewall(Policy.from_dict({"default": "allow"}), audit_path=self.audit),
+                        extra_methods=["acme/search"])
+        self.forwarded(named, request(2, "acme/search", {"q": "x"}))
+        self.assertEqual(self.refused(named, request(3, "acme/other"))["error"]["code"], -32601)
+
+
 if __name__ == "__main__":
     unittest.main()

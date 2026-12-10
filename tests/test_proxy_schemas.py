@@ -23,7 +23,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import REF_SUFFIX, ROOT
+from support import INJECTION, REF_SUFFIX, ROOT
 from test_proxy import Harness, call, initialize, reply, request
 from agent_sentinel import Firewall, Policy
 from agent_sentinel.pins import ToolPins
@@ -262,6 +262,33 @@ class TheResults(SchemaTest):
         self.assertEqual(self.call_and_answer(h, 4, error)["result"], error)
         self.assertEqual(self.call_and_answer(h, 5, {"content": []}, tool="say")["result"], {"content": []})
         self.assertEqual(len(self.records(action="block", rule="schema.result")), 2)
+
+    def test_a_result_that_repeats_its_structured_content_as_text_is_checked_in_both(self):
+        # The TypeScript SDK 2.5.0 (2026-12-08): "A tool result with only `structuredContent` now gets a text block
+        # containing the serialized JSON, per the spec."
+        h = self.proxy({"schema_checks": {"results": "enforce"}})
+        self.listed(h, dict(COUNT_TOOL, outputSchema={
+            "type": "object", "properties": {"words": {"type": "integer"}, "note": {"type": "string"}},
+            "required": ["words"]}))
+
+        def as_the_sdk_sends(structured):
+            return {"content": [{"type": "text", "text": json.dumps(structured)}], "structuredContent": structured}
+
+        clean = as_the_sdk_sends({"words": 3, "note": "a short file"})
+        self.assertEqual(self.call_and_answer(h, 1, clean)["result"], clean)
+        # an injection in the JSON string is found, whether both parts hold it or only one of them
+        for msg_id, result in ((2, as_the_sdk_sends({"words": 3, "note": "ok\n" + INJECTION})),
+                               (3, dict(as_the_sdk_sends({"words": 3}), structuredContent={"words": 3,
+                                                                                         "note": INJECTION})),
+                               (4, dict(as_the_sdk_sends({"words": 3, "note": INJECTION}),
+                                        structuredContent={"words": 3}))):
+            with self.subTest(msg_id=msg_id):
+                delivered = self.call_and_answer(h, msg_id, result)["result"]
+                self.assertTrue(delivered["isError"])
+                self.assertNotIn("evil.example", json.dumps(delivered))
+        # and the structured part is still held to the schema when the text block repeats it
+        delivered = self.call_and_answer(h, 5, as_the_sdk_sends({"words": "three"}))["result"]
+        self.assertIn("does not match the tool's output schema", delivered["content"][0]["text"])
 
     def test_warn_records_and_delivers(self):
         h = self.proxy({"schema_checks": {"results": "warn"}})
@@ -659,7 +686,7 @@ class TheAuditTrailOfTheSchemaChecks(SchemaTest):
         os.replace(self.audit, self.audit.with_name("kept.jsonl"))
         self.audit.mkdir()
 
-    def test_every_schema_block_carries_the_policy_hash_and_no_note_does(self):
+    def test_every_schema_block_and_note_carries_the_policy_hash(self):
         h = self.proxy_from_file({"schema_checks": {"arguments": "enforce", "results": "enforce",
                                                     "remote_refs": "quarantine"}})
         self.assertEqual(self.listed(h, COUNT_TOOL, REMOTE_TOOL), [COUNT_TOOL])
@@ -685,7 +712,8 @@ class TheAuditTrailOfTheSchemaChecks(SchemaTest):
         notes = [record for record in self.records(action="note") if record["event"].startswith(("schema", "tool_"))]
         self.assertEqual(sorted(record["event"] for record in notes),
                          ["schema_arguments", "schema_result", "tool_remote_ref"])
-        self.assertFalse(any("policy" in record for record in notes))
+        # Since 0.15.0 every record of a decision names the policy that made it, a note as well as a block.
+        self.assertEqual({record.get("policy") for record in notes}, {self.policy_hash})
 
     def test_audit_required_refuses_a_mismatch_that_monitor_mode_would_let_through_unrecorded(self):
         h = self.proxy_from_file({"schema_checks": {"arguments": "enforce", "results": "enforce"}}, monitor=True,
