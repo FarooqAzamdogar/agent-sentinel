@@ -452,7 +452,8 @@ def _command_hint(rule_id: RuleId) -> str:
     if rule_id.name == "unreadable":
         return (
             f"The command section of the tool rule {rule} could not read the command with certainty (an unclosed "
-            "quote, a heredoc, a program chosen at run time, a very long or deeply nested command). Write the "
+            "quote, a heredoc piped into a program, a program chosen at run time, a very long or deeply nested "
+            "command). Write the "
             'command more plainly; "unreadable": "ask" in that section sends such commands to a person instead.'
         )
     return (

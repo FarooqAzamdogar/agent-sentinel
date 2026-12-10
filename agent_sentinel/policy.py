@@ -1970,7 +1970,8 @@ def _describe_tool_rule_part(rule: ToolRule, rule_id: str) -> str | None:
         if kind == commands.UNREADABLE and section.judges:
             does = "sent to a person for approval" if section.unreadable == "ask" else "refused"
             return (f"tool rule '{rule.name}': a {section.shell} command that cannot be read with certainty "
-                    f"(an unclosed quote, a heredoc, a program chosen at run time ...) is {does}")
+                    f"(an unclosed quote, a heredoc piped into a program, a program chosen at run time ...) "
+                    f"is {does}")
         for action, listed_classes in (("refused", section.deny_classes), ("sent to a person for approval",
                                                                              section.ask_classes)):
             if kind in listed_classes:

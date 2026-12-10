@@ -1640,12 +1640,13 @@ class ClaudeCodeTemplateFromInit(IsolatedHomeTest):
 
     def test_the_strict_summary_says_what_it_still_asks_about(self):
         # The summary said the strict template "refuses what it asks about there", but a command it cannot read
-        # (every heredoc commit), Monitor and MCP tools are still asked about.
+        # (a heredoc given to an interpreter), Monitor and MCP tools are still asked about.
         summary = templates.TEMPLATES["claude-code-strict"].summary
         self.assertNotIn("refuses what it asks about", summary)
         self.assertIn("a command it cannot read, Monitor and MCP tools are still asked about", summary)
         strict = Policy.from_dict(templates.template("claude-code-strict"))
-        self.assertEqual(strict.evaluate("Bash", {"command": "git commit -F - <<'EOF'\nmsg\nEOF"}).action, "ask")
+        self.assertEqual(strict.evaluate("Bash", {"command": "python3 - <<'EOF'\nprint(1)\nEOF"}).action, "ask")
+        self.assertEqual(strict.evaluate("Bash", {"command": "git commit -F - <<'EOF'\nmsg\nEOF"}).action, "allow")
         self.assertEqual(strict.tool_level_action("Monitor"), "ask")
         self.assertEqual(strict.tool_level_action("mcp__github__create_issue"), "ask")
         for tool, args in (("Bash", {"command": "curl https://example.com"}), ("Write", {
