@@ -2,6 +2,21 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.17.0 (2026-12-11)
+
+This release adds an emergency stop: one command that makes every hook and every proxy refuse every tool call until a person lifts it in a terminal. Everything written by 0.16.0 keeps working.
+
+### New
+
+- **`agent-sentinel stop [--reason TEXT]` refuses every tool call, everywhere.** It writes the file `STOP` in agent-sentinel's own folder. While it is there, every hook and every proxy that uses the folder refuses every call with rule `stop`, in monitor mode too, refuses to approve a call that was waiting for an answer, and the proxy fetches no prompt. The agent is told only that agent-sentinel was stopped by the person who runs it; the reason (at most 200 characters) is in the audit log. A stop file that cannot be read counts as there. No policy changes, and a call already made is not undone.
+- **`agent-sentinel resume` lifts it, and only a person can.** It runs only when its input and output are a terminal, shows the reason and asks for the word `resume`. The command reader classes it as `config_write`, so the hook templates refuse it to the agent; `agent-sentinel stop` only tightens and stays ordinary.
+- **`doctor` fails while agent-sentinel is stopped**, with the reason, in the text, JSON (`stopped`) and SARIF (`doctor.stopped`) reports.
+- **The `Firewall` class takes `stop_file`**, and `firewall.stop_reason(path)` reads one, for a program that embeds the library.
+
+### Changes that may need action
+
+- None. A refusal by rule `stop` is new in the audit log; `replay` does not replay it.
+
 ## 0.16.0 (2026-12-11)
 
 This release keeps a repository's own checks in force: a commit or a push that skips the repository's hooks is asked about, as a change of git's settings is. The advisory list has three more entries. Everything written by 0.15.1 keeps working.

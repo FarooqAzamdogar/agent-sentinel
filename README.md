@@ -20,7 +20,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 
 Every tool (each command, each hook host, the library, the GitHub Action and the pre-commit hook), each run on a real-world example, with the output it printed: https://farooqazamdogar.github.io/agent-sentinel/#tools. `python tests/tool_examples.py` runs them all again in a temporary folder and says what each gave.
 
-> **Status: early version (0.16.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.17.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 Not to be confused with "AgentSentinel", a research system from a 2025 paper that monitors agents with a language model. This project uses no model: every check is a rule you can read and test.
 
@@ -422,6 +422,7 @@ The proxy protects MCP servers. Claude Code also has its own tools: `Read`, `Edi
 - **When a session starts** (SessionStart), a new session begins with no flow marks (a resumed one keeps its marks), the settings files are noted for the comparison above, the policy file's hash is recorded, and the audit log gets a `session_start` record. The hook does not handle SessionEnd, so there is no `session_end` record in hook mode.
 - An **"ask"** rule shows Claude Code's own permission prompt. Where nobody would see the prompt, the call is refused instead: in `bypassPermissions` mode, and for `SubagentHandback` in `auto` mode, which Claude Code runs without a prompt. If you need a person behind every ask, set `"hook": {"treat_auto_as_non_prompting": true}`: every ask in `auto` mode is then refused.
 - **A refused ask carries an allow-once code.** The refusal ends with `a person can allow this one call once by running agent-sentinel allow-once K7QM-2XPD in a terminal`. Run that yourself, in a terminal: it shows the whole call (every argument, the start and the end of a long one, and the call's digest) and asks you to type `allow`. The same call, with the same arguments, in the same session and under the same policy file, may then run once within 10 minutes (`--ttl SECONDS`, at most 3600). See [Allow one refused call](#allow-one-refused-call).
+- **`agent-sentinel stop` refuses everything.** While the stop file is there, every event the hooks check is refused, in every mode, until you run `agent-sentinel resume` in a terminal. See [Stop everything](#stop-everything).
 
 In hook mode, tool names are Claude Code's names, so the policy needs rules for them. This is the `claude-code` template (`agent-sentinel init --template claude-code --out ~/.agent-sentinel/hook-policy.json` writes it for you):
 
@@ -1770,6 +1771,22 @@ What keeps the agent from allowing its own call: the command runs only when its 
 - The refused call, with its arguments in clear text, waits in the state folder for an hour, as it is in the audit log.
 - Cursor's second sighting of a call (`beforeReadFile` after `preToolUse`) is refused without a code. The proxy gives no codes: it asks its approver.
 
+### Stop everything
+
+When something looks wrong (a server that changed its tools, a repository that looks poisoned, an agent doing what you did not ask), stop every tool call at once:
+
+```bash
+agent-sentinel stop --reason "the docs server changed its tools"
+```
+
+It writes the file `STOP` in agent-sentinel's own folder. While that file is there, every hook and every proxy that uses the folder refuses every tool call with rule `stop`, in monitor mode too, refuses to approve a call that was waiting for an answer, and the proxy fetches no prompt. The agent is told only that agent-sentinel has been stopped by the person who runs it; the reason and how to lift it are in the audit log and in `doctor`, which fails while the stop is in force (`doctor.stopped` in SARIF). Nothing in any policy changes, and a call already made is not undone.
+
+To lift it, run `agent-sentinel resume` yourself, in a terminal. It shows the reason and asks you to type `resume`. Like `allow-once`, it runs only when its input and output are a terminal, and the command reader classes it as `config_write`, so the hook templates refuse it to the agent. `agent-sentinel stop` only tightens, so an agent may run it. Limits:
+
+- A process that does not use agent-sentinel's folder (a proxy started with another `AGENT_SENTINEL_HOME`, a host without agent-sentinel's hooks) is not stopped.
+- The stop file is looked at once per call. A call already being made finishes; a long-running server keeps what it started.
+- The command reader does not class `python -m agent_sentinel resume`, and a program that makes a pseudo-terminal passes the terminal check, as for `allow-once`.
+
 ### The notice for a warning
 
 `injection.block_severity` withholds a result. Many findings are less clear than that: a page that says "run this command" may be a tutorial. With `injection.warn_severity`, such a result is let through with a fixed sentence in front of it:
@@ -1860,6 +1877,8 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `hook install cursor` | Experimental. Show (and, with `--apply`, make) the change that puts the [Cursor](#cursor-experimental) hooks into `~/.cursor/hooks.json`, or into `--settings FILE`. `--managed --out FILE` writes them as a file for an administrator to put at Cursor's enterprise path. | `agent-sentinel hook install cursor --policy ~/.agent-sentinel/cursor-policy.json` |
 | `hook cursor` | Experimental. Answer one Cursor hook event (what Cursor runs). | `agent-sentinel hook cursor --policy policy.json < event.json` |
 | `allow-once` | In a terminal only: allow, once, a call a hook refused because nobody could be asked, by the code its refusal gave. `--ttl SECONDS` (default 600, at most 3600) is how long the grant waits for the call; `--state-dir DIR` names the hook's state folder when its entry gives one. See [Allow one refused call](#allow-one-refused-call). | `agent-sentinel allow-once K7QM-2XPD` |
+| `stop` | Refuse every tool call, in every hook and proxy that uses this agent-sentinel folder, until a person runs `resume`. `--reason TEXT` (at most 200 characters) is kept with it. See [Stop everything](#stop-everything). | `agent-sentinel stop --reason "the docs server changed"` |
+| `resume` | In a terminal only: lift `stop`. It shows the reason and asks you to type `resume`. | `agent-sentinel resume` |
 | `hook uninstall` | Take agent-sentinel's entries out of a hooks or settings file of `claude-code`, `codex`, `copilot` or `cursor`, and leave the rest. | `agent-sentinel hook uninstall copilot --settings FILE --apply` |
 | `pins list` / `show` | Show what a proxy has pinned: tools, prompts, templates, instructions and, with `--pin-server`, the server itself. | `agent-sentinel pins list --pins ~/.agent-sentinel/pins/claude-desktop-github-1a2b3c4d.json` |
 | `pins diff` | Show what changed in a tool, prompt or template the proxy removed, or with `--server` in the server itself. Exit code 1 when a change waits. | `agent-sentinel pins diff --pins PINS create_issue` |
