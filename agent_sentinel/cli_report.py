@@ -16,7 +16,10 @@ counts the calls an approver approved (records that carry "answer_seconds",
 which the proxy writes since 0.8.0), and how many of those answers came
 sooner than a person reads a question (QUICK_APPROVAL_SECONDS, the time
 below which the dialog refuses an approval): a command approver has no such
-floor, since it may be an automated check.
+floor, since it may be an automated check. A block's line ends with its
+reference and server and, on a proxy's record since 0.15.0, its MCP method
+("mcp_method") and the client's trace ("trace"); in JSON a block also has
+the "policy" that decided it.
 
 The log is read line by line with a size limit (see auditlog.py), and every
 field from it is passed through `printable` before it is shown, in the JSON
@@ -398,6 +401,10 @@ def _block_line(record: dict[str, Any]) -> str:
         details.append(f"ref {field_text(record, 'ref', 20)}")
     if "server" in record:
         details.append(f"server {field_text(record, 'server', 64)}")
+    # Since 0.15.0: the MCP method of a proxy's record, and the W3C trace its client sent.
+    for name, word, limit in (("mcp_method", "method", 128), ("trace", "trace", 55)):
+        if name in record:
+            details.append(f"{word} {field_text(record, name, limit)}")
     return line + (f"  [{'; '.join(details)}]" if details else "")
 
 
@@ -419,6 +426,7 @@ def _as_json(summary: Summary, show_args: bool) -> dict[str, Any]:
     for record in summary.blocked:
         entry = {name: field_text(record, name, 500, missing="") for name in (
             "time", "server", "session", "event", "tool", "call_id", "action", "rule", "matched_arg", "ref", "reason",
+            "policy", "mcp_method", "trace",
         ) if name in record}
         if show_args and "args" in record:
             entry["args"] = _args_text(record)

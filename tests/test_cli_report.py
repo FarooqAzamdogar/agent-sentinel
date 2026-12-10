@@ -137,6 +137,21 @@ class WhatIsShown(TempFolderTest):
         self.assertIn('args: path="/home/me/.ssh/id_rsa"', out)
         self.assertIn("[deny_args[0]; ref 7f3a9c21]", out)
 
+    def test_a_block_shows_the_mcp_method_and_the_trace_and_json_has_the_policy_too(self):
+        trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        proxied = record(rule="deny_args[0]", ref="7f3a9c21", server="files", mcp_method="tools/call", trace=trace,
+                         policy="0123456789ab")
+        hostile = record(mcp_method="tools/\x1b[31mcall" + "x" * 500, trace=["not", "text"])
+        audit = self.write_log("audit.jsonl", [proxied, hostile])
+        _, out, _ = run_cli("report", audit)
+        self.assertIn(f"[deny_args[0]; ref 7f3a9c21; server files; method tools/call; trace {trace}]", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("x" * 200, out)
+        blocked = json.loads(run_cli("report", audit, "--format", "json")[1])["blocked"]
+        self.assertEqual((blocked[0]["mcp_method"], blocked[0]["trace"], blocked[0]["policy"]),
+                         ("tools/call", trace, "0123456789ab"))
+        self.assertNotIn("\x1b", json.dumps(blocked, ensure_ascii=False))
+
     def test_top_reasons_come_with_a_way_to_fix_each(self):
         records = [record(rule="default", reason="no rule for 'x'")] * 3 + [record(rule="tools.delete_*")]
         _, out, _ = run_cli("report", self.write_log("audit.jsonl", records))

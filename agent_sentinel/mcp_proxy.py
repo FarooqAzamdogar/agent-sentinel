@@ -626,6 +626,7 @@ class _PendingRequest:
     # token's key, and log messages, if its _meta asked for them. Read in a 2026-07-28 session (_unasked_by).
     progress_token: tuple[str, str | int] | None = None
     wants_logs: bool = False
+    trace: str | None = None  # the W3C traceparent the request carried (mcp_protocol.traceparent), for its records
 
 
 @dataclass(frozen=True)
@@ -746,6 +747,19 @@ def _is_name(value: Any) -> bool:
 def _label(text: str) -> str:
     """A bounded name for the audit log; the text may be chosen by the peer."""
     return text if len(text) <= MAX_LABEL_CHARS else text[:MAX_LABEL_CHARS] + "..."
+
+
+def _message_fields(method: Any, trace: str | None) -> dict[str, str | None]:
+    """The "mcp_method" and "trace" fields of the audit records about one message (Firewall.call_origin).
+
+    A method is recorded only as text of at most protocol.MAX_METHOD_CHARS printable characters, as it
+    was sent: a longer or stranger one (which the method table refuses anyway) is left out rather than
+    cut, so that a reader never takes a shortened text for the method. `trace` is already checked.
+    """
+    method = method if isinstance(method, str) and 0 < len(method) <= protocol.MAX_METHOD_CHARS else None
+    if method is not None and printable(method, limit=protocol.MAX_METHOD_CHARS) != method:
+        method = None
+    return {"mcp_method": method, "trace": trace}
 
 
 def _kinds(found: list[Found]) -> str:
@@ -1594,7 +1608,8 @@ class Proxy:
             self._dropped("a client message that is not valid JSON")
             return
         try:
-            outcome = self._inspect_client_message(message)
+            with self._firewall.call_origin(None, self._client_message_fields(message)):
+                outcome = self._inspect_client_message(message)
         except Exception as exc:  # a bug in a check must not let the message through
             _warn(f"refused a client message after an internal error: {exc!r}")
             outcome = self._internal_error_outcome(message)
@@ -1608,11 +1623,39 @@ class Proxy:
             self._dropped("a server message that is not valid JSON")
             return
         try:
-            outcome = self._inspect_server_message(message)
+            with self._firewall.call_origin(None, self._server_message_fields(message)):
+                outcome = self._inspect_server_message(message)
         except Exception as exc:
             _warn(f"dropped a server message after an internal error: {exc!r}")
             outcome = _DROP
         self._send(outcome)
+
+    # ---- what the records of a message say about it ------------------------------------------
+
+    def _client_message_fields(self, message: Any) -> dict[str, str | None]:
+        """The fields every audit record about a client message carries: "mcp_method", the method of the request
+        or notification (for an answer, of the server's request it answers), and "trace", the W3C traceparent
+        the message carried (mcp_protocol.traceparent). The source of the call stays unknown, as without them.
+        """
+        if not isinstance(message, dict):
+            return {}
+        method = message.get("method")
+        if method is None and _valid_id(message.get("id")):
+            with self._state:
+                method = self._server_requests.get(message["id"])
+        return _message_fields(method, protocol.traceparent(message))
+
+    def _server_message_fields(self, message: Any) -> dict[str, str | None]:
+        """The same for a server message: the method of its request or notification, or for a reply the method
+        and the traceparent of the client's request it answers."""
+        if not isinstance(message, dict):
+            return {}
+        method = message.get("method")
+        if method is not None or not _valid_id(message.get("id")):
+            return _message_fields(method, None)
+        with self._state:
+            pending = self._pending.get(message["id"])
+        return _message_fields(pending.method, pending.trace) if pending is not None else {}
 
     # ---- refusing -----------------------------------------------------------
 
@@ -2562,6 +2605,13 @@ class Proxy:
         cancelled meanwhile gets no answer at all. The call counts as waiting
         until its outcome has been sent.
         """
+        # This thread's records about the call carry its method and trace, as the client thread's do.
+        message = waiting.message
+        with self._firewall.call_origin(None, _message_fields(message.get("method"), protocol.traceparent(message))):
+            self._ask_and_release(waiting)
+
+    def _ask_and_release(self, waiting: _WaitingCall) -> None:
+        """The work of _approval_worker, in its thread."""
         try:
             try:
                 answer, who, approver = self._ask_someone(waiting)
@@ -2896,7 +2946,7 @@ class Proxy:
             if not full:
                 self._pending[message["id"]] = _PendingRequest(
                     method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline,
-                    progress_token=progress_token, wants_logs=wants_logs,
+                    progress_token=progress_token, wants_logs=wants_logs, trace=protocol.traceparent(message),
                 )
                 self._index_request_scope(message["id"], progress_token, wants_logs)
                 if method == "tools/list":
@@ -3184,10 +3234,11 @@ class Proxy:
         try:
             seconds = self._firewall.policy.call_timeout_seconds or 0
             reason = f"the server did not answer within {seconds:g} seconds, so the call was cancelled"
-            decision = self._firewall.block(
-                pending.label, reason, event="timeout", public_reason=_TIMEOUT_REFUSAL, rule=RULE_CALL_TIMEOUT,
-                call_id=pending.call_id,
-            )
+            with self._firewall.call_origin(None, _message_fields(pending.method, pending.trace)):
+                decision = self._firewall.block(
+                    pending.label, reason, event="timeout", public_reason=_TIMEOUT_REFUSAL, rule=RULE_CALL_TIMEOUT,
+                    call_id=pending.call_id,
+                )
             what = f"timed out waiting for {_reply_description(pending)}"
             if decision.allowed:  # monitor mode
                 self._report_allowed(what, decision)

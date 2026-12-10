@@ -12,7 +12,7 @@ from pathlib import Path
 
 from support import INJECTION, POLICY, audit_records
 from test_proxy import Harness, call, reply, request, text_result
-from agent_sentinel import BlockedError, Firewall
+from agent_sentinel import BlockedError, Firewall, audit_chain
 
 
 def read_audit(path):
@@ -157,6 +157,74 @@ class InTheProxy(AuditSetup):
         h.from_server(reply(1, {"messages": [{"role": "user", "content": {"type": "text", "text": INJECTION}}]}))
         (record,) = self.records()
         self.assertNotIn("call_id", record)
+
+
+TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+
+def traced(message, traceparent=TRACEPARENT):
+    """A client request with a W3C traceparent in its params._meta."""
+    message = dict(message, params=dict(message["params"], _meta={"traceparent": traceparent}))
+    return message
+
+
+class MethodAndTrace(AuditSetup):
+    """Since 0.15.0 the proxy's records name the MCP method ("mcp_method") and the client's trace ("trace")."""
+
+    def harness(self):
+        h = Harness(Firewall(POLICY, audit_path=self.audit, server_name="files"))
+        h.list_tools("read_file", "fetch_page")
+        self.audit.unlink(missing_ok=True)  # the records of the list, if any, are not what these tests read
+        return h
+
+    def test_a_call_and_its_result_name_the_method_and_the_trace_the_client_sent(self):
+        h = self.harness()
+        h.round_trip(traced(call(1, "fetch_page", {"url": "u"})), text_result(INJECTION))
+        h.from_client(call(2, "delete_file", {"path": "a"}))  # blocked, and sent without a trace
+        called, result, blocked = self.records()
+        self.assertEqual([r["event"] for r in (called, result, blocked)], ["call", "result", "call"])
+        for record in (called, result, blocked):
+            self.assertEqual(record["mcp_method"], "tools/call")
+        self.assertEqual((called["trace"], result["trace"]), (TRACEPARENT, TRACEPARENT))
+        self.assertNotIn("trace", blocked)
+        self.assertEqual(audit_chain.check_files([str(self.audit)]).traced, 2)  # what audit verify counts
+
+    def test_a_traceparent_that_is_not_in_the_w3c_form_is_not_recorded(self):
+        bad = ["", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7", TRACEPARENT.upper(),
+               "ff" + TRACEPARENT[2:], "00-" + "0" * 32 + "-00f067aa0ba902b7-01",
+               "00-4bf92f3577b34da6a3ce929d0e0e4736-" + "0" * 16 + "-01", TRACEPARENT + "-extra",
+               TRACEPARENT + "\n", "x" * 100_000, 5, None, ["00"], {"a": 1}]
+        h = self.harness()
+        for number, value in enumerate(bad, start=1):
+            h.from_client(traced(call(number, "delete_file", {"path": "a"}), value))
+        records = self.records()
+        self.assertEqual(len(records), len(bad))
+        for record in records:
+            self.assertEqual(record["mcp_method"], "tools/call")
+            self.assertNotIn("trace", record)
+
+    def test_a_later_version_keeps_the_first_55_characters(self):
+        h = self.harness()
+        h.from_client(traced(call(1, "delete_file", {"path": "a"}), "01" + TRACEPARENT[2:] + "-more-fields"))
+        (record,) = self.records()
+        self.assertEqual(record["trace"], "01" + TRACEPARENT[2:])
+
+    def test_a_request_of_the_server_names_its_method(self):
+        h = self.harness()
+        h.from_server({"jsonrpc": "2.0", "id": "s1", "method": "sampling/createMessage",
+                       "params": {"messages": [], "maxTokens": 5, "includeContext": "allServers"}})
+        records = self.records()
+        self.assertTrue(records)
+        self.assertEqual({record["mcp_method"] for record in records}, {"sampling/createMessage"})
+
+    def test_a_method_too_long_or_unprintable_is_left_out_rather_than_cut(self):
+        h = self.harness()
+        h.from_client(request(1, "x" * 500))
+        h.from_client(request(2, "tools/\x1bcall"))
+        records = self.records()
+        self.assertEqual(len(records), 2)
+        for record in records:
+            self.assertNotIn("mcp_method", record)
 
 
 if __name__ == "__main__":

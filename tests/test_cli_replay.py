@@ -379,6 +379,21 @@ class Requests(ReplayTest):
         self.assertIn("a request whose method the log does not tell: 4", out)
         self.assertNotIn("->", out)
 
+    def test_the_method_a_record_names_whole_is_read_where_the_tool_label_was_cut(self):
+        long_method = "x/" + "m" * 120  # within the method limit, past nothing: but the label may be anything
+        record = dict(self.record("client_request", "m" * 200 + "...", rule="client_requests.*"),
+                      mcp_method=long_method)
+        hostile = dict(self.record("client_request", "m" * 200 + "...", rule="client_requests.*"),
+                       mcp_method="y" * 1000)  # longer than any method the proxy names: not read
+        self.audit = self.write_log("audit.jsonl", [record, hostile])
+        code, data = self.replay_json({"default": "allow"})
+        self.assertEqual(code, 1)
+        requests = data["requests"]
+        self.assertEqual((requests["changed"], requests["not_replayed_by_reason"]),
+                         (1, {"a request whose method the log does not tell": 1}))
+        self.assertEqual(self.replay_json({"default": "allow", "client_requests": {"x/*": "block"}})[1]
+                         ["requests"]["unchanged"], 1)
+
     def test_a_request_monitor_mode_let_through_was_refused(self):
         self.refused_as_the_proxy_refuses(self.firewall(self.SECTIONS, monitor=True))
         code, out, _ = self.replay(self.SECTIONS)
@@ -553,6 +568,21 @@ class Output(ReplayTest):
         self.assertEqual(change["rule_then"], "tools.delete_file")
         self.assertIn("time", change)
         self.assertEqual(data["integrity"]["state"], "intact")
+
+    def test_it_says_which_policy_decided_the_calls_then(self):
+        self.firewall().check_call("read_file", {"path": "a"})  # under old.json
+        blocked = self.firewall().check_call("delete_file", {"path": "a"})
+        self.firewall(STRICTER).check_call("read_file", {"path": "b"})  # under another file
+        Firewall(Policy.from_dict(OLD), audit_path=self.audit, server_name="files").check_call(
+            "read_file", {"path": "c"})  # a policy built in code names none
+        code, data = self.replay_json(self.old)
+        self.assertEqual(data["policies_then"], {"same": 2, "other": 1, "none": 1})
+        code, out, _ = self.replay(self.old)
+        self.assertIn("Decided then under this policy file: 2; under another: 1; naming no policy: 1 (a record of a "
+                      "release before 0.15.0", out)
+        code, data = self.replay_json(LOOSER)
+        (change,) = [change for change in data["changes"] if change["ref"] == blocked.ref]
+        self.assertEqual(change["policy_then"], Policy.from_file(self.old).source_sha256[:12])
 
     def test_hostile_text_in_the_log_is_shown_printable(self):
         self.firewall().check_call("read\x1b[2Jfile\x07", {"path": "a"})

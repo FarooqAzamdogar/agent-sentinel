@@ -21,10 +21,15 @@ ones in brackets only when they apply):
 
     time, [server], session, event, tool, [call_id], action, [rule],
     [matched_arg], [ref], [policy], reason, [redacted], [approval],
-    [approver], [call_digest], [answer_seconds], [args], [findings], seq,
-    prev, hash, [mac]
+    [approver], [call_digest], [answer_seconds], [the caller's fields],
+    [args], [findings], seq, prev, hash, [mac]
 
-"policy" (blocks only) is the start of the policy's SHA-256. "approver" and
+"policy" is the start of the policy file's SHA-256: on every record about a
+decision since 0.15.0, on blocks only before (so an older log's allows name
+none). The caller's fields (Firewall.call_origin) are the hook's
+"mcp_source" and, since 0.15.0, the proxy's "mcp_method" (the JSON-RPC
+method a record is about, whole or not at all) and "trace" (the W3C
+traceparent a client's request carried, as sent). "approver" and
 "call_digest" (since 0.6.1) are on the records of a call a person is asked
 about: which approver the question went to, and the digest of the call that
 the question showed. A log written before has neither, and reads as before.
