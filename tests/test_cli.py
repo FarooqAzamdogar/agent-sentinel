@@ -190,6 +190,27 @@ class Version(unittest.TestCase):
                       '@FULL_COMMIT_ID"\n', install)
 
 
+class TheReadmesTableOfHookEvents(unittest.TestCase):
+    def test_it_names_every_event_each_adapter_answers(self):
+        import importlib
+
+        from agent_sentinel import claude_hooks, hosts
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        table = readme.split("\n## Which hook events each host covers\n", 1)[1].split("\n## ", 1)[0]
+        named = [(re.match(r"\| [^|]*\(`([a-z-]+)`", line), line) for line in table.splitlines()]
+        rows = {found.group(1): line for found, line in named if found is not None}
+        self.assertEqual(set(rows), set(hosts.HOSTS))
+        for name, host in hosts.HOSTS.items():
+            if host.adapter is None:  # Claude Code: the hook's own events
+                events = set(claude_hooks.HANDLED_EVENTS) | set(claude_hooks._AUDIT_EVENTS)
+            else:
+                events = set(importlib.import_module(f"agent_sentinel.{host.adapter}").ADAPTER.events)
+            for event in events:
+                with self.subTest(host=name, event=event):
+                    self.assertRegex(rows[name], rf"\b{event}\b")
+
+
 class PrintingAServerCommand(unittest.TestCase):
     def test_every_command_prints_a_server_command_the_same_way_with_tokens_redacted(self):
         from agent_sentinel import proxy_report

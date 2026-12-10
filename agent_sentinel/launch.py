@@ -19,11 +19,16 @@
                        -EncodedCommand, node -e, python -c), shell operators in arguments, sudo,
                        a download piped to a runner, a package from a git repository, a container
                        with host privileges, the host's root or its container engine's socket
-                       mounted, or without an image digest, arguments
-                       that name credential files, a whole drive or the whole home folder,
-                       and a program or argument padded to hide its end from a one-line
+                       mounted, or without an image digest, a container's bind mount that is
+                       writable, of a folder that holds an agent's settings or keys, or of a
+                       parent of the working folder or of the home folder, a server told to
+                       listen on every address (--host 0.0.0.0, a port published on 0.0.0.0),
+                       arguments that name credential files, a whole drive or the whole home
+                       folder, and a program or argument padded to hide its end from a one-line
                        view (tabs, line breaks, long runs of blanks, invisible or bidi
                        characters), quoted with its start and its end
+    listening_env      the variables of a server entry's "env" that tell it to listen on every
+                       address (HOST, MCP_HOST set to 0.0.0.0 or ::)
     sandbox_off        the options of a launch that switch a browser's or a runtime's own
                        protection off (--no-sandbox, --disable-web-security, --unsafe-perm)
     skipped_questions  the members of a server entry that let its tool calls run without the
@@ -1472,6 +1477,7 @@ _A_NUMBER = re.compile(r"[0-9][0-9.]*[A-Za-z%]{0,3}")
 # A word that is a mount or a path and never an image: "/:/host", "C:\\x:/x", "~/x", "./x", "vol:/data".
 _NEVER_AN_IMAGE = re.compile(r"[/\\~.]|[A-Za-z]:[/\\]|[^:]*:[/\\]")
 MAX_MOUNTS_CHECKED = 64  # mounts of one container checked for the host's root, home folder or engine socket
+MAX_MOUNT_PARTS = 64  # comma-separated parts of one --mount value that are read; a longer one is said to be unread
 # A container engine's socket (or Windows pipe), and the folders that hold one: a container given it can start
 # containers of its own on the host, privileged and with the host's root mounted.
 _ENGINE_SOCKETS = frozenset({"docker.sock", "podman.sock", "containerd.sock", "docker_engine"})
@@ -1510,6 +1516,7 @@ def launch_risks(words: list[str], user_home: str | None = None) -> list[str]:
         risks += _npm_program_options(commands)
         for command in (words, *commands):
             risks += _container_risks(command, user_home)
+        risks += _every_address(words, commands)
         risks += _sensitive_arguments(read[1:], user_home)
     finally:
         _CUTS.reset(noting)
@@ -2253,6 +2260,7 @@ def _after_container_options(args: list[str]) -> list[str]:
 
 def _run_options(args: list[str], user_home: str | None) -> list[str]:
     risks, index, image, mounts = [], 0, None, 0
+    writable: list[str] = []  # writable bind mounts of nothing worse: said last, as the least of the mount risks
     while index < len(args):
         word = args[index]
         if word == "--":
@@ -2293,6 +2301,10 @@ def _run_options(args: list[str], user_home: str | None) -> list[str]:
             mounts += 1
             if mounts > MAX_MOUNTS_CHECKED:
                 continue
+            if name == "--mount" and _mount_parts(value) is None:
+                risks.append(f"mounts what this check cannot read ({printable(name, limit=20)} with more than "
+                             f"{MAX_MOUNT_PARTS} parts): read the command yourself")
+                continue
             source = _mount_source(value) if name == "--mount" else _volume_source(value)
             what = _whole_folder(source, user_home) if source else None
             shown = f"({printable(name, limit=20)} {_quoted(value, 120)})"
@@ -2300,6 +2312,18 @@ def _run_options(args: list[str], user_home: str | None) -> list[str]:
                 risks.append(f"mounts {what} into the container {shown}")
             elif source and _engine_socket(source):
                 risks.append(f"mounts the container engine's socket into the container {shown}: {_ENGINE_CONTROL}")
+            elif source and _is_bind(name, value, source):
+                said = _bind_risk(source, _read_only(name, value), user_home)
+                if said is not None:
+                    risks.append(f"{said} {shown}")
+                elif not _read_only(name, value):
+                    writable.append(f"mounts {_quoted(source, 80)} writable into the container {shown}: the server "
+                                    "can change those files on this machine (add :ro if it only reads them)")
+        elif name in ("-p", "--publish") and _publishes_everywhere(value):
+            risks.append(f"publishes a port of the container on every address of this machine "
+                         f"({printable(name, limit=20)} {_quoted(value, 80)}): whatever reaches this machine over the "
+                         "network can reach the server. Publish it on 127.0.0.1 instead")
+    risks += writable
     if mounts > MAX_MOUNTS_CHECKED:
         risks.append(f"mounts {mounts} folders or files into the container, more than any real one needs, so only the "
                      f"first {MAX_MOUNTS_CHECKED} were checked")
@@ -2352,9 +2376,138 @@ def _engine_socket(source: str) -> bool:
     return normal.rstrip("/").rsplit("/", 1)[-1] in _ENGINE_SOCKETS or normal in _ENGINE_SOCKET_FOLDERS
 
 
+# What makes a mount read-only: an option of -v ("/a:/b:ro", "/a:/b:ro,z") or of --mount ("readonly", "ro",
+# "readonly=true", "ro=1"; "readonly=false" leaves it writable).
+_READ_ONLY_WORDS = frozenset({"ro", "readonly"})
+_TRUE_WORDS = frozenset({"", "1", "true"})
+# The host side of a -v that names a path, not a named volume: "/x", "./x", "../x", "~/x", "$PWD/x", "%CD%\\x",
+# "C:\\x", "\\\\server\\x". A named volume is a plain name ("data", "my_vol.1").
+_NAMED_VOLUME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# The folders the command reader keeps an agent from changing (commands._HIDDEN_FOLDERS: ".claude", ".codex",
+# ".cursor", ".vscode", ".github", ".git", ".ssh" ...), declared there once: a container given one of them reaches
+# an agent's settings and hooks, git's hooks, or keys.
+_AGENT_FOLDERS = frozenset(name.lower() for name in commands._HIDDEN_FOLDERS)
+# The working folder, as a launch command writes it at the start of a path.
+_WORKING_FOLDER = re.compile(r"(\$PWD|\$\{PWD\}|\$\(pwd\)|%CD%|\$\{workspaceFolder\}|\.)(?=[\\/]|\Z)",
+                             re.IGNORECASE)
+
+
+def _is_bind(name: str, value: str, source: str) -> bool:
+    """Whether a mount gives the container a folder or file of this machine (a bind), not a named volume."""
+    if name == "--mount":
+        kinds = [part.partition("=")[2].strip().lower() for part in _mount_parts(value) or ()
+                 if part.partition("=")[0].strip().lower() == "type"]
+        return kinds == ["bind"]
+    return not _NAMED_VOLUME.fullmatch(source.strip().strip("\"'"))
+
+
+def _read_only(name: str, value: str) -> bool:
+    """Whether a -v or --mount value makes the mount read-only."""
+    if name == "--mount":
+        for part in _mount_parts(value) or ():
+            key, _, found = part.partition("=")
+            if key.strip().lower() in _READ_ONLY_WORDS and found.strip().lower() in _TRUE_WORDS:
+                return True
+        return False
+    rest = value[2:] if re.match(r"[A-Za-z]:[\\/]", value) else value
+    options = rest.rsplit(":", 1)[-1] if rest.count(":", 0, MAX_PATH_CHARS * 2) >= 2 else ""
+    return any(option.strip().lower() in _READ_ONLY_WORDS for option in options[:MAX_PATH_CHARS].split(","))
+
+
+def _bind_risk(source: str, read_only: bool, user_home: str | None) -> str | None:
+    """What a bind mount gives the container beyond the files it names, or None: a folder that holds an agent's
+    settings, hooks or keys (the command reader's own hidden folders, commands._HIDDEN_FOLDERS), a parent of the
+    working folder, or a folder that holds the home folder."""
+    text = source.strip().strip("\"'")
+    if not text or len(text) > MAX_PATH_CHARS:
+        return None
+    how = "read-only" if read_only else "writable"
+    parts = [part.lower() for part in re.split(r"[\\/]", text)]
+    named = next((part for part in parts if part in _AGENT_FOLDERS), None)
+    if named is not None:
+        return (f"mounts {_quoted(text, 80)} ({how}) into the container: {named} is a folder agent-sentinel keeps "
+                "an agent from changing (settings, hooks, keys), which the server can then "
+                + ("read" if read_only else "read and change"))
+    # A launch may be read on another system than the one it is for, so a path is full by either's rules.
+    absolute = text.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", text) is not None
+    relative = _WORKING_FOLDER.sub(".", text, count=1).replace("\\", "/")
+    if not absolute and not text.startswith("~") and posixpath.normpath(relative).startswith(".."):
+        return (f"mounts {_quoted(text, 80)} ({how}), a parent of the working folder, into the container: the "
+                "server reaches the other projects beside this one")
+    if user_home and absolute:
+        folder = posixpath.normpath(text.replace("\\", "/").lower()).rstrip("/")
+        own = posixpath.normpath(user_home.replace("\\", "/").lower()).rstrip("/")
+        if folder and own.startswith(folder + "/"):
+            return (f"mounts {_quoted(text, 80)} ({how}), a folder that holds the home folder, into the container: "
+                    "the server reaches every file of this account")
+    return None
+
+
+def _publishes_everywhere(value: str) -> bool:
+    """Whether a -p value publishes the port on every address of this machine, as it says itself:
+    "0.0.0.0:8080:80", "[::]:8080:80", "::":8080:80" (one without an address, "8080:80", is not read)."""
+    text = value.strip().strip("\"'")
+    return any(text.startswith(address + ":") for address in ("0.0.0.0", "[::]", "::"))
+
+
+# ---- a server told to listen on every address -------------------------------------------------
+
+# The options a server takes its listening address from, and the variables (HOST, MCP_HOST) of its environment.
+# Inside a container, listening on every address is what a server must do to be reached at all, so the words
+# of a container's own command are not read: what it publishes (-p) is what counts there (_run_options).
+LISTEN_OPTIONS = ("--host", "--bind", "-H")
+LISTEN_VARIABLES = ("HOST", "MCP_HOST")
+_EVERY_ADDRESS = re.compile(r"(?:0\.0\.0\.0|::|\[::\])(?::[0-9]{1,5})?")
+_LISTEN = "has the server listen on every address of this machine"
+_LISTEN_ADVICE = "whatever reaches this machine over the network can reach the server. Bind it to 127.0.0.1"
+
+
+def _every_address(words: list[str], commands: list[list[str]]) -> list[str]:
+    """`--host 0.0.0.0`, `--bind=[::]:8000`, `-H ::`, and `HOST=0.0.0.0` in front of a program (env HOST=...),
+    in the launch or a command behind its wrappers; never in a container's own command (LISTEN_OPTIONS)."""
+    found = []
+    for command in (words, *commands):
+        if any(program_name(word) in _CONTAINER for word in command[:MAX_OPTIONS_SCANNED]):
+            continue
+        for index, word in enumerate(command[:MAX_WORDS_LINTED]):
+            name, equals, value = word.partition("=")
+            if word in LISTEN_OPTIONS and index + 1 < len(command):
+                name, value = word, command[index + 1]
+            elif not equals or name not in (*LISTEN_OPTIONS, *LISTEN_VARIABLES):
+                continue
+            if _EVERY_ADDRESS.fullmatch(value.strip().strip("\"'")):
+                found.append(f"{_LISTEN} ({_quoted(word if equals else f'{word} {value}', 80)}): {_LISTEN_ADVICE}")
+    return found
+
+
+def listening_env(entry: object) -> list[str]:
+    """For a server entry whose "env" sets HOST or MCP_HOST to 0.0.0.0 or :: (LISTEN_VARIABLES): what it means.
+
+    Read as the entry writes it, whatever program the entry starts (for a container, its engine gets the
+    variable, and passes it on only where an -e option names it).
+    """
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return []
+    found = []
+    for name, value in itertools.islice(env.items(), MAX_ENTRY_VARIABLES):
+        if (isinstance(name, str) and name.upper() in LISTEN_VARIABLES and isinstance(value, str)
+                and _EVERY_ADDRESS.fullmatch(value.strip()[:64])):
+            found.append(f"{_LISTEN} ({printable(name, limit=40)}={printable(value.strip(), limit=40)} in its "
+                         f"\"env\"): {_LISTEN_ADVICE}")
+    return found
+
+
+def _mount_parts(value: str) -> list[str] | None:
+    """The comma-separated parts of a --mount value; None for one with more than MAX_MOUNT_PARTS (no real one has),
+    which is not read: splitting a hostile one whole took seconds."""
+    parts = value.split(",", MAX_MOUNT_PARTS)
+    return parts if len(parts) <= MAX_MOUNT_PARTS else None
+
+
 def _mount_source(value: str) -> str:
     """The host side of a --mount value: "type=bind,source=/,target=/host" -> "/"."""
-    for part in value.split(","):
+    for part in _mount_parts(value) or ():
         key, _, found = part.partition("=")
         if key.strip().lower() in ("source", "src"):
             return found.strip()

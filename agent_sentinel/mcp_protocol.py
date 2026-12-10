@@ -323,6 +323,34 @@ def request_scope(message: JsonObject) -> tuple[tuple[str, str | int] | None, bo
     return token, LOG_LEVEL_KEY in meta and message.get("method") != SUBSCRIPTIONS_LISTEN
 
 
+# A W3C Trace Context "traceparent" (www.w3.org/TR/trace-context): version, trace-id, parent-id and flags, each
+# in lowercase hex, 55 characters in all ("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"). A client may
+# put one in a request's params._meta; the proxy records it on the request's audit records (the "trace" field)
+# and changes nothing in the message. Version "ff" and an id of zeros are not valid; a later version may add
+# fields after a "-", and then the first 55 characters are what is kept.
+TRACEPARENT_KEY = "traceparent"
+TRACEPARENT_CHARS = 55
+_TRACEPARENT = re.compile(r"([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}")
+MAX_TRACEPARENT_CHARS = 512  # of a traceparent that is looked at; a longer one is not recorded
+
+
+def traceparent(message: Any) -> str | None:
+    """The W3C traceparent a message carries in params._meta, as text of TRACEPARENT_CHARS characters; None when
+    it has none, or one that is not in the W3C form (which is then simply not recorded)."""
+    params = message.get("params") if isinstance(message, dict) else None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    value = meta.get(TRACEPARENT_KEY) if isinstance(meta, dict) else None
+    if not isinstance(value, str) or len(value) > MAX_TRACEPARENT_CHARS:
+        return None
+    found = _TRACEPARENT.match(value)
+    if found is None or found.group(1) == "ff" or set(found.group(2)) == {"0"} or set(found.group(3)) == {"0"}:
+        return None
+    rest = value[TRACEPARENT_CHARS:]
+    if rest and (found.group(1) == "00" or not rest.startswith("-")):
+        return None
+    return value[:TRACEPARENT_CHARS]
+
+
 def _check_request_state(state: Any) -> None:
     # Opaque to the client, which must echo it unchanged: only its type and size are checked.
     if not isinstance(state, str):

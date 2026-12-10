@@ -503,13 +503,13 @@ class OtherSpellings(unittest.TestCase):
             with self.subTest(mount=mount):
                 found = risks("docker", "run", *mount, digest)
                 self.assertTrue(any("in effect is root on the host" in risk for risk in found), found)
-        for mount in (["-v", "/srv/data:/data"], ["-v", "/var/run/app.pid:/p"], ["--use-api-socket=false"]):
+        for mount in (["-v", "/srv/data:/data:ro"], ["-v", "/var/run/app.pid:/p:ro"], ["--use-api-socket=false"]):
             with self.subTest(mount=mount):
                 self.assertEqual(risks("docker", "run", *mount, digest), [])
 
     def test_mounts_beyond_the_ones_checked_are_said_to_be(self):
         digest = "img@sha256:" + "e" * 64
-        many = ["-v", "/srv/a:/a"] * launch.MAX_MOUNTS_CHECKED + ["-v", "/var/run/docker.sock:/s"]
+        many = ["-v", "/srv/a:/a:ro"] * launch.MAX_MOUNTS_CHECKED + ["-v", "/var/run/docker.sock:/s"]
         found = risks("docker", "run", *many, digest)
         checked = launch.MAX_MOUNTS_CHECKED
         self.assertEqual(found, [f"mounts {checked + 1} folders or files into the container, more than any real one "
@@ -533,6 +533,118 @@ class OtherSpellings(unittest.TestCase):
             launch_risks(words, user_home=HOME)
             launch.runner_packages(words)
             launch_identity("C:/x/" + words[0], words)
+            self.assertLess(time.perf_counter() - started, 2)
+
+
+class ListeningAndMounts(unittest.TestCase):
+    """0.15.0: a server told to listen on every address, and what a container's bind mounts give it."""
+
+    DIGEST = "img@sha256:" + "c" * 64
+
+    def test_a_server_told_to_listen_on_every_address(self):
+        for words in (("uvx", "mcp-server-x==1.0.0", "--host", "0.0.0.0"), ("node", "s.js", "--bind=[::]:8000"),
+                      ("python", "-m", "srv", "-H", "::"), ("node", "s.js", "--host=0.0.0.0:3000"),
+                      ("env", "HOST=0.0.0.0", "node", "s.js"), ("env", "MCP_HOST=::", "node", "s.js"),
+                      ("cmd", "/c", "node s.js --host 0.0.0.0"), ("bash", "-c", "exec node s.js --bind '0.0.0.0'")):
+            with self.subTest(words=words):
+                found = risks(*words)
+                self.assertTrue(any(risk.startswith("has the server listen on every address of this machine")
+                                    for risk in found), found)
+                self.assertTrue(any("Bind it to 127.0.0.1" in risk for risk in found))
+
+    def test_everyday_addresses_and_other_options_are_not_reported(self):
+        for words in (("node", "s.js", "--host", "127.0.0.1"), ("node", "s.js", "--host", "localhost"),
+                      ("node", "s.js", "--bind", "::1"), ("node", "s.js", "--port", "0"),
+                      ("curl", "-H", "Accept: 0.0.0.0"), ("node", "s.js", "--host"),
+                      ("node", "s.js", "--hostname", "0.0.0.0"), ("node", "s.js", "0.0.0.0"),
+                      ("env", "PORT=0.0.0.0", "node", "s.js"),
+                      # inside a container a server must listen on every address to be reached at all
+                      ("docker", "run", "-i", "-e", "HOST=0.0.0.0", self.DIGEST, "--host", "0.0.0.0"),
+                      ("sudo", "docker", "run", "-i", self.DIGEST, "--host", "0.0.0.0"),
+                      ("docker", "run", "-i", "-p", "127.0.0.1:8080:80", self.DIGEST)):
+            with self.subTest(words=words):
+                self.assertFalse(any("every address" in risk for risk in risks(*words)), risks(*words))
+
+    def test_a_port_a_container_publishes_on_every_address(self):
+        for port in ("0.0.0.0:8080:80", "[::]:8080:80", "--publish=0.0.0.0:1:2"):
+            with self.subTest(port=port):
+                words = ("docker", "run", "-i", port, self.DIGEST) if port.startswith("-") else (
+                    "docker", "run", "-i", "-p", port, self.DIGEST)
+                found = risks(*words)
+                self.assertTrue(any(risk.startswith("publishes a port of the container on every address")
+                                    for risk in found), found)
+
+    def test_a_writable_bind_mount_is_reported_and_a_read_only_one_or_a_volume_is_not(self):
+        for mount in (["-v", "/srv/data:/data"], ["-v", "/srv/data:/data:rw"], ["--volume=./out:/out"],
+                      ["-v", "C:\\work\\out:/out"], ["--mount", "type=bind,src=/srv,dst=/s"],
+                      ["--mount", "type=bind,src=/srv,dst=/s,readonly=false"], ["-v", "$PWD:/work"]):
+            with self.subTest(mount=mount):
+                found = risks("docker", "run", "-i", *mount, self.DIGEST)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("writable into the container", found[0])
+                self.assertIn("add :ro if it only reads them", found[0])
+        for mount in (["-v", "/srv/data:/data:ro"], ["-v", "/srv/data:/data:ro,z"], ["-v", "C:\\work:/w:ro"],
+                      ["--mount", "type=bind,src=/srv,dst=/s,readonly"], ["--mount", "type=bind,src=/srv,dst=/s,ro=1"],
+                      ["-v", "data:/data"], ["-v", "my_vol.1:/data"], ["--mount", "type=volume,src=/v,dst=/v"],
+                      ["--mount", "src=v,dst=/v"], ["--tmpfs", "/tmp"]):
+            with self.subTest(mount=mount):
+                self.assertEqual(risks("docker", "run", "-i", *mount, self.DIGEST), [])
+
+    def test_an_agent_folder_or_a_parent_of_the_working_or_home_folder_is_reported_writable_or_not(self):
+        cases = (
+            ([f"{HOME}/.claude:/root/.claude"], ".claude is a folder agent-sentinel keeps an agent from changing"),
+            ([f"{HOME}/.claude:/root/.claude:ro"], "(read-only) into the container: .claude"),
+            (["./.git/hooks:/h"], ".git is a folder agent-sentinel keeps"),
+            (["$PWD/.vscode:/v:ro"], ".vscode is a folder"),
+            (["C:\\Users\\me\\.codex:/c"], ".codex is a folder"),
+            (["..:/up"], "a parent of the working folder"),
+            (["${PWD}/../..:/up:ro"], "a parent of the working folder"),
+            (["%CD%\\..:/up"], "a parent of the working folder"),
+        )
+        for mount, said in cases:
+            with self.subTest(mount=mount):
+                found = risks("docker", "run", "-i", "-v", *mount, self.DIGEST)
+                self.assertTrue(any(said in risk for risk in found), found)
+                self.assertFalse(any("add :ro" in risk for risk in found))  # said once, as the worse risk
+        holder = "C:/Users" if os.name == "nt" else "/home"
+        found = launch_risks(["docker", "run", "-i", "-v", f"{holder}:/u:ro", self.DIGEST], user_home=HOME)
+        self.assertTrue(any("a folder that holds the home folder" in risk for risk in found), found)
+        self.assertEqual(launch_risks(["docker", "run", "-v", f"{holder}x:/u:ro", self.DIGEST], user_home=HOME), [])
+
+    def test_a_mount_with_more_parts_than_are_read_is_said_to_be_unread(self):
+        hidden = ",".join(["z=1"] * launch.MAX_MOUNT_PARTS) + ",type=bind,src=/,dst=/h"
+        found = risks("docker", "run", "--mount", hidden, self.DIGEST)
+        self.assertEqual(found, [f"mounts what this check cannot read (--mount with more than {launch.MAX_MOUNT_PARTS} "
+                                 "parts): read the command yourself"])
+
+    def test_an_agent_folder_comes_before_a_writable_project_mount(self):
+        found = risks("docker", "run", "-i", "-v", "$PWD:/work", "-v", f"{HOME}/.claude:/c", self.DIGEST)
+        self.assertIn(".claude", found[0])
+        self.assertIn("$PWD writable", found[1])
+
+    def test_the_folders_are_the_command_reader_s_own(self):
+        from agent_sentinel import commands
+        self.assertEqual(launch._AGENT_FOLDERS, frozenset(name.lower() for name in commands._HIDDEN_FOLDERS))
+        for name in (".claude", ".codex", ".cursor", ".vscode", ".github", ".git", ".gemini", ".ssh"):
+            self.assertIn(name, launch._AGENT_FOLDERS)
+
+    def test_the_entry_s_env_that_tells_it_to_listen_on_every_address(self):
+        found = launch.listening_env({"env": {"HOST": "0.0.0.0", "MCP_HOST": " :: ", "PORT": "0.0.0.0",
+                                              "host": "[::]:9", "OTHER_HOST": "0.0.0.0"}})
+        self.assertEqual(len(found), 3, found)
+        self.assertTrue(all(text.startswith("has the server listen on every address") for text in found))
+        for entry in ({}, {"env": {"HOST": "127.0.0.1"}}, {"env": "HOST=0.0.0.0"}, {"env": {"HOST": 0}}, None, [],
+                      {"env": {"HOST": "0.0.0.0" + "0" * 100_000}}):
+            with self.subTest(entry=str(entry)[:60]):
+                self.assertEqual(launch.listening_env(entry), [])
+
+    def test_hostile_mounts_and_options_stay_fast(self):
+        for words in (["docker", "run"] + ["-v", "./" + "../" * 100_000 + ":/x"] * 64 + [self.DIGEST],
+                      ["docker", "run"] + ["--mount", "type=bind," * 100_000 + "src=/x"] * 64 + [self.DIGEST],
+                      ["node", "s.js"] + ["--host", "0" * 1_000_000] * 200 + ["--bind"] * 4000,
+                      ["env"] + ["HOST=" + ":" * 100_000] * 60 + ["node"]):
+            started = time.perf_counter()
+            launch_risks(words, user_home=HOME)
             self.assertLess(time.perf_counter() - started, 2)
 
 

@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Sequence
 
-from .auditlog import CHAIN_START, PROTOCOL, SESSION_END, SESSION_START, parse_record  # noqa: F401
+from .auditlog import CHAIN_START, META_EVENTS, PROTOCOL, SESSION_END, SESSION_START, parse_record  # noqa: F401
 from .auditlog import file_head, iter_whole_file, read_again_if_changed
 from .digests import hmac_sha256, sha256
 from .filelock import lock_file, unlock_file
@@ -107,6 +107,12 @@ MAX_KEY_FILE_BYTES = 1024
 _KEY_ID_LABEL = b"agent-sentinel audit key id"
 # How many problems a check keeps the text of (all of them are counted).
 MAX_PROBLEMS_KEPT = 20
+# How many different policies a check counts the records of ("policy": the start of the policy's SHA-256);
+# the records that name another one past these are counted together.
+MAX_POLICIES_COUNTED = 64
+_POLICY_HASH = re.compile(r"[0-9a-f]{12}")
+# A "trace" as the proxy writes it (mcp_protocol.traceparent): a W3C traceparent of 55 characters.
+_TRACE = re.compile(r"[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
 
 # The largest seq the chain fields hold: 18 digits (_TRAILER). The writer never links to a line whose seq
 # leaves no room for the records after it (see _read_tail), so it never writes a seq it could not read back.
@@ -550,6 +556,13 @@ class ChainReport:
     macs_present: int = 0  # chained records that carry a MAC
     key_given: bool = False
     notes: list[str] = field(default_factory=list)
+    # What the chained records about a decision (not META_EVENTS) say of the policy that decided them: the
+    # count of each "policy" (since 0.15.0 on every such record, before on blocks only), those past
+    # MAX_POLICIES_COUNTED others, and those that name none; and how many records carry a client's "trace".
+    policies: dict[str, int] = field(default_factory=dict)
+    other_policies: int = 0
+    without_policy: int = 0
+    traced: int = 0
 
     @property
     def state(self) -> str:
@@ -669,6 +682,7 @@ class ChainChecker:
         if report.first_seq is None:
             report.first_seq = trailer.seq
         report.last_seq, report.last_hash = trailer.seq, trailer.digest
+        self._tally(record)
         return record
 
     def finish(self) -> ChainReport:
@@ -680,6 +694,22 @@ class ChainChecker:
                 f"{', '.join(sorted(self._other_keys)[:3])}): those records were signed with a different key"
             )
         return self.report
+
+    def _tally(self, record: dict[str, Any]) -> None:
+        """Count what a chained record names: the policy that decided it, and the trace a client sent."""
+        report = self.report
+        if isinstance(record.get("trace"), str) and _TRACE.fullmatch(record["trace"]):
+            report.traced += 1
+        event = record.get("event")
+        if isinstance(event, str) and event in META_EVENTS:  # a record can hold any type: never hash a list
+            return
+        policy = record.get("policy")
+        if not isinstance(policy, str) or not _POLICY_HASH.fullmatch(policy):
+            report.without_policy += 1
+        elif policy in report.policies or len(report.policies) < MAX_POLICIES_COUNTED:
+            report.policies[policy] = report.policies.get(policy, 0) + 1
+        else:
+            report.other_policies += 1
 
     # ---- one line ----
 

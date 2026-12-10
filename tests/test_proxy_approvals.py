@@ -130,6 +130,18 @@ class HoldingACall(ApprovalTest):
         h.from_server(reply(1, text_result("sent")))
         self.assertEqual(h.sent_to_client()[0]["result"]["content"][0]["text"], "sent")
 
+    def test_the_records_of_a_held_call_carry_its_method_and_trace_from_the_worker_thread_too(self):
+        traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        h = self.proxy(FakeApprover())
+        message = call(1, "send_email", EMAIL)
+        message["params"]["_meta"] = {"traceparent": traceparent}
+        h.from_client(message)
+        self.settled(h)
+        records = read_audit(self.audit)
+        self.assertEqual([record["action"] for record in records], ["ask", "allow"])
+        for record in records:
+            self.assertEqual((record["mcp_method"], record["trace"]), ("tools/call", traceparent))
+
     def test_a_refused_call_never_reaches_the_server_and_carries_the_ref_of_the_wait(self):
         h = self.proxy(FakeApprover(approved=False))
         h.from_client(call(1, "send_email", EMAIL))
