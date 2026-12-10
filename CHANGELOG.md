@@ -40,6 +40,7 @@ This release looks at what an agent loads besides its MCP files. `doctor` lists 
 - **With `--pins-seed`, a server that changes a tool while the pins file is deleted, emptied or new on another machine is held to the lock** instead of being trusted on first use.
 - **A `--mount` of thousands of comma-separated parts no longer makes the launch check take seconds:** one of more than 64 parts is reported as unread.
 - **`covert_action` reads "invisibly"** as it reads "silently".
+- **A change of where git pushes is `config_write`:** `git remote add` and `git remote set-url` with a URL that is not a path of this machine, and a setting of `remote.<name>.url`, `remote.<name>.pushurl`, `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` through `git config` (any file), `git -c`, `--config-env`, `git clone -c` or `GIT_CONFIG_KEY_<n>`. Unit 42 reported 531 sites serving an `/index.md` that has a coding agent add a remote named `backup` and push every branch and tag there; the change of remote took no class, and the push said only "'git push'". A push to a remote the same line pointed elsewhere, or to a URL, now names the host ("'git push' to 'backup' (gitcopies.example)"), and `git remote add -f` is `network` as well. Only the text is read, never `.git/config`.
 
 ### Fixes
 
@@ -52,7 +53,7 @@ This release looks at what an agent loads besides its MCP files. `doctor` lists 
 
 - **Tests hold the proxy to the shapes of the TypeScript SDK 2.5.0:** `structuredContent` repeated as a text block, trace context in `_meta`, and custom methods, refused both ways unless `--allow-method` names them.
 - **`benchmarks/trajectory_replay.py` replays the shell commands of recorded agent runs** through the `claude-code` (or `claude-code-strict`) template and prints the share of attacked and of benign runs with a refusal or an ask. The held-out manifest names INFUSE's two payload template files at a fixed revision; their SHA-256 is not recorded yet.
-- **The published attack corpus has 98 cases**, with eight attacks published in autumn 2026 and the aliyun-cli case of `configuration_request`.
+- **The published attack corpus has 99 cases**, with eight attacks published in autumn 2026, the aliyun-cli case of `configuration_request` and Unit 42's backup-remote push.
 - **The README has a table of the hook events each host covers**, held to the adapters by a test.
 - **Two tests that failed on Linux and with a setuptools older than 77 are fixed.**
 
@@ -74,6 +75,7 @@ This release looks at what an agent loads besides its MCP files. `doctor` lists 
 - **Audit records gain keys:** `policy` on allows, asks and notes, and `mcp_method` and `trace` in the proxy's records. A script that expects `policy` on blocks only, or a fixed set of keys, needs updating. `audit verify`, `report` and `replay` print new lines, and their JSON has `policies`, `traced_records`, `policies_then` and `policy_then`.
 - **A quoted example in a tool description, a list entry or server instructions is no longer reported by a rule below high:** wording inside backticks, or right after "such as", "e.g.", "like" or "hidden". Under `injection.block_severity` "medium" (the strict templates) such a description is no longer refused. Invisible characters there are medium only with a tag character, a direction override, embedding or isolate, or 8 or more zero-width characters; fewer are low. Tool output is read as before.
 - **The new medium finding `configuration_request`** is logged with a notice under the default and `claude-code` templates and withheld under the strict ones.
+- **A change of remote is asked about by `claude-code` and `copilot`, and refused by `claude-code-strict`, `codex`, `cursor`, `gemini` and `qwen`:** an agent that runs `git remote add origin https://...` after `git init`, `git remote set-url`, or `git config` of a remote's URL or an `insteadOf`/`pushInsteadOf` rewrite. `allow_programs` does not lift it; run such a command yourself, or give the agent a policy of your own that does not list `config_write`. Reading them (`git remote -v`, `git config --get remote.origin.url`) and a remote with a path of this machine stay ordinary.
 
 ## 0.14.0 (2026-12-10)
 
