@@ -3,8 +3,8 @@ and written out. The judgement is hosts.py's.
 
 Written from GitHub's hooks reference for Copilot, the Copilot CLI's
 changelog up to 1.0.119 and VS Code's hooks page, as they were read on
-2026-12-03. It has NOT been run against Copilot: nothing here was tried with
-a real `copilot`.
+2026-12-03; the hooks reference was read again on 2026-12-10. It has NOT been
+run against Copilot: nothing here was tried with a real `copilot`.
 
 Which of Copilot's two payloads this module reads, and why
 ---------------------------------------------------------
@@ -39,8 +39,12 @@ postToolUse   those and `toolResult`: {"resultType": "success", "textResultForLl
               Copilot sends it only for a call that succeeded. The text is scanned (hosts.judge_result).
 sessionStart  `source`: startup, resume or new.
 
-Every other event is refused: permissionRequest has no documented input, and
-nothing a hook answers to postToolUseFailure changes what the model reads.
+Every other event is refused. permissionRequest: the reference documents no
+input for it but one key, `requestSandboxBypass: true` in `toolInput` on a
+request to escape the sandbox, for which "a hook `allow` does not pre-approve
+the request or short-circuit the user prompt" (read 2026-12-10); the rest of
+what it carries is not known, so it is refused still. postToolUseFailure:
+nothing a hook answers to it changes what the model reads.
 
 The arguments the policy judges, by tool (judged_arguments)
 ----------------------------------------------------------
@@ -93,8 +97,10 @@ Failing closed
 Whatever goes wrong inside the hook is one of the refusals above. Outside it
 Copilot decides: a hook that crashes or exits with another code denies a
 preToolUse call (CLI 1.0.57 and later), but one that runs past its
-`timeoutSec` lets the call run, and no setting changes that. See "GitHub
-Copilot hooks" in SECURITY.md.
+`timeoutSec` lets the call run, and no setting changes that. This is a command
+hook: an HTTP hook, which Copilot also runs, is "fail-open" for preToolUse on
+a network error, a timeout or a non-2xx answer (the hooks reference, read
+2026-12-10). See "GitHub Copilot hooks" in SECURITY.md.
 """
 
 from __future__ import annotations

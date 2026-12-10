@@ -211,15 +211,18 @@ def _padded(words: list[str]) -> list[str]:
             "CVE-2026-149027): read it whole"]
 
 
-# While launch_risks reads a command, a bound that ends some reading before the command's end notes it here.
-_CUTS: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("agent_sentinel_launch_cuts", default=None)
+# While launch_risks reads a command, a bound that ends some reading before the command's end notes it here, and
+# so does a wrapper whose words the reader does not know: each says why (_BOUND, _UNKNOWN_LAUNCHCTL_OPTION).
+_CUTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("agent_sentinel_launch_cuts", default=None)
+_BOUND = "bound"
+_UNKNOWN_LAUNCHCTL_OPTION = "launchctl option"
 
 
-def _cut_short() -> None:
-    """Note that a bound ended the reading of a command early; launch_risks then says that only part was checked."""
+def _cut_short(why: str = _BOUND) -> None:
+    """Note that the reading of a command ended early, and why; launch_risks then says that only part was checked."""
     noted = _CUTS.get()
-    if noted is not None and not noted:
-        noted.append(True)
+    if noted is not None and why not in noted:
+        noted.append(why)
 
 
 # ---- the program a word names -----------------------------------------------------------------
@@ -376,7 +379,7 @@ def _behind_launchctl(args: list[str]) -> list[list[str]] | None:
     try:
         found = commands.launchctl_program(args)
     except commands.Unreadable:
-        _cut_short()
+        _cut_short(_UNKNOWN_LAUNCHCTL_OPTION)
         return None
     return [found[0]] if found is not None else None
 
@@ -1500,7 +1503,7 @@ def launch_risks(words: list[str], user_home: str | None = None) -> list[str]:
         folder = home.user_folder()
         user_home = str(folder) if folder is not None else None
     read, too_long = _read_part(words)
-    cuts: list[bool] = []
+    cuts: list[str] = []
     noting = _CUTS.set(cuts)
     try:
         commands = commands_run(words)
@@ -1520,7 +1523,11 @@ def launch_risks(words: list[str], user_home: str | None = None) -> list[str]:
         risks += _sensitive_arguments(read[1:], user_home)
     finally:
         _CUTS.reset(noting)
-    if more_words or cuts:  # first, so that it is never among the risks left out
+    # First, so that they are never among the risks left out.
+    if _UNKNOWN_LAUNCHCTL_OPTION in cuts:
+        risks.insert(0, "runs a program through launchctl with an option this check does not know, so what it runs "
+                        "was not checked: read it yourself")
+    if more_words or _BOUND in cuts:
         risks.insert(0, "is longer than this check reads (more than "
                         f"{MAX_WORDS_LINTED} words, {MAX_OPTIONS_SCANNED} options in a row, {MAX_COMMANDS} commands, "
                         f"{MAX_WRAPPERS} wrappers in a row or {MAX_COMMAND_STRING_CHARS} characters of a command "
