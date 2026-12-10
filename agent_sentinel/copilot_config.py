@@ -2,8 +2,10 @@
 
 Written from GitHub's hooks reference for Copilot, the Copilot CLI's
 configuration-folder reference, its changelog up to 1.0.119 and VS Code's
-hooks pages, as they were read on 2026-12-03. It has NOT been run against
-Copilot, and nothing here starts `copilot`, `gh` or `code`.
+hooks pages, as they were read on 2026-12-03; the hooks reference and the
+changelog up to 1.0.124 were read again on 2026-12-10 (see "Read again"
+below). It has NOT been run against Copilot, and nothing here starts
+`copilot`, `gh` or `code`.
 
 The files (copilot_home, policy_folder, managed_settings_file)
 --------------------------------------------------------------
@@ -57,6 +59,23 @@ is skipped), and an administrator's "allowManagedHooksOnly" and
 is "cannot tell", which counts against the installation. Whether Copilot
 trusts a folder is in its config.json under a key its documentation does not
 name, so doctor says that it cannot tell.
+
+Read again on 2026-12-10
+------------------------
+The hooks reference now has HTTP hooks too, and says "HTTP `preToolUse`
+hooks are fail-open": "a network error, timeout, or non-2xx response falls
+through to the default permission flow". `hook install copilot` writes
+command hooks only, which the reference calls "fail-closed on errors" for
+preToolUse, and doctor reports an entry of any other "type" as one Copilot
+does not run as a command. The reference also says "The CLI no longer reads
+`~/.copilot/config.json` for hooks": doctor never read hooks there, and reads
+STATE_FILE only to name it as where the trusted folders are kept. From 1.0.124
+(2026-12-09) the CLI starts "built-in, trusted project, repository-enabled
+plugin, managed, and SDK-host extensions without a launch prompt". An
+extension is code that runs with the user's privileges, and what it does
+outside a tool call reaches no hook: a write into a repository's
+`.github/extensions` is `config_write`, and `scan-repo` names the extensions
+a repository ships.
 
 Bounds: config_file's for one file, MAX_HOOK_FILES files of a folder,
 control_plane.MAX_HOOK_ENTRIES entries of one file.
