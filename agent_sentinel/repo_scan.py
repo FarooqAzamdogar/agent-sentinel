@@ -3847,8 +3847,7 @@ def _without_comment(text: str) -> str:
 
 def _key_text(key: str) -> str:
     if key[:1] in "\"'":
-        value, at = _quoted(key, 0)
-        return value
+        return _quoted(key, 0)[0]
     return key.strip()
 
 

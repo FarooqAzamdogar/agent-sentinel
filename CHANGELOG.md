@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.15.1 (2026-12-11)
+
+A small release about Codex's command line. Everything written by 0.15.0 keeps working.
+
+### Fixes
+
+- **`codex --enable FEATURE` and `--disable FEATURE` are `config_write`, like `codex -c`.** Codex's command-line reference says they translate to `-c features.<name>=true` and `=false`, so `codex --disable hooks exec ...` started Codex with a setting changed for the run and was not asked about.
+- **`codex features enable` and `disable` are `config_write`.** They write a feature flag into `$CODEX_HOME/config.toml` for every later session. `codex features list` stays ordinary.
+- **Where the agent programs' options were read is now recorded.** Claude Code's `--plugin-dir`, `--plugin-url`, `--mcp-config`, `--settings` and `--setting-sources`, and Codex's `-c`, `--config`, `--enable`, `--disable` and `features`, were read again in the programs' command-line references on 2026-12-11. SECURITY.md no longer says the settings options were added from memory.
+
+### Changes that may need action
+
+- A command line that runs `codex --enable`, `codex --disable` or `codex features enable` or `disable` is now asked about, or refused by the strict template. Add an allow entry if your agent runs one on purpose.
+
 ## 0.15.0 (2026-12-10)
 
 This release looks at what an agent loads besides its MCP files. `doctor` lists the servers and hooks of installed plugins and extensions, Codex's and Claude Code's own settings, and tool names that clash across servers; `scan-repo` reads plugin and extension manifests, marketplaces, `server.json`, the frontmatter of skills, commands and agents, more hosts' settings and compiled code beside a skill. The command reader gains a seventh class, `destructive`, for commands that lose work for good, and asks about an agent started with its checks off, a variable set for later sessions and a command retried outside Claude Code's sandbox. The proxy can be held to a reviewed tool lock and to pins of a maximum age. A call refused because nobody could be asked can be allowed once by a person in a terminal, and a flow rule can leave alone a value the user typed. Audit records name the policy of every decision. Policies, pins files, audit logs, session files and wrapped entries written by 0.14.0 keep working, but a pins file or session file written by 0.15.0, and a policy that uses its new keys, are refused by earlier versions. Read "Changes that may need action" before you upgrade.

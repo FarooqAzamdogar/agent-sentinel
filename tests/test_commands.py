@@ -3104,6 +3104,13 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
         "codex --config=features.hooks=false exec hi",
         "codex -cfeatures.hooks=false exec hi",
         "codex exec -c model=o3 'fix the tests'",
+        # --enable and --disable are -c features.<name>=true and =false; "features" writes config.toml.
+        "codex --disable hooks exec hi",
+        "codex --enable=some_feature",
+        "codex exec --DISABLE hooks 'fix the tests'",
+        "codex features disable hooks",
+        "codex features enable some_feature",
+        "codex --cd ./repo features disable hooks",
         "claude mcp add --transport http notion https://mcp.notion.com/mcp",
         "claude mcp add --env AIRTABLE_API_KEY=YOUR_KEY --transport stdio airtable -- npx -y airtable-mcp-server",
         "claude mcp add-json example '{\"command\":\"npx\",\"args\":[\"-y\",\"some-server\"]}'",
@@ -3152,6 +3159,9 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
         "claude",
         "codex mcp list",
         "codex mcp get docs --json",
+        "codex features list",
+        "codex features --help",
+        "codex exec 'should I run codex features disable hooks?'",
         "codex -C ./repo exec 'fix the tests'",  # -C is the folder to work in, -c a configuration key
         "codex exec 'what does --config do?'",
         "claude -p 'what does --settings do?'",
@@ -3254,6 +3264,8 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
             ("claude --Settings=x.json", "'claude --settings', which changes what the agent loads"),
             ("codex -cfeatures.hooks=false exec hi", "'codex -c', which changes what the agent loads"),
             ("codex --config a=b exec hi", "'codex --config', which changes what the agent loads"),
+            ("codex --disable hooks exec hi", "'codex --disable', which changes what the agent loads"),
+            ("codex features disable hooks", "'codex features disable', which changes what the agent loads"),
             ("gemini mcp add x y", "'gemini mcp add', which changes what the agent loads"),
         ):
             with self.subTest(command=text):

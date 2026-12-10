@@ -3476,7 +3476,7 @@ def _powershell_assigned(words: list[str]) -> list[tuple[str, str | None]]:
     at = next((at for at, word in enumerate(words) if "=" in word or word.lower() == "in"), None)
     if at is None:
         return []
-    head, equals, tail = words[at].partition("=")
+    head, _, tail = words[at].partition("=")
     if words[at].lower() == "in":
         if at == 0:
             return []
@@ -4139,7 +4139,7 @@ def _ex_command_texts(text: str) -> list[str]:
             texts.append(rest[1:])  # a ":!" takes the rest of the text, "|" and all
             break
         name = _EX_NAME.match(rest).group()
-        command, bar, rest = rest.partition("|")
+        command, _, rest = rest.partition("|")
         arguments = command[len(name):]
         if arguments.startswith("!"):
             arguments = arguments[1:]  # wq!, q!: the same command, forced
@@ -4387,10 +4387,11 @@ def _subcommands(groups: Iterable[str], names: str) -> frozenset[tuple[str, ...]
 # plugin or a set of MCP servers loaded for one run by an option; the program's settings replaced or
 # overridden for one run by an option (claude --settings, which takes a file or the settings themselves
 # and can switch every hook off; --setting-sources, which leaves out the files hooks are installed in;
-# codex -c and --config, which set any key of its config.toml: a server to start, hooks switched off).
-# The four settings options are listed as these programs' command-line references give them; those pages
-# were not read again on the day the options were added, so the "confirmed" texts below do not cover them.
-# Each is config_write. Only what the
+# codex -c and --config, which set any key of its config.toml: a server to start, hooks switched off;
+# codex --enable and --disable, which its reference says translate to -c features.<name>=true or false).
+# "codex features enable" and "disable" write a feature flag into $CODEX_HOME/config.toml for every later
+# session. The options and subcommands above were read again in both programs' command-line references on
+# 2026-12-11, and the "confirmed" texts below say so. Each is config_write. Only what the
 # program's own documentation shows is listed, with where it was read and when; the subcommands that
 # only read (list, get, details, validate, --version) and those about a sign-in (login, logout) are
 # left out, and so is everything the pages did not show. Aliases are listed as the pages give them
@@ -4434,7 +4435,8 @@ _AGENT_PROGRAMS = {
         | _subcommands(("mcp",), "add add-json add-from-claude-desktop remove"),
         ("--plugin-dir", "--plugin-url", "--mcp-config", "--settings", "--setting-sources"),
         "https://code.claude.com/docs/en/plugins/cli-reference https://code.claude.com/docs/en/cli-reference "
-        "https://code.claude.com/docs/en/mcp (read 2026-12-03)",
+        "https://code.claude.com/docs/en/mcp (read 2026-12-03); the cli-reference's rows for --plugin-dir, "
+        "--plugin-url, --mcp-config, --settings and --setting-sources (read 2026-12-11)",
         (_Switch(("--bare",)), _Switch(("--safe-mode",)), _Switch(("--dangerously-skip-permissions",)),
          _Switch(("--allow-dangerously-skip-permissions",)),
          _Switch(("--permission-mode",), ("bypasspermissions", "auto"))),
@@ -4443,10 +4445,12 @@ _AGENT_PROGRAMS = {
         _CLAUDE_SWITCHES,
     ),
     "codex": _AgentProgram(
-        _subcommands(("mcp",), "add remove"),
-        ("-c", "--config"),
+        _subcommands(("mcp",), "add remove") | _subcommands(("features",), "enable disable"),
+        ("-c", "--config", "--enable", "--disable"),
         "https://raw.githubusercontent.com/openai/codex/main/codex-rs/cli/src/mcp_cmd.rs the program's own "
-        "source: add writes ~/.codex/config.toml (read 2026-12-03)",
+        "source: add writes ~/.codex/config.toml (read 2026-12-03); "
+        "https://learn.chatgpt.com/docs/developer-commands?surface=cli (where developers.openai.com/codex/cli/"
+        "reference now leads) its rows for --config, -c, --enable, --disable and codex features (read 2026-12-11)",
         (_Switch(("--dangerously-bypass-approvals-and-sandbox", "--yolo")),
          _Switch(("--sandbox", "-s"), ("danger-full-access",)), _Switch(("--ask-for-approval", "-a"), ("never",)),
          _Switch(("--dangerously-bypass-hook-trust",)), _Switch(("--trust",)), _Switch(("--ignore-user-config",))),

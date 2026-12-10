@@ -198,6 +198,17 @@ class TheLibraryDoesNotLoadTheCommandLine(unittest.TestCase):
                                  timeout=60, check=True).stdout.strip()
         self.assertEqual(written, "00000000-0000-0000-0000-000000000001")
 
+    def test_a_decimal_argument_is_still_read_as_text_although_the_package_imports_no_decimal(self):
+        """decimal is left out for the hook's start; a Decimal a caller sends is read as its text all the same."""
+        self.assertNotIn("decimal", self.loaded_by_importing_the_package())
+        code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+                "from agent_sentinel.textutil import normalised_arguments;"
+                "import decimal;"
+                "print(normalised_arguments({'money': decimal.Decimal('12.50')})['money'])")
+        written = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True, text=True,
+                                 timeout=60, check=True).stdout.strip()
+        self.assertEqual(written, "12.50")
+
 
 if __name__ == "__main__":
     unittest.main()
