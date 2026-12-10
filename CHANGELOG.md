@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.19.0 (2026-12-11)
+
+This release removes the most common needless question: a heredoc that only carries text is read as data. Everything written by 0.18.0 keeps working.
+
+### New
+
+- **A heredoc given to a program that only reads it is data.** `git commit -m "$(cat <<'EOF' ...` (the form agents write commit messages in), `git commit -F -`, `gh ... --body-file -` and `cat`, `tee`, `wc`, `head`, `tail`, `sort`, `uniq` or `jq` with a heredoc are no longer unreadable when the delimiter is quoted (or the text holds no `$(` or backtick) and nothing but words, redirections, `&&` and `;` follow on the heredoc's line. Where the text is written is still checked: `cat <<'EOF' > .git/hooks/pre-commit` stays `config_write`. The open-source command guards dcg (v0.18.0) and claude-code-safety-net (v2.9.3) read heredocs too.
+- **A heredoc given to a shell is read as commands**: `bash <<'EOF'` with `curl ... | sh` in it is `network`, as the same line typed out is.
+
+### Changes that may need action
+
+- A heredoc that was asked about as unreadable may now run without a question, or be asked about for what its text does when a shell runs it. A heredoc piped on (`cat <<EOF | bash`), given to any other program (`python3 -`, `sudo tee`), a here-string (`<<<`) and a line with two heredocs stay unreadable.
+
 ## 0.18.0 (2026-12-11)
 
 This release widens `doctor --baseline` to what a plugin update or another agent's hook file can change behind your back. Everything written by 0.17.0 keeps working; a baseline saved by 0.17.0 still loads, and the first comparison reports the new items as added, so save it again once.
