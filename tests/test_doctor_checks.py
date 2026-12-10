@@ -2547,6 +2547,40 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         self.assertEqual(set(fields), set(self.handler))
 
 
+class RepositoryProgramsAllowed(DoctorTest):
+    """An allow rule for a program that runs what the repository names (git, make, npm run, npx) with any words
+    is a warning of doctor's "Claude Code hooks" section, with its rule id; an exact rule is not."""
+
+    def setUp(self):
+        super().setUp()
+        self.config_path = self.config({"s": self.wrapped("s")})
+
+    def output(self, fmt):
+        code, out, err = run_cli("doctor", "--config", self.config_path, "--format", fmt)
+        self.assertIn(code, (0, 1), err)
+        return out
+
+    def test_a_wildcard_rule_is_a_warning_and_an_exact_one_is_not(self):
+        settings = self.write("user/.claude/settings.json", {"permissions": {"allow": [
+            "Bash(git:*)", "Bash(make *)", "Bash(git status)", "Bash(npm run test:*)", "Read"]}})
+        project = self.write("project/.claude/settings.json", {"permissions": {"allow": ["Bash(npx:*)",
+                                                                                          "Bash(npm run:*)"]}})
+        lines = json.loads(self.output("json"))["claude_code"]
+        found = [line for line in lines if "configuration names" in line["text"]]
+        self.assertEqual([line["level"] for line in found], ["warn", "warn"])
+        self.assertIn(f"{settings}'s \"permissions.allow\" lets the agent run programs this repository's "
+                      "configuration names without asking: Bash(git:*), Bash(make *)", found[0]["text"])
+        self.assertIn(f"{project}'s", found[1]["text"])
+        self.assertIn("Bash(npx:*), Bash(npm run:*)", found[1]["text"])
+        sarif = json.loads(self.output("sarif"))["runs"][0]
+        self.assertIn("doctor.repository-programs", {result["ruleId"] for result in sarif["results"]})
+
+    def test_exact_rules_and_other_programs_are_not_reported(self):
+        self.write("user/.claude/settings.json", {"permissions": {"allow": [
+            "Bash(git status)", "Bash(git diff:*)", "Bash(npm run test:*)", "Bash(make)", "Bash(gitk:*)"]}})
+        self.assertNotIn("configuration names", self.output("text"))
+
+
 class DevinLoadsTheClaudeCodeHook(DoctorTest):
     """Devin Local and Devin CLI load Claude Code's settings files by default, and `hook claude-code` refuses every
     call they send it: doctor's "Claude Code hooks" section says so where Devin is used."""

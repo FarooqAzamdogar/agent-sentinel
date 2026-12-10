@@ -503,9 +503,11 @@ COPILOT_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
 # (white space, the slash a command is typed with, a byte-order mark, a character that draws nothing) is
 # not for a list to keep up with. Used on the "skill" argument of the Skill tool in the strict hook template.
 NAMESPACED_SKILL_PATTERN = r":|mcp__"
-# The command classes each template refuses or asks about (commands.py).
-COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation"]
-COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host"]
+# The command classes each template refuses or asks about (commands.py). The host templates that cannot ask
+# (codex, cursor, gemini, qwen) refuse what the others ask about, "destructive" among it.
+COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation", "destructive"]
+COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host",
+                          "destructive"]
 # What a command adds to the flow labels of a Bash or PowerShell call (which is "private" whatever it
 # runs: a shell reads local files as Read and Grep do). One that talks to another machine can carry data
 # out, and what it prints is content from there, as a fetched page is.

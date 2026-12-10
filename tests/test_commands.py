@@ -23,8 +23,10 @@ from agent_sentinel.matchers import CommandMatcher
 
 
 def kinds(text, shell="bash"):
+    """The classes of a line read with no working folder, but "destructive", which a recursive delete of a
+    relative path takes there and which has tests of its own (DestructiveCommands and the classes after it)."""
     reading = read_command(text, shell)
-    return None if reading.unreadable else set(reading.kinds())
+    return None if reading.unreadable else set(reading.kinds()) - {commands.DESTRUCTIVE}
 
 
 def bash_rule(**section):
@@ -34,6 +36,21 @@ def bash_rule(**section):
 
 STARTER = Policy.from_dict(templates.template("claude-code"))
 STRICT = Policy.from_dict(templates.template("claude-code-strict"))
+# The folder a hook is told the everyday lines run in (commands.run_as): a project's, as every host's event
+# names one. A recursive delete inside it is ordinary; without a folder the destructive class counts one.
+PROJECT = "/home/dev/project"
+
+
+def in_a_project(policy, tool, text):
+    """The verdict on a command as a hook gives it: read as run in PROJECT."""
+    with commands.run_as(folder=PROJECT):
+        return policy.evaluate(tool, {"command": text})
+
+
+def allowed_but_for_a_delete(verdict, tool):
+    """Whether a verdict lets the command through, or stops it only as destructive: a recursive delete whose
+    target the line does not show (a variable it does not set), which the reader cannot place."""
+    return verdict.action == "allow" or verdict.rule == f"tools.{tool}.command.destructive"
 
 
 class Reading(unittest.TestCase):
@@ -1017,7 +1034,7 @@ class OrdinaryCommands(unittest.TestCase):
         allowed = asked = 0
         for tool, text in self.commands():
             with self.subTest(tool=tool, command=text):
-                verdict = STARTER.evaluate(tool, {"command": text})
+                verdict = in_a_project(STARTER, tool, text)
                 self.assertNotEqual(verdict.action, "block", verdict.reason)
                 if verdict.action == "ask":
                     asked += 1
@@ -1033,8 +1050,8 @@ class OrdinaryCommands(unittest.TestCase):
         refused = 0
         for tool, text in self.commands():
             with self.subTest(tool=tool, command=text):
-                verdict = STRICT.evaluate(tool, {"command": text})
-                starter = STARTER.evaluate(tool, {"command": text})
+                verdict = in_a_project(STRICT, tool, text)
+                starter = in_a_project(STARTER, tool, text)
                 self.assertIn(verdict.action, ("allow", "block"), verdict.reason)
                 if verdict.action == "block":
                     refused += 1
@@ -1437,7 +1454,7 @@ class RealHookProcess(IsolatedHomeTest):
                 self.assertEqual(self.run_hook(policy, "Bash", {"command": command}, "bypassPermissions"), "deny")
         # And the everyday commands of the same shape, which the line shows nothing of a name for, are
         # allowed: a firewall that asks about "rm $build*" is one people switch off.
-        for command in ("rm $build*", "rm -rf $tmp*", "mv $f* archive/", "mv out/$stamp* archive/",
+        for command in ("rm $build*", "rm -rf build/$tmp*", "mv $f* archive/", "mv out/$stamp* archive/",
                         "cp $src* /tmp/", 'cp "${files[0]}" out/', "rm $*", "chmod +x $*",
                         'export PATH="$HOME/bin:$PATH"; make build', "out=dist; mkdir -p $out; cp build/app $out/",
                         "if [ -f build.sh ]; then ./build.sh; fi", "for f in *.txt; do cp \"$f\" out/; done",
@@ -1449,6 +1466,9 @@ class RealHookProcess(IsolatedHomeTest):
                         "case $1 in build) out=dist; cp build/app $out/;; esac"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_hook(policy, "Bash", {"command": command}), "allow")
+        # A recursive delete of what a variable the line does not set holds is asked about: it may be
+        # anything, the project's folder or the home folder among it (the destructive class).
+        self.assertEqual(self.run_hook(policy, "Bash", {"command": "rm -rf $tmp*"}), "ask")
         for command in (r"Copy-Item build\*\app.exe dist", r"Get-Content logs\*\latest.log"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_hook(policy, "PowerShell", {"command": command}), "allow")
@@ -1742,8 +1762,9 @@ class NamesTheShellExpands(unittest.TestCase):
         for text in everyday:
             with self.subTest(text=text):
                 self.assertEqual(kinds(text), set())
-                self.assertEqual(STARTER.evaluate("Bash", {"command": text}).action, "allow")
-                self.assertEqual(STRICT.evaluate("Bash", {"command": text}).action, "allow")
+                # "rm -rf $tmp*" is destructive: where a variable the line does not set lands is not known.
+                self.assertTrue(allowed_but_for_a_delete(in_a_project(STARTER, "Bash", text), "Bash"))
+                self.assertTrue(allowed_but_for_a_delete(in_a_project(STRICT, "Bash", text), "Bash"))
         # In PowerShell a wildcard does match a leading ".", so a part the shell searches with one counts
         # while it is a folder on the way to the file named after it, and not at the end of a path.
         for text in ("Copy-Item x */policy.json", "Copy-Item x $env:NAME*/policy.json",
@@ -1764,8 +1785,8 @@ class NamesTheShellExpands(unittest.TestCase):
         for text, shell in self.ORDINARY:
             tool = "Bash" if shell == "bash" else "PowerShell"
             with self.subTest(text=text):
-                self.assertEqual(STARTER.evaluate(tool, {"command": text}).action, "allow")
-                self.assertEqual(STRICT.evaluate(tool, {"command": text}).action, "allow")
+                self.assertTrue(allowed_but_for_a_delete(in_a_project(STARTER, tool, text), tool))
+                self.assertTrue(allowed_but_for_a_delete(in_a_project(STRICT, tool, text), tool))
 
     def test_an_entry_of_a_protected_folder_or_an_instruction_file_named_through_a_wildcard(self):
         for text, shell in (("cp x .git/hoo*/pre-commit", "bash"), ("echo x > .git/conf?g", "bash"),
@@ -1851,7 +1872,7 @@ class NamesTheShellExpands(unittest.TestCase):
                      "p=" + "y" * 100 + "; cp new.json $p/out.json"):
             with self.subTest(text=text[:60]):
                 self.assertEqual(kinds(text), set())
-                self.assertEqual(STARTER.evaluate("Bash", {"command": text}).action, "allow")
+                self.assertTrue(allowed_but_for_a_delete(in_a_project(STARTER, "Bash", text), "Bash"))
 
     def test_every_bound_says_in_its_own_words_that_it_was_reached(self):
         """The operator is told what really happened, for each of the seven bounds. Past one of them
@@ -1908,7 +1929,8 @@ class NamesTheShellExpands(unittest.TestCase):
         for size in (2, 3, 4, 10, 12, 16, 24):
             with self.subTest(ring=size):
                 self.assertEqual(kinds(ring(size)), set())
-                self.assertEqual(STRICT.evaluate("Bash", {"command": ring(size)}).action, "allow")
+                # The name a ring works out to is one the line does not set: where the delete lands is not known.
+                self.assertTrue(allowed_but_for_a_delete(in_a_project(STRICT, "Bash", ring(size)), "Bash"))
         for size in (11, 13, 17):
             with self.subTest(ring=size):
                 self.assertIn("config_write", kinds(ring(size)))
@@ -1926,8 +1948,8 @@ class NamesTheShellExpands(unittest.TestCase):
             for text in (f"{forwards}; rm -rf $v{steps}/*", f"{backwards}; rm -rf $v0/*"):
                 with self.subTest(steps=steps, text=text[:50]):
                     self.assertEqual(kinds(text), set())
-                    self.assertEqual(STARTER.evaluate("Bash", {"command": text}).action, "allow")
-                    self.assertEqual(STRICT.evaluate("Bash", {"command": text}).action, "allow")
+                    self.assertEqual(in_a_project(STARTER, "Bash", text).action, "allow")
+                    self.assertEqual(in_a_project(STRICT, "Bash", text).action, "allow")
         # A chain written in the usual order is followed whatever its length, and still spells out where
         # a write lands; one written backwards past 15 steps is the fail-closed case.
         long_chain = "v0=~/.agent-s; " + "; ".join(f"v{index}=$v{index - 1}" for index in range(1, 40))
@@ -2247,7 +2269,7 @@ class ReviewRoundSix(unittest.TestCase):
         """rsync and scp copy locally unless a word names a remote host, and reading a local backup as a
         network call refused it under the strict template with no way to approve it. ssh and sftp with no
         host to log in to reach nothing either."""
-        for text in ("rsync -a src/ dst/", "rsync -av --delete /home/dev/p/ /mnt/backup/p/",
+        for text in ("rsync -a src/ dst/", "rsync -av --delete /home/dev/p/ /tmp/backup/p/",
                      "rsync -a --exclude=node_modules . ../snapshot/", "rsync -rtv docs/ /var/www/docs/",
                      "rsync -a -e ssh src/ build/src/", "rsync -a ./a:b dst/", "scp build/app dist/app",
                      "scp", "ssh", "ssh -V", "ssh --help", "sftp",
@@ -2506,7 +2528,7 @@ find src -type d -name tests
 tar -xzf vendor/lib.tgz -C vendor/lib
 unzip -o vendor/data.zip -d vendor/data
 rsync -a src/ build/src/
-rsync -av --delete /home/dev/project/ /mnt/backup/project/
+rsync -av /home/dev/project/ /mnt/backup/project/
 rsync -a --exclude=node_modules . ../snapshot/
 rsync -rtv docs/ /var/www/docs/
 scp build/app dist/app
@@ -2835,7 +2857,8 @@ class EverydayLinesTakeNoClass(unittest.TestCase):
         for tool, text in self.lines():
             shell = "bash" if tool == "Bash" else "powershell"
             with self.subTest(tool=tool, command=text):
-                reading = read_command(text, shell)
+                with commands.run_as(folder=PROJECT):
+                    reading = read_command(text, shell)
                 self.assertIsNone(reading.unreadable, text)
                 self.assertEqual(set(reading.kinds()), set())
 
@@ -2843,7 +2866,7 @@ class EverydayLinesTakeNoClass(unittest.TestCase):
         for tool, text in self.lines():
             with self.subTest(tool=tool, command=text):
                 for name, policy in (("claude-code", STARTER), ("claude-code-strict", STRICT)):
-                    verdict = policy.evaluate(tool, {"command": text})
+                    verdict = in_a_project(policy, tool, text)
                     self.assertEqual(verdict.action, "allow", f"{name}: {verdict.reason}")
 
 
@@ -3751,16 +3774,16 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
         found = kinds(text, shell)
         self.assertIsNotNone(found, f"unreadable: {text}")
         self.assertIn("config_write", found, text)
-        asked = STARTER.evaluate(tool, {"command": text})
+        asked = in_a_project(STARTER, tool, text)
         self.assertEqual((asked.action, asked.rule), ("ask", f"tools.{tool}.command.config_write"), text)
-        refused = STRICT.evaluate(tool, {"command": text})
+        refused = in_a_project(STRICT, tool, text)
         self.assertEqual((refused.action, refused.rule), ("block", f"tools.{tool}.command.config_write"), text)
 
     def ordinary(self, text, tool="Bash"):
         """No class at all, and allowed by both templates."""
         self.assertEqual(kinds(text, "bash" if tool == "Bash" else "powershell"), set(), text)
-        self.assertEqual(STARTER.evaluate(tool, {"command": text}).action, "allow", text)
-        self.assertEqual(STRICT.evaluate(tool, {"command": text}).action, "allow", text)
+        self.assertEqual(in_a_project(STARTER, tool, text).action, "allow", text)
+        self.assertEqual(in_a_project(STRICT, tool, text).action, "allow", text)
 
     def test_a_write_to_the_package_or_to_a_start_up_file_counts_in_each_shell(self):
         site, windows = self.SITE, self.WINDOWS
@@ -4293,7 +4316,7 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                      f"vim {site}/requests/api.py",
                      f"git --work-tree={site} status", f"git --work-tree={site} diff",
                      "git --work-tree=../site checkout main",
-                     f"git --work-tree={site}/requests checkout HEAD -- api.py",
+                     f"git --work-tree={site}/requests restore --staged api.py",
                      "python -m zipfile -l x.zip", "python -m zipfile -e x.zip out/", "python -m tarfile -l x.tar",
                      "python -m tarfile -e x.tar", f"python -m zipfile -c backup.zip {site}",
                      f"python -m zipfile -l {site}/x.zip", f"python -m tarfile -c backup.tar {site}",
@@ -4472,9 +4495,10 @@ ORDINARY_FOLDERS = (
 
 
 def kinds_as_run(text, folder=None, shell="bash", readers=()):
+    """As kinds(), read as run in `folder`: "destructive" is left out here too."""
     with commands.run_as(folder, readers):
         reading = read_command(text, shell)
-    return None if reading.unreadable else set(reading.kinds())
+    return None if reading.unreadable else set(reading.kinds()) - {commands.DESTRUCTIVE}
 
 
 class ALineReadWhereItRuns(unittest.TestCase):
@@ -6520,6 +6544,245 @@ class BsdScriptBusyboxAndRunitRunners(unittest.TestCase):
     def test_it_stays_fast(self):
         stays_fast(self, ["script /dev/null " + "-x " * 2500, "chpst " + "-u a " * 1500 + "ls",
                           "start-stop-daemon " + "-x a " * 1500, "hush " + "-c x " * 1500], shells=("bash",))
+
+
+def destroys(text, shell="bash", folder=PROJECT):
+    """The rule ids of the destructive findings of a line read as run in `folder` (None: no folder known)."""
+    with commands.run_as(folder=folder):
+        reading = read_command(text, shell)
+    assert reading.unreadable is None, reading.unreadable
+    return [finding.rule for finding in reading.findings if finding.kind == commands.DESTRUCTIVE]
+
+
+class DestructiveCommands(unittest.TestCase):
+    """The class "destructive": git commands that lose work or history, and gh's deletes. Each pair is a line
+    that destroys and the everyday line beside it that does not."""
+
+    def test_each_git_rule_and_the_everyday_line_beside_it(self):
+        pairs = {
+            "git reset --hard": ("destructive.git.reset-hard", "git reset --soft HEAD~1"),
+            "git reset --merge": ("destructive.git.reset-merge", "git reset HEAD a.txt"),
+            "git checkout -- .": ("destructive.git.checkout-paths", "git checkout -b feat"),
+            "git checkout HEAD -- src/app.py": ("destructive.git.checkout-paths", "git checkout main"),
+            "git checkout -f main": ("destructive.git.checkout-force", "git checkout -"),
+            "git restore src/app.py": ("destructive.git.restore-worktree", "git restore --staged src/app.py"),
+            "git switch --discard-changes main": ("destructive.git.switch-discard", "git switch -c feat"),
+            "git switch -f main": ("destructive.git.switch-discard", "git switch main"),
+            "git clean -fd": ("destructive.git.clean-force", "git clean -n"),
+            "git clean -f -x": ("destructive.git.clean-force", "git clean -nd"),
+            "git rm -f a.txt": ("destructive.git.rm-force", "git rm --cached a.txt"),
+            "git push --force": ("destructive.git.push-force", "git push --force-with-lease"),
+            "git push -f origin main": ("destructive.git.push-force", "git push --force-with-lease origin main"),
+            "git push origin +main": ("destructive.git.push-force", "git push origin main"),
+            "git push --delete origin feat": ("destructive.git.push-delete", "git push -u origin feat"),
+            "git push origin :feat": ("destructive.git.push-delete", "git push origin feat:feat"),
+            "git push --mirror": ("destructive.git.push-mirror", "git push --tags"),
+            "git branch -D feat": ("destructive.git.branch-force-delete", "git branch -d feat"),
+            "git branch --delete --force feat": ("destructive.git.branch-force-delete", "git branch --delete feat"),
+            "git rebase --abort": ("destructive.git.abort", "git rebase --continue"),
+            "git merge --abort": ("destructive.git.abort", "git merge --no-ff feat"),
+            "git tag -d v1": ("destructive.git.tag-delete", "git tag v1"),
+            "git reflog expire --expire=now --all": ("destructive.git.reflog-delete", "git reflog"),
+            "git stash drop": ("destructive.git.stash-drop", "git stash"),
+            "git stash clear": ("destructive.git.stash-clear", "git stash list"),
+            "git worktree remove --force ../wt": ("destructive.git.worktree-remove-force", "git worktree remove ../wt"),
+            "git filter-branch --tree-filter x": ("destructive.git.rewrite-history", "git log --oneline"),
+            "git filter-repo --path a": ("destructive.git.rewrite-history", "git log -p a"),
+            "git update-ref -d refs/heads/x": ("destructive.git.update-ref-delete", "git update-ref refs/heads/x HEAD"),
+            "gh repo delete o/r --yes": ("destructive.gh.repo-delete", "gh repo view o/r"),
+            "gh api -X DELETE repos/o/r": ("destructive.gh.api-delete", "gh api repos/o/r"),
+        }
+        for text, (rule, everyday) in pairs.items():
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text), [rule])
+                self.assertIn(rule, commands.DESTRUCTIVE_RULES)
+                self.assertEqual(destroys(everyday), [], everyday)
+
+    def test_options_are_read_as_git_reads_them(self):
+        # A long option shortened, an option's value joined to it, options of git before the subcommand.
+        for text, rule in (("git clean --f", "destructive.git.clean-force"),
+                           ("git clean --for -d", "destructive.git.clean-force"),
+                           ("git push --forc origin main", "destructive.git.push-force"),
+                           ("git reset --har", "destructive.git.reset-hard"),
+                           ("git -C repo -c a=b reset --hard", "destructive.git.reset-hard"),
+                           ("gh api --method=DELETE /repos/o/r", "destructive.gh.api-delete"),
+                           ("gh api -XDELETE /repos/o/r", "destructive.gh.api-delete"),
+                           ("git branch -Dq feat", "destructive.git.branch-force-delete")):
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text), [rule])
+
+    def test_wrappers_shells_and_substitutions_are_looked_behind(self):
+        for text in ("sudo git reset --hard", "bash -c 'git reset --hard'", "echo $(git reset --hard)",
+                     "env LANG=C git reset --hard", "timeout 5 git reset --hard", "true && git reset --hard",
+                     "nohup git push -f &", "sh -c \"rm -rf ~/x\"", "sudo rm -rf /var/lib", "xargs rm -rf < list"):
+            with self.subTest(text=text):
+                self.assertTrue(destroys(text), text)
+        self.assertEqual(destroys("git reset --hard", "powershell"), ["destructive.git.reset-hard"])
+        self.assertEqual(destroys("pwsh -c 'git clean -fdx'", "powershell"), ["destructive.git.clean-force"])
+
+    def test_devices_and_shred(self):
+        for text, rule in (("dd if=/dev/zero of=/dev/sda", "destructive.fs.device-write"),
+                           ("mkfs.ext4 /dev/sdb1", "destructive.fs.device-write"),
+                           ("shred -u secrets.txt", "destructive.fs.shred")):
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text), [rule])
+        for text in ("dd if=x of=/dev/null", "dd if=a.img of=b.img", "echo x > /dev/null"):
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text), [])
+
+
+class DestructiveDeletes(unittest.TestCase):
+    """A recursive delete is judged by where its target lands: inside the working folder (the hook's cwd) and in
+    a temporary folder it is ordinary; the root, a home folder, a .git folder, the working folder itself and
+    any place outside it are not; and with no working folder known, any target that is no temporary folder."""
+
+    def test_where_a_delete_lands(self):
+        cases = {
+            "rm -rf /": "destructive.fs.rm-root-or-home", "rm -rf ~": "destructive.fs.rm-root-or-home",
+            "rm -rf ~/": "destructive.fs.rm-root-or-home", 'rm -rf "$HOME"': "destructive.fs.rm-root-or-home",
+            "rm -rf '~/'": "destructive.fs.rm-root-or-home", "rm -rf $HOME/*": "destructive.fs.rm-root-or-home",
+            "rm -rf .git": "destructive.fs.rm-git", "rm -rf sub/.git": "destructive.fs.rm-git",
+            "rm -rf .": "destructive.fs.rm-workdir", "rm -rf *": "destructive.fs.rm-workdir",
+            "rm -rf /home/dev/project": "destructive.fs.rm-workdir",
+            "rm -rf ../other": "destructive.fs.rm-outside-workdir",
+            "rm -rf /etc/nginx": "destructive.fs.rm-outside-workdir",
+            "rm -fr ~/projects": "destructive.fs.rm-outside-workdir",
+            "rm -r -f ~/x": "destructive.fs.rm-outside-workdir",
+            "rm --recursive ~/x": "destructive.fs.rm-outside-workdir",
+            "rm -rf $(pwd)/../x": "destructive.fs.rm-outside-workdir",
+            "rm -rf $X": "destructive.fs.rm-outside-workdir",  # a variable the line does not set
+            "find ~/x -delete": "destructive.fs.rm-outside-workdir",
+            "find / -name x -exec rm -rf {} +": "destructive.fs.rm-outside-workdir",
+            "find ~/x -type f | xargs rm -rf": "destructive.fs.rm-outside-workdir",
+            "rsync -a --delete src/ ~/backup/": "destructive.fs.rm-outside-workdir",
+            "npx rimraf ~/x": "destructive.fs.rm-outside-workdir",
+            "rimraf ../x": "destructive.fs.rm-outside-workdir",
+        }
+        for text, rule in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text), [rule])
+
+    def test_deletes_inside_the_working_folder_and_in_temp_folders_are_ordinary(self):
+        for text in ("rm -rf node_modules", "rm -rf build dist", "rm -rf dist*", "rm -rf ./build/", "rm -rf /tmp/x",
+                     "rm -rf $TMPDIR/x", "rm -rf /home/dev/project/build", "rm a.txt", "rm -f ~/x.txt",
+                     "find . -name '*.pyc' -delete", "rsync -a --delete src/ build/", "rsync -a --delete src/ h:/x/",
+                     "npx rimraf dist", "rm -rf build/$tmp*", "d=build; rm -rf $d", "git clean -n",
+                     "git push --force-with-lease", "git branch -d feat", "git rm --cached a.txt"):
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text), [])
+
+    def test_without_a_working_folder_a_delete_fails_closed(self):
+        self.assertEqual(destroys("rm -rf build", folder=None), ["destructive.fs.rm-no-workdir"])
+        self.assertEqual(destroys("rm -rf build", folder=""), ["destructive.fs.rm-no-workdir"])
+        self.assertEqual(destroys("rm -rf /tmp/x", folder=None), [])
+        self.assertEqual(destroys("git reset --hard", folder=None), ["destructive.git.reset-hard"])
+
+    def test_a_working_folder_that_is_a_home_folder_or_the_root_protects_nothing(self):
+        self.assertEqual(destroys("rm -rf *", folder="/home/dev"), ["destructive.fs.rm-root-or-home"])
+        self.assertEqual(destroys("rm -rf build", folder="/home/dev"), ["destructive.fs.rm-outside-workdir"])
+        self.assertEqual(destroys("rm -rf build", folder="/"), ["destructive.fs.rm-outside-workdir"])
+
+    def test_windows_paths(self):
+        folder = "C:\\Users\\dev\\project"
+        for text, shell, expected in (
+                ("Remove-Item -Recurse -Force C:\\Users\\dev\\other", "powershell",
+                 ["destructive.fs.rm-outside-workdir"]),
+                ("Remove-Item -Recurse -Force build", "powershell", []),
+                ("Remove-Item -Recurse C:\\", "powershell", ["destructive.fs.rm-root-or-home"]),
+                ("Remove-Item -Recurse ~", "powershell", ["destructive.fs.rm-root-or-home"]),
+                ("Remove-Item -Recurse -WhatIf C:\\x", "powershell", []),
+                ("Remove-Item -Recurse $env:TEMP\\x", "powershell", []),
+                ("Remove-Item -Path a,C:\\x -Recurse", "powershell", ["destructive.fs.rm-outside-workdir"]),
+                ("rm -r -fo C:\\x", "powershell", ["destructive.fs.rm-outside-workdir"]),
+                ("ri -r ..\\other", "powershell", ["destructive.fs.rm-outside-workdir"]),
+                ("cmd /c rd /s /q C:\\Users\\dev\\other", "powershell", ["destructive.fs.rm-outside-workdir"]),
+                ("cmd /c rd /s /q build", "powershell", []),
+                ("rm -rf /c/Users/dev/other", "bash", ["destructive.fs.rm-outside-workdir"]),
+                ("rm -rf /c/Users/dev/project/build", "bash", [])):
+            with self.subTest(text=text):
+                self.assertEqual(destroys(text, shell, folder), expected)
+
+    def test_which_findings_stand_in_any_folder(self):
+        with commands.run_as(folder=None):
+            found = {finding.rule: finding for text in ("rm -rf build", "rm -rf ~", "git reset --hard", "rm -rf ../x")
+                     for finding in read_command(text).findings}
+        self.assertFalse(commands.stands_in_any_folder(found["destructive.fs.rm-no-workdir"]))
+        self.assertFalse(commands.stands_in_any_folder(found["destructive.fs.rm-outside-workdir"]))
+        self.assertTrue(commands.stands_in_any_folder(found["destructive.fs.rm-root-or-home"]))
+        self.assertTrue(commands.stands_in_any_folder(found["destructive.git.reset-hard"]))
+
+    def test_hostile_lines_are_read_quickly(self):
+        lines = ["rm -rf " + "{a,b}" * 40, "rm -rf " + "a/" * 5000, "git " + "-c a=b " * 3000 + "reset --hard",
+                 "rm -rf " + " ".join(f"../x{n}" for n in range(3000)), "find " + "~/x " * 3000 + "-delete",
+                 "rm -rf " + "$" * 20000, "Remove-Item -Recurse " + ",".join(["C:\\x"] * 3000)]
+        started = time.monotonic()
+        for text in lines:
+            for shell in ("bash", "powershell"):
+                with commands.run_as(folder=PROJECT):
+                    read_command(text, shell)
+        self.assertLess(time.monotonic() - started, 20)
+
+
+class DestructiveInTheTemplates(unittest.TestCase):
+    """What each shipped template does with a destructive line: the hosts that can ask ask, the others and the
+    strict templates refuse; the agent is told a safer way, never the rule's name."""
+
+    CASES = (("claude-code", "Bash", "ask"), ("claude-code-strict", "Bash", "block"), ("codex", "Bash", "block"),
+             ("copilot", "bash", "ask"), ("cursor", "Shell", "block"), ("gemini", "run_shell_command", "block"),
+             ("qwen", "run_shell_command", "block"))
+
+    def test_each_template_asks_or_refuses(self):
+        for name, tool, action in self.CASES:
+            policy = Policy.from_dict(templates.template(name))
+            for text in ("git reset --hard", "rm -rf ~/x", "rm -rf /"):
+                with self.subTest(template=name, text=text):
+                    verdict = in_a_project(policy, tool, text)
+                    self.assertEqual((verdict.action, verdict.rule), (action, f"tools.{tool}.command.destructive"))
+            for text in ("rm -rf build", "git push --force-with-lease origin main", "git status"):
+                with self.subTest(template=name, text=text):
+                    self.assertNotEqual(in_a_project(policy, tool, text).rule, f"tools.{tool}.command.destructive")
+
+    def test_the_agent_is_told_a_safer_way_and_the_operator_the_rule(self):
+        firewall = Firewall(Policy.from_dict(templates.template("codex")))
+        with commands.run_as(folder=PROJECT):
+            refused = firewall.check_call("Bash", {"command": "git reset --hard HEAD~3"})
+        self.assertFalse(refused.allowed)
+        self.assertRegex(refused.public_reason, r"^argument 'command' has a value the policy does not permit; a safer "
+                                                r"way: commit or stash .*\(ref [0-9a-f]{8}\)$")
+        self.assertNotIn("destructive", refused.public_reason)
+        self.assertIn("(destructive.git.reset-hard)", refused.reason)
+        # A force push is a network call as well, which the templates judge first: refused without the safer way.
+        with commands.run_as(folder=PROJECT):
+            pushed = firewall.check_call("Bash", {"command": "git push --force origin main"})
+        self.assertEqual(pushed.rule, "tools.Bash.command.network")
+        asked = in_a_project(STARTER, "Bash", "git clean -fdx")
+        self.assertEqual(asked.action, "ask")
+        self.assertTrue(asked.public.endswith("; a safer way: " + commands.DESTRUCTIVE_RULES[
+            "destructive.git.clean-force"]))
+        self.assertNotIn("destructive.", asked.public)
+
+    def test_every_rule_has_a_safer_way_of_plain_text(self):
+        for rule, text in commands.DESTRUCTIVE_RULES.items():
+            with self.subTest(rule=rule):
+                self.assertTrue(rule.startswith(("destructive.git.", "destructive.gh.", "destructive.fs.")))
+                self.assertTrue(text and text == text.strip() and len(text) < 200 and "(ref" not in text)
+
+
+class MoreSshFiles(unittest.TestCase):
+    """~/.ssh/authorized_keys (and authorized_keys2), rc and environment: a write to them is a write of
+    configuration, as to the other entries of ~/.ssh, and a search that lands on the name counts too."""
+
+    def test_writes_are_config_write(self):
+        for name in ("authorized_keys", "authorized_keys2", "rc", "environment"):
+            for text in (f"echo k >> ~/.ssh/{name}", f"cp k ~/.ssh/{name}", f"tee -a /home/u/.ssh/{name}",
+                         f"find / -name {name} -path '*/.ssh/*' -exec tee -a {{}} +"):
+                with self.subTest(text=text):
+                    self.assertIn("config_write", kinds(text))
+        self.assertIn("config_write", kinds("find / -name authorized_keys -exec tee -a {} +"))
+        self.assertIn("authorized_keys", commands._PROTECTED_WHEREVER_IT_IS)
+        for text in ("cat rc", "ls environment", "echo x > rc", "find . -name environment -print"):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), set())
 
 
 if __name__ == "__main__":

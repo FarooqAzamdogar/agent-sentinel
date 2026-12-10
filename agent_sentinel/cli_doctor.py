@@ -496,6 +496,25 @@ def devin_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str
                          f"set \"read_config_from\": {{\"claude\": false}} in {printable(str(config))}")]
 
 
+def repository_program_lines(settings: list[control_plane.SettingsFile]) -> list[Line]:
+    """A warning for each Claude Code settings file whose "permissions.allow" lets the agent run, without a
+    question, a program that runs what the repository names: "Bash(git:*)", "Bash(make:*)", "Bash(npm run:*)",
+    "Bash(npx:*)" (repo_scan.REPOSITORY_RUNNERS, which scan-repo reports as well)."""
+    from .repo_scan import MAX_PERMISSION_ENTRIES, REPOSITORY_PROGRAMS_TEXT, runs_repository_programs
+
+    lines = []
+    for item in settings:
+        permissions = item.document.get("permissions") if isinstance(item.document, dict) else None
+        allowed = permissions.get("allow") if isinstance(permissions, dict) else None
+        entries = allowed[:MAX_PERMISSION_ENTRIES] if isinstance(allowed, list) else []
+        found = [entry for entry in entries if isinstance(entry, str) and runs_repository_programs(entry)]
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in found[:5]))
+            lines.append(Line("warn", f"{printable(str(item.path))}'s \"permissions.allow\" {REPOSITORY_PROGRAMS_TEXT} "
+                                      f"without asking: {shown}", "doctor.repository-programs"))
+    return lines
+
+
 # Grok Build's Terminal UI (grok, formerly Cursor's CLI) reads the hooks of Claude Code's .claude/settings.json as
 # well as its own, sends them its own events (camelCase: "hookEventName", "toolName", "toolInput"), and keeps its
 # files in GROK_HOME or ~/.grok. Its user config.toml can switch the Claude Code hooks off with [compat.claude]
@@ -817,6 +836,7 @@ def run(args: argparse.Namespace) -> int:
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
         extras.claude_code += devin_lines(settings)
         extras.claude_code += grok_lines(settings)
+        extras.claude_code += repository_program_lines(settings)
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -2302,6 +2322,8 @@ SARIF_RULES = {
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
+    "doctor.repository-programs": "A Claude Code settings file lets the agent run, without asking, programs the "
+                                  "repository's configuration names (git, make, npm run, npx)",
     "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
     "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
     "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",

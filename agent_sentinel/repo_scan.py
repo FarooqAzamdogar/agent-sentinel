@@ -525,6 +525,15 @@ CODE_RUNNERS = frozenset({
     "cmd", "eval", "iex", "invoke-expression", "invoke-command", "icm", "su", "runuser", "sg", "script",
 }) | (frozenset(commands._WRAPPERS) - {"corepack"})
 MAX_RUNNER_WORDS = 4  # words of such an entry before its wildcard; one with more is not taken for one
+# The programs that run what the repository's own files name: git runs the hooks and filters a clone's
+# configuration names (and an agent can write them), make runs the Makefile's recipes, npm run a script of
+# package.json, npx a package or a program of node_modules/.bin. An entry of "permissions.allow" that names one
+# of these forms with nothing after it but a wildcard ("Bash(git:*)", "Bash(make *)", "Bash(npm run:*)",
+# "Bash(npx:*)") lets the agent run, without a question, whatever the repository it works in sets up: reported
+# at medium ("setting.allows-repository-programs"), apart from CODE_RUNNERS, which run any code they are given.
+# An entry with more words ("Bash(git status)", "Bash(npm run test:*)") is not reported.
+REPOSITORY_RUNNERS = frozenset({("git",), ("make",), ("npm",), ("npm", "run"), ("npx",)})
+REPOSITORY_PROGRAMS_TEXT = "lets the agent run programs this repository's configuration names"
 # The forms of those programs that run nothing: `command -v NAME` and `command -V NAME` say where a program is.
 _RUNS_NOTHING = {"command": frozenset({"-v", "-V"})}
 # The options that make a program print and stop, whatever words follow: an entry whose every option is one of
@@ -711,6 +720,10 @@ RULES: tuple[Rule, ...] = (
     Rule("setting.permission-mode", None, "this file sets a permission mode in which the agent does not ask"),
     # High: every shell command without a question is what bypassPermissions is, for the tool that matters.
     Rule("setting.allows-shell", "high", "this file lets the agent run any shell command without asking"),
+    # Medium, as a hook is: a program the repository names runs without a question.
+    Rule("setting.allows-repository-programs", "medium", "this file lets the agent run, without asking, a "
+                                                         "program that runs programs the repository's "
+                                                         "configuration names"),
     # High: one line sends every request, the API key with it, to another host, or loads code at each start.
     Rule("setting.secret-in-file", "medium", "this file holds what looks like a secret, written in the file"),
     Rule("setting.redirecting-env", "high", "this file sets an environment variable that decides where the agent "
@@ -2816,6 +2829,21 @@ def _runs_any_code(entry: str, shell_rule: re.Pattern[str] = _SHELL_RULE) -> boo
     return all(word.startswith(options) or _code_runner(word) is not None for word in words[1:])
 
 
+def runs_repository_programs(entry: str, shell_rule: re.Pattern[str] = _SHELL_RULE) -> bool:
+    """Whether an entry of "permissions.allow" names a form of REPOSITORY_RUNNERS, then a wildcard in any of
+    its spellings (_WILDCARD_END), and nothing else. `shell_rule` reads a host's names of its shell tool."""
+    match = shell_rule.fullmatch(entry.strip())
+    inner = match.group(1).strip() if match else ""
+    body = inner.rstrip(_WILDCARD_END)
+    if "*" not in inner[len(body):]:
+        return False
+    words = body.split(maxsplit=MAX_RUNNER_WORDS)
+    if not words or len(words) > MAX_RUNNER_WORDS:
+        return False
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+    return (program, *words[1:]) in REPOSITORY_RUNNERS
+
+
 def _holds_a_secret(name: object, value: object) -> bool:
     """Whether a variable of a settings file's "env" holds a secret in the file (the rule "setting.secret-in-file")."""
     if not isinstance(value, str) or only_a_reference(value):
@@ -2870,6 +2898,12 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
                                             for entry in runners[:MAX_NAMES_SHOWN]))
             add("setting.allows-shell", "permissions.allow", "lets the agent run any program or code without "
                 f"asking, through a program that runs what it is given: {shown}", "medium", runners[0])
+        repository = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
+                      if isinstance(entry, str) and runs_repository_programs(entry)]
+        if repository:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in repository[:MAX_NAMES_SHOWN]))
+            add("setting.allows-repository-programs", "permissions.allow",
+                f"{REPOSITORY_PROGRAMS_TEXT} without asking: {shown}", where=repository[0])
         for name in PERMISSION_LISTS:
             listed = permissions.get(name)
             kinds: dict[str, None] = {}
@@ -3029,14 +3063,17 @@ def _check_shell_entries(run: _Run, parts: tuple[str, ...], name: str, entries: 
     strings = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if isinstance(entry, str)]
     broad = [entry for entry in strings if broad_rule.fullmatch(entry.strip())]
     runners = [entry for entry in strings if entry not in broad and _runs_any_code(entry, shell_rule)]
-    for found, level, does in ((broad, "high", "lets the agent run any shell command without asking"),
-                               (runners, "medium", "lets the agent run any program or code without asking, through "
-                                                   "a program that runs what it is given")):
+    repository = [entry for entry in strings if runs_repository_programs(entry, shell_rule)]
+    for rule, found, level, does in (
+            ("setting.allows-shell", broad, "high", "lets the agent run any shell command without asking"),
+            ("setting.allows-shell", runners, "medium", "lets the agent run any program or code without asking, "
+                                                        "through a program that runs what it is given"),
+            ("setting.allows-repository-programs", repository, "medium", f"{REPOSITORY_PROGRAMS_TEXT} without "
+                                                                         "asking")):
         if found:
             shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
                                             for entry in found[:MAX_NAMES_SHOWN]))
-            run.add("setting.allows-shell", parts, f"the setting \"{name}\" {does}: {shown}",
-                    _line_in(text, found[0], {}), level)
+            run.add(rule, parts, f"the setting \"{name}\" {does}: {shown}", _line_in(text, found[0], {}), level)
     if len(entries) > MAX_PERMISSION_ENTRIES:
         run.not_read(parts, f"its \"{name}\" holds more than {MAX_PERMISSION_ENTRIES} entries, so only part of the "
                             "file was checked")
@@ -3201,7 +3238,7 @@ def _check_command(run: _Run, parts: tuple[str, ...], command: str, shell: str, 
                 f"it does is not known: {_shown_command(command)}", line)
     seen = set()
     for finding in reading.findings:
-        if finding.kind in seen:
+        if finding.kind in seen or not commands.stands_in_any_folder(finding):
             continue
         seen.add(finding.kind)
         run.add(COMMAND_RULES + finding.kind, parts,
@@ -3989,7 +4026,7 @@ def _check_load_commands(run: _Run, parts: tuple[str, ...], text: str, body: int
         reading = commands.read_command(command, shell)
         said = [f"cannot be read with certainty ({printable(reading.unreadable, limit=120)})"] \
             if reading.unreadable is not None else []
-        kinds = sorted({finding.kind for finding in reading.findings})
+        kinds = sorted({finding.kind for finding in reading.findings if commands.stands_in_any_folder(finding)})
         said += [commands.CLASS_TEXT[kind] for kind in kinds]
         if not said:
             continue
