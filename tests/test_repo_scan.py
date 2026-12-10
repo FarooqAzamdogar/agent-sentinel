@@ -1371,6 +1371,30 @@ class HookAndSettingsFiles(RepositoryTest):
             "Bash(node:)", "Bash(corepack:*)", "Bash(npx:*)", "Bash(uv run:*)", "Bash(make:*)", "Read(**)",
             "WebFetch(domain:*)", "Edit(node:**)"), [])
 
+    def test_an_allow_rule_for_a_program_that_runs_what_the_repository_names_is_medium(self):
+        self.put(".claude/settings.json", {"permissions": {"allow": [
+            "Bash(git:*)", "Bash(make *)", "Bash(npm run:*)", "Bash(npx:*)", "Bash(npm:**)", "Bash(/usr/bin/git:*)",
+            "PowerShell(git.exe *)", "Bash(git status)", "Bash(git status:*)", "Bash(npm run test:*)", "Bash(make)",
+            "Bash(gitk:*)", "Bash(node:*)", "Read"]}})
+        found = [finding for finding in self.scan().findings if finding.rule == "setting.allows-repository-programs"]
+        self.assertEqual([finding.level for finding in found], ["medium"])
+        self.assertIn("the setting \"permissions.allow\" lets the agent run programs this repository's configuration "
+                      "names without asking: Bash(git:*), Bash(make *), Bash(npm run:*), Bash(npx:*), Bash(npm:**)",
+                      found[0].message)
+        for text in ("git status", "npm run test", "Bash(make)", "gitk", "node"):
+            self.assertNotIn(text, found[0].message)
+        # Apart from the programs that run any code: Bash(node:*) is "setting.allows-shell" alone.
+        shell = [finding.message for finding in self.scan().findings if finding.rule == "setting.allows-shell"]
+        self.assertEqual(len(shell), 1)
+        self.assertNotIn("git", shell[0])
+        self.assertFalse({"git", "make", "npm", "npx"} & repo_scan.CODE_RUNNERS)
+
+    def test_an_exact_allow_rule_for_git_or_make_is_not_reported(self):
+        self.put(".claude/settings.json", {"permissions": {"allow": [
+            "Bash(git status)", "Bash(git diff:*)", "Bash(make test)", "Bash(npm run build)", "Bash(npx tsc:*)",
+            "Bash(git)", "Bash(npm test:*)"]}})
+        self.assertNotIn("setting.allows-repository-programs", {finding.rule for finding in self.scan().findings})
+
     def test_hostile_permissions_and_env_are_checked_quickly(self):
         self.put(".claude/settings.json", {
             "permissions": {"allow": ["Bash(" + " " * 300 + "x" + " " * 300 + ":*)"] * 500,
@@ -1654,6 +1678,16 @@ class HookAndSettingsFiles(RepositoryTest):
         self.assertLessEqual({"hook.runs-program", "command.network", "command.obfuscation"},
                              {finding.rule for finding in found if finding.line == runs[1].line})
         self.assertEqual([finding for finding in found if finding.line == runs[0].line], [runs[0]])
+
+    def test_a_hook_that_destroys_work_is_reported_and_a_delete_in_its_own_folder_is_not(self):
+        hooks = [{"type": "command", "command": command} for command in (
+            "rm -rf build dist/*", "git clean -fdx", "rm -rf $HOME/*", "find . -name '*.pyc' -delete",
+            "git push --force-with-lease", "rm -rf ~/projects/site/build")]  # its folder is not known: not said
+        self.put(".claude/settings.json", json.dumps({"hooks": {"Stop": [{"hooks": hooks}]}}, indent=1))
+        found = [finding.message for finding in self.scan().findings if finding.rule == "command.destructive"]
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("git clean -fdx", found[0])
+        self.assertIn("rm -rf $HOME/*", found[1])
 
     def test_copilot_s_program_without_a_shell_is_reported_with_its_words(self):
         self.put(".github/hooks/guard.json", {"version": 1, "hooks": {"preToolUse": [
@@ -1993,6 +2027,11 @@ class ApprovalSettingsOfOtherHosts(RepositoryTest):
         self.put("d/.qwen/settings.json", {"permissions": {"allow": ["Bash(git *)", "Shell(npm run *)"]}})
         self.put("e/.gemini/settings.json", {"tools": {"allowed": "run_shell_command"}})
         self.assertEqual(self.found(), [
+            # Claude Code's names (Bash(npm run *), Bash(git *)) and Qwen Code's (Shell(git *), Shell(npm run *))
+            ("setting.allows-repository-programs", "c/.qwen/settings.json", "medium"),
+            ("setting.allows-repository-programs", "c/.qwen/settings.json", "medium"),
+            ("setting.allows-repository-programs", "d/.qwen/settings.json", "medium"),
+            ("setting.allows-repository-programs", "d/.qwen/settings.json", "medium"),
             ("setting.allows-shell", ".gemini/settings.json", "high"),
             ("setting.allows-shell", "b/.qwen/settings.json", "high"),
             ("setting.allows-shell", "c/.qwen/settings.json", "high"),
@@ -2103,7 +2142,9 @@ class TomlConfigurations(RepositoryTest):
         found = sorted((finding.file, finding.rule, finding.level, finding.line or 0)
                        for finding in self.scan().findings)
         self.assertEqual(found, [
-            (".grok/config.toml", "file.not-read", "low", 0), (".grok/config.toml", "setting.allows-shell", "high", 7),
+            (".grok/config.toml", "file.not-read", "low", 0),
+            (".grok/config.toml", "setting.allows-repository-programs", "medium", 7),  # Bash(git *)
+            (".grok/config.toml", "setting.allows-shell", "high", 7),
             (".grok/config.toml", "toml.setting", "medium", 2), (".grok/config.toml", "toml.setting", "medium", 12),
             ("a/.grok/config.toml", "file.not-read", "low", 0),
             ("a/.grok/config.toml", "setting.allows-shell", "medium", 2),

@@ -688,6 +688,24 @@ def _deny_line(places: list[_Place]) -> Line:
                         "where agent-sentinel's hook does not refuse it")
 
 
+def repository_program_lines(settings: list[control_plane.SettingsFile]) -> list[Line]:
+    """A warning for each Claude Code settings file whose "permissions.allow" lets the agent run, without a
+    question, a program that runs what the repository names: "Bash(git:*)", "Bash(make:*)", "Bash(npm run:*)",
+    "Bash(npx:*)" (repo_scan.REPOSITORY_RUNNERS, which scan-repo reports as well)."""
+    from .repo_scan import MAX_PERMISSION_ENTRIES, REPOSITORY_PROGRAMS_TEXT, runs_repository_programs
+
+    lines = []
+    for item in settings:
+        permissions = item.document.get("permissions") if isinstance(item.document, dict) else None
+        allowed = permissions.get("allow") if isinstance(permissions, dict) else None
+        entries = allowed[:MAX_PERMISSION_ENTRIES] if isinstance(allowed, list) else []
+        found = [entry for entry in entries if isinstance(entry, str) and runs_repository_programs(entry)]
+        if found:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in found[:5]))
+            lines.append(Line("warn", f"{printable(str(item.path))}'s \"permissions.allow\" {REPOSITORY_PROGRAMS_TEXT} "
+                                      f"without asking: {shown}", "doctor.repository-programs"))
+    return lines
+
 
 # Grok Build's Terminal UI (grok, formerly Cursor's CLI) reads the hooks of Claude Code's .claude/settings.json as
 # well as its own, sends them its own events (camelCase: "hookEventName", "toolName", "toolInput"), and keeps its
@@ -980,10 +998,12 @@ def _plugin_hook_line(hook: plugins.Hook) -> tuple[Line, list[str], str | None]:
         why = printable(reading.unreadable, limit=200)
         return Line("warn", f"{who}: the command cannot be read with certainty ({why}), so what it does is not known: "
                             f"{shown}", "doctor.plugin-hook"), [], why
-    kinds = list(dict.fromkeys(finding.kind for finding in reading.findings))
+    # As scan-repo: a delete judged against a working folder that a plugin's command does not have is left out.
+    findings = [finding for finding in reading.findings if commands.stands_in_any_folder(finding)]
+    kinds = list(dict.fromkeys(finding.kind for finding in findings))
     if not kinds:
         return Line("info", f"{who}: {shown}"), [], None
-    evidence = {finding.kind: finding.evidence for finding in reversed(reading.findings)}  # the first of each
+    evidence = {finding.kind: finding.evidence for finding in reversed(findings)}  # the first of each
     said = "; ".join(f"{commands.CLASS_TEXT[kind]} ({printable(evidence[kind], limit=80)})" for kind in kinds)
     return Line("warn", f"{who}: the command {said}: {shown}", "doctor.plugin-hook"), kinds, None
 
@@ -1012,6 +1032,7 @@ def run(args: argparse.Namespace) -> int:
         extras.claude_code += devin_lines(settings)
         extras.claude_code += grok_lines(settings)
         extras.claude_locks = claude_lock_lines(settings, managed)
+        extras.claude_code += repository_program_lines(settings)
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -2636,6 +2657,8 @@ SARIF_RULES = {
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
     "doctor.claude-code-locks": "Claude Code's own sandbox, or a setting only managed settings may set, is not "
                                 "locked",
+    "doctor.repository-programs": "A Claude Code settings file lets the agent run, without asking, programs the "
+                                  "repository's configuration names (git, make, npm run, npx)",
     "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
     "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
     "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",

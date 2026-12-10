@@ -1723,17 +1723,27 @@ def _command_verdict(rule: ToolRule, args: dict[str, Any], where: str) -> Verdic
         for kind in commands.CLASSES:
             if kind in found and kind in listed_classes:
                 does = "refused" if action == "block" else "sent to a person for approval"
-                reason = (f"the command {found[kind].evidence}: class '{kind}' ({commands.CLASS_TEXT[kind]}), "
+                finding = found[kind]
+                named = f" ({finding.rule})" if finding.rule else ""  # a destructive finding's own rule
+                reason = (f"the command {finding.evidence}{named}: class '{kind}' ({commands.CLASS_TEXT[kind]}), "
                           f"so it is {does}")
-                return _command_result(section, action, reason, f"{rule_id}.{kind}")
+                return _command_result(section, action, reason, f"{rule_id}.{kind}",
+                                       commands.DESTRUCTIVE_RULES.get(finding.rule))
     return None
 
 
-def _command_result(section: CommandRule, action: str, reason: str, rule_id: str) -> Verdict:
+# What follows the refusal of a destructive command in the agent's text: the fixed safer way of the rule that
+# found it (commands.DESTRUCTIVE_RULES), which names no rule.
+SAFER_WAY = "; a safer way: {}"
+
+
+def _command_result(section: CommandRule, action: str, reason: str, rule_id: str, safer: str | None = None
+                    ) -> Verdict:
+    after = SAFER_WAY.format(safer) if safer else ""
     if action == "block":
         # Worded like any refused value, so the agent cannot tell a command rule from a deny rule.
-        return Verdict("block", reason, VALUE_NOT_PERMITTED.format(section.arg), rule_id, section.arg)
-    return Verdict("ask", reason, NOT_PERMITTED, rule_id, section.arg)
+        return Verdict("block", reason, VALUE_NOT_PERMITTED.format(section.arg) + after, rule_id, section.arg)
+    return Verdict("ask", reason, NOT_PERMITTED + after, rule_id, section.arg)
 
 
 def _unmet_exception(index: int, flow: FlowRule, args: dict[str, Any] | None) -> Verdict | None:

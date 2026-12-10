@@ -241,6 +241,10 @@ _NO_DRAFT_FOR_CLASS = {
         "The command writes to an agent's configuration, a credential file or the code agent-sentinel runs from."
     ),
     UNREADABLE: "The command cannot be read with certainty, so nothing can say what an exception would let through.",
+    "destructive": (
+        "The command may destroy work that cannot be got back (git history, uncommitted changes, or files outside "
+        "the working folder); the reason in the audit record names which rule of the class found it."
+    ),
 }
 _NO_DRAFT_FOR_ANY_CLASS = "The command is in a class that is about what it does, not which program it runs."
 
