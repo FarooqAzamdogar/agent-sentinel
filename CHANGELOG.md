@@ -2,6 +2,27 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.20.0 (2026-12-11)
+
+This release has `scan-repo` read the GitHub Actions workflows that run a coding agent in CI. Everything written by 0.19.0 keeps working.
+
+### New
+
+- **`scan-repo` reads `.github/workflows/*.yml` that run a coding agent's action** (`anthropics/claude-code-action`, `anthropics/claude-code-base-action`, `openai/codex-action`, `google-github-actions/run-gemini-cli`). It reports seven rules:
+  - events people without write access can start (`workflow.outside-trigger`);
+  - an issue's, a pull request's or a comment's text given to the agent's step (`workflow.untrusted-text`);
+  - a pull request's own code checked out before the agent under `pull_request_target` or `workflow_run` (`workflow.untrusted-checkout`);
+  - the inputs the actions' own security pages call risky (`workflow.risky-input`);
+  - a checkout that keeps the token in `.git/config` (`workflow.checkout-token`);
+  - a key written in the file (`workflow.secret-in-file`);
+  - an action used at a tag (`workflow.unpinned-action`).
+  
+  The GitInject study (arXiv, 2026) took tokens from such workflows of all three vendors, and zizmor, the main open-source Actions linter, had no audit specific to agent actions when its list was read (2026-12-11). The file is read line by line, not parsed as YAML. A workflow that uses no agent action is passed over and not listed.
+
+### Changes that may need action
+
+- A repository whose workflows run one of these actions may now have findings, and `scan-repo` (and its pre-commit hook and Action) fails on them. Fix the workflow, or accept a finding in the accept file.
+
 ## 0.19.0 (2026-12-11)
 
 This release removes the most common needless question: a heredoc that only carries text is read as data. Everything written by 0.18.0 keeps working.
