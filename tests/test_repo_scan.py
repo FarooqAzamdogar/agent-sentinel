@@ -139,7 +139,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
         """
         from agent_sentinel.templates import FOLDER_STREAM
 
-        for piece, plain in ((FOLDER_STREAM, ""), (r"(^|[\\/:])", ""), (r"([\\/]|$)", "/"), (r"[\\/]", "/"),
+        # A folder named anything, one part or more (a submodule's under .git/modules/, since 0.15.0), is "NAME".
+        for piece, plain in ((r"(?:[^\\/]+[\\/]){1,16}", "NAME/"), (r"[^\\/]+", "NAME"),
+                             (FOLDER_STREAM, ""), (r"(^|[\\/:])", ""), (r"([\\/]|$)", "/"), (r"[\\/]", "/"),
                              (r"([\w.]+_)?", ""), (r"\b", ""), (r"\.", ".")):
             pattern = pattern.replace(piece, plain)
 
@@ -189,7 +191,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # No agent files of a repository, each for the reason repo_scan gives beside SHELL_STARTUP_FILES.
         self.assertEqual(sorted(name for name, kind in kinds.items() if kind is None), sorted(
             [".git/hooks", ".git/config", "profile.ps1", repo_scan.CURSOR_ENTERPRISE_HOOKS,
-             *repo_scan.SHELL_STARTUP_FILES, *repo_scan.GIT_CONFIGURATION]))
+             *repo_scan.SHELL_STARTUP_FILES, *repo_scan.GIT_CONFIGURATION,
+             # 0.15.0: a submodule's and a linked working tree's git files, as .git/config and .git/hooks above.
+             ".git/modules/NAME/config", ".git/modules/NAME/hooks", ".git/worktrees/NAME/config.worktree"]))
         # Agent files the scan reports as not read ("file.not-read"): their format is not known to it.
         # The system settings of Gemini CLI and Qwen Code and Devin's user folder joined the templates in 0.12.0.
         # They are not a repository's files, but repo_scan does not list them beside CURSOR_ENTERPRISE_HOOKS
@@ -204,7 +208,10 @@ class TheTableOfAgentFiles(unittest.TestCase):
             *system, ".config/devin/", "AppData/Roaming/devin/",
             # The Copilot CLI's user files joined the templates in 0.14.0; the scan does not read them (yet). A
             # repository's .github/mcp.json is read as an MCP configuration.
-            ".copilot/mcp-config.json", ".copilot/permissions-config.json"]))
+            ".copilot/mcp-config.json", ".copilot/permissions-config.json",
+            # 0.15.0: Grok Build's folder joined the templates whole; the scan reads its hooks and config.toml,
+            # and reports any other file in it as not read. (.github/extensions is read as Copilot extensions.)
+            ".grok/"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 
@@ -2152,8 +2159,10 @@ class HooksAndServersOfTheNewHosts(RepositoryTest):
         self.put(".grok/hooks/notes.md", "Keep hooks short.\n")
         scan = self.scan()
         self.assertEqual(scan.not_read, [])
+        # Since the templates protect the whole .grok folder (0.15.0), a file of it in no format the scan
+        # knows is reported as not read, as in .gemini/.
         self.assertEqual([(finding.rule, finding.file) for finding in scan.findings],
-                         [("hook.runs-program", ".grok/hooks/safety.json")])
+                         [("file.not-read", ".grok/hooks/notes.md"), ("hook.runs-program", ".grok/hooks/safety.json")])
 
 
 def frontmatter(*lines, body="Do the task.\n"):

@@ -1195,6 +1195,26 @@ class EventsOfAnotherHost(HookTest):
             with self.subTest(name):
                 self.assert_refused_with_exit_code_2({**CURSOR_COMMON, **fields, "hook_event_name": name})
 
+    def test_a_grok_build_event_in_camel_case_is_refused_and_the_record_names_grok_build(self):
+        # Grok Build's Terminal UI reads .claude/settings.json hooks and sends hookEventName, toolName, toolInput,
+        # cwd and workspaceRoot (its hooks page, as the research of 2026-12-10 quotes it).
+        grok = {"hookEventName": "PreToolUse", "toolName": "Bash", "toolInput": {"command": "ls"},
+                "cwd": "/project", "workspaceRoot": "/project"}
+        for event in (grok, {**grok, "hookEventName": "preToolUse"}, {**grok, "hookEventName": 7},
+                      {**grok, "sessionId": "s1"}, {**grok, "hook_event_name": "PreToolUse", "session_id": "s1",
+                                                    "transcript_path": "/t.jsonl"}):
+            with self.subTest(event=event):
+                record = self.assert_refused_with_exit_code_2(event)
+                self.assertEqual((record["action"], record["rule"]), ("block", "malformed"))
+                self.assertIn("Grok Build's", record["reason"])
+                self.assertIn("GROK_CLAUDE_HOOKS_ENABLED=0", record["reason"])
+        # Named one of the events this hook answers, it is refused in that event's own form.
+        code, answer, err = self.raw(grok)
+        self.assertEqual((code, self.decision(answer)[0]), (2, "deny"))
+        self.assertNotIn("Grok", json.dumps(answer) + err, "the host is named to the operator only")
+        code, answer, _ = self.raw({**grok, "hookEventName": "PostToolUse", "toolResponse": INJECTION})
+        self.assertEqual((code, answer["continue"]), (0, False))
+
     def test_an_event_named_in_another_casing_is_not_let_be_as_an_event_nobody_checks(self):
         for name in ("preToolUse", "pretooluse", "PRETOOLUSE", "postToolUse", "sessionStart", "preSkillShellCommand"):
             with self.subTest(name):

@@ -2847,11 +2847,6 @@ class EverydayLinesTakeNoClass(unittest.TestCase):
                     self.assertEqual(verdict.action, "allow", f"{name}: {verdict.reason}")
 
 
-# Entries of the declaration that the templates' agent-configuration pattern (templates.py, kept by another
-# change) does not name yet: Copilot CLI's project extensions. Remove each once that pattern names it.
-TEMPLATES_TO_FOLLOW = {(".github", "extensions")}
-
-
 class EverySpellingOfEveryProtectedName(unittest.TestCase):
     """The reader has one declaration of what the product protects, and this generates every spelling
     of every name in it: the path written out, and the same path with a wildcard put into each of its
@@ -2961,8 +2956,6 @@ class EverySpellingOfEveryProtectedName(unittest.TestCase):
         for parts, sides in protected_paths():
             if parts[-1] == "x.json":
                 continue  # an entry the folder's own name covers, which no list of names spells out
-            if tuple(parts[-2:]) in TEMPLATES_TO_FOLLOW:
-                continue
             pattern, other = (installed, shipped) if sides == "write only" else (shipped, installed)
             for path in ("/".join(parts), "\\".join(parts), "/w/repo/" + "/".join(parts)):
                 with self.subTest(path=path):

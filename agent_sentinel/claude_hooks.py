@@ -24,6 +24,10 @@ PreToolUse          firewall.check_call(tool_name, tool_input): the secret guard
                              hook.treat_auto_as_non_prompting is true. Anywhere else,
                              bypassPermissions among them, nobody would be asked, so the call
                              is refused.
+                    A Bash or PowerShell call whose dangerouslyDisableSandbox (the retry outside
+                    Claude Code's sandbox) is not true or false is refused as unreadable; the
+                    hook templates ask about or refuse one where it is true
+                    (templates.CLAUDE_CODE_SANDBOX_SWITCH).
                     A call that goes ahead (allow or ask) to a tool whose output a PostToolUse
                     hook may never see (Read, Grep, Bash ...; marks_wait_for_the_output) sets
                     its flow marks here.
@@ -73,6 +77,10 @@ PostToolUse         firewall.check_result(tool_name, tool_response), which knows
                     ignored if it does not fit, so for a withheld output the answer also
                     stops the agent (continue: false). ReadMcpResourceTool is a built-in
                     tool, so it is stopped too.
+                    With --only-network-output (the entry `hook install --scan-network-output`
+                    adds for Bash|PowerShell), the output of a shell call whose command the
+                    reader can read and does not class network gets no answer and no record
+                    (local_shell_output): it is not scanned, as without that entry.
 PostToolUseFailure  the error text is scanned (scan_result). Claude Code cannot replace it,
                     so a block stops the agent, and so does a secret under "redact".
 SessionStart        a new session (source "startup" or "clear") gets an empty session file
@@ -205,6 +213,7 @@ from .policy import (
 )
 from .policy_errors import file_error_message
 from .session import MAX_SESSION_ID_CHARS, FileSessionStore, SessionStateError
+from .templates import CLAUDE_CODE_SANDBOX_SWITCH
 from .textutil import UnscannableError, clean_value_for_forwarding, printable, texts_in
 
 PRE_TOOL_USE = "PreToolUse"
@@ -229,6 +238,14 @@ ELICITATION_EVENTS = (ELICITATION, ELICITATION_RESULT)
 _HANDLED_IN_LOWER_CASE = frozenset(name.lower() for name in HANDLED_EVENTS)
 # Fields Cursor sends with every hook event and Claude Code with none (_other_host).
 _CURSOR_FIELDS = ("cursor_version", "conversation_id", "generation_id")
+# The field that names the event in Grok Build's Terminal UI (`grok`, formerly Cursor's), which reads Claude
+# Code's .claude/settings.json hooks as well as its own and sends "stdin `hookEventName`, `toolName`,
+# `toolInput`, `cwd`, `workspaceRoot`" (docs.grok.com/build/features/hooks.md, as the research report of
+# 2026-12-10 quotes it). Claude Code sends hook_event_name and never this (_other_host). Its settings reference
+# (docs.grok.com/build/settings/reference.md, read 2026-12-10) lists GROK_CLAUDE_HOOKS_ENABLED, "Scan Claude
+# hooks", and [compat.claude] hooks, "Scan Cursor or Claude harness directories", both on by default and off
+# with 0 or false.
+GROK_EVENT_FIELD = "hookEventName"
 # Fields Claude Code sends with every hook event: its hooks reference lists them among the "Common input fields"
 # with no word that an event may lack them, and the example input of every event it shows has both (read
 # 2026-12-04). An event this hook checks that lacks either, or has an empty one, is another host's
@@ -285,6 +302,8 @@ MAX_TOOL_NAME_CHARS = 512
 # writes. A command under any other name is refused: nothing says which shell would read it.
 SKILL_COMMAND_TOOLS = ("Bash", "PowerShell")
 SKILL_COMMANDS_MATCHER = "|".join(SKILL_COMMAND_TOOLS)
+# How the command reader reads each shell tool's command (local_shell_output).
+_SHELL_OF_TOOL = {"Bash": "bash", "PowerShell": "powershell"}
 # What the audit records of such a command carry besides the call (origin_fields): the event's own
 # fields, under Claude Code's names for them.
 _SKILL_COMMAND_FIELDS = ("command_name", "command_source", "invoked_by")
@@ -406,6 +425,9 @@ class HookSettings:
     # Which host's hook this is, written as "server" into its audit records. The adapters for other
     # hosts (hosts.py) give their own name; `hook claude-code` never sets it.
     server_name: str = AUDIT_SERVER_NAME
+    # --only-network-output: the output of a shell call is scanned only when its command talks to another
+    # machine or cannot be read (local_shell_output).
+    only_network_output: bool = False
 
 
 # ---- reading an event ----------------------------------------------------------------------------
@@ -505,6 +527,12 @@ def checked_event(event: Any, *, needs_session: bool = True) -> dict[str, Any]:
     if not isinstance(event, dict):
         raise MalformedEvent("the event is not a JSON object")
     name = event.get("hook_event_name")
+    if GROK_EVENT_FIELD in event:
+        # Before the name: Grok Build's event names itself in this field alone, and is told by it.
+        camel = event[GROK_EVENT_FIELD]
+        raise MalformedEvent(f"the event is {_other_host(event, from_the_command=needs_session)}, not Claude "
+                             "Code's: this command answers Claude Code only",
+                             camel if isinstance(camel, str) and camel in HANDLED_EVENTS else None)
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")
     other = _other_host(event, from_the_command=needs_session)
@@ -540,11 +568,29 @@ def checked_event(event: Any, *, needs_session: bool = True) -> dict[str, Any]:
         raise MalformedEvent("tool_input must be a JSON object", name)
     if name == PRE_SKILL_SHELL_COMMAND and event["tool_name"] not in SKILL_COMMAND_TOOLS:
         raise MalformedEvent(f"tool_name must be one of {', '.join(SKILL_COMMAND_TOOLS)}", name)
+    if name in CALL_EVENTS and event["tool_name"] in SKILL_COMMAND_TOOLS:
+        _check_sandbox_switch(event["tool_input"], name)
     if name == POST_TOOL_USE and "tool_response" not in event:
         raise MalformedEvent("the event has no tool_response", name)
     if name == POST_TOOL_USE_FAILURE and not isinstance(event.get("error"), str):
         raise MalformedEvent("error must be text", name)
     return event
+
+
+def _check_sandbox_switch(tool_input: dict[str, Any], name: str) -> None:
+    """A shell call's dangerouslyDisableSandbox, wherever it is given, must be true or false; MalformedEvent otherwise.
+
+    Claude Code retries a command outside its sandbox with it set to true
+    (templates.CLAUDE_CODE_SANDBOX_SWITCH), and the hook templates ask about or
+    refuse such a call. A value of another kind ("true", 1, null) is not one
+    Claude Code's tool schema gives, and what Claude Code would make of it is
+    not known, so the call is refused. The name is compared ignoring case, as
+    a policy's deny_args compare it.
+    """
+    wanted = CLAUDE_CODE_SANDBOX_SWITCH.casefold()
+    for key, value in tool_input.items():
+        if isinstance(key, str) and key.casefold() == wanted and not isinstance(value, bool):
+            raise MalformedEvent(f"tool_input.{CLAUDE_CODE_SANDBOX_SWITCH} must be true or false", name)
 
 
 def _checked_elicitation_event(event: dict[str, Any], name: str) -> dict[str, Any]:
@@ -608,12 +654,20 @@ def _other_host(event: dict[str, Any], *, from_the_command: bool = True) -> str 
     (from_the_command false): its callbacks are called by the application
     that registered them, and no other host can start them.
 
+    Grok Build's Terminal UI (formerly Cursor's) reads Claude Code's settings
+    files too, and names its event in camelCase (GROK_EVENT_FIELD), which
+    Claude Code never sends: such an event is Grok Build's.
+
     A payload of another host with all of Claude Code's fields and none of its
     own cannot be told from Claude Code's and is judged as one (SECURITY.md,
     "Another host starting the Claude Code hook").
     """
     if any(key in event for key in _CURSOR_FIELDS):
         return "Cursor's"
+    if GROK_EVENT_FIELD in event:
+        return ("Grok Build's (its fields are camelCase, hookEventName: the grok Terminal UI reads Claude Code's "
+                "hooks and sends such events; GROK_CLAUDE_HOOKS_ENABLED=0 or [compat.claude] hooks = false switches "
+                "that off)")
     if "timestamp" in event and "transcript_path" not in event:
         return "GitHub Copilot's (which `agent-sentinel hook copilot` answers)"
     if not from_the_command or event.get("hook_event_name") not in HANDLED_EVENTS:
@@ -722,6 +776,8 @@ def answer_event(data: bytes, settings: HookSettings,
     if name not in HANDLED_EVENTS:
         # Not an event this hook checks (it was installed for one more than it should be): let it be.
         return HookAnswer(message=f"agent-sentinel: the hook does not check {printable(name, limit=60)} events")
+    if settings.only_network_output and local_shell_output(event):
+        return HookAnswer()  # as if the entry had not run: a local command's output is not scanned
     try:
         firewall = open_firewall(settings, event["session_id"])
     except (OSError, PolicyError) as exc:
@@ -743,6 +799,30 @@ def answer_event(data: bytes, settings: HookSettings,
     if refusal is not None:
         return refusal
     return answer_with(firewall, event)
+
+
+def local_shell_output(event: dict[str, Any]) -> bool:
+    """Whether an event is the output of a Bash or PowerShell call whose command the reader can read and does
+    not class network: what the entry of `hook install --scan-network-output` leaves unscanned.
+
+    Only PostToolUse and PostToolUseFailure of the shell tools; any other event, a command that is missing,
+    given twice or not text, and one the reader cannot read are scanned (False). The command is read as run
+    in the event's folder, as PreToolUse reads it.
+    """
+    if event.get("hook_event_name") not in (POST_TOOL_USE, POST_TOOL_USE_FAILURE):
+        return False
+    tool, arguments = event.get("tool_name"), event.get("tool_input")
+    if tool not in SKILL_COMMAND_TOOLS or not isinstance(arguments, dict):
+        return False
+    texts = [value for key, value in arguments.items() if isinstance(key, str) and key.casefold() == "command"]
+    if len(texts) != 1 or not isinstance(texts[0], str):
+        return False
+    try:
+        with commands.run_as(folder=event.get("cwd")):
+            reading = commands.read_command(texts[0], _SHELL_OF_TOOL[tool])
+    except Exception:  # fail closed: a command that could not be read is scanned
+        return False
+    return reading.unreadable is None and commands.NETWORK not in reading.kinds()
 
 
 def _policy_change_refusal(settings: HookSettings, firewall: Firewall, event: dict[str, Any]) -> HookAnswer | None:
