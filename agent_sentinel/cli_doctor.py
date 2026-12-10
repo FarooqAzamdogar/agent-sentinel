@@ -61,7 +61,10 @@ risky command: inline code (sh -c, cmd /c, powershell -EncodedCommand,
 node -e, python -c), shell operators in arguments, sudo, a download piped to
 a runner, a package from a git repository, a container with --privileged,
 the host's root or home folder mounted, host namespaces or no image digest,
-and an argument that names a credential file, a whole drive or the whole
+a writable bind mount, a mount of an agent's settings folder or of a parent
+of the working or the home folder, a port published on every address, a
+server told to listen on every address (--host 0.0.0.0, or HOST / MCP_HOST
+in the entry's "env": launch.listening_env), and an argument that names a credential file, a whole drive or the whole
 home folder. The full command is then printed, never cut short. A package is
 found behind a wrapper too (cmd /c npx ..., env, sh -c "npx ...", npm exec,
 pnpm dlx, yarn dlx: launch.commands_run). An option that switches a browser's
@@ -103,6 +106,15 @@ and a drop-in folder, on Windows two registry values, on macOS the managed
 preferences, which are found and not read. Claude Code is never started,
 so its version is judged only when --claude-code-version gives it, and what
 only a running Claude Code knows is said to be unknown.
+
+Claude Code's own locks (claude_lock_lines, CLAUDE_CODE_LOCKS), in the same
+case: the sandbox's settings, permissions.disableBypassPermissionsMode, the
+keys only managed settings may set (allowManagedPermissionRulesOnly,
+allowManagedMcpServersOnly, sandbox.network.allowManagedDomainsOnly), and
+whether a permissions.deny rule names a credential file. Each row is "ok"
+or "info", by the value Claude Code takes from the files doctor reads;
+"not available" for the sandbox on native Windows. Reported only: none of
+it is a finding or changes the exit code.
 
 Grok Build's Terminal UI (grok_lines), when ~/.grok (or GROK_HOME) is
 there and a Claude Code settings file runs agent-sentinel's hook: grok
@@ -182,7 +194,8 @@ from .policy import Policy, PolicyError
 from .policy_errors import file_error_message
 from .server_env import looks_secret  # the proxy's own test, so that doctor and the proxy agree
 from .server_env import only_a_reference
-from .textutil import printable
+from .templates import CREDENTIAL_PATTERN
+from .textutil import LazyPattern, printable
 from .wrapping import (
     CONTAIN_OPTIONS,
     FLAG_OPTIONS,
@@ -302,6 +315,7 @@ class Extras:
 
     control_plane: list[Line] = field(default_factory=list)
     claude_code: list[Line] = field(default_factory=list)  # what can switch the Claude Code hooks off
+    claude_locks: list[Line] = field(default_factory=list)  # Claude Code's own locks (claude_lock_lines): report only
     codex: list[Line] = field(default_factory=list)  # the Codex CLI hooks: installed, trusted, switched off
     copilot: list[Line] = field(default_factory=list)  # the GitHub Copilot hooks: installed, switched off
     cursor: list[Line] = field(default_factory=list)  # the Cursor hooks (experimental): installed, failing closed
@@ -494,6 +508,181 @@ def devin_lines(settings: list[control_plane.SettingsFile], environ: Mapping[str
     return [Line("warn", f"Devin Local and Devin CLI load agent-sentinel's Claude Code hook from {named}{why}, and "
                          "`hook claude-code` refuses every call they send it, as another host's. To use Devin here, "
                          f"set \"read_config_from\": {{\"claude\": false}} in {printable(str(config))}")]
+
+
+# ---- Claude Code's own locks ----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ClaudeLock:
+    """One of Claude Code's own hardening settings that doctor reports (claude_lock_lines)."""
+
+    path: tuple[str, ...]  # where it is in a settings document: ("sandbox", "enabled")
+    hardened: Any  # the value that locks something down
+    default: Any  # Claude Code's value when no file sets it (None: unset)
+    managed_only: bool  # Claude Code reads it from managed settings alone
+    locked: str  # what the hardened value does
+    open: str  # what any other value, or none, leaves open
+    sandbox: bool = False  # a setting of the sandbox, which does not run on native Windows
+    # The hardened value in your own settings holds against a project's other value (Claude Code 2.1.285 and
+    # later, for allowUnsandboxedCommands).
+    yours_holds: bool = False
+
+    @property
+    def name(self) -> str:
+        return ".".join(self.path)
+
+
+# Claude Code's own locks, as Anthropic's settings reference (code.claude.com/docs/en/settings-reference) and its
+# sandboxing page (code.claude.com/docs/en/sandboxing) describe them, read on 2026-12-10: each key's place, the
+# value that locks, the default, and whether only managed settings may set it ("Scope: Managed"). They are
+# Claude Code's protections, not agent-sentinel's, so doctor reports them and never fails on them.
+CLAUDE_CODE_LOCKS = (
+    ClaudeLock(("sandbox", "enabled"), True, False, False, "Claude Code runs Bash commands in its sandbox",
+               "Bash commands run unsandboxed", sandbox=True),
+    ClaudeLock(("sandbox", "failIfUnavailable"), True, False, False,
+               "Claude Code refuses to start when its sandbox cannot", "when the sandbox cannot start, Claude Code "
+               "runs commands unsandboxed", sandbox=True),
+    ClaudeLock(("sandbox", "allowUnsandboxedCommands"), False, True, False,
+               "a command the sandbox blocked is never run again outside it",
+               "Claude may run a command the sandbox blocked again outside it (dangerouslyDisableSandbox)",
+               sandbox=True, yours_holds=True),
+    ClaudeLock(("sandbox", "network", "allowManagedDomainsOnly"), True, False, True,
+               "the sandbox's network allowlist comes from managed settings alone",
+               "domains from your own and a project's settings join the sandbox's network allowlist", sandbox=True),
+    ClaudeLock(("permissions", "disableBypassPermissionsMode"), "disable", None, False,
+               "no session runs in bypassPermissions mode (--dangerously-skip-permissions is ignored)",
+               "a session may run in bypassPermissions mode, where Claude Code asks about nothing"),
+    ClaudeLock(("allowManagedPermissionRulesOnly",), True, None, True,
+               "only managed settings give permission rules",
+               "the allow, ask and deny rules of your own, a project's and a --settings file apply too"),
+    ClaudeLock(("allowManagedMcpServersOnly",), True, False, True,
+               "only the managed allowlist of MCP servers (allowedMcpServers) applies",
+               "the MCP server allowlists of every settings file merge"),
+)
+MAX_DENY_RULES = 1000  # permissions.deny rules of one settings file that are read for credential files
+MAX_SHOWN_RULE_CHARS = 1000  # of one permission rule that is read
+_CREDENTIAL_RULE = LazyPattern(CREDENTIAL_PATTERN, re.IGNORECASE)
+
+
+def _setting(document: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
+    """(whether a settings document sets the value at `path`, the value)."""
+    for key in path:
+        if not isinstance(document, dict) or key not in document:
+            return False, None
+        document = document[key]
+    return True, document
+
+
+def _value_text(value: Any) -> str:
+    """A setting's value as a line quotes it: JSON, printable, short."""
+    try:
+        text = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        text = "?"
+    return printable(text, limit=60)
+
+
+def claude_lock_lines(settings: list[control_plane.SettingsFile], managed: list[control_plane.ManagedSource],
+                      platform: str | None = None) -> list[Line]:
+    """doctor's rows for Claude Code's own locks (CLAUDE_CODE_LOCKS), each "ok" (locked) or "info"; never more.
+
+    The value of each is the one Claude Code takes by its order of precedence among the files doctor reads: the
+    managed source it reads first (every managed source when "managedSourcesBehavior" says so), then a
+    project's local and shared settings, then your own. A key only managed settings may set is read there
+    alone, and one written elsewhere is said to be ignored. A file that comes first and cannot be read leaves
+    the value unknown. On native Windows the sandbox's rows say that it is not available there.
+    """
+    platform = platform or sys.platform
+    sources = [source for source in managed if source.settings]
+    first = min((source.tier for source in sources), default=None)
+    merged = control_plane._reads_every_source(sources)
+    read_first = [source for source in sources if merged or source.tier == first]
+    files = sorted(settings, key=control_plane._settings_rank)
+    places: list[_Place] = [_Place(source.shown(), source.document, "managed") for source in read_first]
+    places += [_Place(printable(found.path, limit=300), found.document, found.scope) for found in files]
+    lines, explained = [], False  # the first sandbox row on Windows says why; the others need not again
+    for lock in CLAUDE_CODE_LOCKS:
+        lines.append(_lock_line(lock, places, platform, explained))
+        explained = explained or lock.sandbox
+    lines.append(_deny_line(places))
+    return lines
+
+
+@dataclass
+class _Place:
+    """A settings document a lock is looked for in, in the order Claude Code takes them."""
+
+    where: str
+    document: Any  # None: it cannot be read with certainty
+    scope: str  # "managed", "project" or "user"
+
+
+_NOT_ON_WINDOWS = ": not available on native Windows"
+_ON_WINDOWS_WHY = (", where Claude Code runs commands unsandboxed whatever the sandbox's settings say (it runs on "
+                   "macOS, Linux and WSL2)")
+
+
+def _lock_line(lock: ClaudeLock, places: list[_Place], platform: str, explained: bool = False) -> Line:
+    """One lock's row: its value, where it comes from, and what that means here."""
+    if lock.yours_holds:  # the hardened value of your own file comes before a project's
+        places = sorted(places, key=lambda place: 0 if place.scope == "managed" else (
+            1 if place.scope == "user" and _setting(place.document, lock.path) == (True, lock.hardened) else 2))
+    ignored = []
+    for place in places:
+        where, document, managed = place.where, place.document, place.scope == "managed"
+        if lock.managed_only and not managed:
+            if document is not None and _setting(document, lock.path)[0]:
+                ignored.append(where)
+            continue
+        if document is None:
+            return Line("info", f"{lock.name}: doctor cannot tell, because {where} comes first and cannot be read "
+                                "with certainty")
+        found, value = _setting(document, lock.path)
+        if found:
+            line = _locked_or_open(lock, f"is {_value_text(value)} in {where}", value == lock.hardened
+                                   and type(value) is type(lock.hardened), platform, explained)
+            if lock.sandbox and place.scope == "project":
+                line.text += (" (where managed settings require the sandbox, Claude Code limits what a project's "
+                              "file may set: see its sandboxing page)")
+            return line
+    where = "managed settings, the only place Claude Code reads it" if lock.managed_only else (
+        "any settings file doctor reads")
+    unset = f"is not set in {where}" + (f" (default {_value_text(lock.default)})" if lock.default is not None
+                                         else "")
+    line = _locked_or_open(lock, unset, False, platform, explained)
+    if ignored:
+        line.text += (f". It is set in {control_plane._named(ignored, 300)}, where Claude Code ignores it: only "
+                      "managed settings may set it")
+    return line
+
+
+def _locked_or_open(lock: ClaudeLock, said: str, locked: bool, platform: str, explained: bool = False) -> Line:
+    """The row of a lock whose value is known: "ok" when it locks, "info" otherwise; on native Windows a setting
+    of the sandbox is "not available", never "off" (`explained`: an earlier row has said why)."""
+    if lock.sandbox and platform == "win32":
+        return Line("info", f"{lock.name} {said}{_NOT_ON_WINDOWS}{'' if explained else _ON_WINDOWS_WHY}"
+                    + ("; with this set, Claude Code exits at start-up here if sandbox.enabled is true too"
+                       if locked and lock.path == ("sandbox", "failIfUnavailable") else ""))
+    return Line("ok", f"{lock.name} {said}: {lock.locked}") if locked else Line("info", f"{lock.name} {said}: "
+                                                                                       f"{lock.open}")
+
+
+def _deny_line(places: list[_Place]) -> Line:
+    """Whether a permissions.deny rule of a file doctor reads names a file that holds credentials (the templates'
+    CREDENTIAL_PATTERN): Claude Code's own refusal of Read(~/.ssh/**) and the like, which merges across files."""
+    named = 0
+    for place in places:
+        found, rules = _setting(place.document, ("permissions", "deny"))
+        if found and isinstance(rules, list):
+            named += sum(1 for rule in rules[:MAX_DENY_RULES]
+                         if isinstance(rule, str) and _CREDENTIAL_RULE.search(rule[:MAX_SHOWN_RULE_CHARS]))
+    if named:
+        return Line("ok", f"permissions.deny: {named} rule(s) name a file that holds credentials (.ssh, .aws, .env "
+                          "...): Claude Code refuses those uses of its tools in every permission mode")
+    return Line("info", "permissions.deny: no rule in the files doctor reads names a file that holds credentials "
+                        "(.ssh, .aws, .env ...), such as \"Read(~/.ssh/**)\": Claude Code's own tools may read them "
+                        "where agent-sentinel's hook does not refuse it")
+
 
 
 # Grok Build's Terminal UI (grok, formerly Cursor's CLI) reads the hooks of Claude Code's .claude/settings.json as
@@ -817,6 +1006,7 @@ def run(args: argparse.Namespace) -> int:
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
         extras.claude_code += devin_lines(settings)
         extras.claude_code += grok_lines(settings)
+        extras.claude_locks = claude_lock_lines(settings, managed)
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
@@ -1775,7 +1965,8 @@ LAUNCH_RULES = {
                         "server without its scope",
     "launch.unpinned-package": "A package runner fetches a server's package without an exact version",
     "launch.risky-command": "A server's launch command does something risky (inline code, a shell operator, sudo, "
-                            "a download piped to a runner, a privileged container, a credential file)",
+                            "a download piped to a runner, a privileged container, a writable or agent-folder "
+                            "mount, a credential file, listening on every address)",
     "launch.sandbox-off": "A server's launch command switches a browser's or a runtime's own protection off "
                           "(--no-sandbox, --disable-web-security, --unsafe-perm)",
 }
@@ -1836,6 +2027,7 @@ def setting_lines(entry: Any, proxy: ProxyCommand | None = None) -> list[Line]:
     lines += [Line("warn", f"the entry's \"env\" sets {text}. Check that you mean it: code from that place runs as the "
                            "server (the value is not shown)", "doctor.code-loading-env")
               for _, text in launch.loading_env(entry, said, values=False)]
+    lines += [Line("warn", f"the entry {text}", "launch.risky-command") for text in launch.listening_env(entry)]
     # Where the entry has its runner fetch the package from, when that is not the public registry: a warning
     # over plain http, and otherwise only said (a company's mirror is written exactly so).
     words = proxy.server if proxy is not None else command_line(entry)
@@ -2159,6 +2351,11 @@ def _print_extras(extras: Extras) -> None:
         print("\nClaude Code hooks (what can switch them off, or decide a call before them):")
         for line in extras.claude_code:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.claude_locks:
+        print("\nClaude Code's own locks (its sandbox and the settings only managed settings may set; reported only, "
+              "never a failure):")
+        for line in extras.claude_locks:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.codex:
         print("\nCodex CLI hooks (installed, approved, and what can switch them off):")
         for line in extras.codex:
@@ -2257,6 +2454,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
                                                                    "text": extras.copilot_file.text},
         "control_plane": [{"level": line.level, "text": line.text} for line in extras.control_plane],
         "claude_code": [{"level": line.level, "text": line.text} for line in extras.claude_code],
+        "claude_code_locks": [{"level": line.level, "text": line.text} for line in extras.claude_locks],
         "codex": [{"level": line.level, "text": line.text} for line in extras.codex],
         "copilot": [{"level": line.level, "text": line.text} for line in extras.copilot],
         "cursor": [{"level": line.level, "text": line.text} for line in extras.cursor],
@@ -2302,6 +2500,8 @@ SARIF_RULES = {
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
+    "doctor.claude-code-locks": "Claude Code's own sandbox, or a setting only managed settings may set, is not "
+                                "locked",
     "doctor.codex-hooks-off": "Codex CLI does not run agent-sentinel's hooks, or a setting switches them off",
     "doctor.codex-hooks": "An entry of agent-sentinel's Codex CLI hooks leaves a call unchecked, or cannot be read",
     "doctor.copilot-hooks-off": "GitHub Copilot does not run agent-sentinel's hooks, or a setting switches them off",
@@ -2390,6 +2590,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
               for line in extras.control_plane if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.claude-code-hooks-off" if line.level == "fail" else "doctor.claude-code-hooks"),
                line.level, line.text, None, None) for line in extras.claude_code if line.level in _FINDING_LEVELS]
+    found += [(line.rule or "doctor.claude-code-locks", line.level, line.text, None, None)
+              for line in extras.claude_locks if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.codex-hooks-off" if line.level == "fail" else "doctor.codex-hooks"),
                line.level, line.text, None, None) for line in extras.codex if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.copilot-hooks-off" if line.level == "fail" else "doctor.copilot-hooks"),

@@ -2956,5 +2956,170 @@ class GrokLoadsTheClaudeCodeHook(DoctorTest):
                          Path(r"C:\Users\me") / ".grok")
 
 
+class ClaudeCodesOwnLocks(unittest.TestCase):
+    """doctor's rows for Claude Code's own sandbox and the settings only managed settings may set
+    (cli_doctor.claude_lock_lines): reported only. Stand-in settings documents; nothing of the machine is read."""
+
+    @staticmethod
+    def user(document):
+        return control_plane.SettingsFile(Path("/home/me/.claude/settings.json"), "user", document)
+
+    @staticmethod
+    def project(document, local=False):
+        name = "settings.local.json" if local else "settings.json"
+        return control_plane.SettingsFile(Path("/work/app/.claude") / name, "project", document)
+
+    @staticmethod
+    def managed(document, tier=control_plane.TIER_FILE):
+        return control_plane.ManagedSource("managed settings file", "/etc/claude-code/managed-settings.json", tier,
+                                           document)
+
+    def rows(self, settings, managed=(), platform="linux"):
+        lines = cli_doctor.claude_lock_lines(list(settings), list(managed), platform)
+        return {line.text.split(" ", 1)[0].rstrip(":"): (line.level, line.text) for line in lines}
+
+    def test_with_nothing_set_every_row_is_information_and_none_is_a_warning(self):
+        rows = self.rows([self.user({"model": "opus"})])
+        self.assertEqual(set(rows), {lock.name for lock in cli_doctor.CLAUDE_CODE_LOCKS} | {"permissions.deny"})
+        self.assertEqual({level for level, _ in rows.values()}, {"info"})
+        self.assertIn("sandbox.enabled is not set in any settings file doctor reads (default false): Bash commands "
+                      "run unsandboxed", rows["sandbox.enabled"][1])
+        self.assertIn("allowManagedMcpServersOnly is not set in managed settings, the only place Claude Code reads "
+                      "it", rows["allowManagedMcpServersOnly"][1])
+        self.assertIn("no rule in the files doctor reads names a file that holds credentials",
+                      rows["permissions.deny"][1])
+        self.assertEqual(self.rows([]), rows)  # no file at all says the same
+
+    def test_the_hardened_values_are_ok_where_claude_code_reads_them(self):
+        rows = self.rows([self.user({"sandbox": {"enabled": True, "failIfUnavailable": True,
+                                                 "allowUnsandboxedCommands": False},
+                                     "permissions": {"disableBypassPermissionsMode": "disable",
+                                                     "deny": ["Read(~/.ssh/**)", "Read(./.env)", "Bash(rm:*)"]}})],
+                         [self.managed({"allowManagedPermissionRulesOnly": True, "allowManagedMcpServersOnly": True,
+                                        "sandbox": {"network": {"allowManagedDomainsOnly": True}}})])
+        self.assertEqual({level for level, _ in rows.values()}, {"ok"})
+        self.assertIn("sandbox.allowUnsandboxedCommands is false in ", rows["sandbox.allowUnsandboxedCommands"][1])
+        self.assertIn("allowManagedMcpServersOnly is true in the managed settings file /etc/claude-code/managed-"
+                      "settings.json: only the managed allowlist", rows["allowManagedMcpServersOnly"][1])
+        self.assertIn("permissions.deny: 2 rule(s) name a file that holds credentials", rows["permissions.deny"][1])
+
+    def test_a_value_of_another_type_does_not_lock(self):
+        rows = self.rows([self.user({"sandbox": {"enabled": 1, "allowUnsandboxedCommands": 0},
+                                     "permissions": {"disableBypassPermissionsMode": True}})])
+        self.assertEqual(rows["sandbox.enabled"][0], "info")
+        self.assertEqual(rows["sandbox.allowUnsandboxedCommands"][0], "info")
+        self.assertEqual(rows["permissions.disableBypassPermissionsMode"][0], "info")
+        self.assertIn("is true in", rows["permissions.disableBypassPermissionsMode"][1])
+
+    def test_a_key_only_managed_settings_may_set_is_said_to_be_ignored_elsewhere(self):
+        rows = self.rows([self.user({"allowManagedMcpServersOnly": True}),
+                          self.project({"allowManagedPermissionRulesOnly": True})])
+        level, text = rows["allowManagedMcpServersOnly"]
+        self.assertEqual(level, "info")
+        self.assertIn("is not set in managed settings", text)
+        self.assertIn("It is set in ", text)
+        self.assertIn("where Claude Code ignores it: only managed settings may set it", text)
+        self.assertEqual(rows["allowManagedPermissionRulesOnly"][0], "info")
+
+    def test_the_file_that_comes_first_decides(self):
+        rows = self.rows([self.user({"sandbox": {"enabled": True}}), self.project({"sandbox": {"enabled": False}}),
+                          self.project({"permissions": {"disableBypassPermissionsMode": "disable"}}, local=True)])
+        self.assertEqual(rows["sandbox.enabled"][0], "info")
+        self.assertIn("is false in ", rows["sandbox.enabled"][1])
+        self.assertIn("Claude Code limits what a project's file may set", rows["sandbox.enabled"][1])
+        self.assertEqual(rows["permissions.disableBypassPermissionsMode"][0], "ok")
+        self.assertIn("settings.local.json", rows["permissions.disableBypassPermissionsMode"][1])
+        # Managed settings come before them all.
+        rows = self.rows([self.user({"sandbox": {"enabled": True}})], [self.managed({"sandbox": {"enabled": False}})])
+        self.assertEqual(rows["sandbox.enabled"][0], "info")
+        self.assertIn("is false in the managed settings file", rows["sandbox.enabled"][1])
+
+    def test_your_own_false_for_unsandboxed_commands_holds_against_a_project_s_true(self):
+        rows = self.rows([self.user({"sandbox": {"allowUnsandboxedCommands": False}}),
+                          self.project({"sandbox": {"allowUnsandboxedCommands": True}})])
+        self.assertEqual(rows["sandbox.allowUnsandboxedCommands"][0], "ok")
+        self.assertIn("is false in ", rows["sandbox.allowUnsandboxedCommands"][1])
+        # Your own true does not hold that way: the project's false decides.
+        rows = self.rows([self.user({"sandbox": {"allowUnsandboxedCommands": True}}),
+                          self.project({"sandbox": {"allowUnsandboxedCommands": False}})])
+        self.assertEqual(rows["sandbox.allowUnsandboxedCommands"][0], "ok")
+        self.assertIn("/work/app/.claude", rows["sandbox.allowUnsandboxedCommands"][1].replace("\\", "/"))
+
+    def test_a_file_that_comes_first_and_cannot_be_read_leaves_the_value_unknown(self):
+        unread = self.project(None)
+        rows = self.rows([self.user({"sandbox": {"enabled": True}}), unread])
+        self.assertEqual(rows["sandbox.enabled"],
+                         ("info", f"sandbox.enabled: doctor cannot tell, because {unread.path} comes first and "
+                                  "cannot be read with certainty"))
+        # A managed-only key is not looked for in it.
+        self.assertNotIn("cannot tell", rows["allowManagedMcpServersOnly"][1])
+        rows = self.rows([self.user({})], [self.managed(None)])
+        self.assertIn("doctor cannot tell", rows["allowManagedMcpServersOnly"][1])
+
+    def test_on_native_windows_the_sandbox_is_not_available_rather_than_off(self):
+        rows = self.rows([self.user({"sandbox": {"enabled": True, "failIfUnavailable": True}})], platform="win32")
+        sandbox = [lock.name for lock in cli_doctor.CLAUDE_CODE_LOCKS if lock.sandbox]
+        for name in sandbox:
+            with self.subTest(name=name):
+                level, text = rows[name]
+                self.assertEqual(level, "info")
+                self.assertIn(": not available on native Windows", text)
+                self.assertNotIn(" off", text)
+        self.assertIn("where Claude Code runs commands unsandboxed whatever the sandbox's settings say",
+                      rows["sandbox.enabled"][1])
+        self.assertNotIn("whatever", rows["sandbox.allowUnsandboxedCommands"][1])  # said once
+        self.assertIn("Claude Code exits at start-up here", rows["sandbox.failIfUnavailable"][1])
+        # The rows that are not the sandbox's read as on any system.
+        self.assertEqual(rows["permissions.disableBypassPermissionsMode"],
+                         self.rows([self.user({})])["permissions.disableBypassPermissionsMode"])
+
+    def test_text_from_the_files_is_shown_printable_and_short(self):
+        rows = self.rows([self.user({"permissions": {"disableBypassPermissionsMode": "\x1b[31m" + "x" * 500}})])
+        text = rows["permissions.disableBypassPermissionsMode"][1]
+        self.assertNotIn("\x1b", text)
+        self.assertLess(len(text), 400)
+
+    def test_hostile_settings_stay_fast(self):
+        import time
+
+        deny = ["Read(" + "a" * 100_000 + ")"] * 5000 + [{"x": 1}, None, 5]
+        settings = [self.user({"permissions": {"deny": deny}, "sandbox": {"enabled": [[[]]] * 10_000}}),
+                    self.project({"sandbox": "not a table", "permissions": []})]
+        started = time.monotonic()
+        rows = self.rows(settings)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(rows["permissions.deny"][0], "info")
+
+
+class DoctorShowsClaudeCodesOwnLocks(DoctorTest):
+    """The section in a doctor run, in a temporary home with stand-in managed sources."""
+
+    def setUp(self):
+        super().setUp()
+        self.config_path = self.config({"s": self.wrapped("s")})
+        for name in (*control_plane.SIGN_IN_VARIABLES, *control_plane.WSL_VARIABLES):
+            os.environ.pop(name, None)
+
+    def test_the_section_is_reported_only_and_leaves_the_exit_code_alone(self):
+        _, out, _ = self.doctor(self.config_path)
+        self.assertNotIn("Claude Code's own locks", out)  # no Claude Code here
+        self.write("user/.claude/settings.json", {"sandbox": {"enabled": True},
+                                                  "permissions": {"deny": ["Read(~/.aws/**)"]}})
+        code, out, err = run_cli("doctor", "--config", self.config_path, "--format", "json")
+        self.assertEqual(code, 0, err)
+        rows = json.loads(out)["claude_code_locks"]
+        self.assertEqual({row["level"] for row in rows} - {"ok", "info"}, set())
+        self.assertIn({"level": "ok", "text": "permissions.deny: 1 rule(s) name a file that holds credentials (.ssh, "
+                                             ".aws, .env ...): Claude Code refuses those uses of its tools in every "
+                                             "permission mode"}, rows)
+        code, out, _ = self.doctor(self.config_path)
+        self.assertEqual(code, 0)
+        self.assertIn("\nClaude Code's own locks (its sandbox and the settings only managed settings may set; "
+                      "reported only, never a failure):\n", out)
+        code, out, err = run_cli("doctor", "--config", self.config_path, "--format", "sarif")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("doctor.claude-code-locks\", \"level", out)
+
+
 if __name__ == "__main__":
     unittest.main()
