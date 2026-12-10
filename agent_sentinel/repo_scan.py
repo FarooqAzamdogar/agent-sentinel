@@ -56,6 +56,13 @@ What is reported (RULES, one table of rule ids)
   environment variable that redirects the agent (REDIRECTING_ENV). A hook
   whose own command writes an allow decision is reported as one that
   answers for the person (_GRANTS).
+* GitHub Actions workflows (.github/workflows/*.yml) that run a coding agent's
+  action (AGENT_ACTIONS), read line by line (_check_workflow): events people
+  without write access can start, their text given to the agent's step, a
+  pull request's code checked out before it under a privileged event, the
+  inputs the actions' own pages call risky, a checkout that keeps the token
+  in .git/config, a key written in the file, an action at a tag. A workflow
+  that runs no agent action is passed over.
 * A git repository's own configuration (`.git/config`, the `config` of
   each submodule's repository under `.git/modules/`, told by what the
   folder holds and never by its name, the `config.worktree` beside each
@@ -190,7 +197,7 @@ from .firewall import shown_excerpt
 from .leaks import find_secrets
 from .server_env import looks_secret, only_a_reference
 from .templates import AGENT_CONFIG_PATTERN, CONTROL_SETTING_PATTERN
-from .textutil import printable, without_field_breaks
+from .textutil import LazyPattern, printable, without_field_breaks
 
 # ---- the limits ---------------------------------------------------------------------------------------
 
@@ -232,6 +239,7 @@ EXTENSION = "extension"  # a file of a Copilot CLI extension (COPILOT_EXTENSIONS
 PLUGIN = "plugin"  # a plugin's or an extension's manifest (PLUGIN_MANIFESTS), or a file of a plugin that names programs
 MARKETPLACE = "marketplace"  # a list of plugins and where each is fetched from (MARKETPLACES)
 SERVER_MANIFEST = "server-manifest"  # an MCP server's manifest for the MCP registry (_check_server_manifest)
+WORKFLOW = "workflow"  # a GitHub Actions workflow that runs a coding agent (_check_workflow): no agent file
 # A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
 # becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
 CANDIDATE = "candidate"
@@ -241,7 +249,8 @@ KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and set
              PACKAGE: "a package manager's configuration",
              PLUGIN: "a plugin's or an extension's manifest, or a file of a plugin that names programs",
              MARKETPLACE: "a plugin marketplace", SERVER_MANIFEST: "an MCP server's registry manifest",
-             EXTENSION: "a GitHub Copilot CLI extension"}
+             EXTENSION: "a GitHub Copilot CLI extension",
+             WORKFLOW: "a GitHub Actions workflow that runs a coding agent"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -753,6 +762,19 @@ RULES: tuple[Rule, ...] = (
     Rule("file.not-read", "low", "an agent file this scan does not read: its format is not known to it"),
     # High for a Windows library beside a Windows program, which that program loads (side-loading).
     Rule("file.executable", None, "a program (PE, ELF or Mach-O) in a skill or a plugin: it is not read"),
+    # GitHub Actions workflows that run a coding agent (_check_workflow).
+    Rule("workflow.outside-trigger", "medium", "a workflow runs a coding agent on events that people without write "
+                                               "access can start (issues, comments, pull_request_target)"),
+    Rule("workflow.untrusted-text", "high", "a workflow puts text anyone can write (an issue's or a pull request's "
+                                            "title or body, a comment) into a coding agent's step"),
+    Rule("workflow.untrusted-checkout", "high", "a privileged workflow checks out a pull request's code before a "
+                                                "coding agent runs, so the agent reads that code's instruction files"),
+    Rule("workflow.risky-input", None, "a coding agent's action is given an input its own documentation calls "
+                                       "risky: anyone may start it, or it runs without its checks"),
+    Rule("workflow.checkout-token", "medium", "a workflow that runs a coding agent checks out with the token kept in "
+                                              ".git/config (no persist-credentials: false)"),
+    Rule("workflow.secret-in-file", "high", "a coding agent's key or token is written in the workflow itself"),
+    Rule("workflow.unpinned-action", "low", "a coding agent's action is named by a tag or a branch, not a commit"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
     # Medium, as a hook is: these start programs the repository names, or bring them in, without a question.
     Rule("setting.enables-mcp-servers", "medium", "this file starts the repository's MCP servers without asking"),
@@ -1510,6 +1532,8 @@ def _kind_in(parts: tuple[str, ...], in_skill: bool) -> tuple[str | None, bool]:
         return WORKSPACE, True
     if parts and parts[-1].lower() in PACKAGE_FILES:
         return PACKAGE, True
+    if _is_workflow(parts):
+        return WORKFLOW, True
     if _protected(tuple(part.lower() for part in parts)):
         return OTHER, False
     if parts and parts[-1].lower() in MANIFEST_NAMES:
@@ -1679,6 +1703,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             continue
         if kind == CHAT:
             read += _check_chat_log(run, parts, path)
+            continue
+        if kind == WORKFLOW:
+            read += _check_workflow(run, parts, path)
             continue
         # Only a file beside a skill may be passed over as no text (an image, an archive, a program). An
         # instruction, rules, command or agent file is text to the host that loads it, whatever bytes it holds.
@@ -4491,6 +4518,188 @@ _PLAIN_HTTP_VALUE = re.compile(r"""["']?(http://[^"'\s,\]]+)""", re.IGNORECASE)
 # list on the same line, or a bare word.
 _INLINE_VALUE = r"""("(?:[^"\\]|\\.)*"|'[^']*'|\[[^\]]*\]|[^,}\s]+)"""
 MAX_INLINE_CHARS = 4096
+
+
+# ---- GitHub Actions workflows that run a coding agent --------------------------------------------------------
+#
+# A workflow of .github/workflows/ runs in the repository's CI with its token and secrets. One that runs a coding
+# agent gives that agent whatever text reaches it: the GitInject study (arXiv, 2026) took tokens from workflows
+# of Claude Code Action, Codex Action and Gemini CLI Action through instruction files, pull request and issue
+# bodies, and found `persist-credentials: false` the "highest-priority recommendation" (it keeps the token out
+# of .git/config). The inputs below are the ones the actions' own security pages call risky: claude-code-action's
+# allowed_non_write_users ("RISKY"), allowed_bots "*", allow_fork_prs, a bypassPermissions or
+# --dangerously-skip-permissions in its arguments; codex-action's safety-strategy: unsafe ("Only use this when you
+# fully trust the prompt") and allow-users "*". YAML is not parsed (Python has no reader for it): the file is
+# read line by line, a step being the lines of one list item ("- ..."), so a value written in a form the lines
+# do not show (an anchor, a flow mapping) is not seen. A workflow that runs no agent action is passed over.
+WORKFLOWS_FOLDER = (".github", "workflows")
+WORKFLOW_ENDINGS = (".yml", ".yaml")
+MAX_WORKFLOW_LINES = 10_000
+AGENT_ACTIONS = {"anthropics/claude-code-action": "Claude Code", "anthropics/claude-code-base-action": "Claude Code",
+                 "openai/codex-action": "Codex", "google-github-actions/run-gemini-cli": "Gemini CLI"}
+# Events that someone without write access can start, and the two of them that run with the repository's
+# secrets and a token that can write whatever started them (GitHub's "Events that trigger workflows").
+OUTSIDE_EVENTS = ("pull_request_target", "issue_comment", "issues", "pull_request_review_comment",
+                  "pull_request_review", "discussion", "discussion_comment", "workflow_run")
+PRIVILEGED_EVENTS = ("pull_request_target", "workflow_run")
+_USES = LazyPattern(r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s'\"#]+)")
+_STEP_START = LazyPattern(r"^(\s*)-(?:\s|$)")
+_ON_KEY = LazyPattern(r"""^(?:on|'on'|"on"|true)\s*:(.*)$""")
+_TOP_KEY = LazyPattern(r"^[^\s#-][^:]*:")
+_INPUT = LazyPattern(r"^\s*(?:-\s*)?([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*?)\s*$")
+# Text of an issue, a pull request, a comment, a review, a discussion or a commit, which its writer chooses.
+_UNTRUSTED_TEXT = LazyPattern(
+    r"\$\{\{[^}]*\bgithub\.(?:head_ref|event\.(?:(?:issue|pull_request|discussion)\.(?:title|body)"
+    r"|(?:comment|review)\.body|head_commit\.message|commits|pull_request\.head\.(?:ref|label)))")
+_PULL_REQUEST_CODE = LazyPattern(r"github\.(?:event\.pull_request\.head\.|head_ref|event\.workflow_run\.head_)"
+                                 r"|refs/pull/")
+_UNCHECKED_ARGUMENTS = LazyPattern(r"bypassPermissions|--dangerously-skip-permissions|--yolo\b"
+                                   r"|--dangerously-bypass-approvals-and-sandbox|danger-full-access")
+_SECRET_INPUT = LazyPattern(r"(?:api[_-]?key|(?:^|[_-])token)$", re.IGNORECASE)
+_PINNED = LazyPattern(r"[0-9a-f]{40}")
+
+
+def _is_workflow(parts: tuple[str, ...]) -> bool:
+    return (len(parts) >= 3 and tuple(part.lower() for part in parts[-3:-1]) == WORKFLOWS_FOLDER
+            and parts[-1].lower().endswith(WORKFLOW_ENDINGS))
+
+
+def _workflow_steps(lines: list[str]) -> list[tuple[int, int]]:
+    """(first, end) line indexes of each list item: a line "- ..." and the lines below it indented deeper."""
+    steps = []
+    for index, line in enumerate(lines):
+        found = _STEP_START.match(line)
+        if found is None:
+            continue
+        indent, end = len(found.group(1)), index + 1
+        while end < len(lines):
+            following = lines[end]
+            stripped = following.strip()
+            if stripped and not stripped.startswith("#") and len(following) - len(following.lstrip()) <= indent:
+                break
+            end += 1
+        steps.append((index, end))
+    return steps
+
+
+def _workflow_events(lines: list[str]) -> list[str]:
+    """The events of the workflow's "on" that people without write access can start (OUTSIDE_EVENTS)."""
+    text = []
+    for index, line in enumerate(lines):
+        found = _ON_KEY.match(line)
+        if found is None:
+            continue
+        text.append(found.group(1))
+        for following in lines[index + 1:]:
+            if _TOP_KEY.match(following):
+                break
+            text.append(following.split("#", 1)[0])
+        break
+    words = set(re.findall(r"[A-Za-z_]+", " ".join(text)))
+    return [event for event in OUTSIDE_EVENTS if event in words]
+
+
+def _check_workflow(run: _Run, parts: tuple[str, ...], path: str) -> bool:
+    """A GitHub Actions workflow (see above): what lets text from outside reach a coding agent with the
+    repository's token, and the inputs that take the agent's checks away. Whether it runs an agent action
+    (and so was noted among the files read; the caller counts it against MAX_FILES)."""
+    data = run.read(parts, path, sniff=False)
+    if data is None:
+        return False
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return False  # GitHub reads no such workflow either
+    lines = [line.rstrip("\r") for line in text.split("\n")]
+    agents = [(index, found.group(1), found.group(2)) for index, line in enumerate(lines[:MAX_WORKFLOW_LINES])
+              if (found := _USES.match(line)) is not None and found.group(1).lower() in AGENT_ACTIONS]
+    if not agents:
+        return False
+    run.scan.files.append((_shown_path(parts), WORKFLOW, hashlib.sha256(data).hexdigest()))
+    if len(lines) > MAX_WORKFLOW_LINES:
+        run.not_read(parts, f"it holds more than {MAX_WORKFLOW_LINES} lines, so only part of it was checked")
+        lines = lines[:MAX_WORKFLOW_LINES]
+    steps = _workflow_steps(lines)
+    events = _workflow_events(lines)
+    privileged = [event for event in events if event in PRIVILEGED_EVENTS]
+    first, action, _ = agents[0]
+    who = f"{AGENT_ACTIONS[action.lower()]} ({printable(action, limit=80)})"
+    if events:
+        run.add("workflow.outside-trigger", parts,
+                f"this workflow runs {who} on {', '.join(events)}: people without write access to the repository "
+                "can start it, and what they write reaches the agent, which works with the workflow's token and "
+                "secrets. Run it only for trusted authors (an author_association check), or on events they "
+                "cannot start", first + 1)
+    for index, action, version in agents:
+        name = AGENT_ACTIONS[action.lower()]
+        if not _PINNED.fullmatch(version):
+            run.add("workflow.unpinned-action", parts,
+                    f"{printable(action, limit=80)} is used at {printable(version, limit=60)}, a tag or a branch "
+                    "that its owner can move: pin the commit's full SHA", index + 1)
+        start, end = next(((first_line, last) for first_line, last in steps if first_line <= index < last),
+                          (index, index + 1))
+        _check_agent_step(run, parts, lines, start, end, name)
+    for start, end in steps:
+        block = lines[start:end]
+        uses = next((found for line in block if (found := _USES.match(line)) is not None), None)
+        if uses is None or uses.group(1).lower() != "actions/checkout" or start > agents[-1][0]:
+            continue
+        if not any(re.search(r"persist-credentials\s*:\s*['\"]?false\b", line) for line in block):
+            run.add("workflow.checkout-token", parts,
+                    f"actions/checkout runs before {who} without persist-credentials: false, so the workflow's "
+                    "token is written into .git/config, where the agent and any command it runs can read it",
+                    start + 1)
+        reference = next((offset for offset, line in enumerate(block)
+                          if re.match(r"\s*ref\s*:", line) and _PULL_REQUEST_CODE.search(line)), None)
+        if privileged and reference is not None:
+            verb = "run" if len(privileged) > 1 else "runs"
+            run.add("workflow.untrusted-checkout", parts,
+                    f"on {', '.join(privileged)}, which {verb} with the repository's secrets, this step checks out "
+                    f"the pull request's own code before {who}: its CLAUDE.md, AGENTS.md and settings become the "
+                    "agent's instructions, and its files the agent's tools", start + reference + 1)
+    return True
+
+
+def _check_agent_step(run: _Run, parts: tuple[str, ...], lines: list[str], start: int, end: int,
+                      name: str) -> None:
+    """The inputs of one step that runs an agent action (_check_workflow)."""
+    for index in range(start, end):
+        line = lines[index]
+        if _UNTRUSTED_TEXT.search(line):
+            expression = printable(_UNTRUSTED_TEXT.search(line).group(0), limit=120)
+            run.add("workflow.untrusted-text", parts,
+                    f"the {name} step is given {expression} }}}}: text its writer chooses, which the agent reads "
+                    "as instructions. Pass it in a file or an environment variable the prompt only names, and run "
+                    "the workflow only for trusted authors", index + 1)
+        if _UNCHECKED_ARGUMENTS.search(line):
+            run.add("workflow.risky-input", parts,
+                    f"the {name} step is told to run without its permission checks "
+                    f"({printable(_UNCHECKED_ARGUMENTS.search(line).group(0), limit=60)}): every tool call runs "
+                    "unasked, with the workflow's token", index + 1, "high")
+        found = _INPUT.match(line)
+        if found is None:
+            continue
+        key, value = found.group(1).lower(), found.group(2).strip().strip("'\"").strip()
+        risky = None
+        if key == "allowed_non_write_users" and value:
+            risky = ("high", "lets people without write access start the agent (\"RISKY\" in the action's "
+                             "security guide)")
+        elif key == "allowed_bots" and "*" in value:
+            risky = ("high", "lets every bot start the agent, whatever its access to the repository")
+        elif key == "allow_fork_prs" and value.lower() == "true":
+            risky = ("high", "runs the agent on pull requests from forks")
+        elif key == "safety-strategy" and value.lower() == "unsafe":
+            risky = ("high", "runs Codex without its sandbox (\"Only use this when you fully trust the prompt\")")
+        elif key == "allow-users" and "*" in value:
+            risky = ("high", "lets every user start the agent")
+        if risky is not None:
+            run.add("workflow.risky-input", parts, f"the {name} step's {key}: {printable(value, limit=40)} "
+                                                   f"{risky[1]}", index + 1, risky[0])
+        elif (_SECRET_INPUT.search(key) and value and value not in ("|", ">", "|-", ">-")
+              and "${{" not in value):
+            run.add("workflow.secret-in-file", parts,
+                    f"the {name} step's {key} is written in the workflow (the value is not shown): whoever can read "
+                    "the repository can read it. Revoke it, and pass a secret: ${{ secrets.NAME }}", index + 1)
 
 
 def _check_package_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
