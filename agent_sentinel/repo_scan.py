@@ -4705,7 +4705,7 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
         run.add("mcp.runs-program", parts, f"{server} is started from a program or script of this repository, which "
                                            "runs when the agent starts and which this check does not read: "
                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
-    risks = launch.launch_risks(words)
+    risks = launch.launch_risks(words) + launch.listening_env(entry)
     if risks:
         run.add("mcp.risky-launch", parts, f"{server}: the launch command {'; '.join(risks)}. The command: "
                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
