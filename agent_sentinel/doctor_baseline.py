@@ -24,6 +24,13 @@ What is recorded, each as an HMAC-SHA256 under a random key kept in the file:
         by member as above, and each project's switches that let its
         .mcp.json servers in (PROJECT_SWITCHES); nothing else of that file,
         which changes at every start
+    the plugins and extensions installed (plugin_items, plugins.installed):
+        every file of each one's folder (a path, a size and a SHA-256 each),
+        each server it starts and each hook, monitor and language server it
+        has its host run
+    the other hosts' hook files of this account and this folder
+        (hook_file_items, cli_doctor.host_hook_files): "hooks", one item per
+        event, and the members that switch hooks off (HOOK_SWITCHES)
 
 A value is never written to the file and never printed. The key makes a
 weak value (a short password in "env") costly to guess from the file, but
@@ -73,6 +80,13 @@ NAMES_ONLY = ("env", "headers")
 # when they are set (a project opened for the first time has them empty, and adds nothing).
 PROJECT_SWITCHES = ("enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers")
 MAX_PROJECTS = 10_000
+# The members of another host's hooks or settings file, besides "hooks", that switch its hooks off or on.
+HOOK_SWITCHES = ("hooksConfig", "disableAllHooks", "features.hooks")  # the last: Codex's [features] hooks
+# How much of a plugin's folder is read for its digest: past these, files are counted, not read.
+MAX_FOLDER_FILES = 5_000
+MAX_FOLDER_BYTES = 64 * 1024 * 1024
+MAX_FOLDER_ENTRIES = 50_000  # files and folders walked, read or not
+MAX_HOOK_FILE_BYTES = 4 * 1024 * 1024
 _HEX64 = frozenset("0123456789abcdef")
 
 Where = tuple[str, ...]
@@ -185,6 +199,98 @@ def claude_state_items(key: bytes, path: str, document: dict[str, Any] | None,
     return items
 
 
+def plugin_items(key: bytes, found: Any) -> dict[Where, str]:
+    """The items of what installed plugins and extensions bring (plugins.Installed): each plugin's files,
+    each MCP server one starts (its entry, with env and headers by name only, or its bundle), each hook,
+    monitor and language server one has its host run (one item per kind and name: every command of it), and
+    each hooks file doctor does not read (its bytes).
+
+    A plugin that updates in place keeps its name and its hooks file and changes the script a hook runs:
+    the digest of its folder is what notices that.
+    """
+    items: dict[Where, str] = {}
+    for host, plugin, folder in found.plugins:
+        items[("plugin", _name(host), _name(plugin), "(files)")] = folder_digest(key, folder)
+    for server in found.servers:
+        entry = server.entry
+        if isinstance(entry, dict):
+            entry = {member: sorted(str(variable) for variable in value)
+                     if member in NAMES_ONLY and isinstance(value, dict) else value for member, value in entry.items()}
+        where = ("plugin", _name(server.host), _name(server.plugin), "server", _name(server.name))
+        items[where] = _digest(key, {"entry": entry, "bundle": server.bundle})
+    commands: dict[Where, list[list[str]]] = {}
+    for hook in found.hooks:
+        where = ("plugin", _name(hook.host), _name(hook.plugin), _name(hook.kind), _name(hook.event))
+        commands.setdefault(where, []).append([hook.command, hook.url, hook.shell])
+    for where, run in commands.items():
+        items[where] = _digest(key, sorted(run))
+    for host, plugin, path in found.unread_hooks:
+        items[("plugin", _name(host), _name(plugin), "hooks file", _name(path))] = _file_digest(key, path)
+    return items
+
+
+def hook_file_items(key: bytes, host: str, path: str, document: Any, error: str | None) -> dict[Where, str]:
+    """The items of one hooks or settings file of another host than Claude Code (Codex, GitHub Copilot, Cursor,
+    Gemini CLI, Qwen Code): its "hooks", one item per event, and the members that switch hooks off."""
+    where = ("hooks", _name(host), _name(path))
+    if error is not None or not isinstance(document, dict):
+        return {(*where, "(cannot be read)"): _digest(key, "unreadable")}
+    items: dict[Where, str] = {(*where, "(file)"): _digest(key, "present")}
+    hooks = document.get("hooks")
+    if isinstance(hooks, dict):
+        for event, entries in hooks.items():
+            items[(*where, _name(event))] = _digest(key, entries)
+    elif "hooks" in document:
+        items[(*where, "hooks")] = _digest(key, hooks)
+    for member in HOOK_SWITCHES:
+        if member in document:
+            items[(*where, member)] = _digest(key, document[member])
+    return items
+
+
+def folder_digest(key: bytes, folder: str) -> str:
+    """The HMAC of a folder's files: each one's path in it, size and SHA-256, in order, links not followed.
+
+    At most MAX_FOLDER_FILES files and MAX_FOLDER_BYTES bytes are read and MAX_FOLDER_ENTRIES entries walked;
+    what is past them is counted, so that a folder that grows still changes its digest.
+    """
+    listed: list[tuple[str, int, str]] = []
+    total = walked = not_read = 0
+    for root, folders, files in os.walk(folder, followlinks=False):
+        folders.sort()
+        walked += len(folders) + len(files)
+        if walked > MAX_FOLDER_ENTRIES:
+            not_read += len(files)
+            folders.clear()
+            continue
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            relative = os.path.relpath(path, folder).replace(os.sep, "/")
+            try:
+                if os.path.islink(path):
+                    listed.append((relative, -1, "link to " + os.readlink(path)))
+                    continue
+                size = os.path.getsize(path)
+                if len(listed) >= MAX_FOLDER_FILES or total + size > MAX_FOLDER_BYTES:
+                    not_read += 1
+                    continue
+                with open(path, "rb") as stream:
+                    listed.append((relative, size, hashlib.sha256(stream.read(size + 1)).hexdigest()))
+                total += size
+            except OSError:
+                listed.append((relative, -1, "(cannot be read)"))
+    return _digest(key, {"files": listed, "not read": not_read})
+
+
+def _file_digest(key: bytes, path: str) -> str:
+    """The HMAC of a file's bytes (at most MAX_HOOK_FILE_BYTES), or of "unreadable"."""
+    try:
+        with open(path, "rb") as stream:
+            return hmac.new(key, stream.read(MAX_HOOK_FILE_BYTES + 1), hashlib.sha256).hexdigest()
+    except OSError:
+        return _digest(key, "unreadable")
+
+
 # ---- the file ------------------------------------------------------------------------------------
 
 def save(path: Path, baseline: Baseline) -> None:
@@ -268,6 +374,10 @@ def described(found: list[tuple[str, Where]]) -> list[str]:
     for change, where in found:
         if where[0] == "config" and len(where) == 5:
             by_server.setdefault((change, where[:4]), []).append(where[4])
+        elif where[0] == "plugin" and len(where) >= 4:
+            lines.append(_plugin_line(change, where))
+        elif where[0] == "hooks" and len(where) == 4:
+            lines.append(_hook_file_line(change, where))
         else:
             lines.append(_setting_line(change, where))
     for (change, where), members in by_server.items():
@@ -284,3 +394,20 @@ def _setting_line(change: str, where: Where) -> str:
     what = " ".join(printable(name, limit=80) for name in names) or "(file)"
     target = "to" if change == "added" else "from" if change == "removed" else "in"
     return f"{change} {what} {target} {printable(path, limit=300)}" + (" (servers)" if kind == "config" else "")
+
+
+def _plugin_line(change: str, where: Where) -> str:
+    _, host, plugin, *names = where
+    who = f"{printable(host, limit=40)} plugin '{printable(plugin, limit=120)}'"
+    if names == ["(files)"]:
+        return f"{change} {who}" if change != "changed" else f"changed the files of {who}"
+    what = " ".join(printable(name, limit=80) for name in names)
+    return f"{change} {what} of {who}"
+
+
+def _hook_file_line(change: str, where: Where) -> str:
+    _, host, path, member = where
+    if member == "(file)":
+        return f"{change} {printable(path, limit=300)} ({printable(host, limit=40)} hooks file)"
+    target = "to" if change == "added" else "from" if change == "removed" else "in"
+    return f"{change} {printable(member, limit=80)} {target} {printable(path, limit=300)} ({printable(host, limit=40)} hooks)"

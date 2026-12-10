@@ -2379,7 +2379,9 @@ It covers:
 
 - every server entry of the client configurations `doctor` checks (`command`, `args`, `url`, `cwd` ..., and the names of `env` and `headers`);
 - Claude Code's settings files (`~/.claude/settings.json`, and `.claude/settings.json` and `.claude/settings.local.json` in the current folder): hooks, `env`, `permissions`, and switches such as `enableAllProjectMcpServers` and `disableAllHooks`;
-- the servers Claude Code keeps in `~/.claude.json`, for you and per project.
+- the servers Claude Code keeps in `~/.claude.json`, for you and per project;
+- the plugins and extensions installed for you (Claude Code, Codex, GitHub Copilot, Gemini CLI, Qwen Code): the servers and hooks each one starts, and every file in its folder, so a plugin that updates in place and changes the script its hook runs, under the same name and the same hooks file, is a change (`changed the files of Claude Code plugin 'deploy@tools'`). A folder is read up to 5,000 files and 64 MiB; what is past that is counted;
+- the hook files of the other hosts, for you and in the current folder: Codex's `hooks.json` and the `[hooks]` and `[features] hooks` of its `config.toml`, every `.json` file of GitHub Copilot's hooks folders, Cursor's `hooks.json`, and the `hooks` and `hooksConfig` of Gemini CLI's and Qwen Code's `settings.json`. The system's files (an administrator's) are not recorded.
 
 Only names are printed and stored; values are kept as keyed hashes. Run it from the same folder with the same `--config` files each time. Wrapping again, or choosing "always allow" in Claude Code, changes what is recorded, so save a new baseline after a change you made yourself. The baseline file is the only file `doctor` writes.
 
