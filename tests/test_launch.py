@@ -387,7 +387,11 @@ class BehindLaunchd(unittest.TestCase):
     def test_an_option_of_submit_it_does_not_know_is_said_and_the_entry_is_kept_whole(self):
         words = ["launchctl", "submit", "-l", "x", "-z", "--", "npx", "-y", "x"]
         self.assertEqual(launch.commands_run(words), [words])
-        self.assertIn("so only part of it was checked", risks(*words)[0])
+        said = risks(*words)[0]
+        self.assertIn("launchctl with an option this check does not know", said)
+        self.assertIn("so what it runs was not checked", said)
+        # Not the words of a bound: the entry is short.
+        self.assertNotIn("is longer than this check reads", " ".join(risks(*words)))
 
 
 class OtherSpellings(unittest.TestCase):
