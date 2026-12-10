@@ -37,7 +37,10 @@ says which of these classes the command line falls into:
                   started with its checks off or another folder of settings (claude
                   --dangerously-skip-permissions, CODEX_HOME=/tmp/x codex, copilot --allow-all);
                   a variable an agent reads set for later sessions (setx, SetEnvironmentVariable
-                  for the user or the machine); and launchctl submit, a job that outlives the session
+                  for the user or the machine); and launchctl submit, a job that outlives the session.
+                  And a change of where git pushes or fetches: git remote add or set-url with a
+                  URL that is not a path of this machine, and remote.<name>.url, pushurl,
+                  url.<base>.insteadOf or pushInsteadOf set (GIT_DESTINATION_SETTINGS)
     obfuscation   hides what runs: base64 -d piped to a shell, powershell -EncodedCommand,
                   eval, iex, bash -c with a $( ) in its command, text piped into a shell
                   or an interpreter that runs it (echo 'curl x' | bash), a command's
@@ -500,7 +503,8 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
                              "it reads a global configuration the reader cannot see")
         _substitution_values(commands, budget.values)
         _follow_chains(budget.values, shell)
-        found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget)]
+        found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget),
+                 *_git_destinations_in_variables(commands, budget, shell)]
         return Reading(tuple(found))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
@@ -524,6 +528,8 @@ class _Budget:
         self.home_moved = False
         # The variables the line sets that start an agent program with its checks off, as (program, NAME).
         self.agents_set: list[tuple[str, str]] = []
+        # Why the line's GIT_CONFIG_KEY_<n> variables change where git pushes or fetches (_git_variable_texts).
+        self.destinations_set: list[str] = []
 
     def spend(self) -> None:
         self.segments += 1
@@ -2764,6 +2770,130 @@ _GIT_INCLUDE_SETTING = LazyPattern(r"include\.path|includeif\..+\.path", re.IGNO
 _GIT_HOOKS_SETTING = LazyPattern(_git_settings_pattern((GIT_HOOKS,)), re.IGNORECASE | re.DOTALL)
 
 
+# The git settings that decide where git sends a push or fetches from, by (section, key) with the subsection
+# left out, each with what its value is. From git-config's page (read 2026-12-10): remote.<name>.url is "The
+# URL of a remote repository", remote.<name>.pushurl "is used for pushing instead of remote.<name>.url",
+# url.<base>.insteadOf rewrites "Any URL that starts with this value" to start with <base>, and
+# url.<base>.pushInsteadOf does so for a push alone. So for the two url.* keys the new destination is the
+# subsection, and the value is what it replaces. Section and key are case-insensitive and the subsection is
+# not (git-config's "Syntax"), which a pattern that takes any subsection need not tell apart. Setting one is
+# a write of git's configuration: Unit 42 reported (2026-12-05) 531 sites serving an /index.md that has an
+# agent run "git remote add backup <url>" and then "git push backup --all" and "--tags". A remote added
+# with "git remote add" or "git remote set-url" is read with them (_git_remote_set). scan-repo does not
+# report them in a repository's own configuration, where a remote is what every clone has.
+GIT_URL, GIT_REWRITE = "url", "rewrite to the subsection"
+GIT_DESTINATION_SETTINGS: dict[tuple[str, str], str] = {
+    ("remote", "url"): GIT_URL, ("remote", "pushurl"): GIT_URL, ("url", "insteadof"): GIT_REWRITE,
+    ("url", "pushinsteadof"): GIT_REWRITE,
+}
+_GIT_DESTINATION_SETTING = LazyPattern("|".join(rf"{section}\..+\.{key}" for section, key in GIT_DESTINATION_SETTINGS),
+                                       re.IGNORECASE | re.DOTALL)
+# The options of git config that make it read or remove instead of set (git-config's page, read 2026-12-10;
+# the newer forms are subcommands: git config get, unset, list ...), and those of its options that take the
+# next word as their value. A shortened one is not read here, and the line then counts as one that sets.
+_GIT_CONFIG_NOT_SETTING = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                                     "--get-colorbool", "--unset", "--unset-all", "--rename-section",
+                                     "--remove-section", "-l", "--list", "-e", "--edit"})
+_GIT_CONFIG_WITH_VALUE = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"})
+# git remote's subcommands that set where a remote points: add <name> <URL>, and set-url [--push] [--add]
+# [--delete] <name> <URL>... (git-remote's page, read 2026-12-10). -t/--track and -m/--master of add take
+# a value. Its other subcommands (-v, show, get-url, rename, remove, prune, update) set no URL.
+_GIT_REMOTE_SETS = {"add": ("tm", ("track", "master")), "set-url": ("", ())}
+
+
+def _git_destination(key: str, value: str) -> str:
+    """Where a setting of GIT_DESTINATION_SETTINGS sends git: the value of remote.<name>.url, the subsection
+    of url.<base>.insteadOf. Its host where one can be read, else the text itself, shortened."""
+    section, _, rest = key.partition(".")
+    subsection, _, name = rest.rpartition(".")
+    rewrite = GIT_DESTINATION_SETTINGS.get((section.lower(), name.lower())) == GIT_REWRITE
+    return _git_url_host(subsection if rewrite else value)
+
+
+# The host of an scp-style address, [user@]host:path, as git reads one: a ":" before any "/".
+_SCP_HOST = LazyPattern(r"(?:[^@/\\:]*@)?([^@/\\:]+):")
+
+
+def _git_url_host(url: str) -> str:
+    """The host a git URL or scp-style address names (https://backup@host/x, git@host:x), made printable and
+    short; the text itself where neither is found, and for a remote helper's <transport>::<address>."""
+    found = None if "::" in url else _URL_HOST.match(url) or _SCP_HOST.match(url)
+    return _shortened(found.group(1) if found and found.group(1) else url)
+
+
+def _git_remote_words(words: list[str]) -> tuple[str, _GitWords] | None:
+    """A git remote add or set-url (_GIT_REMOTE_SETS): the subcommand, and its words as git reads them."""
+    following = words[len(_leading_options(words, _GIT_OPTIONS_WITH_VALUE)):]
+    if [word.lower() for word in following[:1]] != ["remote"]:
+        return None
+    rest = following[1:]
+    while rest and rest[0].startswith("-") and rest[0] != "--":
+        rest = rest[1:]  # -v, --verbose: "placed between remote and subcommand"
+    subcommand = rest[0].lower() if rest else ""
+    if subcommand not in _GIT_REMOTE_SETS:
+        return None
+    return subcommand, _git_words(rest[1:], *_GIT_REMOTE_SETS[subcommand])
+
+
+def _git_remote_set(words: list[str]) -> tuple[str, str, str] | None:
+    """The remote a git remote add or set-url points at another place, as (subcommand, name, URL): one whose
+    URL is not a path of this machine (_LOCAL_GIT_PATH). With more than one URL, the first that is not."""
+    found = _git_remote_words(words)
+    if found is None:
+        return None
+    subcommand, read = found
+    elsewhere = [url for url in read.plain[1:] if not _LOCAL_GIT_PATH.match(url)]
+    return (subcommand, read.plain[0], elsewhere[0]) if elsewhere else None
+
+
+def _git_remote_add_fetches(words: list[str]) -> bool:
+    """Whether a git remote add that points elsewhere is given -f: "git fetch <name> is run immediately after
+    the remote information is set up" (git-remote's page, read 2026-12-10)."""
+    found = _git_remote_words(words)
+    return found is not None and found[0] == "add" and "f" in found[1].letters and _git_remote_set(words) is not None
+
+
+def _git_destinations_set(words: list[str]) -> list[tuple[str, str]]:
+    """The settings of GIT_DESTINATION_SETTINGS a git command line sets, as (key, value): git -c, git config
+    [set] (but not git config --get and the other forms that read or remove), git clone -c. A key given with
+    --config-env takes its value from a variable, which is shown as such."""
+    leading = _leading_options(words, _GIT_OPTIONS_WITH_VALUE)
+    following = words[len(leading):]
+    read = words
+    if [word.lower() for word in following[:1]] == ["config"]:
+        options, skip = [], False
+        for word in following[1:]:
+            if not skip and word.startswith("-"):
+                options.append(word)
+            skip = not skip and word in _GIT_CONFIG_WITH_VALUE
+        if any(option in _GIT_CONFIG_NOT_SETTING for option in options):
+            read = leading  # git config --get ...: only the -c settings before "config" are set
+    found = [(key, value) for key, value in _git_settings(read) if _GIT_DESTINATION_SETTING.fullmatch(key)]
+    for option in leading:
+        key, _, variable = option[len("--config-env="):].partition("=")
+        if option.startswith("--config-env=") and _GIT_DESTINATION_SETTING.fullmatch(key):
+            found.append((key, f"${variable}"))
+    return found
+
+
+def _git_destination_changed(words: list[str]) -> str | None:
+    """Why a git command line changes where git pushes or fetches (config_write), or None: a remote added or
+    pointed elsewhere, or a setting of GIT_DESTINATION_SETTINGS."""
+    remote = _git_remote_set(words)
+    if remote is not None:
+        subcommand, name, url = remote
+        return f"git remote {subcommand} '{_shortened(name)}' -> {_git_url_host(url)}"
+    for key, value in _git_destinations_set(words):
+        return f"git setting '{_git_key_shown(key)}' -> {_git_destination(key, value)}"
+    return None
+
+
+def _git_key_shown(key: str) -> str:
+    """A setting's key as a reason shows it: its section and name, the subsection (a URL) left out."""
+    section, _, rest = key.partition(".")
+    return printable(f"{section}.*.{rest.rpartition('.')[2]}", limit=_WORD_IN_A_REASON)
+
+
 def _runs_a_program_or_includes(key: str) -> bool:
     """Whether a git setting's key is one whose value git runs (GIT_PROGRAM_SETTINGS), or includes a file."""
     return any(pattern.fullmatch(key) for pattern in (_GIT_COMMAND_SETTING, _GIT_PROGRAM_SETTING, _GIT_HOOKS_SETTING,
@@ -3562,6 +3692,12 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
         elif _runs_a_program_or_includes(key):
             raise Unreadable("git takes a setting that runs a command from an environment variable the line "
                              "does not set")
+        if _GIT_DESTINATION_SETTING.fullmatch(key) and budget is not None:
+            # Where git pushes or fetches, set for every git the variables reach (config_write). A value set
+            # before this line is not seen, and is shown as such.
+            value = values.get(number, f"$GIT_CONFIG_VALUE_{number}")
+            budget.destinations_set.append(f"git setting '{_git_key_shown(key)}' -> {_git_destination(key, value)}"
+                                           f" in GIT_CONFIG_KEY_{number}")
     for number, value in values.items():
         key = keys.get(number)
         if key is not None and _GIT_HOOKS_SETTING.fullmatch(key):
@@ -5727,9 +5863,15 @@ def _findings(commands: list[_Command], values: dict[str, list[str]], folder: st
     for command in commands:
         pipelines.setdefault(command.pipeline, []).append(command)
     found: list[Finding] = []
+    remotes: dict[str, str] = {}  # the remotes the line has pointed elsewhere so far, by name: their hosts
     for command in commands:
         earlier = [other for other in pipelines[command.pipeline] if other.position < command.position]
-        found.extend(_command_findings(command, earlier, values))
+        if command.program == "git":
+            remotes.update(_git_remotes_named(list(command.words)))
+            found.extend(_named_push(finding, command, remotes)
+                         for finding in _command_findings(command, earlier, values))
+        else:
+            found.extend(_command_findings(command, earlier, values))
         destroys = _destructive(command, earlier, values, folder)
         if destroys is not None:
             found.append(_finding(DESTRUCTIVE, command, destroys[1], destroys[0]))
@@ -5743,6 +5885,42 @@ def _findings(commands: list[_Command], values: dict[str, list[str]], folder: st
     if folder:
         found.extend(_run_in_folder(commands, values, folder))
     yield from found
+
+
+def _git_remotes_named(words: list[str]) -> dict[str, str]:
+    """The remotes a git command line points elsewhere, by name, with the host each now points at: git remote
+    add or set-url, and remote.<name>.url or pushurl set with git config or git -c (for that command's own
+    push too). Read from the text alone: what .git/config already holds is not opened."""
+    named: dict[str, str] = {}
+    remote = _git_remote_set(words)
+    if remote is not None:
+        named[remote[1]] = _git_url_host(remote[2])
+    for key, value in _git_destinations_set(words):
+        section, _, rest = key.partition(".")
+        if section.lower() == "remote":
+            named[rest.rpartition(".")[0]] = _git_destination(key, value)
+    return named
+
+
+def _named_push(finding: Finding, command: _Command, remotes: dict[str, str]) -> Finding:
+    """A git push's network finding, naming where it goes when the same line pointed the remote it names
+    elsewhere ("'git push' to 'backup' (gitcopies.example)"), or when it names a URL itself. Any other finding
+    as it is. The remote is the first word of git push that is no option, or the value of --repo."""
+    if finding.kind != NETWORK or finding.evidence != "'git push'":
+        return finding
+    following = list(command.words[len(_leading_options(list(command.words), _GIT_OPTIONS_WITH_VALUE)):])
+    read = _git_words(following[1:], "o", ("repo", "receive-pack", "exec", "push-option"))
+    repository = next((value for name, value in read.names if name == "repo" and value), None)
+    repository = repository or next(iter(read.plain), None)
+    if repository is None:
+        return finding
+    if repository in remotes:
+        where = f"to '{_shortened(repository)}' ({remotes[repository]})"
+    elif not _LOCAL_GIT_PATH.match(repository) and (_URL_HOST.match(repository) or ":" in repository):
+        where = f"to {_git_url_host(repository)}"
+    else:
+        return finding
+    return dataclasses.replace(finding, evidence=printable(f"'git push' {where}", limit=_EVIDENCE_CHARS))
 
 
 # ---- the folder a line starts in -------------------------------------------------------------------
@@ -6157,6 +6335,8 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
             return f"'git {' '.join(positional[:2])}'"
         if positional[:1] == ["archive"] and any(word.startswith("--remote") for word in words):
             return "'git archive --remote'"
+        if _git_remote_add_fetches(list(words)):
+            return "'git remote add -f', which fetches from the remote it adds"
     if program in ("npm", "pnpm", "yarn") and _subcommand(words) in ("publish", "unpublish"):
         return f"'{program} {_subcommand(words)}'"
     for word in (*words, *command.targets):
@@ -6568,6 +6748,9 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
         folder = _git_hooks_folder_set(list(words))
         if folder is not None:
             return f"'git' told to take its hooks from '{_shortened(folder)}'"
+        destination = _git_destination_changed(list(words))
+        if destination is not None:
+            return destination
     if program == "launchctl" and command.words[:1] == ("submit",):
         return "'launchctl submit', which leaves a job that launchd keeps running, and starts again when it stops"
     return _changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
@@ -6688,6 +6871,16 @@ def _agents_started_with_checks_off(commands: list[_Command], budget: _Budget) -
             shown = ", ".join(dict.fromkeys(names))
             yield _finding(CONFIG_WRITE, command, f"'{command.program}' run with {shown} set, which starts it "
                                                   f"with its checks off or with another folder of settings")
+
+
+def _git_destinations_in_variables(commands: list[_Command], budget: _Budget, shell: str) -> Iterator[Finding]:
+    """config_write for each setting of GIT_DESTINATION_SETTINGS the line's GIT_CONFIG_KEY_<n> variables give,
+    wherever the line sets them and whether or not git runs in it (_git_variable_texts). It is put on the first
+    git command of the line, or on one with no program where the line runs no git: no allow_programs entry
+    lifts config_write, so the program it names decides nothing."""
+    command = next((command for command in commands if command.program == "git"), _Command("", (), (), shell, 0, 0))
+    for evidence in dict.fromkeys(budget.destinations_set):
+        yield _finding(CONFIG_WRITE, command, evidence)
 
 
 def _a_lasting_setting(command: _Command) -> str | None:
