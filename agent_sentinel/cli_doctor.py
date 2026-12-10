@@ -177,6 +177,7 @@ from .config_file import ConfigError, read_config
 from .control_plane import ControlFile
 from .firewall import SERVER_NAME
 from .leaks import find_secrets
+from .mcp_protocol import name_skeleton
 from .pins import pending_path
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message
@@ -257,6 +258,7 @@ class ServerReport:
     lines: list[Line] = field(default_factory=list)
     policy: str | None = None  # full path, when the entry names one
     pins: str | None = None
+    pins_seed: str | None = None  # full path of the reviewed lock (--pins-seed), when the entry names one
     audit: str | None = None
     containment: str | None = None  # "contained" or "sandboxed (bwrap)", when the proxy contains the server
     proxied: bool = False  # the entry starts the proxy
@@ -310,6 +312,8 @@ class Extras:
     plugins: list[Line] = field(default_factory=list)  # what installed plugins and extensions start (plugin_lines)
     plugin_servers: list[dict[str, Any]] = field(default_factory=list)  # the same, as data for --format json
     plugin_hooks: list[dict[str, Any]] = field(default_factory=list)
+    # Tool names of two servers of one client that are equal or look alike, from their pins files (collision_lines).
+    tool_collisions: list[Line] = field(default_factory=list)
     advisory_list: Line | None = None  # how old the list of package advisories is (advisories_line)
     bytecode: Line | None = None  # the package has no compiled bytecode, and Python writes none (bytecode_line)
     copilot_file: Line | None = None  # GitHub Copilot's own MCP file was not looked for (copilot_home_line)
@@ -811,7 +815,8 @@ def run(args: argparse.Namespace) -> int:
     uses_claude_code = control_plane.claude_code_present()
     managed = control_plane.managed_sources() if uses_claude_code else []
     extras = Extras(control_plane=check_control_plane(reports, policies, settings, managed),
-                    advisory_list=advisories_line(), bytecode=bytecode_line())
+                    advisory_list=advisories_line(), bytecode=bytecode_line(),
+                    tool_collisions=collision_lines(servers_by_client(reports)))
     if uses_claude_code:
         extras.claude_code = [Line(level, text) for level, text in control_plane.override_lines(
             settings, managed, control_plane.mod_folders(), version=args.claude_code_version)]
@@ -1230,6 +1235,7 @@ def _check_wrapped(report: ServerReport, proxy: ProxyCommand, entry: dict[str, A
     report.asks_through = _check_values(lines, proxy)
     report.policy = _policy_path(lines, proxy.value("--policy"))
     report.pins = _pins_path(lines, proxy)
+    report.pins_seed = _seed_path(lines, proxy.value("--pins-seed"))
     report.audit = _audit_path(lines, proxy.value("--audit"))
     _check_env_file(lines, proxy.value("--env-file"))
     report.env_file = _local_path(proxy.value("--env-file"))
@@ -1470,6 +1476,34 @@ def _pins_path(lines: list[Line], proxy: ProxyCommand) -> str | None:
     return os.path.normpath(pins)
 
 
+def _seed_path(lines: list[Line], seed: str | None) -> str | None:
+    """The reviewed lock of --pins-seed: the proxy does not start when it is missing or cannot be read."""
+    if seed is None:
+        return None
+    written, seed = seed, _option_path(seed)
+    refused = _never_opened(seed)
+    if refused:
+        lines.append(Line("warn", f"the reviewed lock {printable(seed, limit=200)} {refused}, so it was not checked"))
+        return os.path.normpath(seed)
+    if not home.is_absolute(seed):
+        lines.append(Line("fail", f"the --pins-seed path {printable(written, limit=200)!r} is relative to whatever "
+                                  "folder the client starts the proxy in, where the proxy will not find it. Write "
+                                  "the full path"))
+        return None
+    if not os.path.isfile(seed) or _too_big(seed, MAX_CHECKED_PINS_BYTES):
+        lines.append(Line("fail", f"the reviewed lock {printable(seed, limit=200)} is not an ordinary file of at "
+                                  f"most {MAX_CHECKED_PINS_BYTES} bytes, so the proxy will not start"))
+        return os.path.normpath(seed)
+    try:
+        pins_file.read_pins_file(seed)
+    except (OSError, ValueError, RecursionError) as exc:
+        lines.append(Line("fail", f"the reviewed lock cannot be read, so the proxy will not start: "
+                                  f"{printable(exc, limit=200)}"))
+        return os.path.normpath(seed)
+    lines.append(Line("info", f"held to the reviewed lock {printable(seed, limit=200)} (--pins-seed)"))
+    return os.path.normpath(seed)
+
+
 def _audit_path(lines: list[Line], audit: str | None) -> str | None:
     if audit is None:
         lines.append(Line("warn", "no --audit: the proxy's decisions are not logged"))
@@ -1595,6 +1629,11 @@ def _check_values(lines: list[Line], proxy: ProxyCommand) -> list[str]:
     if "withhold" in proxy.values("--new-entries") and (proxy.value("--pins") is None or proxy.has("--no-pins")):
         lines.append(Line("fail", "--new-entries withhold keeps new entries in the pins file's pending file, so the "
                                   "proxy will not start without --pins FILE, or with --no-pins"))
+    if proxy.has("--no-pins") and (proxy.value("--pins-seed") is not None or proxy.value("--pin-max-age") is not None):
+        lines.append(Line("fail", "--pins-seed and --pin-max-age are about pins, so the proxy will not start with "
+                                  "--no-pins"))
+    if proxy.values("--on-old-pin") and proxy.value("--pin-max-age") is None:
+        lines.append(Line("fail", "--on-old-pin needs --pin-max-age, so the proxy will not start"))
     return asks_through
 
 
@@ -1654,6 +1693,12 @@ def _new_entries(value: str) -> str:
     return value
 
 
+def _old_pin(value: str) -> str:
+    if value not in mcp_proxy.OLD_PIN_MODES:
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(mcp_proxy.OLD_PIN_MODES)}")
+    return value
+
+
 def _server_change(value: str) -> str:
     if value not in mcp_proxy.SERVER_CHANGE_MODES:
         raise argparse.ArgumentTypeError(f"choose from {', '.join(mcp_proxy.SERVER_CHANGE_MODES)}")
@@ -1676,6 +1721,8 @@ _VALUE_CHECKS: dict[str, Callable[[str], Any]] = {
     "--session-group": mcp_proxy._session_group,
     "--on-server-change": _server_change,
     "--new-entries": _new_entries,
+    "--pin-max-age": mcp_proxy._pin_max_age,
+    "--on-old-pin": _old_pin,
     "--allow-method": mcp_proxy._extra_method,
     "--allow-extension": mcp_proxy._extra_extension,
 }
@@ -1723,7 +1770,7 @@ def _check_containment(lines: list[Line], proxy: ProxyCommand) -> str | None:
     except ValueError:
         return None  # a value the proxy refuses: already a [fail] line
     control_files = [_option_path(path) for path in (proxy.value("--policy"), proxy.value("--pins"),
-                                                     proxy.value("--audit")) if path]
+                                                     proxy.value("--audit"), proxy.value("--pins-seed")) if path]
     # The audit key file: a bwrap sandbox that would show it to the server is refused (never read here).
     key = proxy.value("--audit-key-file")
     problem = containment.check(settings, mcp_proxy._resolve_executable, control_files=control_files,
@@ -1980,6 +2027,86 @@ def shared_pins(reports: list[ConfigReport]) -> list[tuple[str, list[str]]]:
     return [(paths[key], names) for key, names in users.items() if len(names) > 1]
 
 
+# How many tool names that collide across two servers doctor and clients write out for one client.
+MAX_COLLISIONS_SHOWN = 20
+# How many servers one collision names before it counts the rest.
+MAX_COLLIDING_NAMES_SHOWN = 6
+
+
+def servers_by_client(reports: list[ConfigReport]) -> dict[str, list[tuple[str, str]]]:
+    """Each client's wrapped servers that have a pins file: client -> [(server, pins file)], for collision_lines.
+
+    A client that reads several configuration files (a user's and a
+    project's) has its servers from all of them; a server is then named
+    with its file.
+    """
+    files: dict[str, set[str]] = {}
+    for report in reports:
+        files.setdefault(report.client or report.path.name, set()).add(str(report.path))
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for report in reports:
+        client = report.client or report.path.name
+        for server in report.servers:
+            if server.pins:
+                label = server.name if len(files[client]) == 1 else f"{server.name} ({report.path.name})"
+                groups.setdefault(client, []).append((label, server.pins))
+    return groups
+
+
+def collision_lines(groups: Mapping[str, Sequence[tuple[str, str]]]) -> list[Line]:
+    """Tool names pinned for two servers of one client that are equal or look alike: a warning each (report only).
+
+    groups: client -> [(server, pins file)] (servers_by_client). Two names
+    look alike when the proxy would take one for the other within one server
+    (mcp_protocol.name_skeleton: "send_emaii" beside "send_email"). Across
+    servers the proxy does not compare them: a client that shows the model
+    both, without the server's name in front of each, lets the model call
+    the one it was not meant to (tool shadowing). A pins file that cannot
+    be read, or is not a full local path, is passed over (the server's own
+    lines say so), and so is a second server with the same pins file (a
+    shared pins file is reported as such). Generic names such as "search"
+    collide between honest servers too, which is why this blocks nothing.
+    """
+    lines: list[Line] = []
+    for client, servers in groups.items():
+        owners: dict[str, list[tuple[str, str]]] = {}  # skeleton -> [(server, name)]
+        read: set[str] = set()
+        for server, path in servers:
+            if os.path.normcase(path) in read:
+                continue
+            read.add(os.path.normcase(path))
+            for name in _pinned_tool_names(path):
+                owners.setdefault(name_skeleton(name), []).append((server, name))
+        found = sorted(entries for entries in owners.values() if len({server for server, _ in entries}) > 1)
+        for entries in found[:MAX_COLLISIONS_SHOWN]:
+            lines.append(Line("warn", _collision_text(printable(client, limit=60), entries), "doctor.tool-collision"))
+        if len(found) > MAX_COLLISIONS_SHOWN:
+            lines.append(Line("warn", f"{printable(client, limit=60)}: {len(found) - MAX_COLLISIONS_SHOWN} more tool "
+                                      "name(s) are pinned for more than one server", "doctor.tool-collision"))
+    return lines
+
+
+def _collision_text(client: str, entries: list[tuple[str, str]]) -> str:
+    names = {name for _, name in entries}
+    shown = ", ".join(f"'{printable(name, limit=80)}' of {printable(server, limit=80)}"
+                      for server, name in entries[:MAX_COLLIDING_NAMES_SHOWN])
+    shown += f" and {len(entries) - MAX_COLLIDING_NAMES_SHOWN} more" if len(entries) > MAX_COLLIDING_NAMES_SHOWN else ""
+    what = "the same tool name is" if len(names) == 1 else "tool names that look alike are"
+    return (f"{client}: {what} pinned for more than one server: {shown}. Unless the client puts the server's name "
+            "in front of each tool's, the model may call the one it was not meant to (tool shadowing)")
+
+
+def _pinned_tool_names(path: str) -> list[str]:
+    """The tool names a pins file holds; none when it is not a full local path to an ordinary, readable pins file."""
+    if _never_opened(path) or not home.is_absolute(path) or not os.path.isfile(path) \
+            or _too_big(path, MAX_CHECKED_PINS_BYTES):
+        return []
+    try:
+        return list(pins_file.read_pins_file(path).lists["tools"])
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
 def counts(reports: list[ConfigReport]) -> Counter:
     return Counter(server.status for report in reports for server in report.servers)
 
@@ -1994,7 +2121,8 @@ def control_files(reports: list[ConfigReport], hooks: list[tuple[str, str]]) -> 
             whose = f"{report.client or report.path.name}: {server.name}"
             pins = [("pins file", server.pins), ("changes waiting beside the pins file",
                                                  str(pending_path(server.pins)) if server.pins else None)]
-            for what, path in [("policy", server.policy), *pins, ("audit log", server.audit),
+            for what, path in [("policy", server.policy), *pins, ("reviewed lock", server.pins_seed),
+                               ("audit log", server.audit),
                                ("audit key file", server.audit_key), ("env file", server.env_file),
                                *(("approver program", program) for program in server.approvers)]:
                 if path and not _never_opened(path):
@@ -2179,6 +2307,10 @@ def _print_extras(extras: Extras) -> None:
         print("\nQwen Code hooks, experimental (installed, switched off, and what lets a call run unchecked):")
         for line in extras.qwen:
             print(f"  {_mark(line.level)}{line.text}")
+    if extras.tool_collisions:
+        print("\nTool names across the servers of one client (from their pins files; a report, nothing is changed):")
+        for line in extras.tool_collisions:
+            print(f"  {_mark(line.level)}{line.text}")
     if extras.plugins:
         print("\nPlugins and extensions (the MCP servers and hooks they start, which are not in a client "
               "configuration):")
@@ -2265,6 +2397,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
         "plugins": [{"level": line.level, "text": line.text} for line in extras.plugins],
         "plugin_servers": extras.plugin_servers,
         "plugin_hooks": extras.plugin_hooks,
+        "tool_collisions": [{"level": line.level, "text": line.text} for line in extras.tool_collisions],
         "baseline": None if extras.baseline_file is None else {
             "file": printable(extras.baseline_file, limit=500), "changes": extras.drift},
         "saved_baseline": printable(extras.saved_baseline, limit=500) if extras.saved_baseline else None,
@@ -2299,6 +2432,7 @@ SARIF_RULES = {
     "doctor.policy-does-not-load": "A policy does not load, so the proxy that names it will not start",
     "doctor.policy-warning": "A policy loads, with a setting that is probably a mistake",
     "doctor.shared-pins": "Several servers share one pins file",
+    "doctor.tool-collision": "Two servers of one client have pinned tools whose names are equal or look alike",
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",
     "doctor.claude-code-hooks": "Something can switch agent-sentinel's Claude Code hooks off, or decide a call first",
@@ -2386,6 +2520,8 @@ def sarif_findings(reports: list[ConfigReport], policies: dict[str, PolicyReport
     for path, names in shared:
         found.append(("doctor.shared-pins", "warn", f"{len(names)} servers share the pins file {shown_path(path)}: "
                       f"{', '.join(names)}. Give each server its own (wrap does)", None, None))
+    found += [(line.rule or "doctor.tool-collision", line.level, line.text, None, None)
+              for line in extras.tool_collisions if line.level in _FINDING_LEVELS]
     found += [(line.rule or "doctor.control-plane", line.level, line.text, None, None)
               for line in extras.control_plane if line.level in _FINDING_LEVELS]
     found += [(line.rule or ("doctor.claude-code-hooks-off" if line.level == "fail" else "doctor.claude-code-hooks"),

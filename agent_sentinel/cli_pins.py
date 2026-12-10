@@ -1,10 +1,12 @@
 """`agent-sentinel pins`: look at a proxy's pins file, and accept or forget a pinned definition.
 
-    agent-sentinel pins list   --pins FILE
+    agent-sentinel pins list   --pins FILE [--older-than DAYS]
     agent-sentinel pins show   --pins FILE [--kind KIND] [NAME]
     agent-sentinel pins diff   --pins FILE [--kind KIND] [--policy POLICY] [NAME ...]
     agent-sentinel pins accept --pins FILE [--kind KIND] [--policy POLICY] [--force] [NAME ...]
     agent-sentinel pins forget --pins FILE [--kind KIND] [NAME ...]
+    agent-sentinel pins renew  --pins FILE [--kind KIND] [--policy POLICY] [--force] [NAME ...]
+    agent-sentinel pins export --pins FILE --out LOCK
     agent-sentinel pins diff|accept|forget --pins FILE --server
 
 KIND is tool (the default), prompt, template or instructions (which takes no NAME).
@@ -19,14 +21,22 @@ instructions the first time it sees them (pins.py). When a pinned
 definition changes, the proxy removes that entry for as long as it runs, and
 keeps the new definition beside the pins file, in "<pins file>.pending".
 
-    list    every pin: when it was first seen, its fingerprint, and whether a change waits
+    list    every pin: when it was first seen and last verified, its fingerprint, and whether a
+            change waits. With --older-than DAYS only the pins taken more than DAYS ago, or of
+            an unknown age (pins.py, "Ages"); exit code 1 when there is one
     show    one pinned definition, as the server sent it
     diff    what changed: the pinned definition beside the new one, line by line, and what
             the scanner finds in the new one. Exit code 1 when a change waits, else 0
     accept  make the new definition the pinned one, after showing the change and asking
     forget  remove a pin, so that the proxy pins the next definition it sees
+    renew   take a pinned definition again, after showing it: its first_seen becomes now, so
+            that proxy --pin-max-age counts its age afresh
+    export  write the lists and the instructions as a reviewed lock (pins.lock_bytes: sorted,
+            indented, no machine's own stamps or paths) to LOCK, a file that must not exist yet.
+            Commit it and review it; proxy --pins-seed and inspect --lock read it. Nothing signs
+            it: it is as trustworthy as the review of the commit that changed it
 
-accept and forget are for the operator only: they ask for a yes on a
+accept, forget and renew are for the operator only: they ask for a yes on a
 terminal and refuse to run without one, so neither an agent nor a script can
 accept a change. accept scans the new definition again (the pending file is
 a plain file, which anything that can write there could have edited) and
@@ -76,18 +86,23 @@ from .pins import (
     pending_path,
     pins_file_bytes,
     pins_in,
+    PinsFileNotWritten,
+    age_text,
+    lock_bytes,
     pins_lock,
     read_pins_file,
     server_changes,
     write_pins_file,
 )
+from .pins import older_than as older_than_days
 from .policy import Policy
 from .textutil import printable
 
-HELP = "look at a proxy's pins, and accept or forget a pinned definition (pins list, show, diff, accept, forget)"
+HELP = ("look at a proxy's pins, accept, forget or renew a pinned definition, and export a reviewed lock "
+        "(pins list, show, diff, accept, forget, renew, export)")
 DESCRIPTION = (
     "Look at the definitions a proxy has pinned (--pins FILE), see what changed in one it removed, and, on a "
-    "terminal, accept the new definition or forget the pin."
+    "terminal, accept the new definition, forget the pin or renew it. Export the pins as a reviewed lock."
 )
 EPILOG = """\
 examples:
@@ -97,11 +112,13 @@ examples:
   agent-sentinel pins accept --pins PINS --kind instructions
   agent-sentinel pins forget --pins PINS --kind prompt summarize
   agent-sentinel pins diff --pins PINS --server                how the server changed (proxy --pin-server)
+  agent-sentinel pins list --pins PINS --older-than 90         pins taken more than 90 days ago (exit code 1)
+  agent-sentinel pins export --pins PINS --out mcp-lock.json   a lock to commit (proxy --pins-seed, inspect --lock)
 
-After accept or forget, restart the proxy (restart the MCP client): a running proxy keeps its pins.
+After accept, forget or renew, restart the proxy (restart the MCP client): a running proxy keeps its pins.
 """
 
-ACTIONS = ("list", "show", "diff", "accept", "forget")
+ACTIONS = ("list", "show", "diff", "accept", "forget", "renew", "export")
 # --kind words, and the section of the pins file each one names.
 SECTIONS = {word: section for section, word in KIND_WORDS.items()}
 # The longest definition (in lines of indented JSON) compared line by line; longer ones are
@@ -109,6 +126,8 @@ SECTIONS = {word: section for section, word in KIND_WORDS.items()}
 MAX_DIFF_LINES = 2_000
 # What a finding's excerpt is cut to when it is printed.
 MAX_EXCERPT_CHARS = 160
+# The most days --older-than takes (a hundred years, as proxy --pin-max-age).
+MAX_DAYS = 36_500
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -119,33 +138,55 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "diff": "what changed in a definition the proxy removed (exit code 1 when a change waits)",
         "accept": "on a terminal: make the new definition the pinned one",
         "forget": "on a terminal: remove a pin, so the next definition seen is pinned",
+        "renew": "on a terminal: take a pinned definition again, so that its age is counted from now",
+        "export": "write the pins as a reviewed lock, for proxy --pins-seed and inspect --lock",
     }
     for action in ACTIONS:
         sub = actions.add_parser(action, help=helps[action], description=helps[action].capitalize() + ".")
         sub.add_argument("--pins", required=True, metavar="FILE", help="the pins file (proxy --pins)")
         if action == "list":
+            sub.add_argument("--older-than", type=days, default=None, metavar="DAYS",
+                             help="only the pins taken more than DAYS ago, or of an unknown age (exit code 1 when "
+                                  "there is one)")
+            continue
+        if action == "export":
+            sub.add_argument("--out", required=True, metavar="LOCK",
+                             help="the lock file to write; it must not exist yet")
             continue
         sub.add_argument("--kind", choices=tuple(SECTIONS), default=None,
                          help="what NAME is: tool (the default), prompt, template, or instructions (no NAME)")
-        if action in ("diff", "accept"):
+        if action in ("diff", "accept", "renew"):
             sub.add_argument("--policy", metavar="POLICY",
                              help="judge the new definition by this policy's injection.block_severity, and its tool "
                                   "names for shadowing (default: block at high)")
-        if action == "accept":
+        if action in ("accept", "renew"):
             sub.add_argument("--force", action="store_true",
-                             help="accept a definition even if the scanner finds what the policy would block")
+                             help=f"{action} a definition even if the scanner finds what the policy would block")
         if action in ("diff", "accept", "forget"):
             sub.add_argument("--server", action="store_true",
                              help="the server itself (pinned by proxy --pin-server): how it is launched and what it "
                                   "says it is; takes no NAME")
-        many = "*" if action in ("diff", "accept", "forget") else "?"
+        many = "*" if action in ("diff", "accept", "forget", "renew") else "?"
         sub.add_argument("names", nargs=many, metavar="NAME", help="the name of the tool, prompt or template")
+
+
+def days(text: str) -> float:
+    """An argparse type: a number of days, from 0 to MAX_DAYS."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a number of days, got {printable(text, limit=40)!r}") from None
+    if not 0 <= value <= MAX_DAYS:  # not NaN either
+        raise argparse.ArgumentTypeError(f"must be from 0 to {MAX_DAYS} days")
+    return value
 
 
 def run(args: argparse.Namespace) -> int:
     path = Path(args.pins)
     if args.pins_action == "list":
-        return _list(path)
+        return _list(path, args.older_than)
+    if args.pins_action == "export":
+        return _export(path, Path(args.out))
     if getattr(args, "server", False):
         return _server_command(path, args)
     targets = _targets(args)
@@ -160,6 +201,8 @@ def run(args: argparse.Namespace) -> int:
         )
     if args.pins_action == "accept":
         return _accept(path, targets, _judge(args, path), args.force)
+    if args.pins_action == "renew":
+        return _renew(path, targets, _judge(args, path), args.force)
     return _forget(path, targets)
 
 
@@ -261,7 +304,9 @@ def _waiting(pins: PinsFile, pending: PinsFile, targets: list[Target] | None) ->
 
 # ---- list and show --------------------------------------------------------------------------------
 
-def _list(path: Path) -> int:
+def _list(path: Path, older_than: float | None = None) -> int:
+    if older_than is not None:
+        return _list_old(path, older_than)
     pins, _ = _read_pins(path)
     pending = _read_pending(path)
     waiting = {(target.section, target.name) for target, _ in _waiting(pins, pending, None)}
@@ -289,12 +334,29 @@ def _list(path: Path) -> int:
     return EXIT_OK
 
 
+def _list_old(path: Path, older_than: float) -> int:
+    """pins list --older-than: the pins taken more than `older_than` days ago, or of unknown age (pins.py, "Ages")."""
+    pins, _ = _read_pins(path)
+    at = now()
+    old = [(target, pin) for target, pin in _entries(pins) if older_than_days(pin, older_than, at)]
+    print(f"Pins file: {shown_path(os.path.abspath(path))}: {len(old)} of {len(_entries(pins))} pin(s) were taken "
+          f"more than {older_than:g} day(s) ago, or have no known age")
+    for target, pin in old:
+        print(f"  {target}: {age_text(pin, at)}  ({_pin_line(None, pin, False)})")
+    if old:
+        print("Review each, and take it again on a terminal with: agent-sentinel pins renew --pins "
+              f"{shown_path(path)} [--kind KIND] NAME")
+    return EXIT_FAIL if old else EXIT_OK
+
+
 def _pin_line(name: str | None, pin: Pin, changed: bool) -> str:
     parts = [] if name is None else [printable(name, limit=100)]
     if pin.sha256_v1 is not None:
         parts.append(f"pinned by agent-sentinel 0.4 (sha256 {pin.sha256_v1[:12]}); its definition is not known")
     else:
-        parts.append(f"first seen {printable(pin.first_seen or '?', limit=40)}, sha256 {(pin.sha256 or '?')[:12]}")
+        verified = f", last verified {printable(pin.last_verified, limit=40)}" if pin.last_verified else ""
+        parts.append(f"first seen {printable(pin.first_seen or '?', limit=40)}{verified}, "
+                     f"sha256 {(pin.sha256 or '?')[:12]}")
         if pin.definition is None:
             parts.append("(too large to keep: fingerprint only)")
     if changed:
@@ -517,6 +579,79 @@ def _forget(path: Path, targets: list[Target] | None) -> int:
         print(f"Forgot {target}.")
     _print_after(path, backup)
     return EXIT_OK if len(forgotten) == len(targets) else EXIT_FAIL
+
+
+def _renew(path: Path, targets: list[Target] | None, judge: _Judge, force: bool) -> int:
+    """pins renew: show each pinned definition named, and on a yes take it again (first_seen now)."""
+    assert targets is not None
+    pins, original = _read_pins(path)
+    _read_pending(path)  # said now, before anything is asked, if what waits cannot be read
+    for target in targets:
+        pin = _pin_of(pins, target)
+        if pin is None:
+            raise CommandError(f"{target} is not pinned in {path}")
+        if pin.definition is None:
+            raise CommandError(f"the definition of {target} is not stored (it was too large to keep, or pinned by "
+                               "agent-sentinel 0.4), so it cannot be looked at before it is taken again. Forget the "
+                               "pin instead: the proxy pins what it sees next, or with --new-entries withhold holds "
+                               "it back for pins accept")
+    renewed = []
+    for target in targets:
+        pin = _pin_of(pins, target)
+        assert pin is not None and pin.definition is not None
+        print(f"{target}: {age_text(pin)} ({_pin_line(None, pin, False)}). The pinned definition:")
+        _print_lines(" ", definition_lines(pin.definition))
+        _print_findings(target, pin.definition, judge)
+        _, blocks = _findings(target, pin.definition, judge)
+        if blocks and not force:
+            print("  Not renewed: the scanner finds what the policy blocks. Read it closely; to renew it anyway, add "
+                  "--force (the proxy would still remove it, unless the policy's block_severity allows it).")
+            continue
+        if not _yes(f"Take this definition of {target} again, as of now?"):
+            print("  Not renewed.")
+            continue
+        renewed.append((target, Pin(sha256=pin.sha256, first_seen=now(), definition=pin.definition)))
+    if not renewed:
+        return EXIT_FAIL
+    for target, pin in renewed:
+        _set_pin(pins, target, pin)
+    backup = _save(path, pins, original, lambda waiting: None)
+    for target, _ in renewed:
+        print(f"Renewed {target}.")
+    _print_after(path, backup)
+    return EXIT_OK if len(renewed) == len(targets) else EXIT_FAIL
+
+
+def _export(path: Path, out: Path) -> int:
+    """pins export: write the pins file's lists and instructions as a reviewed lock (pins.lock_bytes)."""
+    pins, _ = _read_pins(path)
+    try:
+        data = lock_bytes(pins)
+    except PinsFileNotWritten as exc:
+        raise CommandError(str(exc)) from None
+    try:
+        with open(out, "xb") as handle:
+            handle.write(data)
+    except FileExistsError:
+        raise CommandError(f"{out} exists already, and export never writes over a file. Remove it first (it is in "
+                           "git, so the review shows what changed), or name another file") from None
+    except OSError as exc:
+        raise CommandError(f"cannot write the lock {out}: {_said(exc)}") from None
+    entries = _entries(pins)
+    unseen = sum(1 for _, pin in entries if pin.definition is None)
+    print(f"Wrote the lock {shown_path(os.path.abspath(out))}: " + ", ".join(
+        f"{len(pins.lists[section])} {KIND_WORDS[section]}(s)" for section in PINNED_LISTS)
+        + (", the instructions" if pins.instructions is not None else ""))
+    if unseen:
+        print(f"{unseen} of them are a fingerprint alone (too large to keep, or pinned by agent-sentinel 0.4): a "
+              "reviewer cannot read those definitions in the lock.")
+    waiting = _waiting(pins, _read_pending(path), None)
+    if waiting:
+        print(f"{len(waiting)} change(s) wait beside the pins file and are not in the lock (pins diff).")
+    print("Review it and commit it. A proxy holds a server to it with --pins-seed LOCK, and inspect --lock LOCK "
+          "-- <server command> compares a server with it. Nothing signs the file: it is as trustworthy as the "
+          "review of the commit that changed it.")
+    return EXIT_OK
 
 
 def _yes(question: str) -> bool:

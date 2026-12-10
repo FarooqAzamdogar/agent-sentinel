@@ -627,6 +627,26 @@ class ListingClients(WrapTest):
         _, out, _ = run_cli("clients")
         self.assertIn("4 server(s): 2 protected, 1 remote (NOT protected), 1 broken", out)
 
+    def test_tool_names_that_look_alike_across_two_servers_are_reported(self):
+        from agent_sentinel.pins import PinsFile, definition_of, new_pin, write_pins_file
+
+        entries = {}
+        for server, tool in (("mail", "send_email"), ("other", "send_emaii"), ("third", "fetch")):
+            pins = PinsFile()
+            pins.lists["tools"][tool] = new_pin(definition_of("tools", {"name": tool}))
+            path = self.folder / "pins" / f"{server}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_pins_file(path, pins)
+            entries[server] = {"command": sys.executable, "args": [
+                "-I", "-m", "agent_sentinel", "proxy", "--policy", str(self.policy), "--pins", str(path), "--", "x"]}
+        self.place({"mcpServers": entries})
+        code, out, err = run_cli("clients")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Tool names across the servers of one client (from their pins files):", out)
+        self.assertIn("warn: claude-desktop: tool names that look alike are pinned for more than one server: "
+                      "'send_email' of mail, 'send_emaii' of other", out)
+        self.assertNotIn("'fetch'", out)
+
     def test_monitor_mode_and_doubtful_entries_are_not_counted_as_protected(self):
         self.place({"mcpServers": {"plain": {"command": "npx", "args": ["x"]}}})
         self.assertEqual(self.wrap("--monitor", "--apply")[0], 0)

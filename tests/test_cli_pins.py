@@ -176,7 +176,8 @@ class LookingAtPins(PinsTest):
         self.change_read_file()
         code, out, _ = self.pins_command("list")
         self.assertEqual(code, 0)
-        self.assertRegex(out, r"read_file  first seen \d{4}-\d\d-\d\dT[\d:]+Z, sha256 [0-9a-f]{12}  CHANGED")
+        self.assertRegex(out, r"read_file  first seen \d{4}-\d\d-\d\dT[\d:]+Z, "
+                              r"(last verified \d{4}-\d\d-\d\dT[\d:]+Z, )?sha256 [0-9a-f]{12}  CHANGED")
         self.assertIn("list_files  first seen", out)
         self.assertIn("1 change(s) wait", out)
 
@@ -406,6 +407,103 @@ class ForgettingAPin(PinsTest):
             with self.subTest(action=action):
                 code, _, err = self.pins_command(action)
                 self.assertEqual(code, 2)
+
+
+class OldPinsAndRenewingThem(PinsTest):
+    """pins list --older-than and pins renew (pins.py, "Ages")."""
+
+    def age(self, name, first_seen):
+        """Set when a pin of the pins file was first seen."""
+        pins = self.pins_file()
+        pin = pins.lists["tools"][name]
+        pins.lists["tools"][name] = Pin(sha256=pin.sha256, first_seen=first_seen, definition=pin.definition)
+        write_pins_file(self.pins, pins)
+
+    def test_older_than_lists_only_old_pins_and_those_of_unknown_age_and_exits_1(self):
+        self.list_tools(TOOL, {"name": "list_files", "description": "List."}, {"name": "fresh", "description": "x"})
+        self.age("read_file", "2020-01-01T00:00:00Z")
+        self.age("list_files", None)
+        code, out, _ = self.pins_command("list", "--older-than", "30")
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 of 3 pin(s) were taken more than 30 day(s) ago", out)
+        self.assertRegex(out, r"tool 'read_file': pinned \d+ day\(s\) ago")
+        self.assertIn("tool 'list_files': of unknown age", out)
+        self.assertNotIn("'fresh'", out)
+        self.assertIn("pins renew", out)
+
+    def test_older_than_exits_0_when_every_pin_is_recent_and_refuses_a_bad_number(self):
+        self.list_tools(TOOL)
+        self.assertEqual(self.pins_command("list", "--older-than", "30")[0], 0)
+        for value in ("-1", "nan", "soon", "36501"):
+            with self.subTest(value=value):
+                self.assertEqual(self.pins_command("list", "--older-than", value)[0], 2)
+
+    def test_renew_shows_the_definition_and_on_a_yes_counts_its_age_from_now(self):
+        self.list_tools(TOOL)
+        self.age("read_file", "2020-01-01T00:00:00Z")
+        self.assertEqual(self.pins_command("renew", "read_file", stdin=b"y\n")[0], 2)  # no terminal
+        with terminal():
+            self.assertEqual(self.pins_command("renew", "read_file", stdin=b"n\n")[0], 1)
+            self.assertEqual(self.pins_file().lists["tools"]["read_file"].first_seen, "2020-01-01T00:00:00Z")
+            code, out, _ = self.pins_command("renew", "read_file", stdin=b"y\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn('"description": "Read a file."', out)
+        self.assertIn("Renewed tool 'read_file'.", out)
+        renewed = self.pins_file().lists["tools"]["read_file"]
+        self.assertNotEqual(renewed.first_seen, "2020-01-01T00:00:00Z")
+        self.assertEqual(renewed.sha256, fingerprint(TOOL))
+        self.assertEqual(self.pins_command("list", "--older-than", "1")[0], 0)
+
+    def test_renew_refuses_a_pin_whose_definition_is_not_stored_or_that_is_not_there(self):
+        write_pins_file(self.pins, PinsFile(lists={"tools": {"read_file": Pin(sha256=fingerprint(TOOL))},
+                                                   "prompts": {}, "resourceTemplates": {}}))
+        with terminal():
+            code, _, err = self.pins_command("renew", "read_file", stdin=b"y\n")
+            self.assertEqual(code, 2)
+            self.assertIn("is not stored", err)
+            code, _, err = self.pins_command("renew", "nope", stdin=b"y\n")
+            self.assertEqual(code, 2)
+            self.assertIn("is not pinned", err)
+
+
+class ExportingALock(PinsTest):
+    """pins export: the lists and the instructions as a reviewed lock (pins.lock_bytes)."""
+
+    def test_the_lock_is_sorted_indented_and_free_of_what_changes_from_run_to_run(self):
+        self.list_tools({"name": "zeta", "description": "Z."}, TOOL)
+        self.list_tools({"name": "zeta", "description": "Z."}, TOOL)  # a restart: last_verified is written
+        pins = self.pins_file()
+        pins.server = pins_module.ServerPin(launch={name: None for name in pins_module.LAUNCH_FIELDS})
+        write_pins_file(self.pins, pins)
+        lock = self.folder / "mcp-lock.json"
+        code, out, err = self.pins_command("export", "--out", lock)
+        self.assertEqual(code, 0, err)
+        self.assertIn("2 tool(s), 0 prompt(s), 0 template(s)", out)
+        self.assertIn("Nothing signs the file", out)
+        text = lock.read_text(encoding="ascii")
+        document = json.loads(text)
+        self.assertEqual(list(document["tools"]), ["read_file", "zeta"])
+        self.assertNotIn("last_verified", text)
+        self.assertNotIn("server", document)
+        self.assertIn('\n  "tools": {\n', text)
+        self.assertEqual(read_pins_file(lock).lists["tools"]["read_file"].definition, TOOL)
+        again = self.folder / "again.json"
+        self.pins_command("export", "--out", again)
+        self.assertEqual(again.read_bytes(), lock.read_bytes())
+
+    def test_export_never_writes_over_a_file_and_says_what_waits(self):
+        self.change_read_file()
+        lock = self.folder / "mcp-lock.json"
+        lock.write_text("keep me", encoding="utf-8")
+        code, _, err = self.pins_command("export", "--out", lock)
+        self.assertEqual(code, 2)
+        self.assertIn("exists already", err)
+        self.assertEqual(lock.read_text(encoding="utf-8"), "keep me")
+        lock.unlink()
+        code, out, _ = self.pins_command("export", "--out", lock)
+        self.assertEqual(code, 0)
+        self.assertIn("1 change(s) wait beside the pins file and are not in the lock", out)
+        self.assertEqual(read_pins_file(lock).lists["tools"]["read_file"].sha256, fingerprint(TOOL))
 
 
 class BesideARunningProxy(PinsTest):

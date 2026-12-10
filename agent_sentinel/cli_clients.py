@@ -18,19 +18,22 @@ the MCP method table or extensions the proxy does not implement (proxy
 --allow-method, --allow-extension; wrapping.lets_through), with their
 names: each one widens what passes. And for an entry that wrap --bridge
 wrote, a line with the bridge's version and the remote address (any
-credential masked), or why it is not protected (bridge.state_of).
+credential masked), or why it is not protected (bridge.state_of). Last, tool
+names that are equal or look alike across two wrapped servers of one client,
+read from their pins files (cli_doctor.collision_lines): a report only.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from . import bridge, clients
 from .cli_common import EXIT_OK, shown_path
-from .cli_doctor import launch_lines
+from .cli_doctor import collision_lines, launch_lines
 from .clients import CLIENTS, Location
 from .config_file import ConfigError, read_config
 from .textutil import printable
@@ -71,8 +74,17 @@ def run(args: argparse.Namespace) -> int:
     missing = [location for location in locations if not location.path.is_file()]
     if found:
         print("MCP client configurations found:")
+        groups: dict[str, list[tuple[str, str]]] = {}
         for location in found:
-            _print_location(location)
+            for name, pins in _print_location(location):
+                label = name if sum(1 for other in found if other.client == location.client) == 1 else \
+                    f"{name} ({location.path.name})"
+                groups.setdefault(location.client, []).append((label, pins))
+        collisions = collision_lines(groups)
+        if collisions:
+            print("\nTool names across the servers of one client (from their pins files):")
+            for line in collisions:
+                print(f"  {line.level}: {line.text}")
     else:
         print("No MCP client configuration was found.")
     desktops = [location for location in found if location.client == "claude-desktop"]
@@ -96,7 +108,8 @@ def _title(location: Location) -> str:
     return f"{location.client}{scope}"
 
 
-def _print_location(location: Location) -> None:
+def _print_location(location: Location) -> list[tuple[str, str]]:
+    """Print one configuration; return its wrapped servers that keep a pins file: [(name, pins file)]."""
     print(f"  {_title(location):24} {shown_path(location.path)}")
     if location.note:
         print(f"  {'':24} {location.note}")
@@ -104,15 +117,16 @@ def _print_location(location: Location) -> None:
         config = read_config(location.path, comments=CLIENTS[location.client].comments)
     except ConfigError as exc:
         print(f"  {'':24} cannot be read: {printable(str(exc).splitlines()[0], limit=200)}")
-        return
+        return []
     try:
         key, servers = clients.servers_in(location.client, config.document)
     except ValueError as exc:
         print(f"  {'':24} cannot be read: {exc}")
-        return
+        return []
     if not isinstance(servers, dict):
         print(f"  {'':24} \"{key}\" is not an object")
-        return
+        return []
+    pinned: list[tuple[str, str]] = []
     project = clients.project_folder(location.path) if location.scope == "project" else None
     print(f"  {'':24} {describe_counts(server_counts(servers, project))}")
     for name, entry in servers.items():
@@ -130,6 +144,9 @@ def _print_location(location: Location) -> None:
         widened = lets_through(proxy) if proxy is not None else None
         if widened:
             print(f"  {'':24} {printable(name, limit=60)}: warn: {widened}")
+        pins = proxy.value("--pins") if proxy is not None and not proxy.has("--no-pins") else None
+        if pins:  # read as the proxy reads it; collision_lines reads only a full local path
+            pinned.append((str(name), os.path.expanduser(pins)))
         for line in launch_lines(proxy.server if proxy is not None else words or []):
             print(f"  {'':24} {printable(name, limit=60)}: {line.level}: {line.text}")
     if location.client == "claude-desktop":
@@ -138,3 +155,4 @@ def _print_location(location: Location) -> None:
             print(f"  {'':24} {len(extensions)} Desktop Extension(s), which cannot be wrapped: "
                   + ", ".join(printable(name, limit=40) for name in extensions[:10])
                   + (" ..." if len(extensions) > 10 else ""))
+    return pinned

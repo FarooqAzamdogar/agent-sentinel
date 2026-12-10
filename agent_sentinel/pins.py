@@ -30,6 +30,7 @@ With a file, pins survive restarts. It is JSON, written whole and atomically
         "read_file": {
           "sha256": "<64 lowercase hex: the fingerprint of the definition>",
           "first_seen": "2026-11-19T12:00:00Z",
+          "last_verified": "2026-12-10T09:00:00Z",
           "definition": {"name": "read_file", "description": "Read a file", "inputSchema": {...}}
         },
         "old_tool": {"sha256_v1": "<64 lowercase hex>"}
@@ -56,6 +57,14 @@ With a file, pins survive restarts. It is JSON, written whole and atomically
   members version 1 pinned (TOOL_FIELDS_V1), and its definition is unknown.
 * "first_seen" is when the definition was pinned, in UTC. For a tool carried
   over from version 1 it is when the version 2 pin replaced the old one.
+  `pins accept` sets it anew: it is when the definition in force was taken,
+  and what the age of a pin is counted from (age_days).
+* "last_verified" (optional, since 0.15.0) is when a listing last showed the
+  same definition, in UTC. The proxy writes it at most once every
+  LAST_VERIFIED_STEP_SECONDS for a pin, so that a client that lists often
+  does not have the file written every time. An agent-sentinel older than
+  0.15 refuses a pins file with it (it does not know the member), which
+  fails closed.
 
 Version 1 files, {"version": 1, "tools": {"read_file": "<64 hex>"}}, are
 still read. The first time such a tool is listed, its fingerprint over the
@@ -187,6 +196,50 @@ kept (too large, or carried over from version 1) seeds no labels. A server
 quarantined for differing from its own pin still seeds them, from the
 definitions pinned while it was trusted, but none of its tools can be
 called, so they decide nothing.
+
+A reviewed lock (pins export, proxy --pins-seed, inspect --lock)
+----------------------------------------------------------------
+Pins are trust on first use, on each machine. A lock turns that into a
+review: `agent-sentinel pins export --out FILE` writes a pins file's lists
+and instructions as a lock (lock_bytes), a file to commit and review like
+code. It is a pins file of version 2 that every reader here reads, written
+so that a change shows as a small diff: indented, keys and names sorted,
+each pin with its sha256, first_seen and definition, and without what
+changes from one run or one machine to the next (last_verified, and the
+"server" section, whose paths are this machine's).
+
+* `proxy --pins-seed FILE` reads a lock at every start, read only, and
+  holds each entry it names to it (ToolPins, seed): the lock's pin is the
+  one in force, in place of the pins file's own pin of that entry. A
+  listing that differs from it is CHANGED, removed as a rug pull is. The
+  lock's pins that the pins file does not hold are written into it (they
+  are its first pins); a pin of the pins file that differs from the lock
+  is left as it is on disk, and counted (seed_overrides). The lock's
+  "server" section, if it has one, is not used.
+* `inspect --lock FILE -- <server>` lists the server's tools, prompts and
+  templates and its instructions and compares them with the lock: changed,
+  new and missing entries are drift (exit code 1).
+
+"Reviewed" is all a lock is: the standard library has no public-key
+signature, so nothing here proves who wrote it. It is as good as the review
+of the commit that changed it, and as safe as the place it is kept.
+
+Ages (pins list --older-than, proxy --pin-max-age)
+-------------------------------------------------
+The age of a pin is counted from its first_seen (age_days). A pin without
+one (carried over from version 1), with one that is not a time written as
+now() writes it, or with one more than a day in the future, has an unknown
+age, which counts as older than any limit: never as fresh.
+
+The catalog (proxy event catalog_changed)
+-----------------------------------------
+Once a list has been seen to its end, the names it held are compared with
+those of the list before it in this run, or, for the first, with the names
+the pins file (and the lock) held when the proxy started (close_baseline
+returns the difference). Names only: a changed definition is a rug pull,
+and is reported as one. A pinned name the server no longer lists stays
+pinned, so it is reported as removed at every start until `pins forget`
+takes it out.
 """
 
 from __future__ import annotations
@@ -201,7 +254,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from . import jsonutil
 from .filelock import (
@@ -249,6 +302,12 @@ MAX_FILE_DEPTH = MAX_DEFINITION_DEPTH + 3
 # the server's pin (LAUNCH_FIELDS and INFO_FIELDS, each value of a bounded length).
 MAX_PINNED_BYTES = MAX_FILE_BYTES - 1024 * 1024
 MAX_FIRST_SEEN_CHARS = 64
+# How long a pin's last_verified may stand before a matching listing writes it anew (see the module docstring).
+LAST_VERIFIED_STEP_SECONDS = 3600
+# How far in the future a first_seen may lie and still have an age (a clock set a little wrong): further, unknown.
+MAX_FUTURE_SECONDS = 24 * 3600
+# How a pin's first_seen and last_verified are written (now()), and the only form age_days reads.
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # How long a writer waits for another one to be done with the pins file before it gives up (pins_lock).
 LOCK_SECONDS = 5.0
 # How long a process that let the pins lock go waits before it takes the same lock again (pins_lock): a writer
@@ -265,7 +324,7 @@ FULL = "full"  # first seen, but too many are pinned to remember another
 WITHHELD = "withheld"  # first seen after the pins were written, and held back (withhold_new; see "New entries")
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_PIN_KEYS = ("sha256", "sha256_v1", "first_seen", "definition")
+_PIN_KEYS = ("sha256", "sha256_v1", "first_seen", "last_verified", "definition")
 
 
 class PinsFileError(ValueError):
@@ -290,12 +349,14 @@ class Pin:
     sha256_v1:  for that carried-over pin: the fingerprint over TOOL_FIELDS_V1.
     first_seen: when it was pinned, as "2026-11-19T12:00:00Z".
     definition: the pinned members, when small enough to keep.
+    last_verified: when a listing last showed the same definition (see the module docstring), or None.
     """
 
     sha256: str | None = None
     sha256_v1: str | None = None
     first_seen: str | None = None
     definition: dict[str, Any] | None = None
+    last_verified: str | None = None
 
 
 @dataclass(frozen=True)
@@ -532,6 +593,98 @@ def file_bytes(pins: PinsFile) -> bytes:
     return data
 
 
+def lock_of(pins: PinsFile) -> PinsFile:
+    """A pins file as a lock holds it (see "A reviewed lock"): every list and the instructions, names sorted,
+    without last_verified and without the server's pin."""
+    lock = PinsFile()
+    for kind in PINNED_LISTS:
+        lock.lists[kind] = {name: _without_stamp(pins.lists[kind][name]) for name in sorted(pins.lists[kind])}
+    lock.instructions = _without_stamp(pins.instructions) if pins.instructions is not None else None
+    return lock
+
+
+def _without_stamp(pin: Pin) -> Pin:
+    return Pin(sha256=pin.sha256, sha256_v1=pin.sha256_v1, first_seen=pin.first_seen, definition=pin.definition)
+
+
+def lock_bytes(pins: PinsFile) -> bytes:
+    """A lock as it is written (pins export): lock_of(pins) as indented JSON, keys sorted, ASCII only.
+
+    Indented, so that a change of one definition is a diff of a few lines
+    in a review. PinsFileNotWritten when read_pins_file would refuse these
+    bytes (read back with the reader itself, as file_bytes does), which an
+    indented file larger than MAX_FILE_BYTES is.
+    """
+    try:
+        text = json.dumps(pins_document(lock_of(pins)), indent=2, sort_keys=True, ensure_ascii=True)
+    except (TypeError, ValueError, RecursionError):
+        raise PinsFileNotWritten("the lock was not written: a definition in it cannot be written as JSON") from None
+    data = (text + "\n").encode("ascii")
+    try:
+        if len(data) <= MAX_FILE_BYTES and nests_deeper(text, MAX_FILE_DEPTH):
+            raise PinsFileError(f"it is nested more than {MAX_FILE_DEPTH} deep")
+        pins_in(data)
+    except PinsFileError as exc:
+        raise PinsFileNotWritten(f"the lock was not written, because it could not be read back: {exc}") from None
+    return data
+
+
+# What a server's entry is, held to a lock (lock_drift).
+DRIFT_CHANGED = "changed"  # the lock pins it with another definition
+DRIFT_NEW = "new"  # the server offers it, and the lock does not name it
+DRIFT_MISSING = "missing"  # the lock names it, and the server does not offer it
+
+
+@dataclass(frozen=True)
+class Drift:
+    """One difference between what a server offers and a lock: the section (PINNED_LISTS or INSTRUCTIONS), the
+    name (None for the instructions) and the change (DRIFT_CHANGED, DRIFT_NEW or DRIFT_MISSING)."""
+
+    kind: str
+    name: str | None
+    change: str
+
+
+def lock_drift(lock: PinsFile, definitions: dict[str, dict[str, dict[str, Any]]], instructions: str | None,
+               unread: Iterable[str] = ()) -> list[Drift]:
+    """How what a server offers differs from a lock (inspect --lock), list by list, names sorted.
+
+    definitions: each list's entries as the proxy pins them (definition_of,
+    after its icons were cleaned), by section and name. instructions: the
+    server's, or None. unread: the sections that could not be read whole,
+    which are left out (the caller says so). Fingerprints are of canonical
+    JSON, so keys in another order are no change. A pin carried over from
+    version 1 is compared over the members version 1 pinned.
+    """
+    found: list[Drift] = []
+    for kind in PINNED_LISTS:
+        if kind in unread:
+            continue
+        listed, pinned = definitions.get(kind, {}), lock.lists[kind]
+        for name in sorted(set(listed) | set(pinned)):
+            pin, definition = pinned.get(name), listed.get(name)
+            if pin is None:
+                found.append(Drift(kind, name, DRIFT_NEW))
+            elif definition is None:
+                found.append(Drift(kind, name, DRIFT_MISSING))
+            elif not _matches(pin, definition):
+                found.append(Drift(kind, name, DRIFT_CHANGED))
+    if lock.instructions is None and instructions is not None:
+        found.append(Drift(INSTRUCTIONS, None, DRIFT_NEW))
+    elif lock.instructions is not None and instructions is None:
+        found.append(Drift(INSTRUCTIONS, None, DRIFT_MISSING))
+    elif lock.instructions is not None and not _matches(lock.instructions, {INSTRUCTIONS: instructions}):
+        found.append(Drift(INSTRUCTIONS, None, DRIFT_CHANGED))
+    return found
+
+
+def _matches(pin: Pin, definition: dict[str, Any]) -> bool:
+    """Whether a definition (as definition_of gives it) is the one a pin holds."""
+    if pin.sha256_v1 is not None:
+        return v1_fingerprint(definition) == pin.sha256_v1
+    return fingerprint(definition) == pin.sha256
+
+
 def _compact(value: Any) -> str:
     """A value as the JSON a pins file is written in: no spaces, ASCII only."""
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
@@ -575,6 +728,8 @@ def _pin_document(pin: Pin) -> dict[str, Any]:
     document: dict[str, Any] = {"sha256": pin.sha256}
     if pin.first_seen is not None:
         document["first_seen"] = pin.first_seen
+    if pin.last_verified is not None:
+        document["last_verified"] = pin.last_verified
     if pin.definition is not None:
         document["definition"] = pin.definition
     return document
@@ -680,6 +835,9 @@ def _pin_from(entry: Any, kind: str, name: str | None) -> Pin:
     first_seen = entry.get("first_seen")
     if first_seen is not None and (not isinstance(first_seen, str) or len(first_seen) > MAX_FIRST_SEEN_CHARS):
         raise PinsFileError(f"{where}: \"first_seen\" must be a time written as text")
+    last_verified = entry.get("last_verified")
+    if last_verified is not None and (not isinstance(last_verified, str) or len(last_verified) > MAX_FIRST_SEEN_CHARS):
+        raise PinsFileError(f"{where}: \"last_verified\" must be a time written as text")
     definition = entry.get("definition")
     if definition is not None:
         _check_definition(definition, kind, name, where)
@@ -695,7 +853,7 @@ def _pin_from(entry: Any, kind: str, name: str | None) -> Pin:
             # 0.6.0 stored a definition at any depth. It is read as a pin without one, which is how this
             # version writes it: the fingerprint is what a listing is compared with.
             definition = None
-    return Pin(sha256=sha, first_seen=first_seen, definition=definition)
+    return Pin(sha256=sha, first_seen=first_seen, definition=definition, last_verified=last_verified)
 
 
 def _check_definition(definition: Any, kind: str, name: str | None, where: str) -> None:
@@ -789,7 +947,42 @@ def _let_go(lock: Path) -> None:
 
 def now() -> str:
     """The time now, as a pin's first_seen: "2026-11-19T12:00:00Z" (UTC)."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime(TIME_FORMAT)
+
+
+def seconds_since(stamp: str | None, at: str | None = None) -> float | None:
+    """Seconds from a time a pin holds (first_seen, last_verified) to `at` (default: now); None when unknown.
+
+    Unknown: no time, one not written as now() writes it, or one more than
+    MAX_FUTURE_SECONDS after `at`. A time a little in the future counts as 0.
+    """
+    try:
+        then = datetime.strptime(stamp, TIME_FORMAT) if isinstance(stamp, str) else None
+        moment = datetime.strptime(at or now(), TIME_FORMAT)
+    except ValueError:
+        return None
+    if then is None:
+        return None
+    seconds = (moment - then).total_seconds()
+    return None if seconds < -MAX_FUTURE_SECONDS else max(0.0, seconds)
+
+
+def age_days(pin: Pin | None, at: str | None = None) -> float | None:
+    """How many days ago a pin's definition was taken (its first_seen); None for an unknown age (see "Ages")."""
+    seconds = seconds_since(pin.first_seen, at) if pin is not None and pin.sha256_v1 is None else None
+    return None if seconds is None else seconds / 86400
+
+
+def older_than(pin: Pin | None, days: float, at: str | None = None) -> bool:
+    """Whether a pin is older than `days`: an unknown age is older than any (see "Ages")."""
+    age = age_days(pin, at)
+    return age is None or age > days
+
+
+def age_text(pin: Pin | None, at: str | None = None) -> str:
+    """A pin's age in words: "pinned 40 days ago", or "of unknown age"."""
+    age = age_days(pin, at)
+    return "of unknown age" if age is None else f"pinned {int(age)} day(s) ago"
 
 
 def new_pin(definition: dict[str, Any], stored_chars: int = 0) -> Pin:
@@ -878,30 +1071,48 @@ class ToolPins:
     pins accept`, after which the proxy is restarted.
     """
 
-    def __init__(self, path: str | Path | None = None, enabled: bool = True, withhold_new: bool = False) -> None:
+    def __init__(self, path: str | Path | None = None, enabled: bool = True, withhold_new: bool = False,
+                 seed: PinsFile | None = None) -> None:
         """path: the pins file, read now if it exists (PinsFileError if it cannot be used); None to keep pins in memory.
         enabled: False pins nothing: every check answers SAME.
         withhold_new: an entry first seen once its list's baseline is written is held back, not pinned
                       (WITHHELD; see "New entries"). ValueError without a pins file, or with pins off: the
                       operator could not accept the entry, so it could never be let through.
+        seed: a reviewed lock (proxy --pins-seed, read by the caller): each entry it names is held to its pin
+              (see "A reviewed lock"). ValueError with pins off: nothing would be compared with it.
         """
         if withhold_new and (path is None or not enabled):
             raise ValueError("withholding new entries needs a pins file, and pins on: they wait there for pins accept")
+        if seed is not None and not enabled:
+            raise ValueError("a lock (--pins-seed) needs pins on: with pins off nothing is compared with it")
         self._enabled = enabled
         self._path = Path(path) if path else None
         self._lock = threading.Lock()
         self._pins = _pins_at(self._path) if self._path is not None else PinsFile()
         self._withhold_new = withhold_new
-        # The lists whose baseline is written (see "New entries"): all of them when the file was read with a pin.
-        listed_before = self._pins.instructions is not None or any(self._pins.lists.values())
-        self._baselines: set[str] = set(PINNED_LISTS) if listed_before else set()
-        self._stored_chars = stored_chars(self._pins)
-        # What the pins of the lists take in the file as it is written (MAX_PINNED_BYTES bounds it).
-        self._pinned_bytes = pinned_bytes(self._pins)
         self._unsaved = False
         # What this process pinned itself since it last wrote the file (section, name; INSTRUCTIONS, None for
         # the instructions): only these are written over what is on disk (see save).
         self._added: set[tuple[str, str | None]] = set()
+        # The pins in force that the lock gave (see "A reviewed lock"), and how many pins of the file it overrode.
+        self._seeded: set[tuple[str, str | None]] = set()
+        self.seed_overrides = 0
+        if seed is not None:
+            self._apply_seed(seed)
+        # The pins whose last_verified this process wrote anew since it last wrote the file (see save).
+        self._verified: set[tuple[str, str | None]] = set()
+        # The lists whose baseline is written (see "New entries"): all of them when the file was read with a pin.
+        listed_before = self._pins.instructions is not None or any(self._pins.lists.values())
+        self._baselines: set[str] = set(PINNED_LISTS) if listed_before else set()
+        # The catalog (see "The catalog"): the names each list is compared with when it is next seen to its end
+        # (None: nothing to compare with, a first listing), and the names seen since it was last seen to its end.
+        self._catalog: dict[str, set[str] | None] = {
+            kind: set(self._pins.lists[kind]) if listed_before else None for kind in PINNED_LISTS}
+        self._listing: dict[str, set[str]] = {kind: set() for kind in PINNED_LISTS}
+        self._listing_overflow: set[str] = set()
+        self._stored_chars = stored_chars(self._pins)
+        # What the pins of the lists take in the file as it is written (MAX_PINNED_BYTES bounds it).
+        self._pinned_bytes = pinned_bytes(self._pins)
         # The changed definitions seen by this process, for the pending file (see "Changes waiting"), with
         # what their definitions add up to and what those of the lists take in that file.
         self._pending = PinsFile()
@@ -914,10 +1125,61 @@ class ToolPins:
         self._server_launch_changed = False
         self._masked: Callable[[str], str] | None = None  # for launch_changes, as check_server_launch was given it
 
+    def _apply_seed(self, seed: PinsFile) -> None:
+        """Put the lock's pins in force (see "A reviewed lock"). Called from __init__ only.
+
+        The lock's pin replaces the file's pin of the same entry; a file pin
+        with the same fingerprint keeps its last_verified. A lock pin the
+        file does not hold is written into it by the next save.
+        """
+        entries: list[tuple[str, str | None, Pin]] = [
+            (kind, name, pin) for kind in PINNED_LISTS for name, pin in seed.lists[kind].items()]
+        if seed.instructions is not None:
+            entries.append((INSTRUCTIONS, None, seed.instructions))
+        for kind, name, pin in entries:
+            own = self._pins.instructions if kind == INSTRUCTIONS else self._pins.lists[kind].get(name or "")
+            if own is not None and own.sha256_v1 is None and own.sha256 == pin.sha256 and pin.sha256_v1 is None:
+                pin = Pin(sha256=pin.sha256, first_seen=pin.first_seen, definition=pin.definition,
+                          last_verified=own.last_verified)
+            elif own is not None:
+                self.seed_overrides += 1
+            else:
+                self._added.add((kind, name))
+                self._unsaved = self._path is not None
+            if kind == INSTRUCTIONS:
+                self._pins.instructions = pin
+            else:
+                self._pins.lists[kind][name or ""] = pin
+            self._seeded.add((kind, name))
+
     @property
     def path(self) -> Path | None:
         """The pins file, or None when pins are kept in memory only."""
         return self._path
+
+    def seeded(self, kind: str, name: str | None = None) -> bool:
+        """Whether the pin in force of an entry (INSTRUCTIONS, None for the instructions) came from the lock."""
+        with self._lock:
+            return (kind, name) in self._seeded
+
+    def pin(self, kind: str, name: str | None = None) -> Pin | None:
+        """The pin in force of one entry (INSTRUCTIONS, None for the instructions), or None. With pins off, none."""
+        if not self._enabled:
+            return None
+        with self._lock:
+            return self._pins.instructions if kind == INSTRUCTIONS else self._pins.lists[kind].get(name or "")
+
+    def note_listed(self, kind: str, names: list[str]) -> None:
+        """Say which names a page of the list `kind` held (for close_baseline; see "The catalog")."""
+        if not self._enabled:
+            return
+        with self._lock:
+            listing = self._listing[kind]
+            for name in names:
+                if len(listing) >= MAX_PINS_PER_LIST:
+                    self._listing_overflow.add(kind)  # too many to compare: this listing reports nothing
+                    break
+                listing.add(name)
 
     def check(self, name: str, tool: dict[str, Any]) -> str:
         """check_item for a tool."""
@@ -928,10 +1190,27 @@ class ToolPins:
         """Whether an entry first seen after its list's baseline is held back (withhold_new)."""
         return self._withhold_new
 
-    def close_baseline(self, kind: str) -> None:
-        """Say that this run has seen the list `kind` to its end: from now on, with withhold_new, a new entry waits."""
+    def close_baseline(self, kind: str) -> tuple[list[str], list[str]] | None:
+        """Say that this run has seen the list `kind` to its end: from now on, with withhold_new, a new entry waits.
+
+        Returns the names added to the list and removed from it, each sorted,
+        since the list was last seen to its end in this run, or for the first
+        time since the pins file (and the lock) held it at the start (see "The
+        catalog"); None when nothing changed or there is nothing to compare with.
+        """
         with self._lock:
             self._baselines.add(kind)
+            if not self._enabled:
+                return None
+            listing, before = self._listing[kind], self._catalog[kind]
+            overflow = kind in self._listing_overflow
+            self._listing[kind] = set()
+            self._listing_overflow.discard(kind)
+            self._catalog[kind] = None if overflow else listing
+            if before is None or overflow:
+                return None
+            added, removed = sorted(listing - before), sorted(before - listing)
+            return (added, removed) if added or removed else None
 
     def check_item(self, kind: str, name: str, item: dict[str, Any]) -> str:
         """Compare an entry of a list (PINNED_LISTS) with its pin: SAME, CHANGED, NEW (now pinned), FULL or WITHHELD.
@@ -967,6 +1246,7 @@ class ToolPins:
                 self._pin(kind, name, definition)
                 return SAME
             if pin.sha256 == sha:
+                self._stamp(kind, name, pin)
                 return SAME
             self._note_pending(kind, name, definition, sha)
             return CHANGED
@@ -982,6 +1262,7 @@ class ToolPins:
                 self._pins.instructions = self._new_pin(definition, INSTRUCTIONS, None)
                 return NEW
             if self._pins.instructions.sha256 == sha:
+                self._stamp(INSTRUCTIONS, None, self._pins.instructions)
                 return SAME
             self._note_pending(INSTRUCTIONS, None, definition, sha)
             return CHANGED
@@ -1129,10 +1410,31 @@ class ToolPins:
                     # Written: from now on the file on disk is the operator's to change. A pin missing from it
                     # later was forgotten on purpose, and must not be put back by the next save.
                     self._added.clear()
+                    self._verified.clear()
                     self._server_added = False
                 if self._pending_unsaved:
                     self._write_pending()
                     self._pending_unsaved = False
+
+    def _stamp(self, kind: str, name: str | None, pin: Pin) -> None:
+        """Write now as the last_verified of a pin a listing matched, if it is older than
+        LAST_VERIFIED_STEP_SECONDS (or unknown) and the file has room. Lock held. Only with a pins file."""
+        if self._path is None:
+            return
+        since = seconds_since(pin.last_verified)
+        if since is not None and since < LAST_VERIFIED_STEP_SECONDS:
+            return
+        stamped = Pin(sha256=pin.sha256, first_seen=pin.first_seen, definition=pin.definition, last_verified=now())
+        if kind == INSTRUCTIONS:
+            self._pins.instructions = stamped
+        else:
+            others = self._pinned_bytes - _pin_bytes(name or "", pin)
+            if others + _pin_bytes(name or "", stamped) > MAX_PINNED_BYTES:
+                return
+            self._pins.lists[kind][name or ""] = stamped
+            self._pinned_bytes = others + _pin_bytes(name or "", stamped)
+        self._verified.add((kind, name))
+        self._unsaved = True
 
     def _new_pin(self, definition: dict[str, Any], kind: str, name: str | None) -> Pin:
         """A pin for a definition seen now, which this process made. Called with the lock held."""
@@ -1233,6 +1535,18 @@ class ToolPins:
                 merged.instructions = ours
             elif len(merged.lists[kind]) < MAX_PINS_PER_LIST or theirs is not None:
                 merged.lists[kind][name or ""] = ours
+        for kind, name in sorted(self._verified - self._added, key=lambda key: (key[0], key[1] or "")):
+            # A stamp goes only onto the very pin it was taken for: one accepted or forgotten meanwhile keeps none.
+            ours = self._pins.instructions if kind == INSTRUCTIONS else self._pins.lists[kind].get(name or "")
+            theirs = merged.instructions if kind == INSTRUCTIONS else merged.lists[kind].get(name or "")
+            if ours is None or theirs is None or theirs.sha256_v1 is not None or theirs.sha256 != ours.sha256:
+                continue
+            stamped = Pin(sha256=theirs.sha256, first_seen=theirs.first_seen, definition=theirs.definition,
+                          last_verified=ours.last_verified)
+            if kind == INSTRUCTIONS:
+                merged.instructions = stamped
+            else:
+                merged.lists[kind][name or ""] = stamped
         ours_server, theirs_server = self._pins.server, merged.server
         # The server pin this process made, or completed (with its serverInfo, or with what a pin of an
         # earlier form lacked), goes in where the disk has none, or has the same launch and no other
