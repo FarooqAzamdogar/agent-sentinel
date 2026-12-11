@@ -189,6 +189,9 @@ def _print_session_settings(policy: Policy) -> None:
         extra.append(f"Notice for findings at or above: {policy.warn_severity}.")
     if policy.mark_at is not None:
         extra.append(f"Findings at or above {policy.mark_at} mark the session '{policy.injection_mark}'.")
+    if policy.mark_media:
+        extra.append(f"Images and audio in delivered content mark the session '{policy.injection_mark}' "
+                     "(injection.mark_media).")
     if policy.require_labels:
         extra.append("Every rule that allows or asks must say its flow labels (require_labels).")
     approvals = _approval_memory(policy)

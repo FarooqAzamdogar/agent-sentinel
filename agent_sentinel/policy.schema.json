@@ -23,7 +23,11 @@
         "block_severity": {"$ref": "#/$defs/severityOrNull", "description": "Default: high. null turns blocking off."},
         "warn_severity": {"$ref": "#/$defs/severityOrNull", "description": "null gives no notice."},
         "mark_at": {"$ref": "#/$defs/severityOrNull", "description": "null sets no mark."},
-        "mark": {"$ref": "#/$defs/label", "description": "Default: untrusted. Never sink."}
+        "mark": {"$ref": "#/$defs/label", "description": "Default: untrusted. Never sink."},
+        "mark_media": {
+          "type": "boolean",
+          "description": "true: delivered content with an image or audio block, which the detector cannot read, gives the session the mark. Default false."
+        }
       }
     },
     "secrets": {

@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.28.0 (2026-12-11)
+
+This release lets images and audio, which the detector cannot read, mark the session. Everything written by 0.27.0 keeps working.
+
+### New
+
+- **`injection.mark_media`** (off by default): delivered content that holds an image or audio block, in the `content` of a tool's result or the messages of a prompt or a sampling request, gives the session the mark `injection.mark` (default `untrusted`), as content with a finding at `injection.mark_at` does. The detector reads only text: an instruction drawn into a screenshot reached the model without a finding, and a flow rule on `untrusted` did not apply after it unless the tool had the label. Works in the proxy and the hooks (a Claude Code MCP tool's output); the audit log records such a result with the reason, and the mark's cause names `injection.mark_media`. `validate`, the Rule of Two and flow warnings, and the policy's JSON Schema know it.
+
+### Changes that may need action
+
+- None.
+
 ## 0.27.0 (2026-12-11)
 
 This release follows a known secret sent a few characters at a time over several calls. Everything written by 0.26.0 keeps working.

@@ -1356,7 +1356,8 @@ What a pack is not:
 | `injection.block_severity` | Text with a finding at or above this level (`low`, `medium`, `high`) is blocked. `null` only logs. Default `high`. |
 | `injection.warn_severity` | A result whose worst finding is at or above this level, but below `block_severity`, is let through with a notice for the agent. `null` (the default): no notice. See [The notice](#the-notice-for-a-warning). |
 | `injection.mark_at` | Delivered content with a finding at or above this level gives the session a flow mark, even when the tool has no label. `null` (the default): never. |
-| `injection.mark` | The mark that `mark_at` sets. Any label but `sink`. Default `untrusted`. |
+| `injection.mark` | The mark that `mark_at` and `mark_media` set. Any label but `sink`. Default `untrusted`. |
+| `injection.mark_media` | `true`: delivered content that holds an image or audio block gives the session the mark, since the detector reads only text and an instruction drawn into a screenshot passes it unseen. The blocks counted are those a client renders: in the `content` of a tool's result, and in the messages of a prompt or a sampling request (also a Claude Code MCP tool's output in the hook). A resource read as a binary `blob` and a `resource_link` to an image are not counted. The audit log records such a result with the reason. Default `false` (a screenshot tool then meets every flow rule on `untrusted`; try it on a log with `replay` first, which does not know the images a log's results held). |
 | `secrets` | The [secret guard settings](#secret-settings). |
 | `limits.max_calls_per_minute` | A rate limit for all tool calls together. |
 | `limits.max_calls_per_session`, `limits.max_distinct`, `limits.max_sink_bytes_per_session`, `limits.max_identical_calls` | Budgets for a whole session. See [Session limits](#session-limits). |
@@ -1605,6 +1606,7 @@ A tool's labels are not the only source of marks:
 | A tool the proxy has not seen in a checked tool list or in its pins | A call to it is refused. In monitor mode it goes on, and counts as `untrusted` and a `sink` while the policy has flow rules and `classify_by_annotations` is on. See [A call is refused by a flow rule before the tools were listed](#a-call-is-refused-by-a-flow-rule-before-the-tools-were-listed). |
 | `server_labels` (proxy) | Everything a named server delivers: every reply, list, notification and request, from the handshake on. |
 | `injection.mark_at` | Delivered content with a finding at or above that level, whatever the tool's labels. |
+| `injection.mark_media` | Delivered content with an image or audio block, whatever the tool's labels (since 0.28). |
 | A `command` section's `labels_by_class` | A shell command by what it does: `curl` is a `sink`, `cat .env` marks `private`. |
 
 ```json
