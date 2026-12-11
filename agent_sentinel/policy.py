@@ -39,6 +39,7 @@ in the policy file:
     limits.max_sink_bytes_per_session, limits.max_identical_calls        the other session limits
     limits.max_sampling_tokens, limits.max_sampling_requests_per_session what a server's sampling may ask (proxy)
     limits.max_result_bytes              a result larger than the model should read at once (proxy)
+    limits.max_result_bytes_per_session  results past what the model may read in one run (proxy, since 0.44)
     protocol.capability                  a server request for a feature the client did not declare (proxy)
     schema.arguments, schema.result, schema.remote_refs   the proxy's schema_checks (fixed ids, below)
     server_requests.sampling/createMessage
@@ -135,6 +136,10 @@ MAX_SAMPLING_REQUESTS = 1_000_000
 # (the proxy). The highest it may be is the most --max-message-bytes may be.
 RESULT_BYTES_LIMIT = "limits.max_result_bytes"
 MAX_RESULT_BYTES = 1024 * 1024 * 1024
+# Results of tools/call, resources/read and prompts/get past limits.max_result_bytes_per_session bytes in all,
+# in one run of the proxy: a session that keeps fetching fills the model's context turn after turn.
+RESULT_SESSION_BYTES_LIMIT = "limits.max_result_bytes_per_session"
+MAX_RESULT_SESSION_BYTES = 1024 ** 4
 # A server's sampling request in a session whose client did not declare the sampling capability in
 # initialize: the server may not send it, and a client that answered anyway would let it through.
 RULE_UNDECLARED_CAPABILITY = "protocol.capability"
@@ -307,7 +312,7 @@ _INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark", "mark_m
 _LIMITS_KEYS = (
     "max_calls_per_minute", "max_calls_per_session", "max_distinct", "max_sink_bytes_per_session",
     "max_identical_calls", "call_timeout_seconds", "max_sampling_tokens", "max_sampling_requests_per_session",
-    "max_result_bytes", "lock_session_after",
+    "max_result_bytes", "max_result_bytes_per_session", "lock_session_after",
 )
 _APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
 # The keys of a flow rule, of a max_distinct entry and of a custom secret format.
@@ -943,6 +948,12 @@ class Policy:
     max_result_bytes                 limits.max_result_bytes: a result of tools/call, resources/read or
                                      prompts/get larger than this many bytes (as JSON, in UTF-8) is
                                      withheld, so that a server cannot fill the model's context.
+
+    Added in 0.44 (the proxy only; None, the default, is no limit):
+
+    max_result_bytes_per_session     limits.max_result_bytes_per_session: how many bytes of those results
+                                     the model may be given in all in one run of the proxy; a result that
+                                     would pass it is withheld.
     """
 
     default: str = "block"
@@ -990,6 +1001,7 @@ class Policy:
     max_sampling_requests_per_session: int | None = None
     # ---- added in 0.25
     max_result_bytes: int | None = None
+    max_result_bytes_per_session: int | None = None
     # ---- added in 0.27
     # "block" (the default) refuses the call that brings what a session's calls carried of a known value, in
     # parts of leaks.PART_CHARS characters or more, to most of it; "allow" counts nothing.
@@ -1037,7 +1049,8 @@ class Policy:
                              ("max_identical_calls", MAX_IDENTICAL_CALLS),
                              ("max_sampling_tokens", MAX_SAMPLING_TOKENS),
                              ("max_sampling_requests_per_session", MAX_SAMPLING_REQUESTS),
-                             ("max_result_bytes", MAX_RESULT_BYTES)):
+                             ("max_result_bytes", MAX_RESULT_BYTES),
+                             ("max_result_bytes_per_session", MAX_RESULT_SESSION_BYTES)):
             if getattr(self, key) is not None:
                 _expect_whole(getattr(self, key), f"limits.{key}", 1, highest)
         _expect_whole(self.refusal_window_seconds, "approvals.refusal_window_seconds", 0, MAX_REFUSAL_WINDOW_SECONDS)
@@ -1223,6 +1236,8 @@ class Policy:
                 limits, "max_sampling_requests_per_session", "limits", 1, MAX_SAMPLING_REQUESTS,
             ),
             max_result_bytes=_whole_setting(limits, "max_result_bytes", "limits", 1, MAX_RESULT_BYTES),
+            max_result_bytes_per_session=_whole_setting(limits, "max_result_bytes_per_session", "limits", 1,
+                                                        MAX_RESULT_SESSION_BYTES),
             secrets_split_across_calls=split_across_calls,
             secrets_payment_numbers=payment_numbers,
             mark_media=mark_media,
@@ -1740,6 +1755,12 @@ class Policy:
                 return "limits.max_result_bytes: how large a result the model may be given at once (not set)"
             return (f"a result of a tool, a resource or a prompt larger than {self.max_result_bytes} bytes is "
                     "withheld (limits.max_result_bytes)")
+        if rule_id == RESULT_SESSION_BYTES_LIMIT:
+            if self.max_result_bytes_per_session is None:
+                return ("limits.max_result_bytes_per_session: how many bytes of results the model may be given in "
+                        "one run of the proxy (not set)")
+            return (f"at most {self.max_result_bytes_per_session} bytes of results of tools, resources and prompts "
+                    "in one run of the proxy; a result past that is withheld (limits.max_result_bytes_per_session)")
         if rule_id == RULE_CALL_TIMEOUT:
             if self.call_timeout_seconds is None:
                 return "limits.call_timeout_seconds: a call the server does not answer in time is cancelled (not set)"

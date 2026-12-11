@@ -37,6 +37,7 @@ from .policy import (
     IDENTICAL_CALLS_LIMIT,
     MCP_PROMPTS_SECTION,
     RESULT_BYTES_LIMIT,
+    RESULT_SESSION_BYTES_LIMIT,
     SAMPLING_REQUESTS_LIMIT,
     SAMPLING_TOKENS_LIMIT,
     SESSION_CALLS_LIMIT,
@@ -129,6 +130,7 @@ _FIXED_KINDS = {
     SAMPLING_TOKENS_LIMIT: "sampling_limit",
     SAMPLING_REQUESTS_LIMIT: "sampling_limit",
     RESULT_BYTES_LIMIT: "result_limit",
+    RESULT_SESSION_BYTES_LIMIT: "result_budget",
     RULE_PROTOCOL_METHOD: "method_table",
     arguments_check.RULE_KEY_VARIANT: "ambiguous_args",
     arguments_check.RULE_UNSAFE_INTEGER: "ambiguous_args",
@@ -280,6 +282,7 @@ NO_DRAFT = {
     "call_timeout": _A_NUMBER,
     "sampling_limit": _A_NUMBER,
     "result_limit": _A_NUMBER,
+    "result_budget": _A_NUMBER,
     "caller": "The program that uses the firewall blocked this call itself (Firewall.block): no change to the "
               "policy lets it through.",
     "none": "The record names no rule, so there is nothing to draft an exception to.",
@@ -728,6 +731,12 @@ _FIXED_HINTS = {
         "The server sent a result larger than limits.max_result_bytes, so it was withheld: a result that large "
         "fills the model's context, costs you its tokens and can hide injected text. Ask the tool for less (a "
         "page, a range, a filter), or raise the limit if this tool's results are large by nature."
+    ),
+    "result_budget": (
+        "The results the model was given in this run of the proxy came to more than "
+        "limits.max_result_bytes_per_session, so this one was withheld: a session that keeps fetching fills the "
+        "model's context turn after turn and costs you every token of it again. Start a new session, ask the "
+        "tools for less, or raise the budget if this work needs it."
     ),
     "capability": (
         "The server sent a sampling request although the client did not declare the sampling capability, so the "

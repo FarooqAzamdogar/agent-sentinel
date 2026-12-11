@@ -2,6 +2,14 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.44.0 (2026-12-11)
+
+This release adds a budget for what servers give the model in one session. Everything written by 0.43.0 keeps working.
+
+### New
+
+- **`limits.max_result_bytes_per_session`** (proxy): how many bytes of `tools/call`, `resources/read` and `prompts/get` results the model is given in all in one run of the proxy. A result that would pass it is withheld under `limits.max_result_bytes_per_session` and not counted. It answers denial-of-wallet attacks, where many ordinary results each re-read on every turn add up to far more than any one.
+
 ## 0.43.0 (2026-12-11)
 
 This release keeps MCP 2026-07-28's caching hints honest through the proxy. Everything written by 0.42.0 keeps working.
