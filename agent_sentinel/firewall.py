@@ -96,6 +96,8 @@ from .leaks import (
     CANARY,
     CUSTOM,
     KNOWN_VALUE,
+    PARTS_READ_WHOLE_CHARS,
+    PIECE_CHARS,
     CannotRedact,
     CustomFormat,
     Found,
@@ -113,6 +115,7 @@ from .policy import (
     RULE_SECRETS_CANARIES,
     RULE_SECRETS_IN_RESULTS,
     RULE_SECRETS_KNOWN_VALUES,
+    RULE_SECRETS_PARTS,
     RULE_SESSION,
     RULE_STOP,
     RULE_UNSCANNABLE,
@@ -136,6 +139,7 @@ from .session import (
     content_values,
     keeps_provenance,
     labels_from_annotations,
+    record_parts,
 )
 from .textutil import (
     UnscannableError,
@@ -347,6 +351,9 @@ class Decision:
     # Content, when the policy has flows with args_from_marked: its candidate values (session.content_values),
     # which mark_delivered keeps as keyed hashes. None: not taken. Never written to the audit log.
     values: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    # What gave the content its `marks`: "injection.mark_at", or "injection.mark_media" for an image or audio block
+    # (mark_delivered writes it into the marks' cause).
+    marked_by: str = "injection.mark_at"
 
     def __post_init__(self) -> None:
         if self.pending and self.allowed:
@@ -1277,7 +1284,7 @@ class Firewall:
             labels = self.marks_for(tool, args) if marks is None else frozenset(marks)
             wanted += [Mark(label, tool, when, server, channel) for label in sorted(labels)]
             if decision is not None:
-                wanted += [Mark(label, tool, when, server, f"{channel} (injection.mark_at)")
+                wanted += [Mark(label, tool, when, server, f"{channel} ({decision.marked_by})")
                            for label in sorted(decision.marks)]
             if server_marks:
                 wanted += [Mark(label, tool, when, server, f"{channel} (server_labels)")
@@ -1360,6 +1367,10 @@ class Firewall:
         if secrets:
             reason = f"the call contains what looks like a secret ({_kinds(secrets)})"
             return Decision(False, reason, public_reason=_SECRET_REFUSAL, rule=secret_rule(secrets), call_id=call_id)
+        parted = self._parted_secret(tool, args)
+        if parted is not None:
+            reason = f"the calls of this session together carry most of a secret in parts ({parted})"
+            return Decision(False, reason, public_reason=_SECRET_REFUSAL, rule=RULE_SECRETS_PARTS, call_id=call_id)
 
         verdict = self._verdict(tool, args)
         if verdict.action not in ("allow", "ask"):
@@ -1462,6 +1473,41 @@ class Firewall:
         if numbers:
             found += [item for item in guard.find_in_numbers(numbers, formats=formats) if item not in found]
         return found
+
+    def _parted_secret(self, tool: str, args: dict[str, Any]) -> str | None:
+        """The kind of the known value this call brings to most of it in parts, with the session's calls; or None.
+
+        A value the secret guard follows in parts (leaks.SecretGuard.parts_in:
+        a known value, or one of the environment's secret values where the
+        formats are looked for) that the call carries parts of, PART_CHARS
+        characters or more each. What the call carries is added to what the
+        session's calls did (session.record_parts), whatever the call's
+        verdict turns out to be; the call that brings the characters carried
+        to half the value, and at least PIECE_CHARS of them, is refused. A
+        session whose parts cannot be counted refuses the call (_Uncheckable).
+        """
+        if self.policy.secrets_split_across_calls != "block":
+            return None
+        guard = self._secret_guard()
+        if not guard.follows_parts:
+            return None
+        # The call's text, and its strings joined (a part cut over two arguments); for a long call the first only.
+        spellings = _call_spellings(tool, args)[:2]
+        if len(spellings[0]) > PARTS_READ_WHOLE_CHARS:
+            spellings = spellings[:1]
+        found = guard.parts_in(spellings, environment=self.policy.secrets_in_arguments == "block")
+        if not found:
+            return None
+        try:
+            masks = self.session_store.update_state(
+                lambda state: record_parts(state, [(item.value, item.covered) for item in found])
+            )
+        except SessionStateError as exc:
+            raise _Uncheckable(f"the parts of secrets could not be counted: {exc}") from exc
+        for item, mask in zip(found, masks):
+            if bin(mask).count("1") >= max(PIECE_CHARS, (len(item.value) + 1) // 2):
+                return item.kind
+        return None
 
     def _verdict(self, tool: str, args: dict[str, Any]) -> Verdict:
         """The policy's verdict, with the flow rules applied when the policy has any.
@@ -1741,8 +1787,11 @@ class Firewall:
             tail = (channel, kept) if secret_problem is None else None
         # The values a flow with args_from_marked looks for, in what will be passed on (after redaction).
         values = content_values(views) if self.policy.provenance_labels() else None
-        decision = self._result_decision(findings, redacted, secret_problem, call_id, event, tail, notice_ref, values)
-        logged = bool(findings) or bool(redacted) or secret_problem is not None or log_clean
+        # injection.mark_media: image or audio the client renders, which the detector cannot read.
+        unread_media = self.policy.mark_media and bool(media)
+        decision = self._result_decision(findings, redacted, secret_problem, call_id, event, tail, notice_ref, values,
+                                         unread_media)
+        logged = bool(findings) or bool(redacted) or secret_problem is not None or log_clean or unread_media
         decision = self._finish(event, tool, decision, log=logged)
         return CheckedResult(decision, content if decision.allowed else None)
 
@@ -1805,7 +1854,7 @@ class Firewall:
     def _result_decision(
         self, findings: list[Finding], redacted: tuple[str, ...], secret_problem: str | None, call_id: str | None,
         event: str = "result", tail: ChannelTail | None = None, notice_ref: str | None = None,
-        values: frozenset[str] | None = None,
+        values: frozenset[str] | None = None, unread_media: bool = False,
     ) -> Decision:
         """The Decision on a result, from the detector's findings and the secret step.
 
@@ -1820,17 +1869,22 @@ class Firewall:
         threshold = self.policy.block_severity
         rules = ", ".join(f.rule for f in findings)
         marks = self._content_marks(worst)
+        marked_by = "injection.mark_at"
+        if unread_media and not marks:
+            marks, marked_by = frozenset({self.policy.injection_mark}), "injection.mark_media"
+        media = (f"; it holds image or audio the detector cannot read, so it marks the session "
+                 f"'{self.policy.injection_mark}' once delivered (injection.mark_media)") if unread_media else ""
         if secret_problem is not None:
             reason = secret_problem + (f"; the detector also found: {rules}" if findings else "")
             return Decision(
-                False, reason, findings, _SECRET_RESULT_REFUSAL, rule=RULE_SECRETS_IN_RESULTS, call_id=call_id,
-                redacted=redacted, marks=marks, tail=tail, values=values,
+                False, reason + media, findings, _SECRET_RESULT_REFUSAL, rule=RULE_SECRETS_IN_RESULTS,
+                call_id=call_id, redacted=redacted, marks=marks, tail=tail, values=values, marked_by=marked_by,
             )
         if worst is not None and threshold is not None and SEVERITY_ORDER[worst] >= SEVERITY_ORDER[threshold]:
             reason = f"possible prompt injection ({rules})"
             return Decision(
-                False, reason, findings, _INJECTION_REFUSAL, rule=RULE_INJECTION, call_id=call_id, redacted=redacted,
-                marks=marks, tail=tail, values=values,
+                False, reason + media, findings, _INJECTION_REFUSAL, rule=RULE_INJECTION, call_id=call_id,
+                redacted=redacted, marks=marks, tail=tail, values=values, marked_by=marked_by,
             )
         if worst is None:
             reason = "no injection patterns found"
@@ -1848,8 +1902,8 @@ class Firewall:
             reason = f"replaced what looks like a secret ({', '.join(redacted)}); {reason}"
             rule = RULE_SECRETS_IN_RESULTS
         return Decision(
-            True, reason, findings, rule=rule, ref=ref, call_id=call_id, redacted=redacted, notice=notice, marks=marks,
-            tail=tail, values=values,
+            True, reason + media, findings, rule=rule, ref=ref, call_id=call_id, redacted=redacted, notice=notice,
+            marks=marks, tail=tail, values=values, marked_by=marked_by,
         )
 
     def _content_marks(self, worst: str | None) -> frozenset[str]:
@@ -2255,7 +2309,9 @@ def _audit_line(record: dict[str, Any], guard: SecretGuard) -> str:
     by string, so a secret split over several arguments (or over a key and its
     value) would be left in pieces that join back into it: arguments in which
     the guard still finds a secret when it reads them joined, as check_call
-    does, are left out of the record.
+    does, are left out of the record. So are arguments that hold a part of a
+    known value (SecretGuard.parts_in), which the records of several calls
+    would join back into it.
     """
     record = guard.redact_value(record)  # before json.dumps: see SecretGuard.redact_value for why
     args = record.get("args")
@@ -2265,6 +2321,10 @@ def _audit_line(record: dict[str, Any], guard: SecretGuard) -> str:
             record["args"] = f"[{size} characters of arguments not logged]"
         elif guard.find_in_texts(_call_spellings(None, args)):
             record["args"] = "[arguments not logged: they hold a secret split over several values]"
+        elif guard.follows_parts and guard.parts_in(_call_spellings(None, args)[:2]):
+            # A part of a known value (leaks.PART_CHARS characters or more): the records of a session's calls
+            # would put the value back together in the log.
+            record["args"] = "[arguments not logged: they hold part of a known secret value]"
 
     def written(value: dict[str, Any]) -> str:
         # allow_nan=False: NaN and Infinity are not JSON, and a line with them is one that jq,

@@ -547,7 +547,8 @@ class WhereAnArgumentCameFrom(HookTest):
         self.deliver("Issue 7: crash on start.")
         document = json.loads(self.session_file.read_text(encoding="ascii"))
         older = {key: value for key, value in document.items()
-                 if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values")}
+                 if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values",
+                                "parts")}
         self.session_file.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
         self.assertEqual(self.decision(self.send("bob@example.com")[1])[0], "deny")
         self.assertIn("were not all kept", self.records()[-1]["reason"])

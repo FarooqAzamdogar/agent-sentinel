@@ -118,6 +118,8 @@ def _print_new_settings(policy: Policy) -> None:
     extra = []
     if policy.secrets_in_results != "off":
         extra.append(f"Secrets in tool results: {policy.secrets_in_results}.")
+    if policy.secrets_split_across_calls != "block":
+        extra.append("Secrets sent in parts across calls: allowed (secrets.split_across_calls).")
     if policy.secrets_patterns:
         extra.append(f"Custom secret formats: {', '.join(printable(p.name) for p in policy.secrets_patterns)}.")
     if policy.secrets_known_values_from_env:
@@ -187,6 +189,9 @@ def _print_session_settings(policy: Policy) -> None:
         extra.append(f"Notice for findings at or above: {policy.warn_severity}.")
     if policy.mark_at is not None:
         extra.append(f"Findings at or above {policy.mark_at} mark the session '{policy.injection_mark}'.")
+    if policy.mark_media:
+        extra.append(f"Images and audio in delivered content mark the session '{policy.injection_mark}' "
+                     "(injection.mark_media).")
     if policy.require_labels:
         extra.append("Every rule that allows or asks must say its flow labels (require_labels).")
     approvals = _approval_memory(policy)

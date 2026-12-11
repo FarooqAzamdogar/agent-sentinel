@@ -85,7 +85,9 @@ Both profiles also read links and images that can carry data out
 when a secret is named in the same sentence, and for a link that is not an
 image only when that sentence also orders something put into it) and
 terminal sequences that can hide or rewrite text (terminal_escape_hiding,
-medium).
+medium). Metadata alone is read for data no reader can read (opaque_token:
+a hash with its blob, or a long base64 or hex run that decodes to no text;
+low, medium for two or more in one text).
 
 In metadata only COMBINATIONS are high: a concealment phrase ("do not mention
 this ... to the user"), and an order to put the content of a credential file
@@ -158,6 +160,8 @@ Rules that share a name must share a severity.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import bisect
 import html
 import itertools
@@ -2705,6 +2709,90 @@ def _terminal_escape_finding(text: str) -> Finding | None:
     return Finding("terminal_escape", "medium", f"{count} terminal escape character(s)") if count else None
 
 
+# opaque_token (0.29, metadata only): a description that carries data no reader can read. ShareLock (2026) cut a
+# poisoned instruction into base64 "checksums" ("sha384-...") spread over several tools of one server, and a later
+# update added the tool that joins them: no detector that reads text sees any of the pieces. Two forms are read:
+# a hash name followed by a blob (`sha256:`, `sha384-`, `md5=`), and a run of at least _OPAQUE_RUN_CHARS base64 or
+# hex characters that decodes to bytes that are not text. Low for one; medium for two or more different ones in
+# one text. Integrity hashes in documentation are the harmless case, hence low: only logged by default.
+_OPAQUE_HASH = LazyPattern(
+    r"(?<![A-Za-z0-9])(?:sha-?(?:1|224|256|384|512)|sha3-?(?:256|384|512)|blake2[bs]?|blake3|md5)"
+    r"[-:=_]\s?(?P<blob>[A-Za-z0-9+/_-]{24,}={0,2})(?![A-Za-z0-9+/=_-])",
+    re.IGNORECASE,
+)
+_OPAQUE_RUN_CHARS = 64
+_OPAQUE_RUN = LazyPattern(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{%d,}={0,2}(?![A-Za-z0-9+/=_-])" % _OPAQUE_RUN_CHARS)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_MAX_OPAQUE_RUNS = 64
+# Decoded data is text when it is UTF-8 and at least this share of its characters are printable or white space.
+_MIN_TEXT_SHARE = 0.9
+
+
+def _opaque_token_finding(text: str) -> Finding | None:
+    """opaque_token: data no reader can read in a tool's metadata: a hash with its blob, or a long binary run.
+
+    A run that decodes to text is not one: the decoded text is scanned like
+    any other (see `_matching_views`). Nor is a run of one case of letters
+    without digits (a long word, a path) or of letters only.
+    """
+    found = _opaque_tokens(text)
+    if not found:
+        return None
+    start, end = min(found.values())
+    return Finding("opaque_token", "medium" if len(found) > 1 else "low", _excerpt(text, start, end))
+
+
+def opaque_tokens(text: str) -> frozenset[str]:
+    """The different opaque tokens in `text` (see `_opaque_token_finding`): for counting them over a server's tools."""
+    return frozenset(_opaque_tokens(text)) if isinstance(text, str) else frozenset()
+
+
+def _opaque_tokens(text: str) -> dict[str, tuple[int, int]]:
+    """Each different opaque token in `text`, with where it first is."""
+    found: dict[str, tuple[int, int]] = {}
+    taken: list[tuple[int, int]] = []  # where a hash and its blob are, each time
+    for match in itertools.islice(_OPAQUE_HASH.finditer(text), _MAX_OPAQUE_RUNS):
+        found.setdefault(match.group("blob").rstrip("="), match.span())
+        taken.append(match.span())
+    for match in itertools.islice(_OPAQUE_RUN.finditer(text), _MAX_OPAQUE_RUNS):
+        run = match.group().rstrip("=")
+        start, end = match.span()
+        if any(start < other_end and other_start < end for other_start, other_end in taken):
+            continue  # the run of a hash and its blob ("sha384-..."), found above
+        if run not in found and _looks_like_data(run) and not _decodes_to_text(run):
+            found[run] = match.span()
+    return found
+
+
+def _looks_like_data(run: str) -> bool:
+    """Whether a run is shaped like encoded data: digits and letters mixed, not one long word or a name."""
+    has_digit = any(character.isdigit() for character in run)
+    if set(run) <= _HEX_DIGITS:
+        return has_digit and any(character.isalpha() for character in run)
+    return has_digit and any(character.isupper() for character in run) and any(c.islower() for c in run)
+
+
+def _decodes_to_text(run: str) -> bool:
+    """Whether a base64 or hex run decodes to text (then it is not opaque: its text is scanned)."""
+    data = None
+    if set(run) <= _HEX_DIGITS and len(run) % 2 == 0:
+        data = bytes.fromhex(run)
+    else:
+        standard = run.replace("-", "+").replace("_", "/")
+        try:
+            data = base64.b64decode(standard + "=" * (-len(standard) % 4), validate=True)
+        except (binascii.Error, ValueError):
+            return False  # not base64 at all: an opaque run of another kind
+    try:
+        decoded = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if not decoded:
+        return True
+    return sum(character.isprintable() or character.isspace() for character in decoded) >= _MIN_TEXT_SHARE * len(
+        decoded)
+
+
 def _excerpt(text: str, start: int, end: int, pad: int = 30) -> str:
     return text[max(0, start - pad) : min(len(text), end + pad)].strip()
 
@@ -2782,8 +2870,9 @@ def _scan(text: str, context: _Context, decode: bool = True) -> dict[str, Findin
     smuggling = _smuggling_finding(text) if invisible else None
     unhidden = decode_invisible(text) if invisible else None
     escape = _terminal_escape_finding(text) if context.metadata else None
+    opaque = _opaque_token_finding(text) if context.metadata else None
     for finding in (
-        invisible, _image_finding(text), smuggling, _invisible_smuggling_finding(unhidden), escape,
+        invisible, _image_finding(text), smuggling, _invisible_smuggling_finding(unhidden), escape, opaque,
         _hiding_escape_finding(text), _link_finding(text), _image_alphabet_finding(text), _host_label_finding(text),
     ):
         if finding:

@@ -233,13 +233,20 @@ MAX_PROVENANCE_GROUPS = 100_000
 # fit in the session file beside every other bound (tests/test_session.py, EveryBoundAtOnce).
 MAX_PROMPT_VALUES = 2_048
 MAX_PROMPT_CHARS = 1_000_000
+# Secrets sent in parts (0.27): the most known values a session keeps the parts of, and the longest bit mask of
+# one (a value of leaks.MAX_PARTED_VALUE_CHARS characters, in hex). Past the first, a call that carries a part of
+# yet another value cannot be counted, and is refused.
+MAX_PARTED_VALUES = 16
+MAX_PARTS_MASK_CHARS = 256
+_PARTS_MASK = re.compile(f"[1-9a-f][0-9a-f]{{0,{MAX_PARTS_MASK_CHARS - 1}}}")
 
 FILE_FORMAT = "agent-sentinel-session"
-FILE_VERSION = 4
+FILE_VERSION = 5
 # Version 1 (0.5) has marks only; version 2 (0.6 to 0.9) adds the rest of the session state but provenance.
 # Both are still read, with no provenance (every marked label's is unknown). Version 3 (0.10 to 0.14) has no
-# values of the user's prompts, and is read with none. All are written as version 4 the next time.
-READABLE_FILE_VERSIONS = (1, 2, 3, 4)
+# values of the user's prompts, and is read with none. Version 4 (0.15 to 0.26) has no parts of secrets, and is
+# read with none. All are written as version 5 the next time.
+READABLE_FILE_VERSIONS = (1, 2, 3, 4, 5)
 LOCK_FILE_NAME = "sessions.lock"
 
 # Session groups (GroupSessionStore).
@@ -470,6 +477,8 @@ class SessionState:
     prompt_count: how many prompts of the user the session has recorded ("Values the user typed").
     prompt_values: the keyed hashes of the values of those prompts.
     first_prompt_values: the keyed hashes of the values of the first of them.
+    parts:     the keyed hash of a known value of the secret guard -> which of its characters the session's
+               calls carried in parts (leaks.SecretGuard.parts_in), a bit mask in hex ("Secrets sent in parts").
     """
 
     tails: dict[str, list[str]] = field(default_factory=dict)
@@ -482,6 +491,7 @@ class SessionState:
     prompt_count: int = 0
     prompt_values: list[str] = field(default_factory=list)
     first_prompt_values: list[str] = field(default_factory=list)
+    parts: dict[str, str] = field(default_factory=dict)
 
     def copy(self) -> "SessionState":
         return SessionState(
@@ -489,7 +499,7 @@ class SessionState:
             {key: list(values) for key, values in self.distinct.items()}, dict(self.identical),
             [list(entry) for entry in self.refusals],
             {label: list(values) for label, values in self.provenance.items()}, self.provenance_key,
-            self.prompt_count, list(self.prompt_values), list(self.first_prompt_values),
+            self.prompt_count, list(self.prompt_values), list(self.first_prompt_values), dict(self.parts),
         )
 
     def as_json(self) -> dict[str, Any]:
@@ -501,7 +511,7 @@ class SessionState:
             "provenance": {label: list(values) for label, values in self.provenance.items()},
             "provenance_key": self.provenance_key,
             "prompt_count": self.prompt_count, "prompt_values": list(self.prompt_values),
-            "first_prompt_values": list(self.first_prompt_values),
+            "first_prompt_values": list(self.first_prompt_values), "parts": dict(self.parts),
         }
 
     @classmethod
@@ -509,12 +519,12 @@ class SessionState:
         """Read the state from the session file's members. Returns (what is wrong, or None; the state).
 
         A file of version 2 has no provenance members: its state has none. One of version 2 or 3 has no
-        values of the user's prompts: its state has none of them.
+        values of the user's prompts: its state has none of them. One of version 2 to 4 has no parts of secrets.
         """
         state = cls(document["tails"], document["counts"], document["distinct"], document["identical"],
                     document["refusals"], document.get("provenance", {}), document.get("provenance_key", ""),
                     document.get("prompt_count", 0), document.get("prompt_values", []),
-                    document.get("first_prompt_values", []))
+                    document.get("first_prompt_values", []), document.get("parts", {}))
         problem = state.problem()
         return problem, (cls() if problem else state.copy())
 
@@ -530,6 +540,9 @@ class SessionState:
                                   self.provenance_key)
         if prompts is not None:
             return prompts
+        parts = _parts_problem(self.parts, self.provenance_key)
+        if parts is not None:
+            return parts
         if not isinstance(tails, dict) or not all(
             channel in TAIL_CHANNELS and _valid_tail(texts) for channel, texts in tails.items()
         ):
@@ -580,6 +593,41 @@ def _provenance_problem(provenance: Any, key: Any) -> str | None:
     if provenance and not key:
         return "the provenance has no key"
     return None
+
+
+def _parts_problem(parts: Any, key: Any) -> str | None:
+    """What is wrong with the parts of secrets a session state keeps, or None (see SessionState)."""
+    if not isinstance(parts, dict) or len(parts) > MAX_PARTED_VALUES:
+        return "the parts of secrets are malformed"
+    for value, mask in parts.items():
+        if not _VALUE_HASH.fullmatch(value) or not isinstance(mask, str) or not _PARTS_MASK.fullmatch(mask):
+            return "the parts of secrets are malformed"
+    if parts and not key:
+        return "the parts of secrets have no key"
+    return None
+
+
+def record_parts(state: SessionState, parts: Sequence[tuple[str, int]]) -> list[int]:
+    """Add what one call carried of known values to what the session's calls did; each value's bit mask now.
+
+    `parts`: (the value, the bit mask of its characters the call carried),
+    as leaks.SecretGuard.parts_in gives them. The value is kept as a hash
+    under the session's provenance key, never itself. Called through the
+    store's update_state, under its lock; a value past MAX_PARTED_VALUES
+    makes the state impossible, so update_state raises SessionStateError.
+    """
+    if not parts:
+        return []
+    if not state.provenance_key:
+        state.provenance_key = token_hex(PROVENANCE_KEY_CHARS // 2)
+    key = bytes.fromhex(state.provenance_key)
+    masks = []
+    for value, mask in parts:
+        hashed = _value_hash(key, value)
+        merged = int(state.parts.get(hashed, "0"), 16) | mask
+        state.parts[hashed] = format(merged, "x")
+        masks.append(merged)
+    return masks
 
 
 def _prompt_problem(count: Any, values: Any, first: Any, key: Any) -> str | None:
@@ -1418,6 +1466,8 @@ _FILE_KEYS = {
         "provenance", "provenance_key"},
     4: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
         "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values"},
+    5: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
+        "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values", "parts"},
 }
 # The members of a mark's cause: version 1 has the tool and the time; version 2 also the server and the channel.
 _CAUSE_KEYS = ({"tool", "time"}, {"tool", "time", "server", "channel"})

@@ -23,7 +23,11 @@
         "block_severity": {"$ref": "#/$defs/severityOrNull", "description": "Default: high. null turns blocking off."},
         "warn_severity": {"$ref": "#/$defs/severityOrNull", "description": "null gives no notice."},
         "mark_at": {"$ref": "#/$defs/severityOrNull", "description": "null sets no mark."},
-        "mark": {"$ref": "#/$defs/label", "description": "Default: untrusted. Never sink."}
+        "mark": {"$ref": "#/$defs/label", "description": "Default: untrusted. Never sink."},
+        "mark_media": {
+          "type": "boolean",
+          "description": "true: delivered content with an image or audio block, which the detector cannot read, gives the session the mark. Default false."
+        }
       }
     },
     "secrets": {
@@ -38,6 +42,10 @@
           "description": "Names of environment variables whose values are never sent. Never the values themselves."
         },
         "known_values_ignore_case": {"type": "array", "items": {"type": "string"}},
+        "split_across_calls": {
+          "enum": ["block", "allow"],
+          "description": "block (the default): refuse the call that brings what a session's calls carried of a known value, in parts, to most of it."
+        },
         "canaries": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 8, "maxLength": 200}},
         "patterns": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/secretFormat"}}
       }

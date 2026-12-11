@@ -2,6 +2,70 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.31.0 (2026-12-11)
+
+This release closes two ways past the command reader and one past the secret guard. Everything written by 0.30.0 keeps working.
+
+### New
+
+- **git's output files are write targets**: `--output=<file>` of `git diff`, `log`, `show` and the rest of the family (any unambiguous start of the option, as git takes it), `git format-patch -o`/`--output-directory`, `git archive -o`/`--output` and `git bundle create <file>`. With `--format=format:<text>`, git log writes any text to any file, so `git log -1 --format=format:{...} --output=.claude/settings.json` was let through by `claude-code` as an ordinary read. It is now `config_write` (asked about by `claude-code`, as `echo x > .claude/settings.json` is), a write into an autostart folder is `persistence`, and a line that runs the file it wrote is `obfuscation`. This was the "file-writing git command" step of Codex's GHSA-2frj-4qr5-m2rf (September 2026). `git diff --output=out.patch` stays ordinary.
+- **PowerShell's stop-parsing token `--%` makes a line unreadable.** After it PowerShell passes the rest of the line to the program as it is, up to a newline or `|` and past `;`, which the reader had read as more PowerShell (`git --% log ...` was an ordinary `git`). Every template refuses or asks about unreadable lines.
+- **The secret guard reads text spelled in invisible characters.** Unicode tag characters outside a flag are read as the ASCII they stand for, and runs of variation selectors and invisible bits as the detector reads them. A GitHub token spelled in tag characters inside a `WebFetch` URL passed `claude-code-strict`; it is now refused by the rule `secrets`, its arguments are left out of the audit log, and tag-spelled parts of a known value count toward `secrets.split_across_calls`. Flags made of tag characters are left as they are.
+
+### Changes that may need action
+
+- A `git ... --output=<protected file>` line, and a PowerShell line with a bare `--%`, are now asked about or refused where they were allowed.
+
+## 0.30.0 (2026-12-11)
+
+This release adds up opaque data over a server's tools. Everything written by 0.29.0 keeps working.
+
+### New
+
+- **The proxy notes opaque data spread over a server's tools**: when two or more tools of one `tools/list` carry an `opaque_token` (a hash with its blob, or a long run that decodes to no text) in their definitions, it writes an audit note (event `opaque_shares`) naming them and a line on stderr that suggests `--new-entries withhold`, once for each set of tools. Each tool's own finding stays low; two tools of one server carrying such data is the shape of ShareLock, whose shares wait for a tool a later update adds. Nothing is removed. `detector.opaque_tokens(text)` gives the different tokens of a text.
+
+### Changes that may need action
+
+- None.
+
+## 0.29.0 (2026-12-11)
+
+This release reports data hidden in tool descriptions as checksums. Everything written by 0.28.0 keeps working.
+
+### New
+
+- **The detector rule `opaque_token`** (tool descriptions, list entries and server instructions only): a hash name followed by its blob (`sha384-...`, `sha256:...`, `md5=...`) or a run of 64 or more base64 or hex characters, with digits and both cases, that decodes to bytes that are not text. Low for one, medium for two or more different ones in one text; only logged by default. ShareLock (2026) cut a poisoned instruction into base64 "checksums" spread over the tools of one server, with a later update adding the tool that joins them: no rule that reads text saw any share. None of the 650 real descriptions of the test corpus has one. The published attack corpus has the case (101 attacks).
+
+### Changes that may need action
+
+- None. A tool description with such a run now leaves a low or medium record in the audit log, and `inspect` and `scan` show it.
+
+## 0.28.0 (2026-12-11)
+
+This release lets images and audio, which the detector cannot read, mark the session. Everything written by 0.27.0 keeps working.
+
+### New
+
+- **`injection.mark_media`** (off by default): delivered content that holds an image or audio block, in the `content` of a tool's result or the messages of a prompt or a sampling request, gives the session the mark `injection.mark` (default `untrusted`), as content with a finding at `injection.mark_at` does. The detector reads only text: an instruction drawn into a screenshot reached the model without a finding, and a flow rule on `untrusted` did not apply after it unless the tool had the label. Works in the proxy and the hooks (a Claude Code MCP tool's output); the audit log records such a result with the reason, and the mark's cause names `injection.mark_media`. `validate`, the Rule of Two and flow warnings, and the policy's JSON Schema know it.
+
+### Changes that may need action
+
+- None.
+
+## 0.27.0 (2026-12-11)
+
+This release follows a known secret sent a few characters at a time over several calls. Everything written by 0.26.0 keeps working.
+
+### New
+
+- **`secrets.split_across_calls`** (on by default): the secret guard found a known value written out, encoded, or as a piece of 19 characters within one call, but not eight characters of it in one call and the next eight in another. For each value of the environment it reads (named in `known_values_from_env`, or a variable whose name says it holds a secret; not canaries) with 17 to 1,024 letters, digits and `+/=_-`, it now notes which characters of the value the session's calls carried, in parts of 8 characters or more, and refuses the call that brings them to half the value (at least 16), under the rule `secrets.split_across_calls`. It works in the proxy and in the hooks (the session file keeps a keyed hash of the value and a bit mask). `explain`, `report`, `suggest`, `validate` and the policy's JSON Schema know it; `replay` does not replay it.
+
+### Changes that may need action
+
+- **A call that carries parts of a known value can now be refused**, where before only the whole value or a 19-character piece was. `"secrets": {"split_across_calls": "allow"}` turns this off.
+- **The audit log leaves out the arguments of a call that holds a part** (8 characters or more) of a known value: `[arguments not logged: they hold part of a known secret value]`. Before, they were written as sent, and the records of several calls could put the value back together.
+- **The session file is version 5** (it adds `parts`). 0.27 reads the files of earlier versions; an earlier version reading a file 0.27 wrote takes it for damaged and counts every flow mark as set for the rest of that session. Do not mix versions in one session.
+
 ## 0.26.0 (2026-12-11)
 
 This release shows whether the hooks saw every tool call of a session. Everything written by 0.25.0 keeps working.

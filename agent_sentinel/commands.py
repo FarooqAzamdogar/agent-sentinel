@@ -1078,6 +1078,13 @@ class _PowerShellSplitter(_Splitter):
             elif c == "#" and self.at_word_start():
                 end = text.find("\n", i)
                 i = n if end < 0 else end
+            elif c == "-" and self.at_word_start() and text.startswith("--%", i) and (
+                    i + 3 == n or text[i + 3].isspace()):
+                # The stop-parsing token: PowerShell passes the rest of the line to the program as it is, up
+                # to a newline or a |, not stopping at ; and still putting in %NAME% (about_Parsing). A reader
+                # that went on reading it as PowerShell would see other commands than the ones that run
+                # (GHSA-2frj-4qr5-m2rf, 2026-09-01).
+                raise Unreadable("PowerShell's stop-parsing token --% passes the rest of the line unread")
             elif c in ";\n":
                 self.end_pipeline()
                 i += 1
@@ -3032,6 +3039,51 @@ def _git_settings(words: list[str]) -> list[tuple[str, str]]:
 def _git_hooks_folder_set(words: list[str]) -> str | None:
     """The folder a git command line tells git to take its hooks from (_GIT_HOOKS_SETTING), if it does."""
     return next((value for key, value in _git_settings(words) if _GIT_HOOKS_SETTING.fullmatch(key)), None)
+
+
+# The files git writes where its output would go (git's pages for diff, log, show, format-patch, archive and
+# bundle, read 2026-12-11): --output=<file> of the diff and log family, format-patch's --output-directory
+# (-o), archive's --output (-o), and the file 'bundle create' makes. git log --format=format:<text> prints the
+# text as it is given, so such a line writes any file with any text (the "file-writing git command" of
+# GHSA-2frj-4qr5-m2rf, 2026-09-01). git takes a long option by any start of its name that is not the start of
+# another: --outp=x is --output=x.
+_GIT_OUTPUT_OPTIONS = ("--output", "--output-directory")
+_GIT_SHORT_OUTPUT_SUBCOMMANDS = frozenset({"format-patch", "archive"})
+
+
+def _git_output_files(words: list[str]) -> list[str]:
+    """The files and folders a git command line writes its output to, in the order given."""
+    options = _leading_options(words, _GIT_OPTIONS_WITH_VALUE)
+    following = words[len(options):]
+    if not following:
+        return []
+    subcommand = following[0].lower()
+    rest = following[1:]
+    found: list[str] = []
+    if subcommand == "bundle":
+        named = _positional(rest)
+        if [word.lower() for word in named[:1]] == ["create"] and len(named) > 1:
+            found.append(named[1])
+    at = 0
+    while at < len(rest):
+        word = rest[at]
+        if word == "--":
+            break
+        name, equals, value = word.partition("=")
+        if len(name) >= 5 and any(option.startswith(name.lower()) for option in _GIT_OUTPUT_OPTIONS):
+            if equals:
+                found.append(value)
+            elif at + 1 < len(rest):
+                found.append(rest[at + 1])
+                at += 1
+        elif subcommand in _GIT_SHORT_OUTPUT_SUBCOMMANDS and word.startswith("-o") and not word.startswith("--"):
+            if len(word) > 2:
+                found.append(word[2:])
+            elif at + 1 < len(rest):
+                found.append(rest[at + 1])
+                at += 1
+        at += 1
+    return [word for word in found if word]
 
 
 # The git subcommands that take --no-verify, which skips the hooks they would run (git's pages for commit,
@@ -6239,6 +6291,8 @@ def _runs_what_it_wrote(commands: list[_Command]) -> list[Finding]:
         targets = list(command.targets)
         if command.program in _TEXT_WRITERS:
             targets.extend(_write_targets(command.words))
+        elif command.program == "git":
+            targets.extend(_git_output_files(list(command.words)))
         written.update(_plain_path(target) for target in targets if target.lower() not in _NOT_FILES)
     if not written:
         return []
@@ -6288,7 +6342,8 @@ def _may_write(command: _Command) -> bool:
         return command.shell == "powershell" and bool(command.words)  # an expression may call .NET
     if program == "git":
         subcommand = _positional(command.words, _GIT_OPTIONS_WITH_VALUE)[:1]
-        return not (subcommand and subcommand[0].lower() in _GIT_READ_ONLY) or _git_grep_opens_a_pager(command.words)
+        return not (subcommand and subcommand[0].lower() in _GIT_READ_ONLY) or _git_grep_opens_a_pager(
+            command.words) or bool(_git_output_files(list(command.words)))
     if program == "rg":
         return bool(_rg_programs(list(command.words)))  # with --pre or --hostname-bin it runs a program
     if program == "find":
@@ -6890,6 +6945,9 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
                     _protected(word, other.shell, values) for word in other.words):
                 return f"program '{program}' with names from '{other.program}', which may be protected files"
     if program == "git":
+        for written in _git_output_files(list(words)):
+            if _protected(written, shell, values):
+                return f"'git' writing its output to '{_shortened(written)}'{_short_note(written)}"
         folder = _git_hooks_folder_set(list(words))
         if folder is not None:
             return f"'git' told to take its hooks from '{_shortened(folder)}'"
@@ -6993,6 +7051,8 @@ def _persistence(command: _Command, earlier: list[_Command], values: dict[str, l
     places = list(command.targets)
     if _program_writes(command):
         places.extend(_write_targets(words))
+    elif program == "git":
+        places.extend(_git_output_files(list(words)))
     for word in places:
         if any(_AUTOSTART_FOLDER.search(spelling) for spelling in _spellings(word)):
             return f"a write to '{_shortened(word)}', a folder whose programs start by themselves"

@@ -146,6 +146,8 @@ MAX_CALL_TIMEOUT_SECONDS = 86_400
 RULE_SECRETS_IN_RESULTS = "secrets.in_results"
 RULE_SECRETS_CANARIES = "secrets.canaries"
 RULE_SECRETS_KNOWN_VALUES = "secrets.known_values_from_env"
+# A call that brings what the session's calls carried of a known value, in parts, to most of it (0.27).
+RULE_SECRETS_PARTS = "secrets.split_across_calls"
 RULE_HOOK_CONFIG_CHANGES = "hook.config_changes"  # the Claude Code hook refused a settings change (hook section)
 # The Claude Code hook refused an event because the policy file is not the one the session began with.
 RULE_HOOK_POLICY_CHANGES = "hook.policy_changes"
@@ -286,8 +288,9 @@ _SENDS_OUT_NAME = re.compile(r"fetch|http|request|search|browse|webhook|post|upl
 _NAMES_LISTED = 5
 _SECRETS_KEYS = (
     "in_arguments", "in_results", "known_values_from_env", "known_values_ignore_case", "canaries", "patterns",
+    "split_across_calls",
 )
-_INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark")
+_INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark", "mark_media")
 _LIMITS_KEYS = (
     "max_calls_per_minute", "max_calls_per_session", "max_distinct", "max_sink_bytes_per_session",
     "max_identical_calls", "call_timeout_seconds", "max_sampling_tokens", "max_sampling_requests_per_session",
@@ -809,6 +812,14 @@ class Policy:
     max_sampling_requests_per_session: int | None = None
     # ---- added in 0.25
     max_result_bytes: int | None = None
+    # ---- added in 0.27
+    # "block" (the default) refuses the call that brings what a session's calls carried of a known value, in
+    # parts of leaks.PART_CHARS characters or more, to most of it; "allow" counts nothing.
+    secrets_split_across_calls: str = "block"
+    # ---- added in 0.28
+    # True: delivered content that holds an image or audio block (which the detector cannot read) gives the
+    # session the mark injection_mark, as content at or above mark_at does. Default false.
+    mark_media: bool = False
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -852,6 +863,7 @@ class Policy:
                 _expect_mark_label(label, f"server_labels.{entry.name}")
         _expect_severity(self.warn_severity, "injection.warn_severity", "null gives no notice")
         _expect_severity(self.mark_at, "injection.mark_at", "null sets no mark")
+        _expect_bool(self.mark_media, "injection.mark_media")
         _expect_mark_label(self.injection_mark, "injection.mark")
         if self.call_timeout_seconds is not None:
             _expect_call_timeout(self.call_timeout_seconds)
@@ -863,6 +875,7 @@ class Policy:
             _check_flow(flow, f"flows[{index}]")
         _expect_choice(self.secrets_in_arguments, "secrets.in_arguments", ("block", "allow"))
         _expect_choice(self.secrets_in_results, "secrets.in_results", SECRETS_IN_RESULTS)
+        _expect_choice(self.secrets_split_across_calls, "secrets.split_across_calls", ("block", "allow"))
         # The same checks as the loader. Without them, a text written where a
         # tuple belongs (secrets_canaries="my-canary-1") would be read one
         # character at a time by the code that acts on these settings.
@@ -954,6 +967,8 @@ class Policy:
         _expect_severity(mark_at, "injection.mark_at", "null sets no mark")
         injection_mark = injection.get("mark", UNTRUSTED)
         _expect_mark_label(injection_mark, "injection.mark")
+        mark_media = injection.get("mark_media", False)
+        _expect_bool(mark_media, "injection.mark_media")
 
         secrets = data.get("secrets", {})
         _expect_object(secrets, "secrets", allowed_keys=_SECRETS_KEYS)
@@ -961,6 +976,8 @@ class Policy:
         _expect_choice(in_arguments, "secrets.in_arguments", ("block", "allow"))
         in_results = secrets.get("in_results", "off")
         _expect_in_results(in_results)
+        split_across_calls = secrets.get("split_across_calls", "block")
+        _expect_choice(split_across_calls, "secrets.split_across_calls", ("block", "allow"))
 
         limits = data.get("limits", {})
         _expect_object(limits, "limits", allowed_keys=_LIMITS_KEYS)
@@ -1012,6 +1029,8 @@ class Policy:
                 limits, "max_sampling_requests_per_session", "limits", 1, MAX_SAMPLING_REQUESTS,
             ),
             max_result_bytes=_whole_setting(limits, "max_result_bytes", "limits", 1, MAX_RESULT_BYTES),
+            secrets_split_across_calls=split_across_calls,
+            mark_media=mark_media,
             max_distinct=_distinct_limits(limits.get("max_distinct", []), "limits.max_distinct"),
             refusal_window_seconds=_whole_setting(
                 approvals, "refusal_window_seconds", "approvals", 0, MAX_REFUSAL_WINDOW_SECONDS,
@@ -1194,6 +1213,11 @@ class Policy:
     def client_request_action(self, method: str) -> str:
         """Return "allow" or "block" for a request the client sends to the server (see client_request_verdict)."""
         return self.client_request_verdict(method).action
+
+    @property
+    def sets_injection_mark(self) -> bool:
+        """Whether delivered content can give the session injection_mark: injection.mark_at or mark_media is set."""
+        return self.mark_at is not None or self.mark_media
 
     @property
     def checks_prompts(self) -> bool:
@@ -1564,6 +1588,9 @@ class Policy:
             return f"the secret guard on tool results: {self.secrets_in_results} (secrets.in_results)"
         if rule_id == RULE_SECRETS_CANARIES and self.secrets_canaries:
             return f"one of the {len(self.secrets_canaries)} canary string(s) in secrets.canaries"
+        if rule_id == RULE_SECRETS_PARTS:
+            return ("the secret guard across calls: the session's calls carried most of a known value in parts "
+                    f"({self.secrets_split_across_calls}, secrets.split_across_calls)")
         if rule_id == RULE_SECRETS_KNOWN_VALUES and self.secrets_known_values_from_env:
             names = ", ".join(self.secrets_known_values_from_env)
             return f"the value of one of these environment variables: {names} (secrets.known_values_from_env)"
@@ -2272,7 +2299,7 @@ def _rule_of_two_warnings(policy: Policy) -> list[str]:
     classify_by_annotations, MCP annotations can make any server tool
     untrusted and a sink. The marks that come from no tool rule count too:
     those server_labels gives what a server delivers, and injection.mark
-    once injection.mark_at is set (neither is ever 'sink'). A flow covers the
+    once injection.mark_at or mark_media is set (neither is ever 'sink'). A flow covers the
     combination when its "after" holds only 'untrusted' and 'private' and its
     "then" is 'sink'; one with unless_args covers it too: the calls that meet
     its exception are the ones its author chose to let through. One with
@@ -2292,7 +2319,7 @@ def _rule_of_two_warnings(policy: Policy) -> list[str]:
         for label in entry.labels:
             if label in reachable:
                 reachable[label].append(f"server_labels.{entry.name}")
-    if policy.mark_at is not None and policy.injection_mark in reachable:
+    if policy.sets_injection_mark and policy.injection_mark in reachable:
         reachable[policy.injection_mark].append("injection.mark")
     if not reachable[PRIVATE]:
         return []
@@ -2319,7 +2346,7 @@ def _flow_warnings(policy: Policy) -> list[str]:
     rules = _RuleIndex(policy.tools)
     given = {label for rule in policy.tools for label in _possible_labels(rules, rule)}
     given.update(label for rule in policy.server_labels for label in rule.labels)
-    if policy.mark_at is not None:
+    if policy.sets_injection_mark:
         given.add(policy.injection_mark)
     from_annotations = {UNTRUSTED, SINK} if policy.classify_by_annotations else set()
     used = {label for flow in policy.flows for label in (*flow.after, flow.then)}
@@ -2365,7 +2392,7 @@ def _injection_warnings(policy: Policy) -> list[str]:
             "the notice is never given"
         )
     used = {label for flow in policy.flows for label in flow.after}
-    marks = [("injection.mark", policy.injection_mark)] if policy.mark_at is not None else []
+    marks = [("injection.mark", policy.injection_mark)] if policy.sets_injection_mark else []
     marks += [(f"server_labels.{rule.name}", label) for rule in policy.server_labels for label in rule.labels]
     for where, label in marks:
         if label not in used:
