@@ -48,8 +48,12 @@ class Filters(TempFolderTest):
         self.assertIn("new_tool", out)
         self.assertNotIn("old_tool", out)
         self.assertNotIn("no_time", out)  # a time that cannot be read is outside every range
-        until = (now - timedelta(days=1)).strftime("%Y-%m-%d")
-        self.assertNotIn("new_tool", self.report([old, new], "--until", until))
+        # A date runs to the end of that day: two days back, so that "five minutes ago" is never inside it,
+        # even just after midnight UTC.
+        until = (now - timedelta(days=2)).strftime("%Y-%m-%d")
+        out = self.report([old, new], "--until", until)
+        self.assertNotIn("new_tool", out)
+        self.assertIn("old_tool", out)
 
     def test_a_filter_that_matches_nothing_says_so(self):
         self.assertIn("None of the 1 records matches the filter", self.report([record()], "--tool", "zzz"))
