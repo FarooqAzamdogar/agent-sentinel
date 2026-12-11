@@ -2,6 +2,14 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.43.0 (2026-12-11)
+
+This release keeps MCP 2026-07-28's caching hints honest through the proxy. Everything written by 0.42.0 keeps working.
+
+### New
+
+- **Caching hints** (proxy): `ttlMs` and `cacheScope` on a `server/discover`, list or `resources/read` result stay as the server gave them when the proxy passes the result unchanged. A result the proxy changed (an entry removed, content withheld or cleaned, a secret replaced) goes on with `ttlMs` 0 and `cacheScope` `private`, so a client neither reuses the proxy's verdict of that moment later nor shares it with another caller.
+
 ## 0.42.0 (2026-12-11)
 
 This release lets the `postgres` pack refuse statements that leave the database. Everything written by 0.41.0 keeps working.

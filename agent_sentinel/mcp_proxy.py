@@ -531,6 +531,12 @@ _LIST_ITEMS_KEY = {
     "resources/list": "resources",
     "resources/templates/list": "resourceTemplates",
 }
+# The results MCP 2026-07-28 gives caching hints (ttlMs, cacheScope). A hinted result the proxy changed (an entry
+# removed, text cleaned, a secret replaced, content withheld) is the proxy's verdict at that moment, not the
+# server's data: it goes on with "ttlMs": 0 and "cacheScope": "private", so it is neither reused later nor
+# shared with another caller (_cache_hints_after_a_change).
+CACHE_HINTED_METHODS = frozenset({protocol.SERVER_DISCOVER, *_LIST_ITEMS_KEY, RESOURCE_READ})
+CACHE_TTL_KEY, CACHE_SCOPE_KEY = "ttlMs", "cacheScope"
 # What a client may still ask of a server quarantined for differing from its pin (Proxy.quarantine_server): the
 # handshake, ping, the lists (every entry is removed) and the log level. The other requests are refused.
 _ASKED_OF_A_QUARANTINED_SERVER = frozenset({
@@ -839,6 +845,25 @@ def _with_notice(result: Any, notice: str) -> Any:
 def _rpc_error(msg_id: Any, reason: str, code: int = -32000) -> JsonObject:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": agent_text(reason)}}
 
+
+
+def _cache_hinted_form(method: str, result: Any) -> str | None:
+    """The result as the server sent it, as canonical JSON, when it carries caching hints; None otherwise."""
+    if method not in CACHE_HINTED_METHODS or not isinstance(result, dict):
+        return None
+    if CACHE_TTL_KEY not in result and CACHE_SCOPE_KEY not in result:
+        return None
+    return json.dumps(result, sort_keys=True, ensure_ascii=False)
+
+
+def _cache_hints_after_a_change(as_sent: str | None, delivered: JsonObject) -> None:
+    """Make a hinted result the proxy changed fresh for no time and private to this caller (CACHE_HINTED_METHODS)."""
+    result = delivered.get("result")
+    if as_sent is None or not isinstance(result, dict):
+        return
+    if json.dumps(result, sort_keys=True, ensure_ascii=False) != as_sent:
+        result[CACHE_TTL_KEY] = 0
+        result[CACHE_SCOPE_KEY] = "private"
 
 def _refusal_reply(method: str, msg_id: Any, reason: str, modern: bool) -> JsonObject:
     """The answer to a refused request: a tool error for a tool call, so the agent reads it; else a JSON-RPC error."""
@@ -3696,6 +3721,7 @@ class Proxy:
             # A client should ignore them here, but one that acted on them would bypass server_requests.
             return self._malformed_reply(pending, msg_id, "only an input_required result can carry inputRequests")
 
+        as_sent = _cache_hinted_form(pending.method, result)
         items_key = _LIST_ITEMS_KEY.get(pending.method)
         if items_key is not None:
             is_tool_list = items_key == "tools"
@@ -3731,6 +3757,7 @@ class Proxy:
         elif pending.method in (protocol.INITIALIZE, protocol.SERVER_DISCOVER) and "result" in delivered:
             # Only now: the scan above could still refuse the reply, and the client then has no handshake.
             self._handshake_delivered(pending.method, result)
+        _cache_hints_after_a_change(as_sent, delivered)
         return delivered
 
     def _checked_input_required(self, pending: _PendingRequest, msg_id: Any, result: Any) -> JsonObject:
