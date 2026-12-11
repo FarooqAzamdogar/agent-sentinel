@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.41.0 (2026-12-11)
+
+This release judges a write tool's path where its links lead. Everything written by 0.40.0 keeps working.
+
+### New
+
+- **Write paths through links** (hooks): for Write, Edit, MultiEdit, NotebookEdit and the other hosts' write tools, the path is resolved through its links. When the policy judges the place it leads to more strictly than the path as written, the call is judged by that place, and the audit log gets a `symlink` record. It never loosens a decision. A link made after the check is not caught.
+- **`file.link-outside`** (`scan-repo`, medium): a link in the folder that leads outside it, or to nothing outside it. The first 50 are named one by one.
+
+### Changes that may need action
+
+- A write to a path that is a link to a protected file (a shell start-up file, an agent's settings) is now asked about or refused as a write to that file is.
+- `scan-repo` reports links that lead outside the folder, so a repository that has them gets new medium findings.
+
 ## 0.40.0 (2026-12-11)
 
 This release lets a policy require one step before another. Everything written by 0.39.0 keeps working; a hook session file is now written as version 7, and older versions are still read.

@@ -129,6 +129,58 @@ else:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+# ---- paths that lead elsewhere (repo_scan, and the hooks' write tools) ----------------------------
+
+MAX_LINK_HOPS = 40  # as many links in a row as Linux follows
+
+
+def names_a_share(path: str) -> bool:
+    """Whether a path names a network share or a device (//host/share, //./pipe/x, //?/UNC/host/share, with
+    either slash): on Windows, resolving one opens a connection to its host, which can hand it the user's
+    credentials. A long local path (//?/C:/x) is no share."""
+    forward = path.replace("\\", "/")
+    if forward.startswith(("//?/", "/??/")) and forward[5:6] == ":" and forward[4:5].isalpha():
+        return False
+    return forward.startswith(("//", "/??/"))
+
+
+def through_a_share(path: str) -> bool:
+    """Whether resolving a path would go to a network share or a device: the path names one, or a link on
+    its way leads to one. Each link is read, never followed, so nothing is opened to tell; too many links
+    in a row count as leading to one."""
+    if names_a_share(path):
+        return True
+    drive, rest = os.path.splitdrive(os.path.abspath(path))
+    names, current, hops = [name for name in rest.replace(os.sep, "/").split("/") if name], drive + os.sep, 0
+    while names:
+        name = names.pop(0)
+        step = os.path.dirname(current) if name == ".." else current if name == "." else os.path.join(current, name)
+        try:
+            if name in (".", "..") or not os.path.islink(step):
+                current = step
+                continue
+            target = os.readlink(step)
+        except (OSError, ValueError):
+            return False  # nothing there: resolving it opens nothing either
+        hops += 1
+        if hops > MAX_LINK_HOPS or names_a_share(target):
+            return True
+        if target.replace("\\", "/").startswith(("//?/", "/??/")):
+            target = target[4:]  # a long local path
+        drive, rest = os.path.splitdrive(os.path.abspath(os.path.join(os.path.dirname(step), target)))
+        names = [name for name in rest.replace(os.sep, "/").split("/") if name] + names
+        current = drive + os.sep
+    return False
+
+
+def real_path(path: str) -> str:
+    """os.path.realpath, but never through a network share or a device (ValueError then, as for a path
+    realpath cannot take)."""
+    if through_a_share(path):
+        raise ValueError("the path leads to a network share or a device")
+    return os.path.realpath(path)
+
+
 class NotARegularFile(OSError):
     """What read_regular_file was given is a folder, a named pipe, a device: anything but a regular file."""
 
