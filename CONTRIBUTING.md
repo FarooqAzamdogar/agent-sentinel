@@ -137,7 +137,7 @@ None of them gets a token that can write on a push. A failed job shows only "exi
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.25.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.26.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.
