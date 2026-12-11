@@ -270,6 +270,11 @@ _NO_DRAFT_FOR_CLASS = {
         "The command leaves something that runs later, outside the session (a scheduled job, a service, a login "
         "item): what an attacker who took over the agent would do to stay. Set it up yourself if you want it."
     ),
+    "security_downgrade": (
+        "The command switches off the check of a host's certificate (curl -k, NODE_TLS_REJECT_UNAUTHORIZED=0, "
+        "http.sslVerify=false): a host that impersonates the real one is then taken. Give the program the right "
+        "certificate authority instead, or run it yourself against a host you trust."
+    ),
 }
 _NO_DRAFT_FOR_ANY_CLASS = "The command is in a class that is about what it does, not which program it runs."
 

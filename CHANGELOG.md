@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.34.0 (2026-12-11)
+
+This release reads the commands that change what gets installed, and from where, and the ones that stop checking certificates. Everything written by 0.33.0 keeps working.
+
+### New
+
+- **A package manager told to fetch from elsewhere is `config_write`**: `npm`, `pnpm`, `yarn` and `bun`'s `config set registry` (a scope's `@x:registry`, yarn's `npmRegistryServer`), `pip config set <section>.index-url` (`extra-index-url`, `find-links`, `trusted-host`, also as `python -m pip`), `poetry source add`, `conda config --add channels` and `gem sources --add`. Set once, they change every later install; Cisco's skill-scanner reports the same as a registry redirect.
+- **An editor's extension install is `install`**: `code --install-extension x.vsix`, and the same for `code-insiders`, `codium`, `cursor`, `windsurf` and `positron` (Cursor did not check the signature of an extension from outside its marketplace before 3.32.25, GHSA-9c7f-cw7v-hw39).
+- **The command class `security_downgrade`**: `curl -k`, `wget --no-check-certificate`, `Invoke-WebRequest -SkipCertificateCheck`, git's `http.sslVerify=false` (`-c` or `git config`), `pip --trusted-host`, `uv --allow-insecure-host`, npm's `strict-ssl false`, and the variables `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `GIT_SSL_NO_VERIFY`, `npm_config_strict_ssl=false`, `PIP_TRUSTED_HOST` and `UV_INSECURE_HOST`, wherever the line sets them. A URL of this machine is no downgrade. `claude-code-strict` refuses it; the other templates leave it in the record. `scan-repo` reports it as `command.security_downgrade`.
+
+### Changes that may need action
+
+- A policy that lists the command classes by hand can add `security_downgrade`. Under `claude-code`, `npm config set registry ...` and the like are now asked about.
+
 ## 0.33.0 (2026-12-11)
 
 This release protects and reads the files that run code before or outside the agent's view. Everything written by 0.32.0 keeps working.
