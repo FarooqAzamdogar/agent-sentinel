@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.35.0 (2026-12-11)
+
+This release refuses tool calls whose arguments the server may read differently than the proxy checked them. Everything written by 0.34.0 keeps working.
+
+### New
+
+- **`schema_checks.ambiguous_args`** (`block` by default, or `allow`), in the proxy. It refuses two keys of one object that are the same name after Unicode normalization, case folding and the removal of hidden characters (`args.key_variant`), an integer above 2^53 - 1 that a JavaScript server reads with other digits (`args.unsafe_integer`), and JSON text inside a string argument with a repeated key, `NaN` or one of the two above (`args.embedded_json`). A study of 55 JSON parser pairs found 43 that read some input differently (arXiv 2611.30624).
+- **The secret guard reads JSON inside a string argument as the tool will**, with its escapes decoded, so `\u0067hp_...` is a GitHub token too. This holds in the proxy, the hooks and the library.
+
+### Changes that may need action
+
+- A server that is sent such arguments on purpose needs `"schema_checks": {"ambiguous_args": "allow"}` in its tool rule. `explain` and `report` treat the three rules as protective.
+
 ## 0.34.0 (2026-12-11)
 
 This release reads the commands that change what gets installed, and from where, and the ones that stop checking certificates. Everything written by 0.33.0 keeps working.

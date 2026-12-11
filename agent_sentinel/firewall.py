@@ -104,6 +104,7 @@ from .leaks import (
     SecretGuard,
     known_values_from_environment,
 )
+from . import arguments_check
 from .policy import (
     NOT_PERMITTED,
     PERMITTED,
@@ -1364,6 +1365,10 @@ class Firewall:
         # policy. If it ran after, "looks like a secret" would tell a probing
         # agent that the policy would have let the call through.
         secrets = self._secrets_in_call(tool, args)
+        if not secrets:
+            # JSON text in a string argument, as a tool that parses it again reads it: its escapes decoded.
+            embedded = arguments_check.embedded_values(args)
+            secrets = self._secrets_in_call(None, embedded) if embedded else []
         if secrets:
             reason = f"the call contains what looks like a secret ({_kinds(secrets)})"
             return Decision(False, reason, public_reason=_SECRET_REFUSAL, rule=secret_rule(secrets), call_id=call_id)

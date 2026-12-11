@@ -260,9 +260,12 @@ SCHEMA_CHECK_CHOICES = {
     "results": SCHEMA_CHECK_MODES,
     "undeclared_args": ("allow", "block"),
     "remote_refs": ("warn", "quarantine"),
+    "ambiguous_args": ("allow", "block"),
 }
-# What applies when neither the tool rule nor the top of the policy says. Remote references are reported.
-SCHEMA_CHECK_DEFAULTS = {"arguments": "off", "results": "off", "undeclared_args": "allow", "remote_refs": "warn"}
+# What applies when neither the tool rule nor the top of the policy says. Remote references are reported, and
+# arguments two readers may take differently (arguments_check) are refused.
+SCHEMA_CHECK_DEFAULTS = {"arguments": "off", "results": "off", "undeclared_args": "allow", "remote_refs": "warn",
+                         "ambiguous_args": "block"}
 
 # The keys a policy file may have, at the top, in "secrets" and in "hook". "$schema" names the JSON Schema an
 # editor checks the file with (agent-sentinel schema policy): text the loader takes and never reads.
@@ -441,6 +444,9 @@ class SchemaChecks:
     undeclared_args: "block" refuses a call with a top-level argument the inputSchema's properties do
                      not name (rule schema.arguments); "allow" leaves that to `arguments`.
     remote_refs:     a tool whose schema refers outside itself: "warn" (reported) or "quarantine".
+    ambiguous_args:  arguments two parsers may read differently (arguments_check: a key in two spellings, an
+                     integer above 2^53, JSON text with either or a repeated key): "block" (the default,
+                     rules args.*) or "allow". Needs no schema, and applies in every mode.
     Policy.schema_checks_for gives the settings that apply to one tool, with every value set.
     """
 
@@ -448,6 +454,7 @@ class SchemaChecks:
     results: str | None = None
     undeclared_args: str | None = None
     remote_refs: str | None = None
+    ambiguous_args: str | None = None
 
     def __post_init__(self) -> None:
         for key, choices in SCHEMA_CHECK_CHOICES.items():

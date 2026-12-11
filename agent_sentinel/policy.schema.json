@@ -117,7 +117,8 @@
         "arguments": {"enum": ["off", "warn", "enforce"]},
         "results": {"enum": ["off", "warn", "enforce"]},
         "undeclared_args": {"enum": ["allow", "block"]},
-        "remote_refs": {"enum": ["warn", "quarantine"]}
+        "remote_refs": {"enum": ["warn", "quarantine"]},
+        "ambiguous_args": {"enum": ["allow", "block"]}
       }
     },
     "distinctLimits": {

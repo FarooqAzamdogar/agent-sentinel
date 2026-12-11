@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from . import packs
+from . import arguments_check, packs
 from . import templates
 from .commands import CLASSES as COMMAND_CLASSES, PROGRAM_CLASSES, UNREADABLE, allow_program_entry
 from .elicitation import RULE_FORM as RULE_ELICITATION_FORM, RULE_URL as RULE_ELICITATION_URL
@@ -121,6 +121,9 @@ _FIXED_KINDS = {
     SAMPLING_REQUESTS_LIMIT: "sampling_limit",
     RESULT_BYTES_LIMIT: "result_limit",
     RULE_PROTOCOL_METHOD: "method_table",
+    arguments_check.RULE_KEY_VARIANT: "ambiguous_args",
+    arguments_check.RULE_UNSAFE_INTEGER: "ambiguous_args",
+    arguments_check.RULE_EMBEDDED_JSON: "ambiguous_args",
 }
 _INDEXED_KINDS = (
     (re.compile(rf"deny_args{_INDEX}"), "deny_global"),
@@ -141,7 +144,7 @@ PROTECTIVE_KINDS = frozenset({
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
-    "source", "capability",
+    "source", "capability", "ambiguous_args",
 })
 
 # ---- which blocks get a drafted exception (draft_exception, at the end of this module) ----
@@ -187,6 +190,12 @@ NO_DRAFT = {
     "secret_parts": (
         "The session's calls carried most of a guarded value in parts. An exception would let the rest of that "
         "very credential out."
+    ),
+    "ambiguous_args": (
+        "The call's arguments can be read two ways (a key that differs from another only in case or by a hidden "
+        "character, an integer a JavaScript server reads with other digits, or JSON text with a repeated key "
+        "inside a string). An exception would let through the very call the checks may have read differently "
+        "from the server."
     ),
     "secret_pattern": (
         "The call carried text in one of the policy's own secret formats. An exception for one value would write "
@@ -610,6 +619,13 @@ _FIXED_HINTS = {
         "The calls of this session carried most of a known secret value in parts, a few characters at a time, "
         "and this call would have completed it. Find out how the agent got the value; do not loosen this. "
         '"secrets": {"split_across_calls": "allow"} stops counting parts, which is not recommended.'
+    ),
+    "ambiguous_args": (
+        "The call's arguments could be read one way by the firewall and another by the server: two keys that "
+        "differ only in case, width or a hidden character, a key with a control character in it, an integer "
+        "above 2^53 - 1, or JSON text inside a string argument with a repeated key or NaN. Find out why the "
+        "agent sent it; a well-made client never does. "
+        '"schema_checks": {"ambiguous_args": "allow"} on the tool turns the check off, which is not recommended.'
     ),
     "secret_pattern": (
         "The call carried text in one of the policy's custom secret formats (secrets.patterns). If it is not a "

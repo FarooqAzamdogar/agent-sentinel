@@ -1861,6 +1861,7 @@ An MCP server says in its tool list which arguments each tool takes (`inputSchem
 | `schema_checks.results` | `off`, `warn`, `enforce` | A tool result whose `structuredContent` does not match the tool's `outputSchema`, or is missing when the tool declares one. |
 | `schema_checks.undeclared_args` | `allow`, `block` | `block` refuses a top-level argument that is not listed in the schema's `properties`. |
 | `schema_checks.remote_refs` | `warn`, `quarantine` | A tool whose schema refers to something outside itself (a `$ref` to a web address or another file, a network `$id`, an unusual `$schema`): reported, or removed and quarantined. Some clients fetch such addresses. The tools a sampling request offers and an elicitation's `requestedSchema` are looked at the same way. |
+| `schema_checks.ambiguous_args` | `block`, `allow` | A call whose arguments one reader can take differently from another (see below): refused, or let on. |
 
 - The section may stand at the top of the policy and in a tool rule. For each key, the tool's own rule wins, then the top-level section, then the default. A tool rule can so loosen one tool whose schema is sloppy.
 - The schema is the one from this session's checked tool list. Under `enforce` or `undeclared_args: "block"`, a call to a tool that no list of this session has shown is refused.
@@ -1869,6 +1870,16 @@ An MCP server says in its tool list which arguments each tool takes (`inputSchem
 - The arguments are checked first, before the secret guard and the policy, so a call that could never be made is not shown to a person for approval.
 - **It is a baseline, not a full JSON Schema validator.** It checks `type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, the number and length limits, `items`, `minItems` and `maxItems`, to a depth of 16. Beside a `prefixItems` list (a 2020-12 tuple), `items` applies to the elements after the ones that list covers, as that draft says; `prefixItems` itself is not checked. Everything else is ignored and accepts anything: `$ref`, `pattern`, `format`, `oneOf`, `anyOf`. Nothing a server sends is ever run as a regular expression.
 - Only the proxy does this. The Claude Code hook and the library ignore `schema_checks`.
+
+#### Arguments read two ways (since 0.35)
+
+The proxy checks a call's arguments as it parsed them, and the server reads them with a parser of its own. A study of 55 pairs of JSON parsers (arXiv 2611.30624, November 2026) found 43 that read some input differently. The proxy forwards what it parsed, written anew, so a key repeated in the call reaches the server once, as it was checked. What is left is refused under `schema_checks.ambiguous_args: "block"`, the default; the agent is told the arguments may be read differently by the server than they were checked:
+
+- `args.key_variant`: two keys of one object that are the same after Unicode normalization (NFKC), case folding and the removal of control and format characters (`path` and `Path`, `path` and `path\u200b`), or a key with a control character in it.
+- `args.unsafe_integer`: an integer above 2^53 - 1 or below its negative, which a JavaScript server reads with other digits.
+- `args.embedded_json`: a string argument that holds a JSON object or array (up to 64 KiB, 32 of them in a call) with a repeated key, `NaN` or `Infinity`, or one of the two above. A tool that parses such a string again reads the repeated key its own way. Text that is not JSON is ordinary text.
+
+What such a string decodes to is also given to the secret guard, so a key written with JSON escapes (`\u0067hp_...`) inside a string is found. Set `"schema_checks": {"ambiguous_args": "allow"}` in a tool's rule for a server that is known to send such arguments on purpose. Only the proxy refuses such calls, like the other schema checks; the secret guard reads the decoded strings in the hook and the library too.
 
 ### Call timeout
 
