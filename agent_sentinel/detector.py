@@ -2724,9 +2724,7 @@ _OPAQUE_RUN_CHARS = 64
 _OPAQUE_RUN = LazyPattern(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{%d,}={0,2}(?![A-Za-z0-9+/=_-])" % _OPAQUE_RUN_CHARS)
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _MAX_OPAQUE_RUNS = 64
-# Bytes read as text: printable ASCII, tabs and line ends, and the bytes of UTF-8 above ASCII. Decoded data with
-# fewer than this share of them is not text.
-_TEXT_BYTES = frozenset(range(0x20, 0x7F)) | {0x09, 0x0A, 0x0D} | frozenset(range(0x80, 0x100))
+# Decoded data is text when it is UTF-8 and at least this share of its characters are printable or white space.
 _MIN_TEXT_SHARE = 0.9
 
 
@@ -2738,10 +2736,15 @@ def _opaque_token_finding(text: str) -> Finding | None:
     without digits (a long word, a path) or of letters only.
     """
     found: dict[str, tuple[int, int]] = {}
+    taken: list[tuple[int, int]] = []  # where a hash and its blob are, each time
     for match in itertools.islice(_OPAQUE_HASH.finditer(text), _MAX_OPAQUE_RUNS):
         found.setdefault(match.group("blob").rstrip("="), match.span())
+        taken.append(match.span())
     for match in itertools.islice(_OPAQUE_RUN.finditer(text), _MAX_OPAQUE_RUNS):
         run = match.group().rstrip("=")
+        start, end = match.span()
+        if any(start < other_end and other_start < end for other_start, other_end in taken):
+            continue  # the run of a hash and its blob ("sha384-..."), found above
         if run not in found and _looks_like_data(run) and not _decodes_to_text(run):
             found[run] = match.span()
     if not found:
@@ -2769,9 +2772,14 @@ def _decodes_to_text(run: str) -> bool:
             data = base64.b64decode(standard + "=" * (-len(standard) % 4), validate=True)
         except (binascii.Error, ValueError):
             return False  # not base64 at all: an opaque run of another kind
-    if not data:
+    try:
+        decoded = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if not decoded:
         return True
-    return sum(byte in _TEXT_BYTES for byte in data) >= _MIN_TEXT_SHARE * len(data)
+    return sum(character.isprintable() or character.isspace() for character in decoded) >= _MIN_TEXT_SHARE * len(
+        decoded)
 
 
 def _excerpt(text: str, start: int, end: int, pad: int = 30) -> str:
