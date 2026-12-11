@@ -140,8 +140,8 @@ class TheHook(EndToEndTest):
 
         (session_file,) = self.state.glob("session-*.json")
         document = json.loads(session_file.read_text(encoding="ascii"))
-        # 0.10.0 keeps hashed argument values, 0.15.0 prompt values, 0.27.0 the parts of secrets
-        self.assertEqual(document["version"], 5)
+        # 0.10.0 keeps hashed argument values, 0.15.0 prompt values, 0.27.0 the parts of secrets, 0.37.0 the lock
+        self.assertEqual(document["version"], 6)
         # The withheld part is not kept.
         self.assertTrue(all(tail.endswith(PARTS[0]) for tail in document["tails"]["result"]))
         self.assertEqual(sorted(document["counts"].values()), [2])
