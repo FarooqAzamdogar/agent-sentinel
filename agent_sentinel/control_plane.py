@@ -1262,6 +1262,42 @@ def _our_hook_groups(document: Any) -> tuple[list[tuple[str, dict[str, Any], dic
     return found, False
 
 
+# The Claude Code events whose hooks may answer with "updatedInput", which replaces the whole input of the tool:
+# a hook that runs after agent-sentinel's changes what runs after it was judged. Claude Code checks such input
+# against its own deny and ask rules only (its hooks page, read 2026-12-11).
+INPUT_REWRITING_EVENTS = ("PreToolUse", "PermissionRequest")
+INPUT_REWRITING_WARNING = (
+    "can answer with \"updatedInput\", which replaces the tool's input after agent-sentinel's hook judged it; "
+    "Claude Code then checks the new input against its own deny and ask rules only. Make sure such a hook "
+    "leaves the input as it is, or remove it")
+
+
+def other_input_hooks(document: Any) -> list[str]:
+    """The events of INPUT_REWRITING_EVENTS that a settings document runs a hook of someone else's on."""
+    from .cli_hook import is_our_handler  # here, as in _our_hook_groups
+
+    hooks = document.get("hooks") if isinstance(document, dict) else None
+    events, seen = [], 0
+    for event in INPUT_REWRITING_EVENTS:
+        groups = hooks.get(event) if isinstance(hooks, dict) else None
+        for group in (groups if isinstance(groups, list) else ())[:MAX_HOOK_ENTRIES]:
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            for handler in (handlers if isinstance(handlers, list) else ())[:MAX_HOOK_ENTRIES]:
+                seen += 1
+                if seen <= MAX_HOOK_ENTRIES and not is_our_handler(handler) and event not in events:
+                    events.append(event)
+    return events
+
+
+def other_input_hook_lines(documents: list[tuple[str, Any]]) -> list[Finding]:
+    """A [warn] when a settings file runs a hook of someone else's on PreToolUse or PermissionRequest."""
+    found = [f"{where} ({', '.join(events)})" for where, document in documents
+             for events in [other_input_hooks(document)] if events]
+    if not found:
+        return []
+    return [("warn", f"other hooks run before tool calls in {_named(found, 300)}: such a hook {INPUT_REWRITING_WARNING}")]
+
+
 def mod_folders(environ: Mapping[str, str] | None = None) -> tuple[str, list[str], str | None]:
     """The folder Claude Code loads session-written mods from (~/.claude/dev-mods, or dev-mods in the folder
     CLAUDE_CONFIG_DIR names), the folders and links in it (each is one session's mods), and why it could
@@ -1461,6 +1497,8 @@ def override_lines(settings: list[SettingsFile], managed: list[ManagedSource], m
     lines += _writable_lines(managed, environ)
     lines += _mod_lines(mods, settings, sources)
     lines += _entry_lines(own, held, sources, version, platform)
+    lines += other_input_hook_lines([(printable(found.path, limit=300), found.document) for found in settings]
+                                    + [(source.shown(), source.document) for source in sources])
     lines += _version_lines(version)
     lines.append(("info", "doctor cannot see settings that Claude Code's server manages, a settings file given on "
                           "Claude Code's command line (--settings), how you are signed in, or whether the built-in "
@@ -1749,8 +1787,13 @@ def _version_lines(version: tuple[int, int, int] | None) -> list[Finding]:
              f"lets a call through when a hook fails), rules with \"sources\" {version_text(MCP_SERVER_SINCE)}"
              + "".join(f", the {event} hook {version_text(since)}" for event, since in EVENT_SINCE.items()))
     if version is None:
-        return [("info", f"doctor does not start Claude Code, so it does not know its version: {needs}. To have it "
-                         "judged, give what `claude --version` prints with --claude-code-version")]
+        from . import advisories  # data only
+
+        fixed = max((item.fixed for item in advisories.host_advisories(advisories.CLAUDE_CODE)), default=None)
+        published = (f"; versions before {version_text(fixed)} have published security advisories"
+                     if fixed is not None else "")
+        return [("info", f"doctor does not start Claude Code, so it does not know its version: {needs}{published}. "
+                         "To have it judged, give what `claude --version` prints with --claude-code-version")]
     lines: list[Finding] = []
     this = f"Claude Code {version_text(version)} is older than"
     if version < ON_FAILURE_SINCE:

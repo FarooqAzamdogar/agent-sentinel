@@ -2255,6 +2255,28 @@ def _container_risks(words: list[str], user_home: str | None) -> list[str]:
     return []
 
 
+def runs_docker_mcp_gateway(words: list[str]) -> bool:
+    """Whether a launch runs the Docker MCP Gateway: `docker mcp gateway run` (podman's too), or the plugin's own
+    program `docker-mcp gateway run`; behind wrappers too (commands_run). Its version cannot be read from the
+    command, so doctor names the advisories (advisories.HOST_ADVISORIES) the version must be past."""
+    for command in commands_run(words):
+        for index, word in enumerate(command[:MAX_OPTIONS_SCANNED]):
+            name = program_name(word)
+            if name == "docker-mcp":
+                rest = command[index + 1:]
+            elif name in _CONTAINER:
+                rest = _after_container_options(command[index + 1:])
+                if rest[:1] != ["mcp"]:
+                    break
+                rest = rest[1:]
+            else:
+                continue
+            if rest[:2] == ["gateway", "run"]:
+                return True
+            break
+    return False
+
+
 def _after_container_options(args: list[str]) -> list[str]:
     """What follows docker's (podman's, nerdctl's) own options: "--context x run ..." -> "run ..."."""
     index = 0

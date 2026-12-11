@@ -120,7 +120,7 @@ from typing import Any
 
 from . import commands, hosts
 from .firewall import APPROVAL_UNAVAILABLE, MAX_CALL_ID_CHARS, Decision, Firewall
-from .hosts import HookAnswer, MalformedEvent
+from .hosts import HookAnswer, MalformedEvent, PassedEvent
 from .policy import RULE_SECRETS_IN_RESULTS
 from .textutil import printable
 
@@ -131,6 +131,11 @@ PERMISSION_REQUEST = "PermissionRequest"
 POST_TOOL_USE = "PostToolUse"
 SESSION_START = "SessionStart"
 EVENTS = (PRE_TOOL_USE, PERMISSION_REQUEST, POST_TOOL_USE, SESSION_START)
+# The other events of Codex's hooks page (https://learn.chatgpt.com/docs/hooks, read 2026-12-11; it moved there
+# from developers.openai.com): none is a tool call. Exit 2 blocks UserPromptSubmit, Stop and SubagentStop, so a
+# hook entry wired to one of them by mistake would block every prompt or stop: they pass, with an audit note.
+PASSED_EVENTS = ("SessionEnd", "SubagentStart", "SubagentStop", "UserPromptSubmit", "PreModelRequest",
+                 "PostModelRequest", "PreCompact", "PostCompact", "Stop", "Interrupt")
 # The events that carry a call which has not been made yet.
 CALL_EVENTS = (PRE_TOOL_USE, PERMISSION_REQUEST)
 
@@ -209,6 +214,9 @@ def read_event(data: bytes) -> dict[str, Any]:
     name = event.get("hook_event_name")
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")
+    if name in PASSED_EVENTS:
+        session = event.get("session_id")
+        raise PassedEvent(name, session if isinstance(session, str) and len(session) <= 200 else None)
     if name not in EVENTS:
         # Nothing passes because this hook does not know it: the entry was written for an event it
         # does not answer, or a newer Codex has an event this version has not read.

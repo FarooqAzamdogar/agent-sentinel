@@ -83,7 +83,12 @@ ON_FAILURE_SINCE = "v0.29.4"
 WRITTEN_FROM = "Qwen Code's source at commit dc0f330, as read on 2026-12-07"
 EXPERIMENTAL = "EXPERIMENTAL: written from " + WRITTEN_FROM + " and never run against Qwen Code"
 NEEDS_VERSION = (f"needs Qwen Code {ON_FAILURE_SINCE} or later for \"{ON_FAILURE}\": \"{BLOCK}\"; an older one "
-                 "lets a call run when its hook fails, times out or cannot be started")
+                 "lets a call run when its hook fails, times out or cannot be started. The entry's \"args\" and "
+                 f"\"{ON_FAILURE}\" are read by Qwen Code's source, not named on its hooks page (last updated "
+                 "2026-11-13): a build that ignored \"args\" would run a bare Python, which lets every call through. "
+                 "After updating Qwen Code, check that a call the policy refuses is refused")
+# Where Qwen Code keeps the user's approval of a project's hooks (its hooks page, read 2026-12-11).
+APPROVALS_FILE = "hookApprovals.json"
 
 
 # ---- where the files are ---------------------------------------------------------------------------
@@ -556,7 +561,8 @@ def doctor_lines(version: tuple[int, int, int] | None = None, environ: Mapping[s
                       for level, problem in problems]
     if {what for what, _, _ in found} == {"this project's"}:
         lines.append(("warn", f"agent-sentinel's Qwen Code hooks are only in this project's {FOLDER}/{SETTINGS_FILE}: "
-                              "they protect this project alone, run only once approved, and the agent may be able to "
+                              f"they protect this project alone, run only once approved (Qwen Code keeps the approval in "
+                              f"~/{FOLDER}/{APPROVALS_FILE}), and the agent may be able to "
                               f"edit the file. Install them in ~/{FOLDER}/{SETTINGS_FILE} as well: agent-sentinel hook "
                               "install qwen"))
     for event in INSTALLED_EVENTS:

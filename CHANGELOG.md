@@ -2,6 +2,21 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.36.0 (2026-12-11)
+
+This release teaches doctor the hosts' own advisories and follows the December hook documentation. Everything written by 0.35.0 keeps working.
+
+### New
+
+- **doctor names the advisories of the agent hosts** (`advisories.HOST_ADVISORIES`, rule `doctor.host-advisory`): `--claude-code-version` below 2.1.129, 2.1.179 or 2.1.251 (two symbolic-link write races and a plugin pin bypass) and the new `--cursor-version` below 3.32.25 (extension signatures) are warnings. A server entry that runs `docker mcp gateway run` gets a note that 0.44.1 fixed a case-variant tool name bypass.
+- **doctor warns about another hook on `PreToolUse` or `PermissionRequest`**, in a settings file or a plugin: it can replace the input agent-sentinel judged with `updatedInput`.
+- **The Claude Code hook notes the keys of `.claude/settings.local.json` at the repository's root**, where Claude Code 2.1.211 and later keep it, as well as in the working folder.
+
+### Fixed
+
+- The Codex hook no longer blocks the events Codex documents that are no tool call (`Stop`, `SubagentStop`, `UserPromptSubmit`, `PreCompact` and the others): it lets them pass with exit code 0 and an `event_passed` audit note, and doctor warns about such an entry. An undocumented event is still refused.
+- doctor's Qwen Code note says that the hook entry's `args` and `onFailure` come from Qwen Code's source, and where Qwen Code keeps the approval of a project's hooks (`~/.qwen/hookApprovals.json`).
+
 ## 0.35.0 (2026-12-11)
 
 This release refuses tool calls whose arguments the server may read differently than the proxy checked them. Everything written by 0.34.0 keeps working.

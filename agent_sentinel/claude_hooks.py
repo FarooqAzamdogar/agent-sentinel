@@ -1618,8 +1618,11 @@ def settings_files(cwd: Any) -> list[Path]:
     names when that is set to a full path, as Claude Code reads it), and the
     project's two in the session's working folder (.claude/settings.json and
     settings.local.json), when the event gives that folder as a full path.
-    The managed policy settings are left out: their changes cannot be refused
-    anyway.
+    Since 2.1.211 Claude Code keeps settings.local.json at the root of the
+    git repository, and in a worktree at the main checkout's root
+    (_local_settings_roots): that one is added too, and the copy in the
+    working folder kept, which older versions read. The managed policy
+    settings are left out: their changes cannot be refused anyway.
     """
     # Imported here: home loads the command-line helpers, which importing the library must not load.
     from . import home
@@ -1631,7 +1634,46 @@ def settings_files(cwd: Any) -> list[Path]:
     if _text(cwd, MAX_SETTINGS_PATH_CHARS) and "\0" not in cwd and os.path.isabs(cwd):
         project = Path(cwd) / ".claude"
         files += [project / "settings.json", project / "settings.local.json"]
+        for root in _local_settings_roots(Path(cwd)):
+            local = root / ".claude" / "settings.local.json"
+            if local not in files:
+                files.append(local)
     return files
+
+
+MAX_REPOSITORY_DEPTH = 64  # folders looked at above the working folder for its repository's root
+MAX_GITDIR_FILE_BYTES = 4096
+
+
+def _local_settings_roots(cwd: Path) -> list[Path]:
+    """Where Claude Code 2.1.211 and later keep settings.local.json for a session in `cwd`: the root of its git
+    repository, the folder that holds `.git`; for a worktree (a `.git` file that says "gitdir: .../.git/worktrees/
+    NAME"), the main checkout's root. Never raises; [] outside a repository."""
+    try:
+        folder = cwd
+        for _ in range(MAX_REPOSITORY_DEPTH):
+            marker = folder / ".git"
+            if marker.is_dir():
+                return [folder]
+            if marker.is_file():
+                with open(marker, "rb") as handle:
+                    text = handle.read(MAX_GITDIR_FILE_BYTES).decode("utf-8", "replace")
+                found = re.match(r"gitdir:\s*(.+?)\s*$", text, re.MULTILINE)
+                if found is None:
+                    return [folder]
+                gitdir = Path(found.group(1))
+                gitdir = gitdir if gitdir.is_absolute() else folder / gitdir
+                parts = gitdir.parts
+                if ".git" in parts:
+                    main = Path(*parts[:len(parts) - parts[::-1].index(".git") - 1])
+                    return [main] if main == folder else [main, folder]
+                return [folder]
+            if folder.parent == folder:
+                return []
+            folder = folder.parent
+    except (OSError, ValueError):
+        pass
+    return []
 
 
 def _snapshot_settings(firewall: Firewall, store: FileSessionStore, source: Any, cwd: Any) -> None:

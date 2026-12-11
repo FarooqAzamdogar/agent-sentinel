@@ -360,6 +360,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--copilot-version", type=_copilot_version, metavar="VERSION",
                         help="the version of the GitHub Copilot CLI, as `copilot --version` prints it (1.0.119), to "
                              "judge what its hooks do; doctor never starts Copilot to ask")
+    parser.add_argument("--cursor-version", type=_cursor_version, metavar="VERSION",
+                        help="the version of Cursor, as `cursor --version` prints it (3.32.25), to name the "
+                             "advisories it is older than the fix of; doctor never starts Cursor to ask")
 
 
 # How a version of Claude Code is written: three numbers, each short, at the start of what it prints.
@@ -404,6 +407,43 @@ def _copilot_version(text: str) -> tuple[int, int, int]:
         raise argparse.ArgumentTypeError("--copilot-version takes a version of three numbers, such as 1.0.119")
     major, minor, patch = (int(part) for part in found.groups())
     return major, minor, patch
+
+
+def _cursor_version(text: str) -> tuple[int, int, int]:
+    """The three numbers of a Cursor version: "3.32.25", or the first line `cursor --version` prints."""
+    found = _CODEX_VERSION.search(text[:200])  # written the same way: three short numbers
+    if found is None:
+        raise argparse.ArgumentTypeError("--cursor-version takes a version of three numbers, such as 3.32.25")
+    major, minor, patch = (int(part) for part in found.groups())
+    return major, minor, patch
+
+
+HOST_ADVISORY_RULE = "doctor.host-advisory"
+
+
+def host_advisory_lines(host: str, version: tuple[int, int, int] | None, option: str,
+                        say_unknown: bool = True) -> list[Line]:
+    """The published advisories of an agent host (advisories.HOST_ADVISORIES) that its version is older than the
+    fix of: a [warn] each. Without a version, one [info] line that names them and the option that gives it
+    (unless `say_unknown` is False: Claude Code's section says so in its own line about the version)."""
+    title = advisories.HOST_TITLES.get(host, host)
+    known = advisories.host_advisories(host)
+    if not known:
+        return []
+    if version is None:
+        if not say_unknown:
+            return []
+        newest = control_plane.version_text(advisories.newest_fix(host) or (0, 0, 0))
+        ids = ", ".join(item.ids.split(" ")[0] for item in known)
+        return [Line("info", f"doctor does not know {title}'s version: versions before {newest} have published "
+                             f"advisories ({ids}). To have it judged, give the version with {option}")]
+    lines = []
+    for item in advisories.host_advisories(host, version):
+        when = f" ({item.condition})" if item.condition else ""
+        lines.append(Line("warn", f"{title} {control_plane.version_text(version)} is older than "
+                                  f"{control_plane.version_text(item.fixed)}, which fixed {item.ids}: "
+                                  f"{item.summary}{when}. Update it ({item.source})", HOST_ADVISORY_RULE))
+    return lines
 
 
 def copilot_lines(version: tuple[int, int, int] | None) -> list[Line]:
@@ -934,6 +974,11 @@ def plugin_lines(found: plugins.Installed) -> tuple[list[Line], list[dict[str, A
     for hook in found.hooks:
         line, classes, unreadable = _plugin_hook_line(hook)
         lines.append(line)
+        if (hook.host == plugins.CLAUDE_CODE and hook.kind == "hook"
+                and hook.event in control_plane.INPUT_REWRITING_EVENTS):
+            lines.append(Line("warn", f"{_plugin_who(hook.host, hook.plugin)} runs a hook on "
+                                      f"{printable(hook.event, limit=40)}, which "
+                                      f"{control_plane.INPUT_REWRITING_WARNING}", "doctor.plugin-hook"))
         hooks.append({"host": hook.host, "plugin": printable(hook.plugin, limit=300), "kind": hook.kind,
                       "event": printable(hook.event, limit=100), "file": printable(hook.source, limit=500),
                       "command": _piece(hook.shown, 300), "url": printable(hook.url, limit=300) or None,
@@ -1034,6 +1079,8 @@ def run(args: argparse.Namespace) -> int:
         extras.claude_code += grok_lines(settings)
         extras.claude_locks = claude_lock_lines(settings, managed)
         extras.claude_code += repository_program_lines(settings)
+        extras.claude_code += host_advisory_lines(advisories.CLAUDE_CODE, args.claude_code_version,
+                                                  "--claude-code-version", say_unknown=False)
     installed = plugins.installed(
         disabled=frozenset(name for item in settings if item.scope == "user" and isinstance(item.document, dict)
                            for name, on in _plugin_switches(item.document) if on is False))
@@ -1056,6 +1103,8 @@ def run(args: argparse.Namespace) -> int:
     extras.copilot_file = None if args.config else copilot_home_line()
     switched_off = any(line.level == "fail" for line in (*extras.claude_code, *extras.codex, *extras.copilot))
     extras.cursor = cursor_lines()
+    if extras.cursor:
+        extras.cursor += host_advisory_lines(advisories.CURSOR, args.cursor_version, "--cursor-version")
     switched_off = switched_off or any(line.level == "fail" for line in extras.cursor)
     extras.gemini = gemini_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.gemini)
@@ -2090,6 +2139,12 @@ def launch_lines(words: list[str]) -> list[Line]:
             lines.append(Line("warn", f"{what} is not pinned to an exact "
                                       "version: a new release would run without review. Pin it, for example "
                                       f"{_piece(pinned, 80)}", "launch.unpinned-package"))
+    if launch.runs_docker_mcp_gateway(words):
+        lines += [Line("info", f"the launch command runs the Docker MCP Gateway, whose version cannot be read from "
+                               f"it. Versions before {control_plane.version_text(item.fixed)} have {item.ids}: "
+                               f"{item.summary}. Check that `docker mcp version` prints "
+                               f"{control_plane.version_text(item.fixed)} or later")
+                  for item in advisories.host_advisories(advisories.DOCKER_MCP_GATEWAY)]
     risks = launch.launch_risks(words)
     if risks:
         lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}",
@@ -2742,6 +2797,7 @@ SARIF_RULES = {
     "doctor.policy-warning": "A policy loads, with a setting that is probably a mistake",
     "doctor.shared-pins": "Several servers share one pins file",
     "doctor.tool-collision": "Two servers of one client have pinned tools whose names are equal or look alike",
+    "doctor.host-advisory": "The agent host's version is older than the fix of a published advisory",
     "doctor.stopped": "agent-sentinel stop is in force: every hook and proxy refuses every tool call until resume",
     "doctor.control-plane": "The agent, a server or another user can reach agent-sentinel's own files or installation",
     "doctor.claude-code-hooks-off": "A setting switches agent-sentinel's Claude Code hooks off",

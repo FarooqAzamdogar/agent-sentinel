@@ -427,10 +427,22 @@ class AnEventThatCannotBeRead(CodexTest):
                 self.refused_without_a_name(self.answer(data))
 
     def test_an_event_this_hook_does_not_answer_is_refused_not_passed_by_silence(self):
-        for name in ("Stop", "UserPromptSubmit", "PreCompact", "PostToolUseFailure", "SomethingNew"):
+        for name in ("PostToolUseFailure", "SomethingNew", "stop"):
             with self.subTest(name):
                 self.refused_without_a_name(self.answer({**COMMON, "hook_event_name": name}))
         self.assertIn("does not answer", self.records(rule="malformed")[0]["reason"])
+
+    def test_an_event_codex_documents_that_is_no_tool_call_passes_with_a_note(self):
+        # Exit 2 would block every prompt (UserPromptSubmit) or stop (Stop, SubagentStop) of a session.
+        for name in codex_hooks.PASSED_EVENTS:
+            with self.subTest(name):
+                answer = self.answer({**COMMON, "hook_event_name": name})
+                self.assertEqual((answer.output, answer.exit_code, answer.message), (None, 0, ""))
+        notes = [record for record in self.records() if record.get("event") == hosts.PASSED_EVENT]
+        self.assertEqual(len(notes), len(codex_hooks.PASSED_EVENTS))
+        self.assertEqual(notes[0]["action"], "note")
+        self.assertIn("is not one this hook judges", notes[0]["reason"])
+        self.assertFalse(set(codex_hooks.PASSED_EVENTS) & set(codex_hooks.EVENTS))
 
     def test_an_event_too_large_is_refused(self):
         big = pre("Bash", {"command": "x" * (hosts.MAX_EVENT_BYTES + 1)})
@@ -613,7 +625,7 @@ class TheCommandCodexRuns(CodexTest):
 
     def test_in_process_the_same_answers_come_through_the_command_line(self):
         code, out, err = run_cli("hook", "codex", "--policy", self.policy, "--state-dir", self.folder / "state",
-                                 stdin=json.dumps({**COMMON, "hook_event_name": "Stop"}).encode())
+                                 stdin=json.dumps({**COMMON, "hook_event_name": "SomethingNew"}).encode())
         self.assertEqual((code, out), (2, ""))
         self.assertIn("Blocked by agent-sentinel", err)
         code, out, err = run_cli("hook", "codex", "--policy", self.policy, "--state-dir", self.folder / "state",
