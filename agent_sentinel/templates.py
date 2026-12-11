@@ -230,8 +230,16 @@ WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".fa
                        ".grok", ".codex-plugin", ".cursor-plugin", ".plugin")
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
-    + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods)\b"
+    + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods"
+    # Since 0.33 Claude Code's auto-memory notes (~/.claude/projects/NAME/memory/), which it loads into later
+    # sessions beside MEMORY.md: memory-hopping attacks store their text there (arXiv 2609.35576).
+    r"|projects[\\/][^\\/]+[\\/]memory)\b"
     r"|(^|[\\/:])\.mcp\.json\b"
+    # Since 0.33 a dev container's configuration, whose initializeCommand runs on this machine when an editor
+    # opens the folder in the container, and direnv's .envrc, a shell script run on entering the folder
+    # (Datadog Security Labs, 2026-08-03: files that run project code before the first prompt).
+    r"|(^|[\\/:])\.devcontainer" + FOLDER_STREAM + r"([\\/]|$)"
+    r"|(^|[\\/:])\.(devcontainer\.json|envrc)\b"
     r"|(^|[\\/:])(CLAUDE(\.local)?|AGENTS|MEMORY|GEMINI|QWEN)\.md\b"
     # GitHub Copilot CLI's MCP servers: a project's ".github/mcp.json" and the user's "~/.copilot/mcp-config.json";
     # and "permissions-config.json", where it keeps the tool approvals a person gave so as not to ask again
@@ -549,10 +557,11 @@ COPILOT_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
 # not for a list to keep up with. Used on the "skill" argument of the Skill tool in the strict hook template.
 NAMESPACED_SKILL_PATTERN = r":|mcp__"
 # The command classes each template refuses or asks about (commands.py). The host templates that cannot ask
-# (codex, cursor, gemini, qwen) refuse what the others ask about, "destructive" among it.
+# (codex, cursor, gemini, qwen) refuse what the others ask about, "destructive" among it. "security_downgrade"
+# (0.34) only the strict ones refuse: curl -k to a test host is everyday work, and the others leave it noted.
 COMMAND_CLASSES_ASKED = ["network", "install", "config_write", "obfuscation", "destructive", "persistence"]
 COMMAND_CLASSES_STRICT = ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host",
-                          "destructive", "persistence"]
+                          "destructive", "persistence", "security_downgrade"]
 # What a command adds to the flow labels of a Bash or PowerShell call (which is "private" whatever it
 # runs: a shell reads local files as Read and Grep do). One that talks to another machine can carry data
 # out, and what it prints is content from there, as a fetched page is.

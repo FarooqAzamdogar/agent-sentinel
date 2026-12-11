@@ -194,7 +194,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             [".git/hooks", ".git/config", "profile.ps1", repo_scan.CURSOR_ENTERPRISE_HOOKS,
              *repo_scan.SHELL_STARTUP_FILES, *repo_scan.GIT_CONFIGURATION,
              # 0.15.0: a submodule's and a linked working tree's git files, as .git/config and .git/hooks above.
-             ".git/modules/NAME/config", ".git/modules/NAME/hooks", ".git/worktrees/NAME/config.worktree"]))
+             ".git/modules/NAME/config", ".git/modules/NAME/hooks", ".git/worktrees/NAME/config.worktree",
+             # 0.33: the templates protect all of .devcontainer; only its devcontainer.json files are agent files.
+             ".devcontainer/"]))
         # Agent files the scan reports as not read ("file.not-read"): their format is not known to it.
         # The system settings of Gemini CLI and Qwen Code and Devin's user folder joined the templates in 0.12.0.
         # They are not a repository's files, but repo_scan does not list them beside CURSOR_ENTERPRISE_HOOKS
@@ -215,7 +217,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             ".grok/",
             # 0.15.0: the other hosts' plugin manifest folders joined the templates whole; the scan reads the
             # manifests and marketplaces in them, and reports any other file there as not read.
-            ".codex-plugin/", ".cursor-plugin/", ".plugin/", ".github/plugin"]))
+            ".codex-plugin/", ".cursor-plugin/", ".plugin/", ".github/plugin",
+            # 0.33: Claude Code's auto-memory notes, in the user's folder, never a repository's.
+            ".claude/projects/NAME/memory"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 
@@ -3613,7 +3617,8 @@ class PackageManagerConfigurations(RepositoryTest):
                 self.put(".npmrc", line + "\n")
                 self.put("BASH.CMD", "@echo off\n")
                 found = [(finding.rule, finding.level) for finding in self.scan().findings]
-                self.assertEqual(found, [("npm.runs-program", level)])
+                # BASH.CMD at the top of the folder is also a planted tool (0.32).
+                self.assertEqual(found, [("npm.runs-program", level), ("file.planted-tool", "high")])
 
     def test_the_other_files_are_matched_line_by_line_and_say_they_were_not_parsed(self):
         self.put(".yarnrc.yml", "yarnPath: ./tools/yarn.js\ninjectEnvironmentFiles:\n  - .env.local\n"
@@ -4008,7 +4013,8 @@ class Marketplaces(RepositoryTest):
         # The line of the plugin's name, or of the value the finding is about.
         self.assertEqual(sorted((finding.rule, finding.line, finding.level) for finding in scan.findings), sorted([
             ("plugin.path-escape", 13, "medium"), ("marketplace.unpinned", 16, "low"),
-            ("marketplace.plain-http", 31, "medium"), ("marketplace.unpinned", 39, "low"),
+            ("marketplace.plain-http", 31, "medium"), ("marketplace.unpinned", 31, "low"),  # a "ref" is no pin
+            ("marketplace.unpinned", 39, "low"),
             ("marketplace.unpinned", 48, "low"), ("marketplace.plain-http", 56, "medium"),
             ("marketplace.plain-http", 74, "medium"), ("marketplace.unpinned", 74, "low"),
             ("marketplace.runs-program", 79, "medium"),

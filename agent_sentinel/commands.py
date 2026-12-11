@@ -316,7 +316,9 @@ OBFUSCATION = "obfuscation"
 ENCODED_HOST = "encoded_host"
 DESTRUCTIVE = "destructive"
 PERSISTENCE = "persistence"
-CLASSES = (NETWORK, INSTALL, SECRET_READ, CONFIG_WRITE, OBFUSCATION, ENCODED_HOST, DESTRUCTIVE, PERSISTENCE)
+SECURITY_DOWNGRADE = "security_downgrade"
+CLASSES = (NETWORK, INSTALL, SECRET_READ, CONFIG_WRITE, OBFUSCATION, ENCODED_HOST, DESTRUCTIVE, PERSISTENCE,
+           SECURITY_DOWNGRADE)
 # What each class means, for the operator (validate, explain).
 CLASS_TEXT = {
     NETWORK: "talks to another machine",
@@ -328,6 +330,7 @@ CLASS_TEXT = {
     DESTRUCTIVE: "may destroy work that cannot be got back: git history or uncommitted changes, or files outside "
                  "the working folder",
     PERSISTENCE: "leaves something that runs later, outside the session: a scheduled job, a service, a login item",
+    SECURITY_DOWNGRADE: "switches off the check of the certificates of the hosts it or later programs talk to",
 }
 # allow_programs can lift these classes for one program; the others are about words, not programs.
 PROGRAM_CLASSES = (NETWORK, INSTALL)
@@ -518,7 +521,8 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
         _substitution_values(commands, budget.values)
         _follow_chains(budget.values, shell)
         found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget),
-                 *_git_destinations_in_variables(commands, budget, shell), *_hooks_skipped_by_variables(commands, budget)]
+                 *_git_destinations_in_variables(commands, budget, shell), *_hooks_skipped_by_variables(commands, budget),
+                 *_downgrades_by_variables(commands, budget, shell)]
         return Reading(tuple(found))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
@@ -546,6 +550,7 @@ class _Budget:
         self.destinations_set: list[str] = []
         # The variables the line sets that switch off the repository's hooks for git (_HOOK_SKIPPING_VARIABLES).
         self.hooks_skipped: list[str] = []
+        self.downgrades: list[str] = []  # variables set that switch certificate checks off (_TLS_OFF_VARIABLES)
 
     def spend(self) -> None:
         self.segments += 1
@@ -3385,9 +3390,9 @@ def _watched(lowered: str) -> bool:
     """Whether a variable (its name lowercased) is one git runs a program or takes its settings from, one
     that names the folder of git's global configuration, or one that starts an agent program with its
     checks off or with another folder of settings (_AGENT_VARIABLES), or one that switches the repository's
-    hooks off (_HOOK_SKIPPING_VARIABLES)."""
+    hooks off (_HOOK_SKIPPING_VARIABLES), or one that switches certificate checks off (_TLS_OFF_VARIABLES)."""
     return (_is_git_variable(lowered) or lowered in _HOME_VARIABLES or lowered in _AGENT_VARIABLES
-            or lowered in _HOOK_SKIPPING_VARIABLES)
+            or lowered in _HOOK_SKIPPING_VARIABLES or lowered in _TLS_OFF_VARIABLES)
 
 
 def _keeps_the_home(name: str, value: str | None, shell: str) -> bool:
@@ -3859,6 +3864,8 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
     if budget is not None:
         budget.hooks_skipped.extend(f"{name}={value}" if value is not None else name for name, value in assigned
                                     if _skips_hooks(name, value))
+        budget.downgrades.extend(f"{name}={value}" if value is not None else name for name, value in assigned
+                                 if _turns_checks_off(name, value))
     texts: list[str] = []
     keys: dict[str, str] = {}
     values: dict[str, str] = {}
@@ -4873,6 +4880,9 @@ _PROTECTED_FOLDERS = (
     _Folder(".github", ("copilot-instructions.md", "hooks", "copilot", "skills", "instructions", "agents", "prompts",
                         "chatmodes", "mcp.json", "extensions", "plugin")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
+    # A dev container's configuration (0.33): its initializeCommand runs on this machine when an editor opens the
+    # folder in the container, and the other commands and the Dockerfile beside it in the container.
+    _Folder(".devcontainer", whole="write"),
     # Every entry of ".ssh" counts; the ones named are also told by their name alone after a search lands on it
     # (find / -name authorized_keys -exec ...). authorized_keys (and the older authorized_keys2) let a key log in,
     # rc is run by sshd at each login, and environment sets the variables of each session (sshd(8)).
@@ -4912,6 +4922,8 @@ _PROTECTED_FILES = (
     # git's configuration: what programs it runs (core.hooksPath, core.sshCommand ...) and, for .gitmodules,
     # where a submodule is fetched from. sandbox-runtime and Claude Code's sandbox keep both from a write.
     _File(".gitconfig", by_wildcard=False), _File(".gitmodules", by_wildcard=False),
+    # A dev container's configuration at the top of the folder, and direnv's script, run on entering it (0.33).
+    _File(".devcontainer.json", by_wildcard=False), _File(".envrc", by_wildcard=False),
 )
 # The names above that are ORDINARY WORDS: a project uses each of them for a folder or a file of its
 # own ("config", "commands", a "credentials" file of its own making). They are protected where a path
@@ -6374,7 +6386,8 @@ def _finding(kind: str, command: _Command, evidence: str, rule: str = "") -> Fin
 def _command_findings(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> list[Finding]:
     found = []
     for kind, check in ((NETWORK, _network), (INSTALL, _install), (SECRET_READ, _secret_read),
-                        (CONFIG_WRITE, _config_write), (OBFUSCATION, _obfuscation), (PERSISTENCE, _persistence)):
+                        (CONFIG_WRITE, _config_write), (OBFUSCATION, _obfuscation), (PERSISTENCE, _persistence),
+                        (SECURITY_DOWNGRADE, _security_downgrade)):
         evidence = check(command, earlier, values)
         if evidence:
             found.append(_finding(kind, command, evidence))
@@ -6591,6 +6604,9 @@ def _install(command: _Command, earlier: list[_Command], values: dict[str, list[
     program, words = command.program, list(command.words)
     if program in _RUNNERS:
         return f"program '{program}'"
+    if program in _EDITORS_WITH_EXTENSIONS and any(
+            word.lower() == "--install-extension" or word.lower().startswith("--install-extension=") for word in words):
+        return f"'{program} --install-extension'"
     name = "pip" if _PIPS.fullmatch(program) else program
     module = _python_module(words) if _PYTHONS.fullmatch(program) else None
     if module and _PYTHON_PACKAGE_MODULES.fullmatch(module[0]):
@@ -6959,7 +6975,8 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
             return destination
     if program == "launchctl" and command.words[:1] == ("submit",):
         return "'launchctl submit', which leaves a job that launchd keeps running, and starts again when it stops"
-    return _changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
+    return (_changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
+            or _package_source_changed(command))
 
 
 def _program_writes(command: _Command) -> bool:
@@ -7215,6 +7232,138 @@ def _git_destinations_in_variables(commands: list[_Command], budget: _Budget, sh
     command = next((command for command in commands if command.program == "git"), _Command("", (), (), shell, 0, 0))
     for evidence in dict.fromkeys(budget.destinations_set):
         yield _finding(CONFIG_WRITE, command, evidence)
+
+
+# Editors that install an extension given on their command line (code --install-extension x.vsix): the extension
+# is code the editor and its agents run. Cursor before 3.32.25 did not check the signature of one installed from
+# outside its marketplace (GHSA-9c7f-cw7v-hw39, 2026-12-04).
+_EDITORS_WITH_EXTENSIONS = frozenset({"code", "code-insiders", "codium", "vscodium", "cursor", "windsurf", "positron"})
+# The keys of a package manager's own configuration that say where packages are fetched from (0.34; Cisco's
+# skill-scanner 2.2.0 reports the same as SUPPLY_CHAIN_REGISTRY_REDIRECT): set once, they change every later
+# install, the person's own included.
+_NPM_REGISTRY_KEYS = LazyPattern(r"registry|@[^:\s]+:registry|npmregistryserver|npmscopes\..+\.npmregistryserver")
+_PIP_SOURCE_KEYS = frozenset({"index-url", "extra-index-url", "find-links", "trusted-host"})
+_CONDA_SOURCE_KEYS = frozenset({"channels", "channel_alias", "default_channels", "custom_channels"})
+
+
+def _package_source_changed(command: _Command) -> str | None:
+    """A package manager told, in its own configuration, to fetch packages from elsewhere: npm, pnpm, yarn and
+    bun's 'config set registry' (or a scope's, or yarn's npmRegistryServer), pip's 'config set
+    <section>.index-url' (extra-index-url, find-links, trusted-host), 'poetry source add', conda's 'config
+    --add channels' (--prepend, --append, --set channel_alias ...) and 'gem sources --add'."""
+    program, words = command.program, list(command.words)
+    name = "pip" if _PIPS.fullmatch(program) else program
+    module = _python_module(words) if _PYTHONS.fullmatch(program) else None
+    if module and _PIPS.fullmatch(module[0]):
+        name, words = "pip", module[1]
+    lowered = [word.lower() for word in words]
+    positional = [word.lower() for word in _positional(words)]
+    said = "which changes where packages are fetched from, for every later install"
+    if name in ("npm", "pnpm", "yarn", "bun", "cnpm"):
+        rest = positional[2:] if positional[:2] == ["config", "set"] else positional[1:] if positional[:1] == [
+            "set"] else []
+        key = rest[0].partition("=")[0] if rest else ""
+        if key and _NPM_REGISTRY_KEYS.fullmatch(key):
+            return f"'{name} config set {_shortened(key)}', {said}"
+    elif name == "pip" and positional[:2] == ["config", "set"] and len(positional) > 2:
+        key = positional[2].partition("=")[0]
+        if key.rpartition(".")[2] in _PIP_SOURCE_KEYS:
+            return f"'pip config set {_shortened(key)}', {said}"
+    elif name == "poetry" and positional[:2] == ["source", "add"]:
+        return f"'poetry source add', {said}"
+    elif name in ("conda", "mamba", "micromamba") and positional[:1] == ["config"] and any(
+            word in ("--add", "--prepend", "--append", "--set") for word in lowered) and any(
+            word in _CONDA_SOURCE_KEYS for word in lowered):
+        return f"'{name} config' with its channels, {said}"
+    elif name == "gem" and positional[:1] == ["sources"] and any(word in ("--add", "-a") for word in lowered):
+        return f"'gem sources --add', {said}"
+    return None
+
+
+# ---- security_downgrade (0.34) ------------------------------------------------------------------------------
+#
+# A command that switches off the check of a host's certificate, for itself or for the programs started after
+# it. An agent that meets a certificate error can "fix" it this way, and a hijacked one can so reach a host
+# that impersonates the real one (the ARGUS study, arXiv 2611.33605, saw agents drop protections to finish a
+# task in 16.5% of runs under faults). A host of this machine (localhost, 127.0.0.0/8, ::1) is no downgrade:
+# a development server's own certificate is the everyday case. The templates that refuse secret_read refuse it.
+_CURL_NO_VALUE_LETTERS = frozenset("sSfLvIqNiGjJlnpRZ0123456#")
+_TLS_OFF_VARIABLES = {
+    "node_tls_reject_unauthorized": "0", "pythonhttpsverify": "0", "git_ssl_no_verify": None,
+    "npm_config_strict_ssl": "false", "pip_trusted_host": None, "uv_insecure_host": None,
+}
+_FALSE = frozenset({"false", "no", "off", "0"})
+_LOOPBACK = LazyPattern(r"localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0", re.IGNORECASE)
+
+
+def _turns_checks_off(name: str, value: str | None) -> bool:
+    """Whether a variable set to this value switches certificate checks off (_TLS_OFF_VARIABLES): those whose
+    any value does when it is set, and the others when set to their "off" value. An unknown value counts."""
+    lowered = name.lower()
+    if lowered not in _TLS_OFF_VARIABLES:
+        return False
+    off = _TLS_OFF_VARIABLES[lowered]
+    if value is None:
+        return True
+    return bool(value) if off is None else value.strip("'\"").lower() == off
+
+
+def _downgrades_by_variables(commands: list[_Command], budget: _Budget, shell: str) -> Iterator[Finding]:
+    """security_downgrade for the variables a line sets that switch certificate checks off, wherever it sets
+    them: NODE_TLS_REJECT_UNAUTHORIZED=0 node x.js, export GIT_SSL_NO_VERIFY=1."""
+    if not budget.downgrades:
+        return
+    command = next((command for command in commands if command.program), _Command("", (), (), shell, 0, 0))
+    shown = ", ".join(printable(setting, limit=2 * _WORD_IN_A_REASON) for setting in dict.fromkeys(budget.downgrades))
+    yield _finding(SECURITY_DOWNGRADE, command, f"{shown} set, which switches certificate checks off")
+
+
+def _only_this_machine(words: list[str]) -> bool:
+    """Whether every URL among the words names a host of this machine, and there is at least one."""
+    hosts = [found.group(1) for word in words if (found := _URL_HOST.match(word)) is not None]
+    return bool(hosts) and all(_LOOPBACK.fullmatch(host) for host in hosts)
+
+
+def _security_downgrade(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
+    program, words = command.program, list(command.words)
+    lowered = [word.lower() for word in words]
+    if program == "curl":
+        insecure = next((word for word in words if word in ("-k", "--insecure", "--proxy-insecure") or (
+            word.startswith("-") and not word.startswith("--") and "k" in word[1:]
+            and set(word[1:word.index("k")]) <= _CURL_NO_VALUE_LETTERS)), None)
+        if insecure is not None and not _only_this_machine(words):
+            return f"'curl {insecure}', which takes any certificate"
+    elif program == "wget":
+        if "--no-check-certificate" in lowered and not _only_this_machine(words):
+            return "'wget --no-check-certificate', which takes any certificate"
+    elif command.shell == "powershell" and program in ("invoke-webrequest", "iwr", "invoke-restmethod", "irm",
+                                                        "curl", "wget"):
+        if any(len(word) > 6 and "-skipcertificatecheck".startswith(word) for word in lowered) and (
+                not _only_this_machine(words)):
+            return f"'{command.written or program} -SkipCertificateCheck', which takes any certificate"
+    elif program == "git":
+        for key, value in _git_settings(words):
+            if re.fullmatch(r"http\.(?:.+\.)?sslverify", key.lower()) and value.strip().lower() in _FALSE:
+                return f"'git' with {_shortened(key)}={_shortened(value)}, which takes any certificate"
+    name = "pip" if _PIPS.fullmatch(program) else program
+    module = _python_module(words) if _PYTHONS.fullmatch(program) else None
+    if module and _PIPS.fullmatch(module[0]):
+        name, lowered = "pip", [word.lower() for word in module[1]]
+    if name == "pip" and any(word == "--trusted-host" or word.startswith("--trusted-host=") for word in lowered):
+        return "'pip --trusted-host', which takes that host over plain http or with any certificate"
+    if name == "uv" and any(word.startswith("--allow-insecure-host") for word in lowered):
+        return "'uv --allow-insecure-host', which takes that host with any certificate"
+    if name in ("npm", "pnpm", "yarn", "cnpm"):
+        if any(word in ("--no-strict-ssl", "--strict-ssl=false") for word in lowered):
+            return f"'{name} --strict-ssl=false', which takes any certificate"
+        positional = [word.lower() for word in _positional(words)]
+        rest = positional[2:] if positional[:2] == ["config", "set"] else positional[1:] if positional[:1] == [
+            "set"] else []
+        key, _, value = rest[0].partition("=") if rest else ("", "", "")
+        value = value or (rest[1] if len(rest) > 1 else "")
+        if key in ("strict-ssl", "enablestrictssl") and value in _FALSE:
+            return f"'{name} config set {key} {value}', which takes any certificate for every later install"
+    return None
 
 
 def _a_lasting_setting(command: _Command) -> str | None:

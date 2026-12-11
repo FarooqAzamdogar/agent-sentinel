@@ -2,6 +2,50 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.34.0 (2026-12-11)
+
+This release reads the commands that change what gets installed, and from where, and the ones that stop checking certificates. Everything written by 0.33.0 keeps working.
+
+### New
+
+- **A package manager told to fetch from elsewhere is `config_write`**: `npm`, `pnpm`, `yarn` and `bun`'s `config set registry` (a scope's `@x:registry`, yarn's `npmRegistryServer`), `pip config set <section>.index-url` (`extra-index-url`, `find-links`, `trusted-host`, also as `python -m pip`), `poetry source add`, `conda config --add channels` and `gem sources --add`. Set once, they change every later install; Cisco's skill-scanner reports the same as a registry redirect.
+- **An editor's extension install is `install`**: `code --install-extension x.vsix`, and the same for `code-insiders`, `codium`, `cursor`, `windsurf` and `positron` (Cursor did not check the signature of an extension from outside its marketplace before 3.32.25, GHSA-9c7f-cw7v-hw39).
+- **The command class `security_downgrade`**: `curl -k`, `wget --no-check-certificate`, `Invoke-WebRequest -SkipCertificateCheck`, git's `http.sslVerify=false` (`-c` or `git config`), `pip --trusted-host`, `uv --allow-insecure-host`, npm's `strict-ssl false`, and the variables `NODE_TLS_REJECT_UNAUTHORIZED=0`, `PYTHONHTTPSVERIFY=0`, `GIT_SSL_NO_VERIFY`, `npm_config_strict_ssl=false`, `PIP_TRUSTED_HOST` and `UV_INSECURE_HOST`, wherever the line sets them. A URL of this machine is no downgrade. `claude-code-strict` refuses it; the other templates leave it in the record. `scan-repo` reports it as `command.security_downgrade`.
+
+### Changes that may need action
+
+- A policy that lists the command classes by hand can add `security_downgrade`. Under `claude-code`, `npm config set registry ...` and the like are now asked about.
+
+## 0.33.0 (2026-12-11)
+
+This release protects and reads the files that run code before or outside the agent's view. Everything written by 0.32.0 keeps working.
+
+### New
+
+- **The templates protect Claude Code's auto-memory notes, dev containers and `.envrc`.** A write tool's path under `~/.claude/projects/NAME/memory/`, in `.devcontainer/`, or named `.devcontainer.json` or `.envrc` is asked about by `claude-code` and refused by the strict templates, as `MEMORY.md` was; the command reader counts a write to them as `config_write`. Claude Code loads memory notes into later sessions, where memory-hopping attacks store their text (arXiv 2609.35576); a dev container's `initializeCommand` runs on this machine when an editor opens the folder in the container, and direnv runs `.envrc` on entering the folder (Datadog Security Labs, 2026-08-03).
+- **`scan-repo` reads dev containers**: `devcontainer.host-command` (high) for `initializeCommand`, whose command the command reader also reads, and `devcontainer.runs-program` (low) for the commands run in the container. A `.envrc` is reported as `direnv.runs-program` (low).
+
+### Changes that may need action
+
+- Under `claude-code`, a write to a memory note, `.devcontainer/` or `.envrc` is now asked about; under the strict templates it is refused. Reading `.devcontainer/` or `.envrc` through a shell command is `secret_read`, as reading another agent folder is.
+
+## 0.32.0 (2026-12-11)
+
+This release teaches `scan-repo` the repository files that this autumn's advisories abused. Everything written by 0.31.0 keeps working.
+
+### New
+
+- **`git.hook-script`**: a script in `.git/hooks` (not a `.sample`). High for the hooks git runs at commands an agent or an editor runs by itself, such as `post-index-change` at `git status` (the mcp-server-git advisories of 2026-12-05); low for one written by pre-commit, husky, lefthook or `git lfs install`.
+- **`file.planted-tool`** (high): a `git.exe`, `node.cmd`, `rg` and the like at the top of the folder, which Windows may start in place of the installed tool (Claude Desktop for Windows, GHSA-4p2j-qj3c-6x84).
+- **`git.attributes-elsewhere`** (medium): `attr.tree` or `core.attributesFile`, which let a filter that no `.gitattributes` names run (Codex Desktop, CVE-2026-19593). With either set, a `git-lfs`-like driver is no longer lowered to low.
+- **`pdm.toml`'s `cache_dir`** is a medium `package.setting` (PDM 2.27.0 to 2.29.7, GHSA-fv38-chg5-6pg2).
+- **A marketplace `"ref"` spelled like a commit is no pin** (low `marketplace.unpinned`): a branch or a tag of that name is taken first (Claude Code before 2.1.179, GHSA-pq7j-f95f-qfcv). Put the commit in `"sha"`.
+- **`workflow.risky-input`** also reports Gemini CLI's `GEMINI_CLI_TRUST_WORKSPACE: true` and its shell tool named for any command (`"run_shell_command"`), medium (CVE-2026-85259).
+
+### Changes that may need action
+
+- `scan-repo` may report hooks you installed yourself in `.git/hooks` (medium, or low when an installer it knows wrote them), and a marketplace whose plugins are pinned by `"ref"`.
+
 ## 0.31.0 (2026-12-11)
 
 This release closes two ways past the command reader and one past the secret guard. Everything written by 0.30.0 keeps working.

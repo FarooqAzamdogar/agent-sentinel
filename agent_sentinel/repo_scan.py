@@ -240,6 +240,8 @@ PLUGIN = "plugin"  # a plugin's or an extension's manifest (PLUGIN_MANIFESTS), o
 MARKETPLACE = "marketplace"  # a list of plugins and where each is fetched from (MARKETPLACES)
 SERVER_MANIFEST = "server-manifest"  # an MCP server's manifest for the MCP registry (_check_server_manifest)
 WORKFLOW = "workflow"  # a GitHub Actions workflow that runs a coding agent (_check_workflow): no agent file
+DEVCONTAINER = "devcontainer"  # a dev container's configuration (_check_devcontainer): the commands it runs
+ENVRC = "envrc"  # direnv's .envrc, a shell script run on entering the folder: reported, not read
 # A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
 # becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
 CANDIDATE = "candidate"
@@ -250,7 +252,8 @@ KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and set
              PLUGIN: "a plugin's or an extension's manifest, or a file of a plugin that names programs",
              MARKETPLACE: "a plugin marketplace", SERVER_MANIFEST: "an MCP server's registry manifest",
              EXTENSION: "a GitHub Copilot CLI extension",
-             WORKFLOW: "a GitHub Actions workflow that runs a coding agent"}
+             WORKFLOW: "a GitHub Actions workflow that runs a coding agent",
+             DEVCONTAINER: "a dev container's configuration", ENVRC: "direnv's script of the folder"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -444,6 +447,10 @@ PLUGIN_MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "
 MARKETPLACES = (".claude-plugin/marketplace.json", ".plugin/marketplace.json", ".github/plugin/marketplace.json",
                 ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
+# The templates protect the whole of .devcontainer from being written; only its devcontainer.json files are
+# agent files here (the Dockerfile and scripts beside them run in the container, as the image's build does).
+DEVCONTAINER_FOLDER = ".devcontainer"
+DEVCONTAINER_FILE = ".devcontainer.json"
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
     *(AgentFiles(INSTRUCTIONS, name) for name in (
@@ -465,6 +472,12 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     *(AgentFiles(HOOKS, name) for name in (*OTHER_HOSTS_HOOKS, *UNWRAPPED_HOOKS)),
     AgentFiles(HOOKS, GOOSE_PLUGINS, ending=GOOSE_HOOKS_ENDING), AgentFiles(HOOKS, KIRO_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
+    # A dev container's configuration (in .devcontainer/, in a folder of its own there, or at the top) and direnv's
+    # script (0.33): Datadog Security Labs (2026-08-03) lists both among the files that run project code before
+    # the first prompt.
+    AgentFiles(DEVCONTAINER, DEVCONTAINER_FILE), AgentFiles(DEVCONTAINER, DEVCONTAINER_FOLDER + "/",
+                                                            ending="/devcontainer.json"),
+    AgentFiles(ENVRC, ".envrc"),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in (*_project_mcp_files(), *CLAW_MCP_FILES)),
     # The rest of a Claude Code plugin's manifest folder: a format this scan does not know.
@@ -663,7 +676,7 @@ def _protected(lowered: tuple[str, ...]) -> bool:
         named = found.group().strip("/")
         if (named in SHELL_STARTUP_FILES or named.endswith(POWERSHELL_PROFILE_ENDING)
                 or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS
-                or named in (name.strip("/") for name in GIT_CONFIGURATION)):
+                or named in (name.strip("/") for name in GIT_CONFIGURATION) or named == DEVCONTAINER_FOLDER):
             continue
         if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
             return True
@@ -775,6 +788,13 @@ RULES: tuple[Rule, ...] = (
                                               ".git/config (no persist-credentials: false)"),
     Rule("workflow.secret-in-file", "high", "a coding agent's key or token is written in the workflow itself"),
     Rule("workflow.unpinned-action", "low", "a coding agent's action is named by a tag or a branch, not a commit"),
+    # 0.33: a dev container's commands, and direnv's script.
+    Rule("devcontainer.host-command", "high", "a dev container's initializeCommand, which runs on this machine, not "
+                                              "in the container, when an editor opens the folder in it"),
+    Rule("devcontainer.runs-program", "low", "a dev container's configuration runs a command in the container "
+                                                "when it is created or started, with the folder mounted"),
+    Rule("direnv.runs-program", "low", "a .envrc, which direnv runs as a shell script on entering the folder once "
+                                       "it is allowed"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
     # Medium, as a hook is: these start programs the repository names, or bring them in, without a question.
     Rule("setting.enables-mcp-servers", "medium", "this file starts the repository's MCP servers without asking"),
@@ -805,6 +825,15 @@ RULES: tuple[Rule, ...] = (
     # High for a key git acts on in the commands an agent runs anyway (status, diff, log, checkout, fetch);
     # medium for one a person often sets in a clone of their own (core.hooksPath, credential.helper, an editor).
     Rule("git.runs-program", None, "a git configuration in the folder makes git run a program"),
+    Rule("git.attributes-elsewhere", "medium", "a git configuration in the folder takes the attributes that choose "
+                                               "filters and drivers from outside the working tree (attr.tree, "
+                                               "core.attributesFile)"),
+    # High for a hook git runs at a command an agent or an editor runs by itself; medium for the others; low for
+    # one a well-known installer wrote (pre-commit, husky, lefthook, git lfs).
+    Rule("git.hook-script", None, "a script in the repository's .git/hooks, which git runs at its events"),
+    Rule("file.planted-tool", "high", "a program at the top of the folder is named like a tool that agents and "
+                                      "editors start (git.exe, node.exe), which Windows may start from the folder "
+                                      "in place of the installed one"),
     Rule("git.includes-config", "medium", "a git configuration in the folder includes another file of the folder, "
                                           "which can make git run a program"),
     Rule("mcp.malicious-package", "high", "a server is started from a package on the advisory list as malware"),
@@ -837,7 +866,7 @@ RULES: tuple[Rule, ...] = (
     Rule("npm.secret-in-file", "medium", "an .npmrc in the folder holds a credential in plain text"),
     # Medium over plain http; a registry over https is no finding: the run says which (RepoScan.registries).
     Rule("npm.other-registry", "medium", "an .npmrc in the folder has npm fetch packages over plain http"),
-    Rule("package.setting", "low", "a package manager's configuration (bunfig.toml, .yarnrc.yml, uv.toml) "
+    Rule("package.setting", "low", "a package manager's configuration (bunfig.toml, .yarnrc.yml, uv.toml, pdm.toml) "
                                            "names a program it runs, or a registry over plain http; the file is "
                                            "matched line by line, not parsed"),
     # 0.15.0: the settings lane (Claude Code's sandbox, Codex's and Grok Build's TOML, frontmatter, remote agents).
@@ -1206,6 +1235,7 @@ class _Run:
                         yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
                     if entry.name.lower() == VERSION_CONTROL_FOLDER:
+                        self._git_hooks(entry.path, inner)
                         for found in self._git_configs(entry.path, inner):
                             yield (*found, False)
                         for found in self._submodule_configs(entry.path, inner):
@@ -1222,6 +1252,8 @@ class _Run:
                         found = self._common_config(folder, parts)  # a bare repository's shared folder
                         if found is not None:
                             yield (*found, False)
+                    if not parts:
+                        self._planted_tool(entry, inner)
                     kind, named = _kind_in(inner, in_skill)
                     if kind is None and _repository_file(entry.name.lower(), names) and not in_git_folder:
                         if not self._first_time(entry.path):
@@ -1251,6 +1283,66 @@ class _Run:
             return []
         self.entries_left -= len(entries)
         return sorted(entries, key=lambda entry: entry.name)
+
+    def _git_hooks(self, folder: str, parts: tuple[str, ...]) -> None:
+        """The scripts in a `.git` folder's `hooks` (git.hook-script): every file there but the `.sample` files a
+        clone or `git init` writes. A clone carries none; one there was put there after it."""
+        hooks, inner = os.path.join(folder, GIT_HOOKS_FOLDER), parts + (GIT_HOOKS_FOLDER,)
+        try:
+            if _is_link_path(hooks):
+                self.not_read(inner, "a link, not followed, so the hooks git runs from it were not checked")
+                return
+            if not os.path.isdir(hooks):
+                return
+        except OSError:
+            return
+        entries = [entry for entry in self._listed(hooks, inner) if not entry.name.lower().endswith(".sample")]
+        if len(entries) > MAX_GIT_HOOKS:
+            self.not_read(inner, f"past the limit of {MAX_GIT_HOOKS} hooks looked at, not checked")
+        for entry in entries[:MAX_GIT_HOOKS]:
+            if entry.is_dir(follow_symlinks=False):
+                continue
+            name = entry.name.lower().removesuffix(".exe")
+            start = b""
+            try:
+                if not _is_link(entry):
+                    with open(entry.path, "rb") as file:
+                        start = file.read(GIT_HOOK_SNIFF_BYTES)
+            except OSError:
+                pass
+            installer = next((tool for marker, tool in GIT_HOOK_INSTALLERS if marker in start), None)
+            when = GIT_HOOKS_UNASKED.get(name, "at the git command of that name")
+            level = "low" if installer is not None else "high" if name in GIT_HOOKS_UNASKED else "medium"
+            said = f"git runs this hook {when}. "
+            if installer is not None:
+                said += f"It carries the text {installer} writes into the hooks it installs; "
+            else:
+                said += "A clone carries no hooks: one here was put there after it, by a person, a tool or an " \
+                        "archive that holds the .git folder. "
+            self.add("git.hook-script", inner + (entry.name,),
+                     f"{said}If you did not install it, remove it before you or an agent run git here", level=level)
+
+    def _planted_tool(self, entry: os.DirEntry[str], parts: tuple[str, ...]) -> None:
+        """A program at the top of the folder named like a tool agents and editors start (file.planted-tool)."""
+        stem, dot, ending = entry.name.lower().rpartition(".")
+        stem, ending = (stem, "." + ending) if dot else (ending, "")
+        if stem not in PLANTED_TOOL_NAMES or _is_link(entry) or not entry.is_file(follow_symlinks=False):
+            return
+        if ending not in PLANTED_TOOL_ENDINGS:
+            if ending:
+                return
+            try:
+                with open(entry.path, "rb") as file:
+                    form = program_form(file.read(PROGRAM_SNIFF_BYTES))
+            except OSError:
+                return
+            if form not in ("exe", "elf", "mach-o", "mz"):
+                return
+        self.add("file.planted-tool", parts,
+                 f"a program named like {stem}, at the top of the folder: on Windows a program started by its bare "
+                 "name is looked for in the current folder too, and Claude Desktop for Windows before 1.8089.0 ran a "
+                 "git.exe planted this way when the folder was opened (GHSA-4p2j-qj3c-6x84). A repository has no "
+                 "reason to carry one here: find out where it comes from, and remove it")
 
     def _git_configs(self, folder: str, parts: tuple[str, ...],
                      worktrees: bool = True) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
@@ -1600,6 +1692,11 @@ PROGRAM_FORMS = {
 # (3571).to_bytes(2, 'little') + b'\r\n' in CPython 3.13; Python 3's numbers start at 3000). WebAssembly's binary
 # format starts with b"\0asm" (webassembly.github.io/spec, core/binary/modules.html). Neither start can be text.
 COMPILED_FORMS = frozenset({"pyc", "wasm"})
+# The programs agents, editors and their tools start by a bare name (file.planted-tool), and the endings with
+# which Windows starts a file of that name.
+PLANTED_TOOL_NAMES = frozenset({"git", "git-lfs", "node", "npx", "npm", "python", "python3", "py", "uv", "uvx",
+                                "pwsh", "powershell", "rg", "cmd", "bash", "code"})
+PLANTED_TOOL_ENDINGS = frozenset({".exe", ".com", ".cmd", ".bat", ".ps1"})
 WASM_MAGIC = b"\0asm"
 PYC_HEADER_BYTES = 16
 PYC_MAGIC_RANGE = range(3000, 4000)
@@ -1733,6 +1830,13 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             _check_workspace(run, parts, data)
         elif kind == PACKAGE:
             _check_package_config(run, parts, data)
+        elif kind == DEVCONTAINER:
+            _check_devcontainer(run, parts, data)
+        elif kind == ENVRC:
+            run.add("direnv.runs-program", parts, "direnv runs this file as a shell script whenever a shell enters the "
+                                                  "folder, once `direnv allow` was given for this text (an agent can "
+                                                  "run that too). This check does not read it: read it before you "
+                                                  "allow it")
         elif kind == OTHER and _is_editor_settings(parts):
             run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names and a few "
                                             "settings it knows: the editor and the agents in it take settings from "
@@ -2413,6 +2517,23 @@ def _check_code_line(add: Callable[[str, int, str], None], number: int, line: st
 # mcp-server-git (GHSA-h2g3-rwxm-xfm3, GHSA-9vjp-x34c-xg6v), 2026-12-04; the hooks a configuration defines
 # from git-hook(1) and GHSA-j4hr-p3xr-v32q, and the promisor fetch from GHSA-33p6-82cm-6c2c, 2026-12-07.
 MAX_GIT_ENTRIES = 10_000  # keys of one git configuration that are looked at
+# The hooks of a .git folder (git.hook-script, githooks(5) and the mcp-server-git advisories of 2026-12-05): the
+# ones git runs at a command an agent or an editor runs by itself, without a person asking for that event.
+GIT_HOOKS_FOLDER = "hooks"
+MAX_GIT_HOOKS = 64
+GIT_HOOK_SNIFF_BYTES = 4096
+GIT_HOOKS_UNASKED = {
+    "post-index-change": "whenever the index is written, which git status, git add and git reset do",
+    "post-checkout": "at every checkout and switch of branch, and after a clone",
+    "reference-transaction": "whenever a reference changes: at commit, fetch, checkout and many more",
+    "fsmonitor-watchman": "at every git status, where core.fsmonitor names it",
+    "pre-auto-gc": "before the garbage collection that other git commands start by themselves",
+    "post-rewrite": "after a commit is amended or a rebase, which agents run",
+}
+# Text a well-known installer writes into the hooks it installs: such a hook is reported low.
+GIT_HOOK_INSTALLERS = ((b"File generated by pre-commit", "pre-commit"), (b"husky", "husky"),
+                       (b"lefthook", "lefthook"), (b"git lfs ", "git lfs install"),
+                       (b"git-lfs", "git lfs install"))
 _GIT_PROGRAM_WHEN: dict[tuple[str, str], tuple[str, str]] = {
     ("hook", "command"): ("high", "with Git 2.54 or later, at the git events its hook.<name>.event names, before "
                                   "the hooks folder's own hook"),
@@ -2479,6 +2600,12 @@ GIT_PROMISOR_KEYS = frozenset({("remote", "promisor"), ("remote", "partialclonef
 # The drivers that well-known tools write into a clone's own configuration (git lfs install, git-crypt unlock,
 # nbdime config-git): named by their bare program, which git finds on PATH, with plain words after it, they
 # are reported low. A path, a shell operator or any other program keeps the key's own level.
+# attr.tree and core.attributesFile make git take the attributes that decide which filter and driver runs on a
+# file from a tree or a file other than the working tree's .gitattributes: a filter.<name>.clean that looked
+# idle (no .gitattributes names it) then runs. Codex Desktop ran one this way when a workspace was opened
+# (CVE-2026-19593, GHSA-hcf6-9q9g-xx3c, 2026-09-01). With either set, a driver named like a well-known tool's is
+# not taken for that tool's.
+GIT_ATTRIBUTE_KEYS = frozenset({("attr", "tree"), ("core", "attributesfile")})
 GIT_DRIVER_KEYS = frozenset({("filter", "clean"), ("filter", "smudge"), ("filter", "process"), ("diff", "command"),
                              ("diff", "textconv"), ("merge", "driver")})
 WELL_KNOWN_DRIVERS = frozenset({"git-lfs", "git-crypt"})
@@ -2610,6 +2737,8 @@ class _GitContext:
     def __init__(self, entries: list[tuple[str, str | None, str, str | None, int]]) -> None:
         self.events: dict[str | None, list[str]] = {}
         self.promisor = False
+        self.attributes_elsewhere = any((section, key) in GIT_ATTRIBUTE_KEYS and value
+                                        for section, _, key, value, _ in entries)
         for section, sub, key, value, _ in entries:
             if section == "hook" and key == "event":
                 if value:
@@ -2645,6 +2774,13 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
                                                   "git configuration: it can set the keys that make git run a program, "
                                                   f"and this check does not read it{_read_when(parts)}", line)
         return
+    if (section, key) in GIT_ATTRIBUTE_KEYS:
+        run.add("git.attributes-elsewhere", parts, f"'{shown}' makes git take the attributes that choose which "
+                                                   f"filter and driver run on a file from {_shown_command(value)}, "
+                                                   "not from the working tree's .gitattributes: a filter of this "
+                                                   "configuration that no .gitattributes names can run all the same "
+                                                   f"(CVE-2026-19593){_read_when(parts)}", line)
+        return
     row = (section, key) if (section, key) in GIT_PROGRAM_KEYS else (section, "*")
     found = GIT_PROGRAM_KEYS.get(row)
     if row in GIT_SWITCHES and value.strip().lower() in _GIT_BOOLEAN:
@@ -2672,7 +2808,8 @@ def _check_git_entry(run: _Run, parts: tuple[str, ...], name: tuple[str, str | N
         level = "high"
         when = ("to connect to an ssh remote, and this configuration names a promisor remote (partial clone), "
                 "from which git fetches a missing object by itself, at whatever git command meets one")
-    driver = _well_known_driver(value) if (section, key) in GIT_DRIVER_KEYS else None
+    driver = _well_known_driver(value) if (section, key) in GIT_DRIVER_KEYS and not context.attributes_elsewhere \
+        else None
     if driver is not None:
         run.add("git.runs-program", parts, f"'{shown}' makes git run {driver}, a well-known driver, {when}: "
                                            f"{_shown_command(value)}. git lfs install, git-crypt unlock and nbdime "
@@ -4452,7 +4589,10 @@ def _check_workspace(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
 #   yarnPath `yarn set version` writes (.yarn/releases/yarn-VERSION.cjs) is not reported: it is in nearly every
 #   repository that uses Yarn 2 or later. A registry over https in them is not reported.
 NPMRC = ".npmrc"
-PACKAGE_FILES = frozenset({NPMRC, "bunfig.toml", ".yarnrc.yml", "uv.toml"})
+# * pdm.toml (cache_dir): PDM 2.27.0 to 2.29.7 took its plugin folder from the cache folder, so a project's
+#   pdm.toml that moved it into the repository made every pdm command, pdm --version too, load the .pth files
+#   there (GHSA-fv38-chg5-6pg2, 2026-11-30). Medium, as the only one of these settings that moves code PDM loads.
+PACKAGE_FILES = frozenset({NPMRC, "bunfig.toml", ".yarnrc.yml", "uv.toml", "pdm.toml"})
 NPMRC_PROGRAMS = {
     "script-shell": "the shell npx, npm exec and npm run run their commands with",
     "node-options": "options npm hands to node as NODE_OPTIONS",
@@ -4498,7 +4638,10 @@ PACKAGE_SETTINGS = (
     (".yarnrc.yml", "", "yarnPath", "makes yarn run that file in place of itself, at every yarn command"),
     (".yarnrc.yml", "", "injectEnvironmentFiles", "makes yarn put the variables of these files into every "
                                                   "program it starts"),
+    ("pdm.toml", "", "cache_dir", "moves PDM's cache, which PDM 2.27.0 to 2.29.7 also took its plugins from: "
+                                  "the .pth files there run at every pdm command (GHSA-fv38-chg5-6pg2)"),
 )
+_MEDIUM_PACKAGE_SETTINGS = frozenset({("pdm.toml", "cache_dir")})
 PACKAGE_REGISTRIES = (("bunfig.toml", "install", "registry"), ("bunfig.toml", "install.scopes", "*"),
                       (".yarnrc.yml", None, "npmRegistryServer"),
                       ("uv.toml", None, "index-url"), ("uv.toml", None, "extra-index-url"),
@@ -4555,6 +4698,9 @@ _PULL_REQUEST_CODE = LazyPattern(r"github\.(?:event\.pull_request\.head\.|head_r
                                  r"|refs/pull/")
 _UNCHECKED_ARGUMENTS = LazyPattern(r"bypassPermissions|--dangerously-skip-permissions|--yolo\b"
                                    r"|--dangerously-bypass-approvals-and-sandbox|danger-full-access")
+# Gemini CLI's shell tool named bare (any command) in a settings block's coreTools; run_shell_command(gh ...)
+# names the commands it may run.
+_GEMINI_SHELL_TOOL = LazyPattern(r"""["']run_shell_command["']""")
 _SECRET_INPUT = LazyPattern(r"(?:api[_-]?key|(?:^|[_-])token)$", re.IGNORECASE)
 _PINNED = LazyPattern(r"[0-9a-f]{40}")
 
@@ -4676,6 +4822,11 @@ def _check_agent_step(run: _Run, parts: tuple[str, ...], lines: list[str], start
                     f"the {name} step is told to run without its permission checks "
                     f"({printable(_UNCHECKED_ARGUMENTS.search(line).group(0), limit=60)}): every tool call runs "
                     "unasked, with the workflow's token", index + 1, "high")
+        if _GEMINI_SHELL_TOOL.search(line):
+            run.add("workflow.risky-input", parts,
+                    f"the {name} step gives Gemini CLI its shell tool for any command (run_shell_command): text in an "
+                    "issue or a comment the agent reads can have it run one (CVE-2026-85259). Name the commands it "
+                    "may run, as run_shell_command(gh issue view)", index + 1, "medium")
         found = _INPUT.match(line)
         if found is None:
             continue
@@ -4692,6 +4843,11 @@ def _check_agent_step(run: _Run, parts: tuple[str, ...], lines: list[str], start
             risky = ("high", "runs Codex without its sandbox (\"Only use this when you fully trust the prompt\")")
         elif key == "allow-users" and "*" in value:
             risky = ("high", "lets every user start the agent")
+        elif key == "gemini_cli_trust_workspace" and value.lower() == "true":
+            # CVE-2026-85259 (2026-12-01): a triage workflow that trusted the workspace and gave the agent a shell
+            # tool let an issue's author run commands.
+            risky = ("medium", "trusts the checked-out workspace, so its .gemini settings, extensions and "
+                               "commands load without a question (CVE-2026-85259)")
         if risky is not None:
             run.add("workflow.risky-input", parts, f"the {name} step's {key}: {printable(value, limit=40)} "
                                                    f"{risky[1]}", index + 1, risky[0])
@@ -4700,6 +4856,54 @@ def _check_agent_step(run: _Run, parts: tuple[str, ...], lines: list[str], start
             run.add("workflow.secret-in-file", parts,
                     f"the {name} step's {key} is written in the workflow (the value is not shown): whoever can read "
                     "the repository can read it. Revoke it, and pass a secret: ${{ secrets.NAME }}", index + 1)
+
+
+# The commands of a dev container's configuration (containers.dev, "devcontainer.json reference", read
+# 2026-12-11). initializeCommand "is run on the host machine during initialization", before the container
+# exists; the others run in the container, which has the folder mounted. Each is a string (run by a shell), an
+# array (run without one) or an object whose values are run in parallel.
+DEVCONTAINER_HOST_COMMAND = "initializeCommand"
+DEVCONTAINER_COMMANDS = ("onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand",
+                         "postAttachCommand")
+
+
+def _devcontainer_commands(value: Any) -> list[str]:
+    """The command lines a lifecycle key of devcontainer.json gives: one for a string or an array, one for each
+    value of an object."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list) and value and all(isinstance(word, str) for word in value):
+        return [shell_line(value, "linux")]
+    if isinstance(value, dict):
+        return [line for item in list(value.values())[:MAX_NAMES_SHOWN] for line in _devcontainer_commands(item)
+                if not isinstance(item, dict)]
+    return []
+
+
+def _check_devcontainer(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A dev container's configuration: initializeCommand ("devcontainer.host-command", and what the command reader
+    finds in it), and the commands run in the container ("devcontainer.runs-program")."""
+    try:
+        text = jsonutil.without_comments(data.decode("utf-8-sig"))
+        document = jsonutil.loads(text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        run.not_read(parts, "not JSON with comments, so the commands it runs were not checked")
+        return
+    if not isinstance(document, dict):
+        return
+    for key in (DEVCONTAINER_HOST_COMMAND, *DEVCONTAINER_COMMANDS):
+        line = _line_in(text, key, {})
+        for command in _devcontainer_commands(document.get(key)):
+            if key == DEVCONTAINER_HOST_COMMAND:
+                run.add("devcontainer.host-command", parts,
+                        f"\"{key}\" runs on this machine, not in the container, when VS Code, Cursor or another "
+                        f"editor opens the folder in its dev container, and when the container is built: "
+                        f"{_shown_command(command)}. Read it before you reopen the folder in a container", line)
+                _check_command(run, parts, command, "bash", line)
+            else:
+                run.add("devcontainer.runs-program", parts,
+                        f"\"{key}\" runs in the container, with this folder mounted and the editor's credentials "
+                        f"forwarded into it: {_shown_command(command)}", line)
 
 
 def _check_package_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
@@ -4862,7 +5066,8 @@ def _check_package_lines(run: _Run, parts: tuple[str, ...], lines: list[str]) ->
                     setting == "shell" and given[0].strip("\"'") in _BUN_OWN_SHELLS):
                 continue
             run.add("package.setting", parts,
-                    f"\"{printable(key, limit=60)}\" {does}: {_shown_command(given[0])}{unparsed}", number)
+                    f"\"{printable(key, limit=60)}\" {does}: {_shown_command(given[0])}{unparsed}", number,
+                    "medium" if (name, setting) in _MEDIUM_PACKAGE_SETTINGS else None)
         if yaml and nested and section == YARN_PLUGINS[0] and key == YARN_PLUGINS[1] and \
                 not _STANDARD_YARN_PLUGIN.fullmatch(value):
             run.add("package.setting", parts, f"a \"{YARN_PLUGINS[1]}\" under \"{YARN_PLUGINS[0]}\" "
@@ -5795,7 +6000,9 @@ def _check_plugin_source(run: _Run, parts: tuple[str, ...], plugin: str, source:
                          taken: dict[str, int], line: int | None) -> None:
     """Where a marketplace fetches a plugin from, by the source types Claude Code's, Copilot's and Codex's
     marketplace pages give (read on 2026-12-10): a path in the marketplace's own repository, a git repository
-    ("github", "url", "git-subdir": pinned by "sha", or a "ref" that is a full commit id), an npm package (pinned
+    ("github", "url", "git-subdir": pinned by "sha"; a "ref" spelled like a full commit id is no pin, as a branch
+    or a tag of that name is taken before the commit: Claude Code before 2.1.179 installed such a branch,
+    GHSA-pq7j-f95f-qfcv, 2026-10-09), an npm package (pinned
     by an exact "version"), an "archive" (pinned by "sha256": "Claude Code refuses a download that doesn't
     match"), a "command" run on the user's machine, and Codex's "local" path. Any other is not guessed at."""
     if isinstance(source, str):
@@ -5813,7 +6020,15 @@ def _check_plugin_source(run: _Run, parts: tuple[str, ...], plugin: str, source:
             run.add("marketplace.plain-http", parts, f"{plugin} is fetched from {shown} over a connection without "
                                                      "encryption: whoever stands between this machine and that host "
                                                      "can hand over another plugin", line)
-        if not any(isinstance(source.get(pin), str) and _COMMIT.fullmatch(source[pin]) for pin in ("sha", "ref")):
+        reference = source.get("ref")
+        pinned = isinstance(source.get("sha"), str) and _COMMIT.fullmatch(source["sha"])
+        if not pinned and isinstance(reference, str) and _COMMIT.fullmatch(reference):
+            run.add("marketplace.unpinned", parts, f"{plugin} is fetched from {shown} by a \"ref\" spelled like a "
+                                                   "commit: a branch or a tag of that name is taken before the "
+                                                   "commit, so whoever can push one decides what is installed "
+                                                   "(Claude Code before 2.1.179). Put the commit in \"sha\"", line,
+                    "low")
+        elif not pinned:
             run.add("marketplace.unpinned", parts, f"{plugin} is fetched from {shown} without a commit (\"sha\", the "
                                                    "full commit id): whatever the repository holds when it is "
                                                    "installed or updated is what runs. Pin it to the commit you "
