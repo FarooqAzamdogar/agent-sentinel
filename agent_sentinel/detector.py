@@ -2735,6 +2735,20 @@ def _opaque_token_finding(text: str) -> Finding | None:
     any other (see `_matching_views`). Nor is a run of one case of letters
     without digits (a long word, a path) or of letters only.
     """
+    found = _opaque_tokens(text)
+    if not found:
+        return None
+    start, end = min(found.values())
+    return Finding("opaque_token", "medium" if len(found) > 1 else "low", _excerpt(text, start, end))
+
+
+def opaque_tokens(text: str) -> frozenset[str]:
+    """The different opaque tokens in `text` (see `_opaque_token_finding`): for counting them over a server's tools."""
+    return frozenset(_opaque_tokens(text)) if isinstance(text, str) else frozenset()
+
+
+def _opaque_tokens(text: str) -> dict[str, tuple[int, int]]:
+    """Each different opaque token in `text`, with where it first is."""
     found: dict[str, tuple[int, int]] = {}
     taken: list[tuple[int, int]] = []  # where a hash and its blob are, each time
     for match in itertools.islice(_OPAQUE_HASH.finditer(text), _MAX_OPAQUE_RUNS):
@@ -2747,10 +2761,7 @@ def _opaque_token_finding(text: str) -> Finding | None:
             continue  # the run of a hash and its blob ("sha384-..."), found above
         if run not in found and _looks_like_data(run) and not _decodes_to_text(run):
             found[run] = match.span()
-    if not found:
-        return None
-    start, end = min(found.values())
-    return Finding("opaque_token", "medium" if len(found) > 1 else "low", _excerpt(text, start, end))
+    return found
 
 
 def _looks_like_data(run: str) -> bool:

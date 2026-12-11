@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.30.0 (2026-12-11)
+
+This release adds up opaque data over a server's tools. Everything written by 0.29.0 keeps working.
+
+### New
+
+- **The proxy notes opaque data spread over a server's tools**: when two or more tools of one `tools/list` carry an `opaque_token` (a hash with its blob, or a long run that decodes to no text) in their definitions, it writes an audit note (event `opaque_shares`) naming them and a line on stderr that suggests `--new-entries withhold`, once for each set of tools. Each tool's own finding stays low; two tools of one server carrying such data is the shape of ShareLock, whose shares wait for a tool a later update adds. Nothing is removed. `detector.opaque_tokens(text)` gives the different tokens of a text.
+
+### Changes that may need action
+
+- None.
+
 ## 0.29.0 (2026-12-11)
 
 This release reports data hidden in tool descriptions as checksums. Everything written by 0.28.0 keeps working.

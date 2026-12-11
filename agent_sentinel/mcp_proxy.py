@@ -426,13 +426,13 @@ from .policy import (
     SchemaChecks,
 )
 from .policy_errors import file_error_message, type_name
-from .detector import METADATA, SEVERITY_ORDER, max_severity, scan_views
+from .detector import METADATA, SEVERITY_ORDER, max_severity, opaque_tokens, scan_views
 from .session import (
     GROUP_NAME_RULE, JOINED, NEW_RUN, REPLACED, GroupJoin, GroupSessionStore, SessionStateError, group_name,
 )
 from .textutil import (
     MAX_CONTAINERS, UnscannableError, clean_for_forwarding, clean_value_for_forwarding, printable, text_views,
-    tool_parameters,
+    texts_in, tool_parameters,
 )
 
 # How long a tool call waits for an in-flight tools/list reply to be checked.
@@ -1500,6 +1500,7 @@ class Proxy:
         # names one of the server's own tools is not taken for shadowing (_foreign_tools), and so that a call
         # to a tool no list showed is refused (_was_listed). Guarded by `_state`.
         self._listed_tools: set[str] = set()
+        self._opaque_shares_noted: set[tuple[str, ...]] = set()  # the sets of tools _note_opaque_shares recorded
         # The parameter names of the tools let through (at most MAX_KNOWN_NAMES): a result or error that orders
         # a credential file into one of them is high (Firewall.check_result's parameter_names). Guarded by `_state`.
         self._parameter_names: set[str] = set()
@@ -4388,6 +4389,8 @@ class Proxy:
                 self._clean_icons_of(item, f"'{_label(name) if _is_name(name) else '?'}' in the {items_key} list")
         collisions, repeats = self._name_collisions(items, items_key)
         foreign = self._foreign_tools(items) if items_key == "tools" else frozenset()
+        if items_key == "tools":
+            self._note_opaque_shares(items)
         kept = []
         for position, item in enumerate(items):
             if position in repeats:
@@ -4405,6 +4408,37 @@ class Proxy:
         if items_key == "tools":
             kept = self._without_blocked_tools(kept)
         return kept
+
+    def _note_opaque_shares(self, tools: list[Any]) -> None:
+        """Record when two or more tools of the list carry opaque tokens (detector.opaque_tokens) in their definitions.
+
+        ShareLock (2026) cut a poisoned instruction into base64 "checksums"
+        spread one to a tool, for a tool a later update adds to join them.
+        Each tool's own finding is low; two tools of one server carrying such
+        data is what the attack looks like. A note in the audit log and a line
+        on stderr, once for each set of tools; nothing is removed: integrity
+        hashes look the same, and pins (with --new-entries withhold) are what
+        stop the tool the update adds.
+        """
+        carrying = []
+        for tool in tools[:MAX_CONTAINERS]:
+            if not isinstance(tool, dict) or not _is_name(tool.get("name")):
+                continue
+            if any(opaque_tokens(text) for text in texts_in(tool, keys=False)):
+                carrying.append(_label(tool["name"]))
+        if len(carrying) < 2:
+            return
+        names = tuple(sorted(carrying))
+        with self._state:
+            if names in self._opaque_shares_noted or len(self._opaque_shares_noted) >= MAX_KNOWN_NAMES:
+                return
+            self._opaque_shares_noted.add(names)
+        shown = ", ".join(f"'{name}'" for name in names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        text = (f"{len(names)} tools of the server carry data no reader can read in their definitions (opaque_token): "
+                f"{shown}. A poisoned instruction can be spread over tools so, for a tool added later to join it; "
+                "keep new tools out until reviewed (--new-entries withhold)")
+        self._firewall.note("tools", text, event="opaque_shares")
+        self._report(text, limit=1000)
 
     def _foreign_tools(self, tools: list[Any]) -> frozenset[str]:
         """The names of other servers' tools, for the shadowing check of this list's descriptions.
