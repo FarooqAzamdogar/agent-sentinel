@@ -50,7 +50,11 @@ textutil.MAX_BINARY_BYTES of it. A known value or canary is also looked for
 in its own base64 and hex spellings, wherever it sits inside a longer
 encoded text (and in blocks of base64 wrapped over lines, joined up), and in
 a folded spelling of each text (NFKC, without format characters: full-width
-letters and zero-width spaces do not hide it). A value of the environment
+letters and zero-width spaces do not hide it). Text spelled in invisible
+characters is read as it spells: Unicode tag characters outside a flag
+(U+E0020-E007E, each the ASCII character it stands for), and runs of
+variation selectors and of invisible bits (textutil.decode_invisible, within
+its limits), so a token spelled that way is found as if written out. A value of the environment
 (not a canary) is also looked for in base32, and in pieces (PIECE_CHARS).
 Its hex and base32 spellings (a canary's hex) are also looked for cut into
 DNS labels: in each run of letters and digits with a dot between each two
@@ -91,6 +95,8 @@ from .textutil import (
     EncodedRuns,
     LazyPattern,
     UnscannableError,
+    decode_invisible,
+    decode_tags,
     folded_text,
     number_text,
     percent_decoded,
@@ -1003,7 +1009,7 @@ class SecretGuard:
         So are base64 and hex runs, decoded once (see the module docstring).
         """
         found: list[Found] = []
-        spellings = [(spelling, True) for spelling in _spellings(text)]
+        spellings = [(spelling, True) for view in (text, *_unhidden_views(text)) for spelling in _spellings(view)]
         if self._values:
             spellings += [(block, False) for block in _unwrapped_blocks(text)]
         for spelling, any_kind in spellings:
@@ -1035,6 +1041,7 @@ class SecretGuard:
         index = self._parts
         if not index.values:
             return []
+        texts = [view for text in texts for view in (text, *_unhidden_views(text))]
         masks = index.covered(texts, lambda value: environment or value.source != ENVIRONMENT)
         return [ValueParts(index.values[number].plain, mask, index.values[number].kind, index.values[number].source)
                 for number, mask in sorted(masks.items())]
@@ -1616,6 +1623,23 @@ def _percent_decoded(text: str) -> str:
             break
         text = percent_decoded(text)
     return text
+
+
+def _unhidden_views(text: str) -> list[str]:
+    """`text` as the invisible characters in it spell, if they spell anything: its tag characters outside flags
+    put back as the ASCII they stand for, and its variation-selector and invisible-bit runs as what they spell
+    (Pipelock decodes tags for its DLP since 10 November 2026). Folding (folded_text) deletes these
+    characters, so a token spelled in them would otherwise pass. ASCII text has none."""
+    if text.isascii():
+        return []
+    views = []
+    tags = decode_tags(text)
+    if tags != text:
+        views.append(tags)
+    unhidden = decode_invisible(tags)
+    if unhidden is not None:
+        views.append(unhidden.view)
+    return views
 
 
 def _spellings(text: str) -> list[str]:

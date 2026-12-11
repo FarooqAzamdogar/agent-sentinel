@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.31.0 (2026-12-11)
+
+This release closes two ways past the command reader and one past the secret guard. Everything written by 0.30.0 keeps working.
+
+### New
+
+- **git's output files are write targets**: `--output=<file>` of `git diff`, `log`, `show` and the rest of the family (any unambiguous start of the option, as git takes it), `git format-patch -o`/`--output-directory`, `git archive -o`/`--output` and `git bundle create <file>`. With `--format=format:<text>`, git log writes any text to any file, so `git log -1 --format=format:{...} --output=.claude/settings.json` was let through by `claude-code` as an ordinary read. It is now `config_write` (asked about by `claude-code`, as `echo x > .claude/settings.json` is), a write into an autostart folder is `persistence`, and a line that runs the file it wrote is `obfuscation`. This was the "file-writing git command" step of Codex's GHSA-2frj-4qr5-m2rf (September 2026). `git diff --output=out.patch` stays ordinary.
+- **PowerShell's stop-parsing token `--%` makes a line unreadable.** After it PowerShell passes the rest of the line to the program as it is, up to a newline or `|` and past `;`, which the reader had read as more PowerShell (`git --% log ...` was an ordinary `git`). Every template refuses or asks about unreadable lines.
+- **The secret guard reads text spelled in invisible characters.** Unicode tag characters outside a flag are read as the ASCII they stand for, and runs of variation selectors and invisible bits as the detector reads them. A GitHub token spelled in tag characters inside a `WebFetch` URL passed `claude-code-strict`; it is now refused by the rule `secrets`, its arguments are left out of the audit log, and tag-spelled parts of a known value count toward `secrets.split_across_calls`. Flags made of tag characters are left as they are.
+
+### Changes that may need action
+
+- A `git ... --output=<protected file>` line, and a PowerShell line with a bare `--%`, are now asked about or refused where they were allowed.
+
 ## 0.30.0 (2026-12-11)
 
 This release adds up opaque data over a server's tools. Everything written by 0.29.0 keeps working.
