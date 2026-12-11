@@ -1034,18 +1034,22 @@ def run(args: argparse.Namespace) -> int:
         extras.claude_code += grok_lines(settings)
         extras.claude_locks = claude_lock_lines(settings, managed)
         extras.claude_code += repository_program_lines(settings)
+    installed = plugins.installed(
+        disabled=frozenset(name for item in settings if item.scope == "user" and isinstance(item.document, dict)
+                           for name, on in _plugin_switches(item.document) if on is False))
     state = control_plane.claude_state() if saved is not None or args.save_baseline else None
     if state is not None and state.error:
         extras.baseline_warnings.append(f"Claude Code's {shown_path(state.path)} cannot be read ({state.error}), so "
                                         "the servers it holds are not compared")
     if saved is not None:
         extras.baseline_file = full_path(args.baseline)
-        current = baseline_items(reports, settings, saved.key, state)
+        current = baseline_items(reports, settings, saved.key, state, installed)
         extras.drift = doctor_baseline.described(doctor_baseline.changes(saved.items, current))
     if args.save_baseline:
         target = Path(full_path(args.save_baseline))
         key = doctor_baseline.new_key()
-        doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state)))
+        doctor_baseline.save(target, doctor_baseline.Baseline(key, baseline_items(reports, settings, key, state,
+                                                                                  installed)))
         extras.saved_baseline = str(target)
     extras.codex = codex_lines(args.codex_version) + codex_setting_lines()
     extras.copilot = copilot_lines(args.copilot_version)
@@ -1058,9 +1062,7 @@ def run(args: argparse.Namespace) -> int:
     extras.qwen = qwen_lines()
     switched_off = switched_off or any(line.level == "fail" for line in extras.qwen)
     # A plugin's server or hook is a warning, as a Desktop Extension is: the exit code stays what it was.
-    extras.plugins, extras.plugin_servers, extras.plugin_hooks = plugin_lines(plugins.installed(
-        disabled=frozenset(name for item in settings if item.scope == "user" and isinstance(item.document, dict)
-                           for name, on in _plugin_switches(item.document) if on is False)))
+    extras.plugins, extras.plugin_servers, extras.plugin_hooks = plugin_lines(installed)
     code = EXIT_FAIL if extras.drift or switched_off or extras.stopped else exit_code(reports, policies)
     if args.format == "json":
         print(json_document(as_json(reports, policies, shared, code, extras)))
@@ -2426,10 +2428,19 @@ def _hook_policy(path: str, lines: list[Line]) -> list[tuple[str, Policy]]:
 
 
 def baseline_items(reports: list[ConfigReport], settings: list[control_plane.SettingsFile], key: bytes,
-                   state: control_plane.SettingsFile | None = None) -> dict[doctor_baseline.Where, str]:
+                   state: control_plane.SettingsFile | None = None,
+                   installed: plugins.Installed | None = None) -> dict[doctor_baseline.Where, str]:
     """What --save-baseline records and --baseline compares: every configuration's servers, Claude Code's
-    settings, and the servers and switches of its ~/.claude.json (`state`, control_plane.claude_state)."""
+    settings, the servers and switches of its ~/.claude.json (`state`, control_plane.claude_state), the
+    plugins and extensions installed (`installed`, plugins.installed), and the hook files of the other hosts
+    (host_hook_files)."""
     items: dict[doctor_baseline.Where, str] = {}
+    if installed is not None:
+        items.update(doctor_baseline.plugin_items(key, installed))
+    for host, path in host_hook_files():
+        document, error = _hook_file(path)
+        items.update(doctor_baseline.hook_file_items(key, host, str(path), document, error))
+    items.update(_codex_switch_items(key))
     if state is not None:
         items.update(doctor_baseline.claude_state_items(key, str(state.path), state.document, state.error))
     for report in reports:
@@ -2441,6 +2452,66 @@ def baseline_items(reports: list[ConfigReport], settings: list[control_plane.Set
         items.update(doctor_baseline.settings_items(key, str(settings_file.path), settings_file.document,
                                                     settings_file.error))
     return items
+
+
+# How many files of one Copilot hooks folder --baseline records (Copilot reads every .json file in it).
+MAX_HOOK_FOLDER_FILES = 1000
+
+
+def host_hook_files(cwd: Path | None = None) -> list[tuple[str, Path]]:
+    """The hooks and settings files of Codex, GitHub Copilot, Cursor, Gemini CLI and Qwen Code that are there for
+    this account and in this folder, for --baseline: each host's own (its hook_files), and every .json file of
+    Copilot's two hooks folders. A file whose folder cannot be worked out (no home folder) is left out; so are
+    the system's files (an administrator's policy hooks, Cursor's enterprise file)."""
+    from . import codex_config, copilot_config, cursor_config, gemini_config, qwen_config  # here: --baseline only
+
+    here = cwd if cwd is not None else Path.cwd()
+    found: list[tuple[str, Path]] = []
+    for host, module in (("codex", codex_config), ("cursor", cursor_config), ("gemini", gemini_config),
+                         ("qwen", qwen_config)):
+        for written in module.hook_files():
+            if written.startswith("~"):
+                continue
+            path = Path(written) if Path(written).is_absolute() else here / written
+            if os.path.lexists(path):
+                found.append((host, path))
+    user = copilot_config.copilot_home()
+    folders = [user / copilot_config.HOOKS_FOLDER] if user is not None else []
+    folders.append(here.joinpath(*copilot_config.PROJECT_HOOKS_FOLDER))
+    for folder in folders:
+        try:
+            names = sorted(name for name in os.listdir(folder) if name.lower().endswith(".json"))
+        except OSError:
+            continue
+        found += [("copilot", folder / name) for name in names[:MAX_HOOK_FOLDER_FILES]]
+    return found
+
+
+def _codex_switch_items(key: bytes) -> dict[doctor_baseline.Where, str]:
+    """The items of the user's Codex config.toml that decide which hooks run: its [hooks] tables (the hooks the
+    user approved) and [features] hooks (the switch). Nothing else of that file: it changes for other reasons."""
+    from . import codex_config  # here: --baseline only
+
+    folder = codex_config.codex_home()
+    path = folder / codex_config.CONFIG_FILE if folder is not None else None
+    if path is None or not os.path.lexists(path):
+        return {}
+    tables, error = codex_config.read_toml_file(path)
+    if tables is None:
+        return doctor_baseline.hook_file_items(key, "codex", str(path), None, error)
+    features = tables.get("features")
+    chosen: dict[str, Any] = {"hooks": tables["hooks"]} if "hooks" in tables else {}
+    if isinstance(features, dict) and "hooks" in features:
+        chosen["features.hooks"] = features["hooks"]
+    return doctor_baseline.hook_file_items(key, "codex", str(path), chosen, None)
+
+
+def _hook_file(path: Path) -> tuple[Any, str | None]:
+    """A hook file's JSON document, or (None, why) when it cannot be read with certainty."""
+    try:
+        return read_config(path).document, None
+    except ConfigError as exc:
+        return None, printable(str(exc).splitlines()[0] if str(exc) else "", limit=200)
 
 
 def exit_code(reports: list[ConfigReport], policies: dict[str, PolicyReport]) -> int:

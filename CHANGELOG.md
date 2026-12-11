@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.18.0 (2026-12-11)
+
+This release widens `doctor --baseline` to what a plugin update or another agent's hook file can change behind your back. Everything written by 0.17.0 keeps working; a baseline saved by 0.17.0 still loads, and the first comparison reports the new items as added, so save it again once.
+
+### New
+
+- **`doctor --baseline` records the plugins and extensions installed for you**: every file of each one's folder (its path, size and SHA-256), each MCP server it starts and each hook, monitor and language server it has its host run. A plugin that updates in place and changes the script its hook runs, keeping its name and its hooks file, now fails the comparison (`changed the files of Claude Code plugin 'deploy@tools'`). HookPry (arXiv 2609.03884) compromised seven agent harnesses this way. A folder is read up to 5,000 files and 64 MiB; what is past that is counted.
+- **`doctor --baseline` records the other hosts' hook files**: Codex's `hooks.json` and the `[hooks]` and `[features] hooks` of its `config.toml`, every `.json` file of GitHub Copilot's hooks folders, Cursor's `hooks.json`, and the `hooks` and `hooksConfig` of Gemini CLI's and Qwen Code's `settings.json`, for you and in the current folder. Only names are printed, as before.
+
+### Changes that may need action
+
+- Save the baseline again after upgrading: a baseline saved before reports every installed plugin and every hook file as added.
+
 ## 0.17.0 (2026-12-11)
 
 This release adds an emergency stop: one command that makes every hook and every proxy refuse every tool call until a person lifts it in a terminal. Everything written by 0.16.0 keeps working.
