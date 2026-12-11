@@ -1092,6 +1092,10 @@ COVERAGE = (
              "Removed from the _meta of every result and message from the server, and said on stderr once, unless "
              "--allow-extension names the extension (monitor mode keeps them and says so). A listed tool whose "
              "inputSchema marks a file argument (x-mcp-file) is reported once (event tool_file_argument) and kept."),
+    Coverage("caching hints (ttlMs, cacheScope) of a result", "server", MODERN_ONLY, (REWRITTEN,),
+             "Kept on a server/discover, list or resources/read result passed as it came. On one the proxy "
+             "changed (an entry removed, content withheld or cleaned, a secret replaced) they become ttlMs 0 "
+             "and cacheScope private: the proxy's verdict of that moment is neither reused nor shared."),
     Coverage("notifications/events/* (Events extension)", "server", "2026-07-28 (extension)", (REFUSED,),
              "Outside the method table, as the client's events/* requests are: dropped as a notification outside "
              "the method table (see that row) unless --allow-method names it."),
