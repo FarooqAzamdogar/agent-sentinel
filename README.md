@@ -1934,6 +1934,7 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `suggest` | Draft exact-name rules from a monitor-mode log, as a diff. Writes only with `--out`. | `agent-sentinel suggest audit.jsonl --policy policy.json` |
 | `replay` | Decide every call of an audit log again under another policy, and list the calls whose verdict would change. Runs nothing, writes nothing. See [Replay a log under a new policy](#replay-a-log-under-a-new-policy). | `agent-sentinel replay audit.jsonl --policy new-policy.json` |
 | `audit verify` | Check that an audit log is as it was written: its hash chain and, with `--key-file`, its signatures. Exit code 1 when it is broken. `--format json` prints JSON. | `agent-sentinel audit verify audit.jsonl --key-file ~/.agent-sentinel/audit.key` |
+| `audit coverage` | Check that the hooks saw every tool call of a Claude Code session: each `tool_use` of the transcripts you give must have a record in the audit log. Exit code 1 when a call has none. `--format json` prints JSON. | `agent-sentinel audit coverage hook-audit.jsonl --transcript session.jsonl` |
 | `demo` | See the library and the proxy at work, in a temporary folder. `--keep DIR` writes the demo's policy and audit log to a new or empty folder of yours and leaves them there. | `agent-sentinel demo` |
 
 A few more details:
@@ -1987,7 +1988,7 @@ A few more details:
 - **`report` counts quick approvals.** When the log has `approval` records with `answer_seconds` (the proxy writes it since 0.8.0), a line says how many calls an approver approved, by approver, and how many of those answers came less than 3 seconds after the question was put: sooner than a person reads one. The dialog refuses such an approval; a `command:` approver is your own program and may be an automated check, so its answer stands and is counted here instead. In `--format json` the counts are under `approvals`. See [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) for what the count does not show.
 - **`suggest`** never loosens a block that has a reason (a deny rule, a secret, an injection, a refused approval, a command class, a schema check, a flow exception). It only proposes exact rules for tools that the default blocked. `--as ask` proposes `"action": "ask"` for each one instead of `allow`, `--no-limits` leaves `max_calls_per_minute` out of the proposal, and `--server NAME` reads only that server's calls from a log several servers share.
 - **`doctor --format json`** starts with `format_version` and has the same content as the text: per server its status, lines and `containment`, and at the top `advisories`, `bytecode` (the note about compiled bytecode described under [Performance](#performance), or null), `copilot_file` (the note that `COPILOT_HOME` is no full path, so Copilot's own MCP file was not looked at, or null), `control_plane`, `claude_code` (the lines of the Claude Code hooks section), `claude_code_locks` (the rows of Claude Code's own locks), `baseline`, `saved_baseline` and `baseline_warnings`. `doctor --baseline FILE` exits with 2 when FILE is missing or is not a baseline.
-- **`audit verify`** is described under [The audit log](#the-audit-log).
+- **`audit verify`** and **`audit coverage`** are described under [The audit log](#the-audit-log).
 
 ### Replay a log under a new policy
 
@@ -2034,7 +2035,7 @@ Decided then under this policy file: 0; under another: 4; naming no policy: 0.
 
 ### JSON output
 
-`check`, `test`, `validate`, `explain`, `report`, `replay`, `scan`, `inspect`, `audit verify`, `doctor` and `scan-repo` print JSON with `--format json`. Each document starts with `"format_version": 1` (`report --follow` gives one document a line, each with it); a later version that changes the meaning of a field it already has will raise the number. The fields of `doctor` and `scan-repo` are described with those commands. It is written as ASCII, so no character of a log or a server reaches the terminal as a control. The exit codes are those of the text output.
+`check`, `test`, `validate`, `explain`, `report`, `replay`, `scan`, `inspect`, `audit verify`, `audit coverage`, `doctor` and `scan-repo` print JSON with `--format json`. Each document starts with `"format_version": 1` (`report --follow` gives one document a line, each with it); a later version that changes the meaning of a field it already has will raise the number. The fields of `doctor` and `scan-repo` are described with those commands. It is written as ASCII, so no character of a log or a server reaches the terminal as a control. The exit codes are those of the text output.
 
 ### Exit codes
 
@@ -2048,7 +2049,7 @@ Every command follows this table:
 | 3 | `check` only: a person would be asked. |
 | 130 | Stopped with Ctrl+C. |
 
-What 1 means: `check` the call is blocked (or, with `--result`, the result withheld); `test` a case failed; `scan` and `scan-repo` a finding at or above the threshold; `inspect` the proxy would remove a tool, or with `--lock` the server differs from the lock; `doctor` a server is not protected, the hooks can be switched off, or something differs from `--baseline`; `pins diff` a change waits, `pins list --older-than` a pin is that old, and `pins accept`, `forget` or `renew` nothing was accepted, forgotten or renewed; `explain` no record matched; `replay` a verdict would change or a call or request could not be replayed; `audit verify` the chain is broken, missing or only partly checked (see `--allow-unchecked`). `validate`, `schema`, `report`, `suggest`, `init`, `clients`, `wrap`, `unwrap`, `hook install`, `hook uninstall` and `demo` exit with 0 or 2.
+What 1 means: `check` the call is blocked (or, with `--result`, the result withheld); `test` a case failed; `scan` and `scan-repo` a finding at or above the threshold; `inspect` the proxy would remove a tool, or with `--lock` the server differs from the lock; `doctor` a server is not protected, the hooks can be switched off, or something differs from `--baseline`; `pins diff` a change waits, `pins list --older-than` a pin is that old, and `pins accept`, `forget` or `renew` nothing was accepted, forgotten or renewed; `explain` no record matched; `replay` a verdict would change or a call or request could not be replayed; `audit verify` the chain is broken, missing or only partly checked (see `--allow-unchecked`); `audit coverage` a tool call has no record, or a transcript line could not be read. `validate`, `schema`, `report`, `suggest`, `init`, `clients`, `wrap`, `unwrap`, `hook install`, `hook uninstall` and `demo` exit with 0 or 2.
 
 Two commands are run by a client rather than by a person, and answer it in its own terms: `proxy` exits with 2 when it does not start the server, and otherwise with the server's own exit code; `hook HOST` uses the exit codes of its host (Claude Code takes 2 as a refusal), described with each host above.
 
@@ -2944,6 +2945,28 @@ A log that a writer rotates while it is being read is never judged on half a fil
 ### Refusing what cannot be recorded
 
 By default a log that cannot be written does not stop anything. With `--audit-required`, the proxy does not start when the log cannot be written, and afterwards it refuses every call, approval and result whose record cannot be written. The agent is told `the call could not be checked, so it was not made (ref ...)`. The hook has the same option. It covers decisions, not notes: a `cleaned`, `config_change` or `session_group` note that cannot be written is dropped with one warning.
+
+### Did the hooks see every call?
+
+A record shows that the hook saw a call. A call the hook never saw leaves nothing, and the log cannot show its absence: a hook that was switched off for a while, removed from the settings, not installed for one tool, or writing to another log looks the same as a quiet session. Claude Code keeps its own record of every tool call, the session's transcript (a JSON lines file under `~/.claude/projects/`), and each call there has an id (`toolu_...`) that the hook writes into its records as the `call_id`. `audit coverage` compares the two:
+
+```
+agent-sentinel audit coverage ~/.agent-sentinel/hook-audit.jsonl --transcript SESSION.jsonl
+```
+
+```
+Transcripts: 1 file(s), 3 tool call(s) in 1 session(s).
+Audit log: 2 record(s); 2 of the calls have one.
+[fail] 1 tool call(s) the audit log has no record of: the hooks did not see them (switched off, removed, not installed for the tool or the session, or writing another log).
+  2026-12-11T10:03:00.000Z  Bash  toolu_01Example3  session 8f14e45f-ceea-467a-9575-0c1a2b3c4d5e
+```
+
+- Give `--transcript` once for each file, such as a subagent's transcript. The command reads only the files it is given, never Claude Code's folders itself.
+- `--ignore-tool NAME` leaves out the calls of a tool the hooks are not installed for on purpose.
+- Exit code 0 when every call has a record; 1 when a call has none, or when a transcript line cannot be read (not JSON, or longer than 64 MiB), since its calls cannot be checked. A last line still being written is skipped. 2 for a usage error or a file that cannot be read.
+- It lists the first 50 calls without a record; `--format json` gives `calls`, `with_record`, `ignored`, `records`, `unreadable_lines` and the first 50 under `unseen`.
+- It reads the records as `report` does, without checking the chain: run `audit verify` for that. A record shows that the hook saw a call, not what it decided.
+- Only Claude Code writes a transcript with the ids the hook records. The proxy's records name the MCP request's own id, not the model's.
 
 ### Limits of the audit log
 

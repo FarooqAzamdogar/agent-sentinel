@@ -1322,12 +1322,12 @@ agent-sentinel scan page.html</code></pre>
         <p class="section__lead">Each command, each hook, the library, the GitHub Action and the pre-commit hook, with one line on what it does, the example it was run on, and <span class="hl">the output it really printed</span>. A script ran every example and wrote this section from what each one printed: no output here was typed by hand.</p>
       </header>
 <!-- tools:begin (written by: python tests/tool_examples.py --write-site; do not edit by hand) -->
-<p class="tools__summary" data-recorded-on="win32">45 examples of 44 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
+<p class="tools__summary" data-recorded-on="win32">46 examples of 45 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
 <p class="tools__summary">In the outputs, the temporary folder is written <code>&lt;tmp&gt;</code>, the Python that ran them <code>python</code>, and refs, times, hashes, random ids and the version are masked. Each output is cut to the lines that matter, by a rule of its example; nothing else is changed.</p>
 <div class="tools__controls" data-tools-controls>
 <div class="tools__chips" role="group" aria-label="Show one kind of tool">
-<button type="button" class="chip-btn" data-tools-group="all" aria-pressed="true">All <span class="chip-btn__n">45</span></button>
-<button type="button" class="chip-btn" data-tools-group="commands" aria-pressed="false">Commands <span class="chip-btn__n">34</span></button>
+<button type="button" class="chip-btn" data-tools-group="all" aria-pressed="true">All <span class="chip-btn__n">46</span></button>
+<button type="button" class="chip-btn" data-tools-group="commands" aria-pressed="false">Commands <span class="chip-btn__n">35</span></button>
 <button type="button" class="chip-btn" data-tools-group="hooks" aria-pressed="false">Hooks <span class="chip-btn__n">6</span></button>
 <button type="button" class="chip-btn" data-tools-group="library" aria-pressed="false">Library <span class="chip-btn__n">3</span></button>
 <button type="button" class="chip-btn" data-tools-group="ci" aria-pressed="false">CI <span class="chip-btn__n">2</span></button>
@@ -2402,6 +2402,30 @@ Last record: seq 11, hash &lt;sha256&gt;. Records cut from the end of the log ca
   Policies: the records about a decision name 1 policy file(s), by the start of each one&#x27;s SHA-256: 9d04c4559e3a in 7.
 BROKEN: line 5: 1 record(s) are missing before it (seq 4 to 4)
 Last record: seq 11, hash &lt;sha256&gt;. Records cut from the end of the log cannot be detected: keep these two values somewhere the agent cannot write, and compare later.</code></pre>
+</div>
+</div>
+</details>
+</li>
+<li class="tool" id="tool-audit-coverage">
+<div class="tool__head">
+<h4 class="tool__name"><code>audit coverage</code></h4>
+<span class="tool__result"><span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>finding</span><span class="tool__exit">exit code 1</span></span>
+</div>
+<p class="tool__does">Checks that the hooks saw every tool call of a Claude Code session: each call in the transcript must have a record in the audit log.</p>
+<div class="code tool__cmd">
+<div class="code__bar"><span class="code__label">Command</span></div>
+<pre tabindex="0"><code>$ agent-sentinel audit coverage hook-audit.jsonl --transcript session.jsonl</code></pre>
+</div>
+<details class="tool__more">
+<summary><span class="tool__show">Show the real output</span><span class="tool__hide">Hide the output</span><svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+<div class="tool__body">
+<p class="tool__case"><span class="tool__label">The example</span> A session whose hooks were switched off before its third call.</p>
+<div class="code tool__out">
+<div class="code__bar"><span class="code__label">Output</span></div>
+<pre tabindex="0"><code>Transcripts: 1 file(s), 3 tool call(s) in 1 session(s).
+Audit log: 2 record(s); 2 of the calls have one.
+[fail] 1 tool call(s) the audit log has no record of: the hooks did not see them (switched off, removed, not installed for the tool or the session, or writing another log).
+  &lt;time&gt;  Bash  toolu_01Example3  session 8f14e45f-ceea-467a-9575-0c1a2b3c4d5e</code></pre>
 </div>
 </div>
 </details>

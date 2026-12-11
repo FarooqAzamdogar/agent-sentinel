@@ -1,5 +1,8 @@
 """`agent-sentinel audit verify FILE [FILE ...] [--key-file K]`: check an audit log's hash chain.
 
+(`agent-sentinel audit coverage`, which checks that the hooks saw every tool call of a Claude Code
+transcript, is in cli_audit_coverage.py.)
+
     agent-sentinel audit verify audit.jsonl
     agent-sentinel audit verify audit.jsonl --key-file ~/.agent-sentinel/audit.key
     agent-sentinel audit verify audit.jsonl.1 audit.jsonl.2 audit.jsonl     (rotated files, oldest first)
@@ -42,6 +45,7 @@ import argparse
 import os
 import re
 
+from . import cli_audit_coverage
 from .audit_chain import (
     BROKEN,
     EMPTY,
@@ -68,7 +72,8 @@ from .cli_common import (
 )
 from .textutil import printable
 
-HELP = "check an audit log's hash chain and MACs (audit verify FILE [--key-file K])"
+HELP = ("check an audit log's hash chain and MACs (audit verify FILE [--key-file K]), or that the hooks saw "
+        "every tool call of a Claude Code transcript (audit coverage LOG --transcript FILE)")
 DESCRIPTION = (
     "Check that an audit log is as it was written: every record links to the one before it (seq, prev, hash) "
     "and, with --key-file, carries the right MAC."
@@ -105,7 +110,7 @@ _ROTATED_NAME = re.compile(r"(.+)\.([1-9][0-9]{0,4})", re.DOTALL)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    commands = parser.add_subparsers(dest="audit_command", required=True, metavar="{verify}")
+    commands = parser.add_subparsers(dest="audit_command", required=True, metavar="{verify,coverage}")
     verify = commands.add_parser(
         "verify", help="check the hash chain (and with --key-file the MACs) of one log, or of rotated files in order",
         description=DESCRIPTION, epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -120,9 +125,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "start, or records from a process that could not read it): records removed where the "
                              "chain cannot reach are then not detected")
     add_format_option(verify)
+    coverage = commands.add_parser(
+        "coverage", help=cli_audit_coverage.HELP, description=cli_audit_coverage.DESCRIPTION,
+        epilog=cli_audit_coverage.EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cli_audit_coverage.add_arguments(coverage)
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.audit_command == "coverage":
+        return cli_audit_coverage.run(args)
     key = None
     if args.key_file is not None:
         try:
