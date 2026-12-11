@@ -605,7 +605,10 @@ class ValuesTheUserTyped(HookTest):
         self.prompt("Mail the report to bob@corp.example, account DE89 3704 0044 0532 0130 00")
         text = self.session_file.read_text(encoding="ascii")
         self.assertNotIn("bob", text)
-        self.assertNotIn("3704", text)
+        # Long runs of the account's digits, and its letters in capitals: the keyed hashes are lower-case hex,
+        # so a short run such as "3704" turns up in one of them now and then.
+        for written in ("DE89", "3704 0044", "370400440532"):
+            self.assertNotIn(written, text)
         document = json.loads(text)
         self.assertEqual(document["version"], FILE_VERSION)
         self.assertEqual(document["prompt_count"], 1)
