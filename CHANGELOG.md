@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.42.0 (2026-12-11)
+
+This release lets the `postgres` pack refuse statements that leave the database. Everything written by 0.41.0 keeps working.
+
+### New
+
+- **SQL side effects** (`postgres` pack): a second rule on `query` refuses `COPY`, `DO`, `CALL`, `LOAD`, `NOTIFY`, `COMMIT`, `END` and `ABORT` at the start of a statement, and calls of functions that read the server's files, open a connection to another host, signal other sessions or run SQL given as text (`dblink`, `pg_read_file`, `pg_ls_dir`, `http_get`, `query_to_xml` ...). Text inside quotes, dollar quotes and comments is passed over, read with `standard_conforming_strings` both on and off. The pattern reads any text in one pass.
+
+### Changes that may need action
+
+- A policy written by `init --pack postgres` before 0.42 has only the one-statement rule; write it again to get the new one.
+
 ## 0.41.0 (2026-12-11)
 
 This release judges a write tool's path where its links lead. Everything written by 0.40.0 keeps working.

@@ -65,10 +65,55 @@ FROM_SOURCE = "written from the server's source code, not run against it"
 #   one_statement SQL that a server runs inside a read-only transaction: text after a ";" is refused,
 #                 because a second statement can end that transaction and write. A ";" inside a quoted
 #                 text is refused with it; the pattern does not read SQL.
-ARGUMENT_CHECKS = ("url", "saved_file", "one_statement")
+#   sql_side_effects  PostgreSQL that leaves the database (since 0.42): a statement that runs a program,
+#                 loads a library, ends the transaction or sends a notice (COPY, DO, CALL, LOAD, NOTIFY,
+#                 COMMIT), and a call of a function that reads the server's files, opens a connection to
+#                 another host, signals other sessions or runs SQL text (SQL_SIDE_EFFECT_FUNCTIONS). Text
+#                 inside quotes, dollar quotes and comments is passed over, read both as a server with
+#                 standard_conforming_strings on and off reads it (SQL_SIDE_EFFECT_PATTERN).
+ARGUMENT_CHECKS = ("url", "saved_file", "one_statement", "sql_side_effects")
 # One statement, with nothing but white space after its ";". Each ";" is tried once and the white space
 # after it read once, so a long value costs its length.
 SECOND_STATEMENT_PATTERN = r";\s*\S"
+
+# The pieces PostgreSQL's lexer splits a statement into, each written so that a text splits into them in one
+# way only: the pattern then tries each piece once, and a long value costs its length. A piece the lexer
+# would end later (a nested comment) ends sooner here, so more of the text is read as code, never less.
+_SQL_LINE_COMMENT = r"--[^\n\r]*(?![^\n\r])"  # PostgreSQL ends one at a carriage return too
+_SQL_BLOCK_COMMENT = r"/\*(?:(?!\*/)[\s\S])*\*/"
+_SQL_IDENTIFIER = r'"(?:[^"]|"")*"(?!")'
+_SQL_DOLLAR_QUOTE = r"\$((?:[^\W\d]\w*)?)\$(?:(?!\$\1\$)[\s\S])*\$\1\$"
+_SQL_PARAMETER = r"\$\d+(?!\d)"
+_SQL_DOLLAR = r"\$(?!\d)(?!(?:[^\W\d]\w*)?\$)"
+_SQL_WORD = r"\w[\w$]*(?![\w$])"  # a name or a keyword, $ included, read whole
+_SQL_STANDARD_TEXT = r"'(?:[^']|'')*'(?!')"
+_SQL_ESCAPED_TEXT = r"'(?:[^'\\]|\\[\s\S]|'')*'(?!')"
+_SQL_OTHER = r"[^\w'\"$/-]|-(?!-)|/(?!\*)"
+# Statements that leave the read-only transaction's bounds, at the start of the text.
+SQL_SIDE_EFFECT_STATEMENTS = ("copy", "do", "call", "load", "notify", "commit", "end", "abort")
+# Functions that read the server's files, connect elsewhere, signal other sessions, or run SQL given as text
+# (which a quote would hide). "u&" starts a name written with escapes, which could spell any of them.
+SQL_SIDE_EFFECT_FUNCTIONS = (
+    r"dblink\w*", "pg_read_file", "pg_read_binary_file", r"pg_ls_\w+", "pg_stat_file", r"pg_file_\w+",
+    "lo_import", "lo_export", "pg_notify", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf",
+    "pg_rotate_logfile", "pg_promote", r"http(?:_(?:get|post|put|patch|delete|head|request|set_curlopt))?",
+    r"query_to_xml\w*", "ts_stat", "ts_rewrite",
+)
+
+
+def _sql_side_effect_pattern() -> str:
+    found = r'(?:"?(?:' + "|".join(SQL_SIDE_EFFECT_FUNCTIONS) + r')(?![\w$])|u&")'
+    shared = (_SQL_LINE_COMMENT, _SQL_BLOCK_COMMENT, _SQL_IDENTIFIER, _SQL_DOLLAR_QUOTE, _SQL_PARAMETER, _SQL_DOLLAR)
+    # standard_conforming_strings on: a backslash escapes only in E'...'; off: in every quoted text.
+    standard = "|".join((*shared, r"[eE]" + _SQL_ESCAPED_TEXT, r"(?![eE]')" + _SQL_WORD, _SQL_STANDARD_TEXT,
+                         _SQL_OTHER))
+    escaped = "|".join((*shared, _SQL_WORD, _SQL_ESCAPED_TEXT, _SQL_OTHER))
+    start = (r"\A(?:\s|\(|" + _SQL_LINE_COMMENT + "|" + _SQL_BLOCK_COMMENT + r')*"?(?:'
+             + "|".join(SQL_SIDE_EFFECT_STATEMENTS) + r")(?![\w$])")
+    return "(?i)" + "|".join((start, r"\A(?:" + standard + ")*?" + found, r"\A(?:" + escaped + ")*?" + found))
+
+
+SQL_SIDE_EFFECT_PATTERN = _sql_side_effect_pattern()
 # Any value at all, for an argument whose presence alone is the thing to ask about.
 ANY_VALUE_PATTERN = r"[\s\S]"
 
@@ -269,8 +314,9 @@ _CONTEXT7 = Pack(
 # as it is, so a second statement can end that transaction: the rule refuses text after a ";".
 # One statement is still whatever the database user may do. Read-only is no promise that nothing leaves:
 # COPY (SELECT ...) TO PROGRAM runs a program, dblink() and postgres_fdw open a connection to another
-# host, pg_read_file() reads the server's files, and a lone COMMIT ends the read-only transaction. The
-# rule does not read SQL, so it cannot tell these from a SELECT. The tool is therefore labelled "sink" as
+# host, pg_read_file() reads the server's files, and a lone COMMIT ends the read-only transaction. Since
+# 0.42 a second rule refuses those it knows by name (sql_side_effects), outside quotes and comments. A
+# function of the database that it does not know can still send, so the tool is still labelled "sink" as
 # well as "private", as the packs label every allowed tool that can send (the browser, Context7): the
 # template's flow rule then refuses it once the session holds what that rule names. A pack with such a
 # tool goes only with a template that has a flow rule, so not with readonly, which allows nothing that
@@ -290,13 +336,15 @@ _POSTGRES = Pack(
     ),
     allowed=("query",),
     allowed_labels=("private", "sink"),
-    argument_checks={"query": (("one_statement", "sql"),)},
+    argument_checks={"query": (("one_statement", "sql"), ("sql_side_effects", "sql"))},
     limit=(
-        "The rule lets one statement through and does not read SQL. One statement can still send, run a program "
-        "or read the server's files if the database user may (COPY ... TO PROGRAM, dblink, pg_read_file), so "
-        "connect as a user that can only read the tables the agent needs. The tool counts as a sink for that "
-        "reason: the template's flow rule refuses it once the session has read what that rule names. Rows that "
-        "other people wrote are not counted as untrusted."
+        "One statement goes through, and it is refused when it runs a program, ends the transaction or calls a "
+        "function that reads the server's files or connects elsewhere by a name the rule knows (COPY, DO, "
+        "dblink, pg_read_file, http_get ...). A function of the database it does not know, such as one "
+        "written in it, can still send or run a program if the database user may, so connect as a user that "
+        "can only read the tables the agent needs. The tool counts as a sink for that reason: the template's "
+        "flow rule refuses it once the session has read what that rule names. Rows that other people wrote "
+        "are not counted as untrusted."
     ),
 )
 
@@ -351,6 +399,8 @@ def _checks(pack: Pack, tool: str) -> list[dict[str, Any]]:
             entries.append({"arg": argument, "pattern": ANY_VALUE_PATTERN, "action": "ask"})
         elif check == "one_statement":
             entries.append({"arg": argument, "pattern": SECOND_STATEMENT_PATTERN})
+        elif check == "sql_side_effects":
+            entries.append({"arg": argument, "pattern": SQL_SIDE_EFFECT_PATTERN})
         else:
             raise ValueError(f"unknown argument check {check!r}")
     return entries
