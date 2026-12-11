@@ -96,15 +96,24 @@ class Counting(RateTest):
         self.assertTrue(all(count == 2 for _, count in entries))
 
     def test_threads_and_processes_counting_at_once_lose_no_call(self):
+        errors = []
+
         def worker():
-            for _ in range(25):
-                FileRateLimiter(self.state, "s1").over_limit([("*", 1_000_000)], 0.0)
+            try:
+                for _ in range(25):
+                    FileRateLimiter(self.state, "s1").over_limit([("*", 1_000_000)], 0.0)
+            except Exception as exc:  # a thread's error would otherwise only be printed
+                errors.append(exc)
 
         threads = [threading.Thread(target=worker) for _ in range(4)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        # This counts calls, it does not time them: on a busy test machine a thread may wait longer for its turn
+        # than the lock's usual limit on Windows.
+        with mock.patch.object(filelock, "LOCK_TIMEOUT_SECONDS", 300.0):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(errors, [])
         self.assertEqual(sum(count for _, count in self.stored()["buckets"]["*"]), 100)
 
     def test_a_call_that_waited_for_the_lock_is_counted_at_the_time_it_got_it(self):
