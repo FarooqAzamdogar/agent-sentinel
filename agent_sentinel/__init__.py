@@ -81,7 +81,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.30.0"
+__version__ = "0.31.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that
