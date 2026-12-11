@@ -255,6 +255,10 @@ def policy_summary(policy: Policy) -> str:
         parts.append(f"at most {policy.max_calls_per_minute} calls a minute")
     if policy.call_timeout_seconds is not None:
         parts.append(f"calls time out after {policy.call_timeout_seconds:g} s")
+    if policy.max_sampling_tokens is not None:
+        parts.append(f"sampling at most {policy.max_sampling_tokens} tokens")
+    if policy.max_sampling_requests_per_session is not None:
+        parts.append(f"at most {policy.max_sampling_requests_per_session} sampling request(s)")
     if policy.block_severity is not None:
         parts.append(f"injections blocked from {policy.block_severity}")
     return ", ".join(parts)

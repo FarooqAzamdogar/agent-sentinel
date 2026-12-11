@@ -193,7 +193,7 @@ OTHER_BUILT_IN_TOOLS = CLAUDE_CODE_TOOLS_WITHOUT_A_RULE
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="hook_command", required=True,
-                                     metavar="{claude-code,codex,copilot,cursor,gemini,qwen,install,uninstall}")
+                                     metavar="{claude-code,codex,copilot,cursor,gemini,qwen,install,uninstall,selftest}")
     run_parser = commands.add_parser(
         "claude-code", help="answer one Claude Code hook event (what Claude Code runs; the event comes on stdin)",
         description="Answer one Claude Code hook event, read as JSON on stdin. Exits 0, or 2 to block.",
@@ -259,6 +259,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                            help="the host: claude-code, codex, copilot, cursor, gemini or qwen")
     uninstall.add_argument("--settings", metavar="FILE", required=True, help="the file to take the hooks out of")
     uninstall.add_argument("--apply", action="store_true", help="write the change (after a backup)")
+    from . import cli_hook_selftest
+
+    selftest = commands.add_parser(
+        "selftest", help="run the installed Claude Code hook once with a sample event, and say how it answered",
+        description=cli_hook_selftest.DESCRIPTION,
+    )
+    cli_hook_selftest.add_arguments(selftest)
 
 
 def _add_paths(parser: argparse.ArgumentParser) -> None:
@@ -312,6 +319,10 @@ def run(args: argparse.Namespace) -> int:
         return run_claude_code(args)
     if args.hook_command in OTHER_HOSTS:
         return run_host(args, args.hook_command)
+    if args.hook_command == "selftest":
+        from . import cli_hook_selftest
+
+        return cli_hook_selftest.run(args)
     if args.hook_command == "uninstall":
         if args.client == "claude-code":
             return uninstall_claude_code(args)

@@ -4155,3 +4155,95 @@ class CompiledCode(RepositoryTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+AGENT_WORKFLOW = """name: Claude
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+permissions:
+  issues: write
+jobs:
+  claude:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Run Claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: sk-ant-api03-not-a-real-key
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          max_tokens: 1000
+          allowed_non_write_users: "*"
+          prompt: |
+            Review this: ${{ github.event.pull_request.body }}
+          claude_args: --dangerously-skip-permissions
+"""
+
+
+class Workflows(RepositoryTest):
+    """GitHub Actions workflows that run a coding agent: what lets text from outside reach it with the token."""
+
+    def test_an_agent_workflow_open_to_outsiders_is_reported_line_by_line(self):
+        self.put(".github/workflows/claude.yml", AGENT_WORKFLOW)
+        scan = self.scan()
+        found = {(finding.rule, finding.line, finding.level) for finding in scan.findings}
+        self.assertEqual(found, {
+            ("workflow.outside-trigger", 16, "medium"), ("workflow.unpinned-action", 16, "low"),
+            ("workflow.secret-in-file", 18, "high"), ("workflow.risky-input", 21, "high"),
+            ("workflow.untrusted-text", 23, "high"), ("workflow.risky-input", 24, "high"),
+            ("workflow.checkout-token", 12, "medium"), ("workflow.untrusted-checkout", 14, "high")})
+        self.assertEqual([(path, kind) for path, kind, _ in scan.files], [(".github/workflows/claude.yml", "workflow")])
+        text = " ".join(finding.message for finding in scan.findings)
+        self.assertNotIn("sk-ant-api03", text)
+        self.assertIn("issue_comment, pull_request_target", text.replace("pull_request_target, issue_comment",
+                                                                         "issue_comment, pull_request_target"))
+
+    def test_a_safe_agent_workflow_and_other_workflows_are_quiet(self):
+        self.put(".github/workflows/claude.yaml", """on:
+  pull_request:
+jobs:
+  review:
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: anthropics/claude-code-action@0123456789abcdef0123456789abcdef01234567
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: Review the diff.
+""")
+        self.put(".github/workflows/ci.yml", "on: [push, pull_request_target]\njobs:\n  t:\n    steps:\n"
+                                             "      - uses: actions/checkout@v4\n      - run: pytest\n")
+        self.put("docs/.github/workflows/x.txt", AGENT_WORKFLOW)  # not a workflow file
+        scan = self.scan()
+        self.assertEqual(scan.findings, [])
+        self.assertEqual([path for path, _, _ in scan.files], [".github/workflows/claude.yaml"])
+
+    def test_codex_and_gemini_actions_and_their_inputs(self):
+        self.put(".github/workflows/codex.yml", """on: issues
+jobs:
+  j:
+    steps:
+      - uses: openai/codex-action@v1
+        with:
+          safety-strategy: unsafe
+          allow-users: '*'
+          prompt: "Fix ${{ github.event.issue.title }}"
+      - uses: google-github-actions/run-gemini-cli@v0
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+""")
+        rules = sorted(finding.rule for finding in self.scan().findings)
+        self.assertEqual(rules, ["workflow.outside-trigger", "workflow.risky-input", "workflow.risky-input",
+                                 "workflow.unpinned-action", "workflow.unpinned-action", "workflow.untrusted-text"])
+
+    def test_permissions_named_issues_are_no_trigger(self):
+        self.put(".github/workflows/w.yml", "on:\n  push:\npermissions:\n  issues: write\n  pull-requests: write\n"
+                                            "jobs:\n  j:\n    steps:\n"
+                                            "      - uses: anthropics/claude-code-action@"
+                                            "0123456789abcdef0123456789abcdef01234567\n")
+        self.assertEqual(self.scan().findings, [])

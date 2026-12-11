@@ -130,6 +130,13 @@ def _print_new_settings(policy: Policy) -> None:
     if policy.call_timeout_seconds is not None:
         extra.append(f"The proxy cancels a call the server has not answered within {policy.call_timeout_seconds:g} "
                      "seconds.")
+    sampling = []
+    if policy.max_sampling_tokens is not None:
+        sampling.append(f"at most {policy.max_sampling_tokens} tokens each")
+    if policy.max_sampling_requests_per_session is not None:
+        sampling.append(f"at most {policy.max_sampling_requests_per_session} per server and run")
+    if sampling:
+        extra.append(f"Sampling requests from a server (the proxy): {', '.join(sampling)}.")
     if extra:
         print(" ".join(extra))
     if policy.server_requests:

@@ -51,7 +51,9 @@
         "max_distinct": {"$ref": "#/$defs/distinctLimits"},
         "max_sink_bytes_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000000000},
         "max_identical_calls": {"type": "integer", "minimum": 1, "maximum": 1000000},
-        "call_timeout_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400}
+        "call_timeout_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400},
+        "max_sampling_tokens": {"type": "integer", "minimum": 1, "maximum": 10000000},
+        "max_sampling_requests_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000}
       }
     },
     "flows": {"type": "array", "items": {"$ref": "#/$defs/flow"}},

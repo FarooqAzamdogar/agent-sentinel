@@ -362,7 +362,7 @@ class OnlyNetworkOutput(HookTest):
 
     def test_a_command_it_cannot_read_or_find_is_scanned(self):
         self.start_session()
-        for tool_input in ({"command": "cat <<EOF\nx\nEOF"}, {}, {"command": 7}, {"command": "ls", "COMMAND": "ls"}):
+        for tool_input in ({"command": "python3 - <<EOF\nx\nEOF"}, {}, {"command": 7}, {"command": "ls", "COMMAND": "ls"}):
             with self.subTest(tool_input=tool_input):
                 event = recorded("post_tool_use_mcp.json", session_id=self.session, tool_name="Bash",
                                  tool_input=tool_input, tool_response={"stdout": INJECTION})

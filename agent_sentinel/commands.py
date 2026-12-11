@@ -227,8 +227,9 @@ reading a protected file when the short name may stand for one
 a part of a path are read as left out, as Windows opens it (.claude.\\x).
 
 A command that cannot be read with certainty is "unreadable": an unclosed
-quote or $( ), a heredoc or here-string, ANSI-C quoting ($'...'), a program
-chosen at run time ($c args, PowerShell's & $c, & (...) and . (...), zsh's
+quote or $( ), a here-string, a heredoc whose text may be run (those read
+as data or as commands: _BashSplitter.heredoc_read), ANSI-C quoting ($'...'),
+a program chosen at run time ($c args, PowerShell's & $c, & (...) and . (...), zsh's
 =curl, cmd's %a%rl and !a!rl), a program name with a wildcard or a brace
 expansion (/???/cur?, {curl,x}), a shell's -c that cannot be placed (bash -o -c
 x), more than 8 wrappers before the program (nice nice ... curl), an option the
@@ -747,7 +748,11 @@ class _BashSplitter(_Splitter):
                 body, i = _bash_closing_paren(text, i + 2, self.depth)
                 self.nested(body, "bash")
             elif c == "<" and nxt == "<":
-                raise Unreadable("a heredoc or here-string (<<) holds text that is not read")
+                heredoc = _heredoc(text, i)
+                self.heredoc_read(heredoc)
+                # The rest of the heredoc's line is read where it stands, and then the line after its end.
+                text = self.text = text[:i] + heredoc.rest + "\n" + text[heredoc.after:]
+                n = len(text)
             elif c == "#" and self.at_word_start():
                 end = text.find("\n", i)
                 i = n if end < 0 else end
@@ -787,6 +792,28 @@ class _BashSplitter(_Splitter):
                 self.push(c)
                 i += 1
         return self.finish()
+
+    def heredoc_read(self, heredoc: _Heredoc) -> None:
+        """Take a heredoc's text as data, or read it as commands, by the command it is given to (_heredoc).
+
+        Data: a quoted delimiter (or an unquoted one over text with no $( or backtick) given to a program of
+        HEREDOC_DATA_PROGRAMS, `git commit` or `gh` with --body-file -/-F -, with no "|" after it on its
+        line. Commands: given to a shell with no script named (bash, bash -s). Anything else is unreadable.
+        """
+        words = "".join(self.current).split()
+        program = _program_name(words[0]) if words else ""
+        if heredoc.pipes:
+            raise Unreadable("a heredoc is piped on to another program")
+        if program in _SHELL_PROGRAMS and all(word.startswith("-") and word != "-c" for word in words[1:]):
+            self.pipelines.extend(_BashSplitter(heredoc.body, self.budget, self.depth + 1).split())
+            return
+        data = (program in HEREDOC_DATA_PROGRAMS
+                or (program == "git" and words[1:2] == ["commit"])
+                or (program == "gh" and any(word in ("--body-file", "-F") for word in words)))
+        if not data:
+            raise Unreadable("a heredoc gives its text to a program that may run it")
+        if not heredoc.quoted and ("$(" in heredoc.body or "`" in heredoc.body):
+            raise Unreadable("a heredoc with an unquoted delimiter runs the commands in its text")
 
     def double_quoted(self, start: int) -> int:
         """Copy a "..." text, reading the $( ) and backticks inside it as commands. The index after it."""
@@ -848,6 +875,64 @@ class _BashSplitter(_Splitter):
         raise Unreadable("a '${' is not closed")
 
 
+# The programs a heredoc's text may be given to as data (heredoc_read): they read it, and run none of it.
+HEREDOC_DATA_PROGRAMS = frozenset({"cat", "tee", "wc", "head", "tail", "sort", "uniq", "jq"})
+_SHELL_PROGRAMS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+# <<WORD, <<'WORD', <<"WORD", <<\WORD and <<- for each: the delimiter of a heredoc.
+_HEREDOC_DELIMITER = LazyPattern(r"<<(-?)[ \t]*(?:'([A-Za-z0-9_.-]{1,64})'"
+                                  r'|"([A-Za-z0-9_.-]{1,64})"|(\\?)([A-Za-z0-9_.-]{1,64}))')
+# What may follow a heredoc's delimiter on its line: words, blanks, ">" and "&" and ";", "|", "$NAME". No quote,
+# bracket, backslash, backtick or second "<": text that could reach past the line is not followed.
+_HEREDOC_REST = LazyPattern(r"[^'\"`()\\<{}#]*")
+
+
+@dataclass(frozen=True)
+class _Heredoc:
+    body: str  # its text, without the line that ends it
+    quoted: bool  # its delimiter was quoted, so the shell expands nothing in the text
+    rest: str  # the rest of the line it begins on, after the delimiter
+    after: int  # the index after the line that ends it
+    pipes: bool  # a "|" follows on its line
+
+
+def _program_name(word: str) -> str:
+    """A command's first word as a program name: its last path part, in lower case, without ".exe"."""
+    name = re.split(r"[\\/]", word)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _heredoc(text: str, start: int) -> _Heredoc:
+    """The heredoc whose "<<" is at `start`. Unreadable for a here-string (<<<), a delimiter that is not a plain
+    word, a line that goes on with more than _HEREDOC_REST, and a heredoc that is not ended."""
+    if text[start + 2:start + 3] == "<":
+        raise Unreadable("a here-string (<<<) holds text that is not read")
+    found = _HEREDOC_DELIMITER.match(text, start)
+    if found is None:
+        raise Unreadable("a heredoc's delimiter is not a plain word")
+    strip_tabs, single, double, backslash, bare = found.groups()
+    word = single or double or bare
+    line_end = text.find("\n", found.end())
+    if line_end < 0:
+        raise Unreadable("a heredoc has no text")
+    rest = text[found.end():line_end]
+    if not _HEREDOC_REST.fullmatch(rest):
+        raise Unreadable("a heredoc's line goes on with text that is not followed")
+    position = line_end + 1
+    lines = []
+    while position <= len(text):
+        newline = text.find("\n", position)
+        end = len(text) if newline < 0 else newline
+        line = text[position:end]
+        if (line.lstrip("\t") if strip_tabs else line) == word:
+            return _Heredoc("\n".join(lines), bool(single or double or backslash), rest,
+                            end + 1 if newline >= 0 else end, "|" in rest)
+        lines.append(line)
+        if newline < 0:
+            break
+        position = newline + 1
+    raise Unreadable("a heredoc is not ended")
+
+
 def _bash_closing_paren(text: str, start: int, depth: int) -> tuple[str, int]:
     """The body of a $( ) (or <( ), >( )) that starts at `start`, and the index after its ")"."""
     if depth > MAX_DEPTH:
@@ -866,6 +951,8 @@ def _bash_closing_paren(text: str, start: int, depth: int) -> tuple[str, int]:
             i = _bash_skip_double_quoted(text, i + 1, depth + 1)
         elif c == "`":
             i = _bash_backticks(text, i + 1)[1]
+        elif c == "<" and text[i + 1:i + 2] == "<" and text[i + 2:i + 3] != "<":
+            i = _heredoc(text, i).after  # its text may hold quotes and brackets; its line holds none
         else:
             if c == "(":
                 open_parens += 1

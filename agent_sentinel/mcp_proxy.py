@@ -284,7 +284,10 @@ checked tools/list nor a pin has shown counts as untrusted and a sink.
 A sampling request from the server (sampling/createMessage, or an
 input_required entry asking for one) is refused when it asks for
 includeContext other than "none", and, once the session holds every mark of
-a "block" flow whose "then" is "sink", as a call to a sink would be.
+a "block" flow whose "then" is "sink", as a call to a sink would be. It is
+refused too when the client did not declare sampling in initialize, when
+it asks for more tokens than limits.max_sampling_tokens, and past
+limits.max_sampling_requests_per_session requests of that server.
 
 Also set on delivery: the policy's server_labels for this server (--name),
 for every reply, notification and request the server sends; and the
@@ -412,8 +415,11 @@ from .policy import (
     RULE_SCHEMA_REMOTE_REFS,
     RULE_SCHEMA_RESULT,
     RULE_SECRETS_IN_RESULTS,
+    RULE_UNDECLARED_CAPABILITY,
     RULE_UNSCANNABLE,
     SAMPLING_CREATE,
+    SAMPLING_REQUESTS_LIMIT,
+    SAMPLING_TOKENS_LIMIT,
     Policy,
     PolicyError,
     SchemaChecks,
@@ -1567,6 +1573,11 @@ class Proxy:
         # What the client said in initialize, and the version the server chose: whether
         # the client can be asked through an elicitation form. Guarded by `_state`.
         self._client_shows_forms = False
+        # Whether the client declared the sampling capability in initialize; None before (or without)
+        # an initialize, when nothing is known. And how many sampling requests this server has had
+        # passed on (limits.max_sampling_requests_per_session). Guarded by `_state`.
+        self._client_declares_sampling: bool | None = None
+        self._sampling_requests = 0
         self._negotiated_version: str | None = None
         # For the "protocol" audit records: the client's name and version (audit_chain.peer_info),
         # and how many such records were written. Guarded by `_state`.
@@ -2219,10 +2230,13 @@ class Proxy:
             )
             params["protocolVersion"] = protocol.NEWEST_LEGACY_VERSION
         shows_forms = declares_form_elicitation(params.get("capabilities"))
+        declared = params.get("capabilities")
+        declares_sampling = isinstance(declared, dict) and isinstance(declared.get("sampling"), dict)
         if "capabilities" in params:
             params["capabilities"] = self._minimised_capabilities(params["capabilities"], protocol.CLIENT)
         with self._state:
             self._client_shows_forms = shows_forms
+            self._client_declares_sampling = declares_sampling
 
     def _minimise_request_capabilities(self, message: JsonObject) -> None:
         """Minimise the capabilities a 2026-07-28 request declares in params._meta (requested_version checked _meta)."""
@@ -3770,16 +3784,39 @@ class Proxy:
         The client's answer to sampling/createMessage is text its model wrote,
         and it goes to the server, so:
 
+        * in a session that began with initialize, a request is refused when
+          the client did not declare the sampling capability there: the
+          server may not send it, and a client that answered anyway would
+          give the server its model without the user having offered it
+          (RULE_UNDECLARED_CAPABILITY). A 2026-07-28 request declares its
+          capabilities in its own _meta, which is not looked at here;
         * a request whose includeContext is present and not "none" is refused:
           it asks the client to put the conversation (or what other servers
           sent) into what the model reads, so the answer could carry it out.
           The value is deprecated in MCP 2026-07-28;
+        * a request whose maxTokens is above limits.max_sampling_tokens, or is
+          not a whole number, is refused: the tokens are the user's, and a
+          server that asks for many may be using the client's model for
+          work of its own;
         * once the session holds every "after" mark of a "block" flow whose
           "then" is "sink", the request is refused as a call to a sink would
-          be (Policy.sampling_flow_verdict). The marks are read again here.
+          be (Policy.sampling_flow_verdict). The marks are read again here;
+        * past limits.max_sampling_requests_per_session requests that got
+          this far, every further one of this server is refused. A request
+          counts when it passes the checks above (the scan that follows may
+          still refuse it), and in monitor mode too.
 
-        Both are blocks that monitor mode lifts.
+        All are blocks that monitor mode lifts.
         """
+        with self._state:
+            declares_sampling = self._client_declares_sampling
+        if declares_sampling is False:
+            reason = ("the server sent a sampling request, but the client did not declare the sampling capability "
+                      "in initialize, so the server may not ask for one")
+            decision = self._firewall.block(label, reason, event="server_request", public_reason=_INPUT_REFUSAL,
+                                            rule=RULE_UNDECLARED_CAPABILITY, call_id=call_id)
+            if not decision.allowed:
+                return decision
         if isinstance(params, dict) and "includeContext" in params and params["includeContext"] != "none":
             asked = params["includeContext"]
             shown = f"'{printable(asked, limit=40)}'" if isinstance(asked, str) else type_name(asked)
@@ -3790,13 +3827,38 @@ class Proxy:
             if not decision.allowed:
                 return decision
         policy = self._firewall.policy
-        if not policy.flows:
+        highest = policy.max_sampling_tokens
+        if highest is not None:
+            asked = params.get("maxTokens") if isinstance(params, dict) else None
+            if isinstance(asked, bool) or not isinstance(asked, int) or asked > highest:
+                shown = (f"asks for {asked} tokens" if isinstance(asked, int) and not isinstance(asked, bool)
+                         else "names no whole number of tokens (maxTokens)")
+                reason = f"the sampling request {shown}, and limits.max_sampling_tokens allows at most {highest}"
+                decision = self._firewall.block(label, reason, event="server_request", public_reason=_INPUT_REFUSAL,
+                                                rule=SAMPLING_TOKENS_LIMIT, call_id=call_id)
+                if not decision.allowed:
+                    return decision
+        if policy.flows:
+            flow = policy.sampling_flow_verdict(self._firewall.session_marks())
+            if flow is not None:
+                decision = self._firewall.block(label, flow.reason, event="server_request",
+                                                public_reason=_INPUT_REFUSAL, rule=flow.rule or RULE_MALFORMED,
+                                                call_id=call_id)
+                if not decision.allowed:
+                    return decision
+        most = policy.max_sampling_requests_per_session
+        if most is None:
             return None
-        flow = policy.sampling_flow_verdict(self._firewall.session_marks())
-        if flow is None:
+        with self._state:
+            over = self._sampling_requests >= most
+            if not over:
+                self._sampling_requests += 1
+        if not over:
             return None
-        decision = self._firewall.block(label, flow.reason, event="server_request", public_reason=_INPUT_REFUSAL,
-                                        rule=flow.rule or RULE_MALFORMED, call_id=call_id)
+        reason = (f"the server has had {most} sampling request(s) passed on in this run of the proxy, the most "
+                  "limits.max_sampling_requests_per_session allows")
+        decision = self._firewall.block(label, reason, event="server_request", public_reason=_INPUT_REFUSAL,
+                                        rule=SAMPLING_REQUESTS_LIMIT, call_id=call_id)
         return None if decision.allowed else decision
 
     def _url_elicitation_refusal(self, pending: _PendingRequest, msg_id: Any, error: Any) -> JsonObject | None:
