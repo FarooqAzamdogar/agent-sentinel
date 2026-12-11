@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.27.0 (2026-12-11)
+
+This release follows a known secret sent a few characters at a time over several calls. Everything written by 0.26.0 keeps working.
+
+### New
+
+- **`secrets.split_across_calls`** (on by default): the secret guard found a known value written out, encoded, or as a piece of 19 characters within one call, but not eight characters of it in one call and the next eight in another. For each value of the environment it reads (named in `known_values_from_env`, or a variable whose name says it holds a secret; not canaries) with 17 to 1,024 letters, digits and `+/=_-`, it now notes which characters of the value the session's calls carried, in parts of 8 characters or more, and refuses the call that brings them to half the value (at least 16), under the rule `secrets.split_across_calls`. It works in the proxy and in the hooks (the session file keeps a keyed hash of the value and a bit mask). `explain`, `report`, `suggest`, `validate` and the policy's JSON Schema know it; `replay` does not replay it.
+
+### Changes that may need action
+
+- **A call that carries parts of a known value can now be refused**, where before only the whole value or a 19-character piece was. `"secrets": {"split_across_calls": "allow"}` turns this off.
+- **The audit log leaves out the arguments of a call that holds a part** (8 characters or more) of a known value: `[arguments not logged: they hold part of a known secret value]`. Before, they were written as sent, and the records of several calls could put the value back together.
+- **The session file is version 5** (it adds `parts`). 0.27 reads the files of earlier versions; an earlier version reading a file 0.27 wrote takes it for damaged and counts every flow mark as set for the rest of that session. Do not mix versions in one session.
+
 ## 0.26.0 (2026-12-11)
 
 This release shows whether the hooks saw every tool call of a session. Everything written by 0.25.0 keeps working.

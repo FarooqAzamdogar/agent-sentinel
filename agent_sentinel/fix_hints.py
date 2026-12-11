@@ -62,6 +62,7 @@ from .policy import (
     RULE_SECRETS_CANARIES,
     RULE_SECRETS_IN_RESULTS,
     RULE_SECRETS_KNOWN_VALUES,
+    RULE_SECRETS_PARTS,
     RULE_SESSION,
     RULE_UNSCANNABLE,
     Policy,
@@ -96,6 +97,7 @@ _FIXED_KINDS = {
     RULE_SECRETS_IN_RESULTS: "secrets_results",
     RULE_SECRETS_CANARIES: "canary",
     RULE_SECRETS_KNOWN_VALUES: "known_value",
+    RULE_SECRETS_PARTS: "secret_parts",
     RULE_INJECTION: "injection",
     RULE_UNSCANNABLE: "unscannable",
     RULE_MALFORMED: "malformed",
@@ -135,7 +137,7 @@ _MCP_PROMPTS = MCP_PROMPTS_SECTION + "."
 # Kinds whose block protects against an attack rather than reflecting a gap in the
 # policy. `suggest` never proposes to loosen them; `report` says so next to them.
 PROTECTIVE_KINDS = frozenset({
-    "deny_global", "deny_tool", "secrets", "secrets_results", "canary", "known_value", "secret_pattern",
+    "deny_global", "deny_tool", "secrets", "secrets_results", "canary", "known_value", "secret_parts", "secret_pattern",
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
@@ -180,6 +182,10 @@ NO_DRAFT = {
     ),
     "known_value": (
         "The call carried the value of an environment variable the policy guards. An exception would let that "
+        "very credential out."
+    ),
+    "secret_parts": (
+        "The session's calls carried most of a guarded value in parts. An exception would let the rest of that "
         "very credential out."
     ),
     "secret_pattern": (
@@ -594,6 +600,11 @@ _FIXED_HINTS = {
     "known_value": (
         "The call carried the value of an environment variable named in secrets.known_values_from_env. Find out "
         "how the agent got it; do not loosen this."
+    ),
+    "secret_parts": (
+        "The calls of this session carried most of a known secret value in parts, a few characters at a time, "
+        "and this call would have completed it. Find out how the agent got the value; do not loosen this. "
+        '"secrets": {"split_across_calls": "allow"} stops counting parts, which is not recommended.'
     ),
     "secret_pattern": (
         "The call carried text in one of the policy's custom secret formats (secrets.patterns). If it is not a "

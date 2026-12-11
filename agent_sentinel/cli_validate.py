@@ -118,6 +118,8 @@ def _print_new_settings(policy: Policy) -> None:
     extra = []
     if policy.secrets_in_results != "off":
         extra.append(f"Secrets in tool results: {policy.secrets_in_results}.")
+    if policy.secrets_split_across_calls != "block":
+        extra.append("Secrets sent in parts across calls: allowed (secrets.split_across_calls).")
     if policy.secrets_patterns:
         extra.append(f"Custom secret formats: {', '.join(printable(p.name) for p in policy.secrets_patterns)}.")
     if policy.secrets_known_values_from_env:

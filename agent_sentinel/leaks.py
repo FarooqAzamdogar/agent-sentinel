@@ -491,6 +491,19 @@ _MIN_PIECE_CHARACTERS = 8
 _TOKEN_VALUE = LazyPattern(r"[A-Za-z0-9+/=_-]+")
 # Where a text is searched for pieces: runs of token characters at least PIECE_CHARS long.
 _PIECE_RUN = LazyPattern(f"[A-Za-z0-9+/=_-]{{{PIECE_CHARS},}}")
+# Parts spread over several calls (0.27): a value that is looked for in pieces, and is at most
+# MAX_PARTED_VALUE_CHARS long, is also followed in parts of PART_CHARS characters or more, so that the calls of
+# a session can be counted together (SecretGuard.parts_in; the firewall keeps which characters of the value the
+# session's calls carried). Every window of PART_CHARS characters of a run of token characters is read in the
+# first PARTS_READ_WHOLE_CHARS characters of a text; past them, one window in _PART_STEP_FURTHER, so that a part
+# of PART_CHARS + _PART_STEP_FURTHER - 1 characters is still found (reading every window of 16 MiB takes seconds).
+# A part with fewer than _MIN_PART_CHARACTERS different characters is not looked for: "00000000" is in many texts.
+PART_CHARS = 8
+_MIN_PART_CHARACTERS = 6
+MAX_PARTED_VALUE_CHARS = 1_024
+PARTS_READ_WHOLE_CHARS = 1024 * 1024
+_PART_STEP_FURTHER = 8
+_PART_RUN = LazyPattern(f"[A-Za-z0-9+/=_-]{{{PART_CHARS},}}")
 
 # Where a secret came from (Found.source).
 BUILT_IN = "built-in format"
@@ -848,6 +861,58 @@ class _PieceIndex:
 # --------------------------------------------------------------------------
 
 
+class ValueParts(NamedTuple):
+    """Which characters of a known value one call carries in parts (SecretGuard.parts_in).
+
+    value:   the value as the guard compares it (in small letters when its case is ignored). Never shown.
+    covered: a bit mask, bit i set when character i of the value is in a part the call carries.
+    kind:    what the value is ("value of NAME"), as Found.kind.
+    source:  KNOWN_VALUE or ENVIRONMENT, as Found.source.
+    """
+
+    value: str
+    covered: int
+    kind: str
+    source: str
+
+
+class _PartIndex:
+    """Every part (PART_CHARS long) of the values followed in parts, to find with one pass which a text holds."""
+
+    def __init__(self, values: Iterable[_Value]) -> None:
+        self.values = tuple(value for value in values if value.pieces and len(value.plain) <= MAX_PARTED_VALUE_CHARS)
+        self._exact: dict[str, list[tuple[int, int]]] = {}
+        self._caseless: dict[str, list[tuple[int, int]]] = {}
+        for number, value in enumerate(self.values):
+            parts = self._caseless if value.ignore_case else self._exact
+            text = value.plain
+            for start in range(len(text) - PART_CHARS + 1):
+                part = text[start : start + PART_CHARS]
+                if len(set(part)) >= _MIN_PART_CHARACTERS:
+                    parts.setdefault(part, []).append((number, start))
+
+    def covered(self, texts: Iterable[str], wanted: Callable[[_Value], bool]) -> dict[int, int]:
+        """For each value (its number) with a part in `texts`: the bit mask of the characters the parts cover."""
+        masks: dict[int, int] = {}
+        whole_part = (1 << PART_CHARS) - 1
+        for text in texts:
+            if len(text) < PART_CHARS:
+                continue
+            for run in _PART_RUN.finditer(text):
+                for parts, caseless in ((self._exact, False), (self._caseless, True)):
+                    if not parts:
+                        continue
+                    run_text = run.group().lower() if caseless else run.group()
+                    last = len(run_text) - PART_CHARS + 1
+                    whole = min(last, max(0, PARTS_READ_WHOLE_CHARS - run.start()))
+                    starts = itertools.chain(range(whole), range(whole, last, _PART_STEP_FURTHER))
+                    for start in starts:
+                        for number, offset in parts.get(run_text[start : start + PART_CHARS], ()):
+                            if wanted(self.values[number]):
+                                masks[number] = masks.get(number, 0) | (whole_part << offset)
+        return masks
+
+
 class SecretGuard:
     """The secrets one policy asks for: the built-in formats, plus custom formats, known values and canaries.
 
@@ -896,6 +961,7 @@ class SecretGuard:
         ]
         self._values = tuple(values)
         self._pieces = _PieceIndex(values)
+        self._parts: _PartIndex | None = None  # built when first needed: most guards are never asked
         # The values a number can carry: those of ASCII digits only (a PIN, an account number).
         self._digit_values = tuple(value for value in values if value.plain.isascii() and value.plain.isdigit())
         # The custom formats a number can carry: those whose prefix could stand in a number's JSON text.
@@ -948,6 +1014,30 @@ class SecretGuard:
                 if item not in found:
                     found.append(item)
         return found
+
+    @property
+    def follows_parts(self) -> bool:
+        """True when some value is followed in parts across calls (parts_in): a value looked for in pieces."""
+        return any(value.pieces and len(value.plain) <= MAX_PARTED_VALUE_CHARS for value in self._values)
+
+    def parts_in(self, texts: Iterable[str], *, environment: bool = True) -> list[ValueParts]:
+        """The known values that `texts` hold parts of (PART_CHARS characters or more), with what they cover.
+
+        Only values looked for in pieces (known values and the environment's
+        secret values of token characters, longer than PIECE_CHARS) that are
+        at most MAX_PARTED_VALUE_CHARS long; the environment's unnamed values
+        only with `environment` (as `find` reads them only with the formats).
+        Parts are read written out, and in small letters for a value whose case
+        is ignored; not decoded. A value found whole is `find`'s to report.
+        """
+        if self._parts is None:
+            self._parts = _PartIndex(self._values)
+        index = self._parts
+        if not index.values:
+            return []
+        masks = index.covered(texts, lambda value: environment or value.source != ENVIRONMENT)
+        return [ValueParts(index.values[number].plain, mask, index.values[number].kind, index.values[number].source)
+                for number, mask in sorted(masks.items())]
 
     def find_in_texts(
         self, texts: Iterable[str], *, formats: bool = True, canaries: bool = True, redaction_only: bool = False

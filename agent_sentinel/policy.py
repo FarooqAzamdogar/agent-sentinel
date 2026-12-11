@@ -146,6 +146,8 @@ MAX_CALL_TIMEOUT_SECONDS = 86_400
 RULE_SECRETS_IN_RESULTS = "secrets.in_results"
 RULE_SECRETS_CANARIES = "secrets.canaries"
 RULE_SECRETS_KNOWN_VALUES = "secrets.known_values_from_env"
+# A call that brings what the session's calls carried of a known value, in parts, to most of it (0.27).
+RULE_SECRETS_PARTS = "secrets.split_across_calls"
 RULE_HOOK_CONFIG_CHANGES = "hook.config_changes"  # the Claude Code hook refused a settings change (hook section)
 # The Claude Code hook refused an event because the policy file is not the one the session began with.
 RULE_HOOK_POLICY_CHANGES = "hook.policy_changes"
@@ -286,6 +288,7 @@ _SENDS_OUT_NAME = re.compile(r"fetch|http|request|search|browse|webhook|post|upl
 _NAMES_LISTED = 5
 _SECRETS_KEYS = (
     "in_arguments", "in_results", "known_values_from_env", "known_values_ignore_case", "canaries", "patterns",
+    "split_across_calls",
 )
 _INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark")
 _LIMITS_KEYS = (
@@ -809,6 +812,10 @@ class Policy:
     max_sampling_requests_per_session: int | None = None
     # ---- added in 0.25
     max_result_bytes: int | None = None
+    # ---- added in 0.27
+    # "block" (the default) refuses the call that brings what a session's calls carried of a known value, in
+    # parts of leaks.PART_CHARS characters or more, to most of it; "allow" counts nothing.
+    secrets_split_across_calls: str = "block"
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -863,6 +870,7 @@ class Policy:
             _check_flow(flow, f"flows[{index}]")
         _expect_choice(self.secrets_in_arguments, "secrets.in_arguments", ("block", "allow"))
         _expect_choice(self.secrets_in_results, "secrets.in_results", SECRETS_IN_RESULTS)
+        _expect_choice(self.secrets_split_across_calls, "secrets.split_across_calls", ("block", "allow"))
         # The same checks as the loader. Without them, a text written where a
         # tuple belongs (secrets_canaries="my-canary-1") would be read one
         # character at a time by the code that acts on these settings.
@@ -961,6 +969,8 @@ class Policy:
         _expect_choice(in_arguments, "secrets.in_arguments", ("block", "allow"))
         in_results = secrets.get("in_results", "off")
         _expect_in_results(in_results)
+        split_across_calls = secrets.get("split_across_calls", "block")
+        _expect_choice(split_across_calls, "secrets.split_across_calls", ("block", "allow"))
 
         limits = data.get("limits", {})
         _expect_object(limits, "limits", allowed_keys=_LIMITS_KEYS)
@@ -1012,6 +1022,7 @@ class Policy:
                 limits, "max_sampling_requests_per_session", "limits", 1, MAX_SAMPLING_REQUESTS,
             ),
             max_result_bytes=_whole_setting(limits, "max_result_bytes", "limits", 1, MAX_RESULT_BYTES),
+            secrets_split_across_calls=split_across_calls,
             max_distinct=_distinct_limits(limits.get("max_distinct", []), "limits.max_distinct"),
             refusal_window_seconds=_whole_setting(
                 approvals, "refusal_window_seconds", "approvals", 0, MAX_REFUSAL_WINDOW_SECONDS,
@@ -1564,6 +1575,9 @@ class Policy:
             return f"the secret guard on tool results: {self.secrets_in_results} (secrets.in_results)"
         if rule_id == RULE_SECRETS_CANARIES and self.secrets_canaries:
             return f"one of the {len(self.secrets_canaries)} canary string(s) in secrets.canaries"
+        if rule_id == RULE_SECRETS_PARTS:
+            return ("the secret guard across calls: the session's calls carried most of a known value in parts "
+                    f"({self.secrets_split_across_calls}, secrets.split_across_calls)")
         if rule_id == RULE_SECRETS_KNOWN_VALUES and self.secrets_known_values_from_env:
             names = ", ".join(self.secrets_known_values_from_env)
             return f"the value of one of these environment variables: {names} (secrets.known_values_from_env)"

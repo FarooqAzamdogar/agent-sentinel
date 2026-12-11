@@ -38,6 +38,10 @@
           "description": "Names of environment variables whose values are never sent. Never the values themselves."
         },
         "known_values_ignore_case": {"type": "array", "items": {"type": "string"}},
+        "split_across_calls": {
+          "enum": ["block", "allow"],
+          "description": "block (the default): refuse the call that brings what a session's calls carried of a known value, in parts, to most of it."
+        },
         "canaries": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 8, "maxLength": 200}},
         "patterns": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/secretFormat"}}
       }
