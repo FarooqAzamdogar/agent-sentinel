@@ -84,7 +84,7 @@
       "applicationSubCategory": "MCP security proxy and guardrails for AI agent tool calls",
       "operatingSystem": "Cross-platform (any system with Python 3.10 or newer)",
       "softwareRequirements": "Python 3.10 or newer",
-      "softwareVersion": "0.29.0",
+      "softwareVersion": "0.30.0",
       "dateModified": "2026-12-11",
       "releaseNotes": "https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md",
       "softwareHelp": {
@@ -262,7 +262,7 @@
     <div class="hero__lights" aria-hidden="true"><span class="light light--a"></span><span class="light light--b"></span><span class="light light--c"></span></div>
     <div class="container hero__inner">
       <div class="hero__copy">
-        <p class="hero__eyebrow"><span class="pill pill--accent">v0.29.0 alpha</span> <span class="hero__kind">Open-source MCP security proxy and AI agent firewall</span></p>
+        <p class="hero__eyebrow"><span class="pill pill--accent">v0.30.0 alpha</span> <span class="hero__kind">Open-source MCP security proxy and AI agent firewall</span></p>
         <h1 id="hero-title">A <span class="grad">security layer</span> between your AI agent and the tools it uses.</h1>
         <p class="hero__lead">It checks <strong>what your AI agent is about to do</strong>, and <strong>what it is about to read</strong>, before either can cause harm. You write the rules. It is free, open source, and runs on your own machine.</p>
 
@@ -1162,9 +1162,9 @@ agent-sentinel scan page.html</code></pre>
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">Features</p>
-        <h2 id="features-title">Features in version 0.29.0</h2>
+        <h2 id="features-title">Features in version 0.30.0</h2>
         <p class="section__lead">Guardrails for the tools an LLM agent can call: a default-deny permission policy, prompt-injection scanning and tool-poisoning defense, written as <span class="hl">rules you can read and test</span>.</p>
-        <p class="section__more">The project has about 5,900 automated tests, run on Linux and Windows with Python 3.10 to 3.13. New in 0.6: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server. New in 0.14: replay an audit log under a changed policy before you switch to it, a JSON Schema of the policy file for your editor, and GitHub Copilot's MCP files. New in 0.15: a class for commands that destroy work (git reset --hard, a delete outside the project), a reviewed lock of a server's tools kept in git, one-time codes to allow a refused call from your own terminal, and the plugins and extensions of each agent in doctor. New in 0.16: a commit or push that skips the repository's hooks (git commit --no-verify, HUSKY=0) is asked about. New in 0.17: agent-sentinel stop refuses every tool call in every hook and proxy until a person runs agent-sentinel resume in a terminal. New in 0.18: doctor --baseline notices a plugin that updates in place, and the hook files of Codex, Copilot, Cursor, Gemini CLI and Qwen Code. New in 0.19: a heredoc that only carries text, such as an agent's commit message, is read as data instead of being asked about. New in 0.20: scan-repo reads the GitHub Actions workflows that run Claude Code, Codex or Gemini CLI, for text from outsiders reaching the agent and the token it can read. New in 0.21: agent-sentinel hook selftest runs the installed Claude Code hook once with a sample command, so a hook that cannot start or answer is found before the agent needs it. New in 0.22: limits on how many tokens and how many sampling requests an MCP server may ask of your model, and no sampling for a server whose client never offered it. New in 0.23: a command that leaves something to run later, such as a cron job, a scheduled task, a service or a Run key, is asked about. New in 0.24: the file tools may not write into the folders whose programs start by themselves either, such as ~/Library/LaunchAgents and the Startup folder. New in 0.25: a limit on how large a tool result the model is given, so that a server cannot flood its context. New in 0.26: <code>audit coverage</code> lists the tool calls of a Claude Code session that the hooks never saw. New in 0.27: a known secret sent a few characters at a time over several calls is refused once half of it has gone. New in 0.28: images and audio, which the detector cannot read, can mark the session as untrusted. New in 0.29: tool descriptions that carry data no reader can read, such as base64 &ldquo;checksums&rdquo;, are reported.</p>
+        <p class="section__more">The project has about 5,900 automated tests, run on Linux and Windows with Python 3.10 to 3.13. New in 0.6: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server. New in 0.14: replay an audit log under a changed policy before you switch to it, a JSON Schema of the policy file for your editor, and GitHub Copilot's MCP files. New in 0.15: a class for commands that destroy work (git reset --hard, a delete outside the project), a reviewed lock of a server's tools kept in git, one-time codes to allow a refused call from your own terminal, and the plugins and extensions of each agent in doctor. New in 0.16: a commit or push that skips the repository's hooks (git commit --no-verify, HUSKY=0) is asked about. New in 0.17: agent-sentinel stop refuses every tool call in every hook and proxy until a person runs agent-sentinel resume in a terminal. New in 0.18: doctor --baseline notices a plugin that updates in place, and the hook files of Codex, Copilot, Cursor, Gemini CLI and Qwen Code. New in 0.19: a heredoc that only carries text, such as an agent's commit message, is read as data instead of being asked about. New in 0.20: scan-repo reads the GitHub Actions workflows that run Claude Code, Codex or Gemini CLI, for text from outsiders reaching the agent and the token it can read. New in 0.21: agent-sentinel hook selftest runs the installed Claude Code hook once with a sample command, so a hook that cannot start or answer is found before the agent needs it. New in 0.22: limits on how many tokens and how many sampling requests an MCP server may ask of your model, and no sampling for a server whose client never offered it. New in 0.23: a command that leaves something to run later, such as a cron job, a scheduled task, a service or a Run key, is asked about. New in 0.24: the file tools may not write into the folders whose programs start by themselves either, such as ~/Library/LaunchAgents and the Startup folder. New in 0.25: a limit on how large a tool result the model is given, so that a server cannot flood its context. New in 0.26: <code>audit coverage</code> lists the tool calls of a Claude Code session that the hooks never saw. New in 0.27: a known secret sent a few characters at a time over several calls is refused once half of it has gone. New in 0.28: images and audio, which the detector cannot read, can mark the session as untrusted. New in 0.29: tool descriptions that carry data no reader can read, such as base64 &ldquo;checksums&rdquo;, are reported. New in 0.30: the proxy notes such data spread over several tools of one server.</p>
       </header>
 
       <div class="bento features" data-reveal-group>
@@ -3256,7 +3256,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
             <h3 class="faq__q">Is it production ready?</h3>
             <svg class="icon faq__icon" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-chevron"/></svg>
           </summary>
-          <p class="faq__a">Not yet. Version 0.29.0 is an alpha release. It has not been tested against a wide range of third-party MCP servers, its macOS sandbox profile has never been run and its Linux sandbox has had little real-world testing, and it has had no independent audit. Start in monitor mode, read the limits, and treat it as one layer of defense.</p>
+          <p class="faq__a">Not yet. Version 0.30.0 is an alpha release. It has not been tested against a wide range of third-party MCP servers, its macOS sandbox profile has never been run and its Linux sandbox has had little real-world testing, and it has had no independent audit. Start in monitor mode, read the limits, and treat it as one layer of defense.</p>
         </details>
         <details class="faq__item">
           <summary class="faq__summary">
@@ -3385,7 +3385,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
         <svg class="brand__shield" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-shield-lit"/></svg>
         <span class="brand__name">agent-sentinel</span>
       </a>
-      <p>A security layer between an AI agent and the tools it uses. Version 0.29.0, alpha.</p>
+      <p>A security layer between an AI agent and the tools it uses. Version 0.30.0, alpha.</p>
       <p>Released under the MIT license. Built in the open.</p>
     </div>
     <nav class="site-footer__nav" aria-label="Project links">
