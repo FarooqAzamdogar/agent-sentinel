@@ -939,7 +939,9 @@ class ACheckThatRunsPastItsDeadline(IsolatedHomeTest):
     left a quarter too short for a cold Python on a busy Windows runner to write a new log's first record.
     """
 
-    SECONDS = 2.0
+    # The refusal's audit record gets a quarter of it (Deadline._recorded): a second, which a busy Windows
+    # runner needs.
+    SECONDS = 4.0
     # Far below the 45 seconds and more between a deadline and the host's timeout: on a busy machine the refusal
     # waits for one step of the check to end, and the start of Python is not counted.
     WITHIN_SECONDS = 20
