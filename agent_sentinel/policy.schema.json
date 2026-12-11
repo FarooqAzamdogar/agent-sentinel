@@ -92,7 +92,7 @@
     "label": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
     "labels": {"type": "array", "items": {"$ref": "#/$defs/label"}},
     "commandClass": {"enum": ["network", "install", "secret_read", "config_write", "obfuscation", "encoded_host",
-      "destructive"]},
+      "destructive", "persistence"]},
     "commandClasses": {"type": "array", "items": {"$ref": "#/$defs/commandClass"}},
     "shell": {"enum": ["bash", "powershell"]},
     "texts": {"type": "array", "minItems": 1, "items": {"type": "string"}},

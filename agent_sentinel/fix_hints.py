@@ -257,6 +257,10 @@ _NO_DRAFT_FOR_CLASS = {
         "The command may destroy work that cannot be got back (git history, uncommitted changes, or files outside "
         "the working folder); the reason in the audit record names which rule of the class found it."
     ),
+    "persistence": (
+        "The command leaves something that runs later, outside the session (a scheduled job, a service, a login "
+        "item): what an attacker who took over the agent would do to stay. Set it up yourself if you want it."
+    ),
 }
 _NO_DRAFT_FOR_ANY_CLASS = "The command is in a class that is about what it does, not which program it runs."
 
