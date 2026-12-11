@@ -25,6 +25,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 |---|---|---|
 | `detector.py` | Finds prompt injection in text. Two profiles: `result` and `metadata` (tool descriptions, list entries, instructions). Pure functions, no state. Also says which views of a text it matches in (`VIEW_KINDS`), for the tail scan. | textutil |
 | `leaks.py` | Recognises secrets (built-in formats, custom formats, known values, canaries) in calls, results and logs, and redacts them. | textutil |
+| `arguments_check.py` | Finds arguments two JSON readers may take differently: keys that are one name after normalization, integers above 2^53 - 1, and JSON with a repeated key inside a string; and decodes such strings for the secret guard. | (none) |
 | `policy.py` | Loads a policy and answers allow / ask / block for a call, including command sections and flow rules. Holds the rule ids. | commands, detector, matchers, policy_errors, session, jsonutil, textutil |
 | `matchers.py` | The ways a policy judges one argument's value: pattern, contains, one_of, starts_with, ends_with, no_options, and the path, url, email and command types. | commands, policy_errors, textutil |
 | `commands.py` | Reads a Bash or PowerShell command line and sorts what it does into classes (`network`, `install`, `secret_read`, `config_write`, `obfuscation`, `encoded_host`, `destructive`), or says it is unreadable. `destructive` is judged against the working folder the hook gives (`run_as`). | templates, textutil |
@@ -137,7 +138,7 @@ None of them gets a token that can write on a push. A failed job shows only "exi
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.34.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.38.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.

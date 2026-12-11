@@ -368,7 +368,7 @@ from dataclasses import dataclass, field
 from secrets import token_hex
 from typing import Any, BinaryIO, Callable, Collection, Iterable, Mapping, NoReturn, Sequence
 
-from . import __version__, audit_chain, client_run, containment, elicitation, home, proxy_report, schema_check
+from . import __version__, arguments_check, audit_chain, client_run, containment, elicitation, home, proxy_report, schema_check
 from . import stderr_lines, uri_template
 from . import mcp_protocol as protocol
 from . import server_env
@@ -598,6 +598,7 @@ _UNSUPPORTED_VERSION = "the server chose a protocol version this proxy does not 
 _UNCHECKED_CONTENT = "the content could not be checked, so it was withheld"
 # A call or result refused by schema_checks. Neither says which part failed: the audit record does.
 _SCHEMA_ARGUMENTS_REFUSAL = "the arguments do not match the tool's input schema"
+_AMBIGUOUS_REFUSAL = "the arguments may be read differently by the server than they were checked"
 _SCHEMA_RESULT_REFUSAL = "the server sent a result that does not match the tool's output schema"
 _RESULT_SIZE_REFUSAL = "the server sent a result larger than the policy allows"
 # A property name a schema problem leaves out, and why (_ShownNames).
@@ -2374,6 +2375,8 @@ class Proxy:
             refused = self._check_listed(message, name)
             if refused is None:
                 refused = self._check_arguments_schema(message, name, arguments or {})
+            if refused is None:
+                refused = self._check_ambiguous_arguments(message, name, arguments or {})
             if refused is not None:
                 return refused
             return self._check_policy(message, name, arguments or {}, label=_label(name))
@@ -2431,6 +2434,30 @@ class Proxy:
         reason = f"the arguments do not match the input schema of the tool: {'; '.join(blocking[:5])}{shown.note()}"
         decision = self._firewall.block(label, reason, event="call", public_reason=_SCHEMA_ARGUMENTS_REFUSAL,
                                         rule=RULE_SCHEMA_ARGUMENTS)
+        if decision.allowed:  # monitor mode
+            return None
+        return self._refused(message, decision)
+
+    def _check_ambiguous_arguments(self, message: JsonObject, name: str, arguments: JsonObject) -> _Outcome | None:
+        """Refuse arguments that the server's parser may read differently from the proxy's; None to go on.
+
+        Under schema_checks.ambiguous_args "block" (the default): two keys that
+        are one name to a looser reader, an integer above 2^53 - 1, or JSON
+        text in a string with a repeated key or NaN (arguments_check). The
+        reason names the keys, so it leaves them out when they hold a secret.
+        A refusal is a block that monitor mode lifts.
+        """
+        if self._firewall.policy.schema_checks_for(name).ambiguous_args != "block":
+            return None
+        found = arguments_check.ambiguity(arguments)
+        if found is None:
+            return None
+        what = found.what
+        if self._firewall.holds_a_secret([what]):
+            what = "the names are not shown, as they hold what looks like a secret"
+        reason = f"the arguments may be read differently by the server: {what}"
+        decision = self._firewall.block(_label(name), reason, event="call", public_reason=_AMBIGUOUS_REFUSAL,
+                                        rule=found.rule)
         if decision.allowed:  # monitor mode
             return None
         return self._refused(message, decision)

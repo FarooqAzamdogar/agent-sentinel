@@ -5,6 +5,7 @@ Module map:
   The core: what a program that runs tools uses
     detector.py       finds prompt injection in text            (no dependencies)
     leaks.py          recognises secrets in calls, results and logs  (uses textutil)
+    arguments_check.py  arguments two JSON readers may take differently (a key in two spellings, a large integer)
     policy.py         decides allow / ask / block for a call    (uses detector for severities)
     matchers.py       the ways a policy judges one argument's value (pattern, one_of, path, url, ...)
     commands.py       what a Bash or PowerShell command line does, in classes (network, install, ...)
@@ -81,7 +82,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.34.0"
+__version__ = "0.38.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that

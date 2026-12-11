@@ -404,8 +404,9 @@ class FileStore(FileStoreSetup):
         document = json.loads(store.path.read_text(encoding="ascii"))
         self.assertEqual(set(document), {"format", "version", "session", "started", "marks", "tails", "counts",
                                          "distinct", "identical", "refusals", "provenance", "provenance_key",
-                                         "prompt_count", "prompt_values", "first_prompt_values", "parts"})
-        self.assertEqual(document["version"], 5)
+                                         "prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
+                                         "locked"})
+        self.assertEqual(document["version"], session.FILE_VERSION)
         self.assertEqual(document["parts"], {})
         self.assertEqual((document["prompt_count"], document["prompt_values"], document["first_prompt_values"]),
                          (0, [], []))
@@ -786,7 +787,7 @@ class ProvenanceInTheStores(FileStoreSetup):
         text = store.path.read_text(encoding="ascii")
         self.assertNotIn("attacker", text)
         document = json.loads(text)
-        self.assertEqual(document["version"], 5)
+        self.assertEqual(document["version"], session.FILE_VERSION)
         self.assertEqual(len(document["provenance"]["untrusted"]), 1)
         self.assertRegex(document["provenance"]["untrusted"][0], r"\A[0-9a-f]{16}\Z")
         # Another session's key gives another hash.
@@ -835,13 +836,13 @@ class ProvenanceInTheStores(FileStoreSetup):
         document = json.loads(store.path.read_text(encoding="ascii"))
         older = {key: value for key, value in document.items()
                  if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values",
-                                "parts")}
+                                "parts", "strikes", "locked")}
         store.path.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
         fresh = self.store()
         self.assertEqual((fresh.read().labels, fresh.read().everything), ({"untrusted"}, False))
         self.assertEqual(self.known(fresh).source(["untrusted"], frozenset({"a.example"})), ("untrusted", False))
         fresh.add(["private"], "read_file")  # written as version 5 the next time
-        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], 5)
+        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], session.FILE_VERSION)
         self.assertEqual(self.known(self.store()).source(["untrusted"], frozenset({"a.example"})),
                          ("untrusted", False))
 
@@ -978,12 +979,13 @@ class ValuesTheUserTyped(FileStoreSetup):
         store.add(["untrusted"], "fetch_page")
         document = json.loads(store.path.read_text(encoding="ascii"))
         older = {key: value for key, value in document.items()
-                 if key not in ("prompt_count", "prompt_values", "first_prompt_values", "parts")}
+                 if key not in ("prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
+                                "locked")}
         store.path.write_text(json.dumps({**older, "version": 3}), encoding="ascii")
         state = self.store().read_state()
         self.assertEqual((state.prompt_count, state.prompt_values, state.first_prompt_values), (0, [], []))
         self.prompt(self.store(), "Mail bob@corp.example")
-        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], 5)
+        self.assertEqual(json.loads(store.path.read_text(encoding="ascii"))["version"], session.FILE_VERSION)
         self.assertEqual(self.exempted(self.store(), {"bob@corp.example"}), set())
 
 

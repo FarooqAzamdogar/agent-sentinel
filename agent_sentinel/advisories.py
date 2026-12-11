@@ -449,3 +449,60 @@ LOOKALIKES_OK: dict[str, frozenset[str]] = {
 
 # Names shorter than this are not compared: too many real packages are one edit apart.
 MIN_TYPOSQUAT_CHARS = 6
+
+
+# ---- the agent hosts themselves ---------------------------------------------------------------------
+#
+# Advisories of the programs that run the agent, by the first version with the fix. doctor never starts
+# them, so a version is judged only when the operator gives it (--claude-code-version, --cursor-version);
+# the Docker MCP Gateway runs as a server entry, whose version cannot be read from the entry at all.
+# Left out until a primary source gives a fixed version: CVE-2026-19592 in Codex (only an aggregator
+# names 0.131.0).
+
+CLAUDE_CODE = "claude-code"
+CURSOR = "cursor"
+DOCKER_MCP_GATEWAY = "docker-mcp-gateway"
+
+HOST_TITLES = {CLAUDE_CODE: "Claude Code", CURSOR: "Cursor", DOCKER_MCP_GATEWAY: "the Docker MCP Gateway"}
+
+
+class HostAdvisory(NamedTuple):
+    host: str  # CLAUDE_CODE, CURSOR or DOCKER_MCP_GATEWAY
+    fixed: tuple[int, int, int]  # the first version with the fix
+    ids: str
+    summary: str  # what an older version does, for the operator
+    source: str
+    condition: str = ""  # when it matters, where only some setups are exposed
+
+
+HOST_ADVISORIES: tuple[HostAdvisory, ...] = (
+    HostAdvisory(CLAUDE_CODE, (2, 1, 129), "GHSA-5j29-h97v-84ch (CVE-2026-103435)",
+                 "its file tools follow a symbolic link at the moment they write, so a link planted in the project "
+                 "makes a write land outside it",
+                 "https://github.com/anthropics/claude-code/security/advisories/GHSA-5j29-h97v-84ch"),
+    HostAdvisory(CLAUDE_CODE, (2, 1, 179), "GHSA-pq7j-f95f-qfcv",
+                 "a plugin pinned to a commit can be installed from another commit",
+                 "https://github.com/anthropics/claude-code/security/advisories/GHSA-pq7j-f95f-qfcv",
+                 "where a plugin marketplace is enabled"),
+    HostAdvisory(CLAUDE_CODE, (2, 1, 251), "GHSA-5xjx-9qx6-jcrv (CVE-2026-88968)",
+                 "Edit checks a path and then writes it, and a symbolic link swapped in between sends the write "
+                 "outside the project",
+                 "https://github.com/advisories/GHSA-5xjx-9qx6-jcrv"),
+    HostAdvisory(CURSOR, (3, 32, 25), "GHSA-9c7f-cw7v-hw39",
+                 "an extension installed from outside its marketplace is not checked against its signature",
+                 "https://github.com/cursor/cursor/security/advisories/GHSA-9c7f-cw7v-hw39"),
+    HostAdvisory(DOCKER_MCP_GATEWAY, (0, 44, 1), "GHSA-qg99-jrvf-j9fh",
+                 "two tool names that differ only in case are taken as one, so a tool can pass a rule written for "
+                 "the other",
+                 "https://github.com/docker/mcp-gateway/security/advisories/GHSA-qg99-jrvf-j9fh"),
+)
+
+
+def host_advisories(host: str, version: tuple[int, int, int] | None = None) -> list[HostAdvisory]:
+    """The advisories of `host` that `version` is older than the fix of; every one of them when it is None."""
+    return [item for item in HOST_ADVISORIES if item.host == host and (version is None or version < item.fixed)]
+
+
+def newest_fix(host: str) -> tuple[int, int, int] | None:
+    """The version from which none of the host's advisories counts any more."""
+    return max((item.fixed for item in HOST_ADVISORIES if item.host == host), default=None)

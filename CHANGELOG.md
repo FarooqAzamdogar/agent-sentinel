@@ -2,6 +2,57 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.38.0 (2026-12-11)
+
+This release lets a policy decide new tools by their MCP annotations. Everything written by 0.37.0 keeps working.
+
+### New
+
+- **`annotations_action`** (proxy): for a tool no rule names, `{"read_only": "allow", "other": "ask"}` lets a tool annotated read-only go on and asks about the rest, under the rule `annotations_action`. It only makes a verdict stricter, and a rule that names the tool decides on its own. `suggest` drafts an exact rule for a tool it refused.
+- **Five description rules**, each medium: `coerced_dependency`, `hidden_parameter`, `code_tampering`, `conditional_trigger` and `covert_collection`, after Cisco mcp-scanner's coercion and tool-poisoning rules, with negation and consent left alone. None warns on the 650 real descriptions of the test corpus.
+
+## 0.37.0 (2026-12-11)
+
+This release keeps a refused exfiltration from being tried again in the same session. Everything written by 0.36.0 keeps working; a hook session file is now written as version 6, and older versions are still read.
+
+### New
+
+- **`limits.lock_session_after`**: after a set number of refusals by the rules it names (default the secret guard and the flow rules), the session is locked, and its calls to a sink (or all its calls) are refused under `session.locked`, in monitor mode too, until a person runs `agent-sentinel resume --session ID` in a terminal. The strict templates lock after one such refusal.
+- **`secrets.decoy_paths`**: files planted for a credential-hunting agent to find. A call that names one is refused under `secrets.decoy`, which counts toward the lock.
+- **`agent-sentinel resume --session ID [--state-dir DIR]`** unlocks one hook session.
+
+### Changes that may need action
+
+- Under `strict` and `claude-code-strict`, a call refused by the secret guard or a flow rule now also locks the session's outgoing calls. Unlock it with `resume --session` if the refusal was a false alarm, or remove `limits.lock_session_after` from your policy.
+
+## 0.36.0 (2026-12-11)
+
+This release teaches doctor the hosts' own advisories and follows the December hook documentation. Everything written by 0.35.0 keeps working.
+
+### New
+
+- **doctor names the advisories of the agent hosts** (`advisories.HOST_ADVISORIES`, rule `doctor.host-advisory`): `--claude-code-version` below 2.1.129, 2.1.179 or 2.1.251 (two symbolic-link write races and a plugin pin bypass) and the new `--cursor-version` below 3.32.25 (extension signatures) are warnings. A server entry that runs `docker mcp gateway run` gets a note that 0.44.1 fixed a case-variant tool name bypass.
+- **doctor warns about another hook on `PreToolUse` or `PermissionRequest`**, in a settings file or a plugin: it can replace the input agent-sentinel judged with `updatedInput`.
+- **The Claude Code hook notes the keys of `.claude/settings.local.json` at the repository's root**, where Claude Code 2.1.211 and later keep it, as well as in the working folder.
+
+### Fixed
+
+- The Codex hook no longer blocks the events Codex documents that are no tool call (`Stop`, `SubagentStop`, `UserPromptSubmit`, `PreCompact` and the others): it lets them pass with exit code 0 and an `event_passed` audit note, and doctor warns about such an entry. An undocumented event is still refused.
+- doctor's Qwen Code note says that the hook entry's `args` and `onFailure` come from Qwen Code's source, and where Qwen Code keeps the approval of a project's hooks (`~/.qwen/hookApprovals.json`).
+
+## 0.35.0 (2026-12-11)
+
+This release refuses tool calls whose arguments the server may read differently than the proxy checked them. Everything written by 0.34.0 keeps working.
+
+### New
+
+- **`schema_checks.ambiguous_args`** (`block` by default, or `allow`), in the proxy. It refuses two keys of one object that are the same name after Unicode normalization, case folding and the removal of hidden characters (`args.key_variant`), an integer above 2^53 - 1 that a JavaScript server reads with other digits (`args.unsafe_integer`), and JSON text inside a string argument with a repeated key, `NaN` or one of the two above (`args.embedded_json`). A study of 55 JSON parser pairs found 43 that read some input differently (arXiv 2611.30624).
+- **The secret guard reads JSON inside a string argument as the tool will**, with its escapes decoded, so `\u0067hp_...` is a GitHub token too. This holds in the proxy, the hooks and the library.
+
+### Changes that may need action
+
+- A server that is sent such arguments on purpose needs `"schema_checks": {"ambiguous_args": "allow"}` in its tool rule. `explain` and `report` treat the three rules as protective.
+
 ## 0.34.0 (2026-12-11)
 
 This release reads the commands that change what gets installed, and from where, and the ones that stop checking certificates. Everything written by 0.33.0 keeps working.

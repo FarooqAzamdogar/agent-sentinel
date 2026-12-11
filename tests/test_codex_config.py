@@ -512,6 +512,14 @@ class WhatTheConfigurationProves(unittest.TestCase):
 
 
 class WhatDoctorSays(CodexHomeTest):
+    def test_our_hook_on_an_event_it_lets_pass_is_a_warning(self):
+        document = self.installed()
+        document["hooks"]["Stop"] = document["hooks"]["PreToolUse"]
+        self.hooks_file.write_text(json.dumps(document), encoding="utf-8")
+        said = [text for text in self.levels(self.doctor(), "warn") if "which it does not judge" in text]
+        self.assertEqual(len(said), 1)
+        self.assertIn("runs agent-sentinel's hook on Stop", said[0])
+
     def test_nothing_where_codex_has_not_been_used(self):
         self.codex.rmdir()
         self.assertEqual(self.doctor(), [])

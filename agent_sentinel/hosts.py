@@ -276,6 +276,19 @@ def deadline_of(adapter: Adapter, name: str | None) -> float:
     return adapter.deadline_seconds
 
 
+class PassedEvent(Exception):
+    """An event the host documents and this hook does not judge (a prompt, a stop, a compaction): it passes
+    with exit 0 and an audit note (PASSED_EVENT), since refusing it would block the host and protect nothing."""
+
+    def __init__(self, event_name: str, session_id: str | None = None) -> None:
+        super().__init__(event_name)
+        self.event_name = event_name
+        self.session_id = session_id
+
+
+PASSED_EVENT = "event_passed"
+
+
 def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: str | None = None,
                  seen: Callable[[dict[str, Any]], None] | None = None) -> HookAnswer:
     """The answer to one event of a host: the raw bytes from stdin, judged, in the host's output form.
@@ -303,6 +316,12 @@ def answer_event(adapter: Adapter, data: bytes, settings: HookSettings, named: s
         # not trusted to say which session it belongs to.
         ref = log_failure(settings, None, f"the hook event could not be read: {exc}", RULE_MALFORMED)
         return adapter.failed(exc.event_name, ref)
+    except PassedEvent as exc:
+        name = printable(exc.event_name, limit=60)
+        claude_hooks._log_note(settings.audit, f"{adapter.host.title}'s {name} event is not one this hook judges, so "
+                               "it was let through; the hook entry for it can be removed", f"event:{name}",
+                               PASSED_EVENT, settings, exc.session_id)
+        return HookAnswer()
     if seen is not None:
         seen(event)
     name = event["hook_event_name"]

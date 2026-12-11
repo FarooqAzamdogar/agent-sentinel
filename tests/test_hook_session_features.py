@@ -548,7 +548,7 @@ class WhereAnArgumentCameFrom(HookTest):
         document = json.loads(self.session_file.read_text(encoding="ascii"))
         older = {key: value for key, value in document.items()
                  if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values",
-                                "parts")}
+                                "parts", "strikes", "locked")}
         self.session_file.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
         self.assertEqual(self.decision(self.send("bob@example.com")[1])[0], "deny")
         self.assertIn("were not all kept", self.records()[-1]["reason"])
@@ -605,7 +605,10 @@ class ValuesTheUserTyped(HookTest):
         self.prompt("Mail the report to bob@corp.example, account DE89 3704 0044 0532 0130 00")
         text = self.session_file.read_text(encoding="ascii")
         self.assertNotIn("bob", text)
-        self.assertNotIn("3704", text)
+        # Long runs of the account's digits, and its letters in capitals: the keyed hashes are lower-case hex,
+        # so a short run such as "3704" turns up in one of them now and then.
+        for written in ("DE89", "3704 0044", "370400440532"):
+            self.assertNotIn(written, text)
         document = json.loads(text)
         self.assertEqual(document["version"], FILE_VERSION)
         self.assertEqual(document["prompt_count"], 1)

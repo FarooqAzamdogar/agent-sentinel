@@ -241,12 +241,17 @@ MAX_PARTS_MASK_CHARS = 256
 _PARTS_MASK = re.compile(f"[1-9a-f][0-9a-f]{{0,{MAX_PARTS_MASK_CHARS - 1}}}")
 
 FILE_FORMAT = "agent-sentinel-session"
-FILE_VERSION = 5
+FILE_VERSION = 6
 # Version 1 (0.5) has marks only; version 2 (0.6 to 0.9) adds the rest of the session state but provenance.
 # Both are still read, with no provenance (every marked label's is unknown). Version 3 (0.10 to 0.14) has no
 # values of the user's prompts, and is read with none. Version 4 (0.15 to 0.26) has no parts of secrets, and is
-# read with none. All are written as version 5 the next time.
-READABLE_FILE_VERSIONS = (1, 2, 3, 4, 5)
+# read with none. Version 5 (0.27 to 0.36) has no lock (strikes, locked), and is read as a session that is not
+# locked. All are written as version 6 the next time.
+READABLE_FILE_VERSIONS = (1, 2, 3, 4, 5, 6)
+# The session lock (0.37, limits.lock_session_after): the most blocks counted, and the most characters of the
+# rule id that locked it.
+MAX_STRIKES = 1_000
+MAX_LOCKED_CHARS = 200
 LOCK_FILE_NAME = "sessions.lock"
 
 # Session groups (GroupSessionStore).
@@ -479,6 +484,8 @@ class SessionState:
     first_prompt_values: the keyed hashes of the values of the first of them.
     parts:     the keyed hash of a known value of the secret guard -> which of its characters the session's
                calls carried in parts (leaks.SecretGuard.parts_in), a bit mask in hex ("Secrets sent in parts").
+    strikes:   how many blocks limits.lock_session_after counted in this session.
+    locked:    the rule id of the block that locked the session; "" while it is not locked.
     """
 
     tails: dict[str, list[str]] = field(default_factory=dict)
@@ -492,6 +499,8 @@ class SessionState:
     prompt_values: list[str] = field(default_factory=list)
     first_prompt_values: list[str] = field(default_factory=list)
     parts: dict[str, str] = field(default_factory=dict)
+    strikes: int = 0
+    locked: str = ""
 
     def copy(self) -> "SessionState":
         return SessionState(
@@ -500,6 +509,7 @@ class SessionState:
             [list(entry) for entry in self.refusals],
             {label: list(values) for label, values in self.provenance.items()}, self.provenance_key,
             self.prompt_count, list(self.prompt_values), list(self.first_prompt_values), dict(self.parts),
+            self.strikes, self.locked,
         )
 
     def as_json(self) -> dict[str, Any]:
@@ -512,6 +522,7 @@ class SessionState:
             "provenance_key": self.provenance_key,
             "prompt_count": self.prompt_count, "prompt_values": list(self.prompt_values),
             "first_prompt_values": list(self.first_prompt_values), "parts": dict(self.parts),
+            "strikes": self.strikes, "locked": self.locked,
         }
 
     @classmethod
@@ -520,11 +531,13 @@ class SessionState:
 
         A file of version 2 has no provenance members: its state has none. One of version 2 or 3 has no
         values of the user's prompts: its state has none of them. One of version 2 to 4 has no parts of secrets.
+        One of version 2 to 5 has no lock: its session is not locked.
         """
         state = cls(document["tails"], document["counts"], document["distinct"], document["identical"],
                     document["refusals"], document.get("provenance", {}), document.get("provenance_key", ""),
                     document.get("prompt_count", 0), document.get("prompt_values", []),
-                    document.get("first_prompt_values", []), document.get("parts", {}))
+                    document.get("first_prompt_values", []), document.get("parts", {}),
+                    document.get("strikes", 0), document.get("locked", ""))
         problem = state.problem()
         return problem, (cls() if problem else state.copy())
 
@@ -543,6 +556,10 @@ class SessionState:
         parts = _parts_problem(self.parts, self.provenance_key)
         if parts is not None:
             return parts
+        if isinstance(self.strikes, bool) or not isinstance(self.strikes, int) or not 0 <= self.strikes <= MAX_STRIKES:
+            return "the count of blocks is malformed"
+        if not isinstance(self.locked, str) or len(self.locked) > MAX_LOCKED_CHARS or not self.locked.isprintable():
+            return "the lock is malformed"
         if not isinstance(tails, dict) or not all(
             channel in TAIL_CHANNELS and _valid_tail(texts) for channel, texts in tails.items()
         ):
@@ -605,6 +622,25 @@ def _parts_problem(parts: Any, key: Any) -> str | None:
     if parts and not key:
         return "the parts of secrets have no key"
     return None
+
+
+def record_strike(state: SessionState, rule: str, count: int) -> bool:
+    """Count one block toward limits.lock_session_after; lock the session at `count`. True when this one locked it.
+
+    The count stops at MAX_STRIKES; a session that is locked stays so until `unlock`.
+    """
+    state.strikes = min(state.strikes + 1, MAX_STRIKES)
+    if state.locked or state.strikes < count:
+        return False
+    shown = "".join(char for char in str(rule) if char.isprintable())[:MAX_LOCKED_CHARS]
+    state.locked = shown or "?"
+    return True
+
+
+def unlock(state: SessionState) -> str:
+    """Lift the session lock and forget the blocks counted toward it; the rule that had locked it ("" for none)."""
+    was, state.locked, state.strikes = state.locked, "", 0
+    return was
 
 
 def record_parts(state: SessionState, parts: Sequence[tuple[str, int]]) -> list[int]:
@@ -1468,6 +1504,9 @@ _FILE_KEYS = {
         "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values"},
     5: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
         "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values", "parts"},
+    6: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
+        "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
+        "locked"},
 }
 # The members of a mark's cause: version 1 has the tool and the time; version 2 also the server and the channel.
 _CAUSE_KEYS = ({"tool", "time"}, {"tool", "time", "server", "channel"})

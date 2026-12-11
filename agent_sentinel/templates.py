@@ -826,6 +826,11 @@ def _starter() -> dict[str, Any]:
     return policy
 
 
+# The strict templates lock a session after the secret guard or a flow rule refused one of its calls (0.37): an
+# agent whose first way out was refused gets no second one, until a person runs agent-sentinel resume --session.
+STRICT_LOCK = {"rules": ["secrets*", "flows*"], "count": 1, "scope": "sinks"}
+
+
 def _strict(roots: tuple[str, ...] = (STRICT_ROOT,)) -> dict[str, Any]:
     policy = _baseline()
     tools = policy["tools"]
@@ -857,6 +862,7 @@ def _strict(roots: tuple[str, ...] = (STRICT_ROOT,)) -> dict[str, Any]:
     policy["injection"]["mark_at"] = "medium"
     policy["secrets"]["in_results"] = "block"
     policy["limits"]["max_calls_per_minute"] = 60
+    policy["limits"]["lock_session_after"] = dict(STRICT_LOCK)
     # One mark is enough: after any untrusted content, nothing may be sent out.
     policy["flows"] = [{"after": ["untrusted"], "then": "sink", "action": "block"}]
     # The proxy refuses calls and results that do not match the server's schemas and arguments the
@@ -954,6 +960,7 @@ def _claude_code(strict: bool) -> dict[str, Any]:
         policy["injection"]["block_severity"] = "medium"
         policy["secrets"]["in_results"] = "block"
         policy["limits"]["max_calls_per_minute"] = 60
+        policy["limits"]["lock_session_after"] = dict(STRICT_LOCK)
         # After untrusted content, a person approves each call that sends something out; after untrusted
         # content and private data, nothing is sent. (A block after untrusted alone would make WebFetch
         # refuse itself after its first page.)

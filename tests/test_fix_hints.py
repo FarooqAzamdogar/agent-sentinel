@@ -218,7 +218,7 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
         "limits": ["limits.max_calls_per_minute", "limits.max_calls_per_session", "limits.max_distinct[0]",
                    "limits.max_sink_bytes_per_session", "limits.max_identical_calls", "limits.call_timeout_seconds",
                    "limits.max_sampling_tokens", "limits.max_sampling_requests_per_session",
-                   "limits.max_result_bytes"],
+                   "limits.max_result_bytes", "limits.lock_session_after"],
         "flows": ["flows[0]", "flows[0].unless_args[0]", "flows[0].other_args"],
         "classify_by_annotations": [],
         "hide_blocked_tools": [],
@@ -227,6 +227,7 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
         "approvals": [],
         "hook": ["hook.config_changes", "hook.policy_changes", "hook.mcp_prompts.mcp__docs__*"],
         "schema_checks": ["schema.arguments", "schema.result", "schema.remote_refs"],
+        "annotations_action": ["annotations_action"],
     }
 
     def emitted(self):

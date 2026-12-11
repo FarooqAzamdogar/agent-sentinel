@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from . import packs
+from . import arguments_check, packs
 from . import templates
 from .commands import CLASSES as COMMAND_CLASSES, PROGRAM_CLASSES, UNREADABLE, allow_program_entry
 from .elicitation import RULE_FORM as RULE_ELICITATION_FORM, RULE_URL as RULE_ELICITATION_URL
@@ -62,8 +62,11 @@ from .policy import (
     RULE_SECRETS_CANARIES,
     RULE_SECRETS_IN_RESULTS,
     RULE_SECRETS_KNOWN_VALUES,
+    RULE_SECRETS_DECOY,
     RULE_SECRETS_PARTS,
     RULE_SESSION,
+    RULE_SESSION_LOCKED,
+    RULE_ANNOTATIONS,
     RULE_UNSCANNABLE,
     Policy,
     PolicyError,
@@ -90,6 +93,7 @@ _TOOL_COMMAND = re.compile(r"tools\.(.+)\.command\.(" + "|".join((*COMMAND_CLASS
 _FIXED_KINDS = {
     RULE_DEFAULT: "default",
     "limits.max_calls_per_minute": "limit_global",
+    "limits.lock_session_after": "session_locked",  # the setting; its refusals carry RULE_SESSION_LOCKED
     SESSION_CALLS_LIMIT: "session_limit",
     SINK_BYTES_LIMIT: "session_limit",
     IDENTICAL_CALLS_LIMIT: "session_limit",
@@ -98,6 +102,9 @@ _FIXED_KINDS = {
     RULE_SECRETS_CANARIES: "canary",
     RULE_SECRETS_KNOWN_VALUES: "known_value",
     RULE_SECRETS_PARTS: "secret_parts",
+    RULE_SECRETS_DECOY: "decoy",
+    RULE_SESSION_LOCKED: "session_locked",
+    RULE_ANNOTATIONS: "annotations",
     RULE_INJECTION: "injection",
     RULE_UNSCANNABLE: "unscannable",
     RULE_MALFORMED: "malformed",
@@ -121,6 +128,9 @@ _FIXED_KINDS = {
     SAMPLING_REQUESTS_LIMIT: "sampling_limit",
     RESULT_BYTES_LIMIT: "result_limit",
     RULE_PROTOCOL_METHOD: "method_table",
+    arguments_check.RULE_KEY_VARIANT: "ambiguous_args",
+    arguments_check.RULE_UNSAFE_INTEGER: "ambiguous_args",
+    arguments_check.RULE_EMBEDDED_JSON: "ambiguous_args",
 }
 _INDEXED_KINDS = (
     (re.compile(rf"deny_args{_INDEX}"), "deny_global"),
@@ -141,7 +151,7 @@ PROTECTIVE_KINDS = frozenset({
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
-    "source", "capability",
+    "source", "capability", "ambiguous_args", "decoy", "session_locked",
 })
 
 # ---- which blocks get a drafted exception (draft_exception, at the end of this module) ----
@@ -154,7 +164,7 @@ PROTECTIVE_KINDS = frozenset({
 # names the one call exactly, and it is refused when the call names a file agent-sentinel protects.
 DRAFTABLE_KINDS = frozenset({
     "default", "tool", "allow_tool", "other_args", "deny_global", "deny_tool", "command", "flow", "flow_exception",
-    "server_request", "client_request", "mcp_prompt",
+    "server_request", "client_request", "mcp_prompt", "annotations",
 })
 # The command classes no allow_programs entry lifts: every class but the two that are about a program.
 # Worked out from commands.py, so a class added there gets no draft until someone decides it should.
@@ -187,6 +197,20 @@ NO_DRAFT = {
     "secret_parts": (
         "The session's calls carried most of a guarded value in parts. An exception would let the rest of that "
         "very credential out."
+    ),
+    "decoy": (
+        "The call named a file planted so that only an agent looking for secrets would find it. An exception "
+        "would let the agent that went looking for it go on."
+    ),
+    "session_locked": (
+        "An earlier call of this session was refused as an attempt to send out a secret or private data, and the "
+        "policy locks a session after that. An exception would give that agent its second way out."
+    ),
+    "ambiguous_args": (
+        "The call's arguments can be read two ways (a key that differs from another only in case or by a hidden "
+        "character, an integer a JavaScript server reads with other digits, or JSON text with a repeated key "
+        "inside a string). An exception would let through the very call the checks may have read differently "
+        "from the server."
     ),
     "secret_pattern": (
         "The call carried text in one of the policy's own secret formats. An exception for one value would write "
@@ -390,6 +414,8 @@ def fix_hint(
 
     if kind == "default":
         return _default_hint(tool)
+    if kind == "annotations":
+        return _annotations_hint(tool)
     if kind == "tool":
         return _tool_rule_hint(rule_id.tool_rule or "", tool, policy)
     if kind == "deny_global":
@@ -504,6 +530,16 @@ def _default_hint(tool: Any) -> str:
     )
 
 
+def _annotations_hint(tool: Any) -> str:
+    named = _name(tool) if isinstance(tool, str) else "the tool"
+    return (
+        f"No tool rule names {named}, and annotations_action made the call stricter because of what the server "
+        "says about the tool (readOnlyHint, destructiveHint), or because it says nothing. Those hints come from "
+        "the server and prove nothing; if the agent should use the tool, add an exact rule for it to \"tools\", "
+        "which annotations_action never overrides. `agent-sentinel suggest` drafts such rules."
+    )
+
+
 def _tool_rule_hint(rule_name: str, tool: Any, policy: Policy | None) -> str:
     is_wildcard = "*" in rule_name
     exact_rule = f'{_json_name(tool)}: "ask"' if isinstance(tool, str) else 'an exact rule such as "tool_name": "ask"'
@@ -610,6 +646,22 @@ _FIXED_HINTS = {
         "The calls of this session carried most of a known secret value in parts, a few characters at a time, "
         "and this call would have completed it. Find out how the agent got the value; do not loosen this. "
         '"secrets": {"split_across_calls": "allow"} stops counting parts, which is not recommended.'
+    ),
+    "decoy": (
+        "The call named one of the policy's decoy files (secrets.decoy_paths), which nothing has a reason to "
+        "touch: something made the agent look for credentials. Find out what it read before; do not loosen this."
+    ),
+    "session_locked": (
+        "An earlier call of this session was refused by a rule that limits.lock_session_after names, so the "
+        "session's calls that send something out (or all of them) are refused. Read the audit log for that "
+        "refusal; if it was harmless, unlock the session in a terminal: agent-sentinel resume --session ID."
+    ),
+    "ambiguous_args": (
+        "The call's arguments could be read one way by the firewall and another by the server: two keys that "
+        "differ only in case, width or a hidden character, a key with a control character in it, an integer "
+        "above 2^53 - 1, or JSON text inside a string argument with a repeated key or NaN. Find out why the "
+        "agent sent it; a well-made client never does. "
+        '"schema_checks": {"ambiguous_args": "allow"} on the tool turns the check off, which is not recommended.'
     ),
     "secret_pattern": (
         "The call carried text in one of the policy's custom secret formats (secrets.patterns). If it is not a "
@@ -1289,6 +1341,7 @@ _Drafter = Callable[[Any, Policy, RuleId, Any, str, dict[str, Any]], Change]
 # For a call that the policy alone judges: the drafter of each kind of rule that can refuse it.
 _CALL_DRAFTERS: dict[str, _Drafter] = {
     "default": _draft_default,
+    "annotations": _draft_default,
     "tool": _draft_tool,
     "allow_tool": _draft_allow,
     "other_args": _draft_other_args,

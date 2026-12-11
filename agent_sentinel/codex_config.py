@@ -1139,6 +1139,11 @@ def doctor_lines(version: tuple[int, int, int] | None = None, environ: Mapping[s
     checked = False
     for what, path, layer, entries in found:
         lines += _file_lines(what, path, layer, entries, config, platform)
+        passed = list(dict.fromkeys(entry[0] for entry in entries if entry[0] in codex_hooks.PASSED_EVENTS))
+        if passed:
+            lines.append(("warn", f"{what} {printable(path, limit=300)} runs agent-sentinel's hook on "
+                                  f"{', '.join(printable(event, limit=40) for event in passed)}, which it does not "
+                                  "judge: such an event passes, with an audit note. Remove those entries"))
         checked = checked or any(entry[0] == codex_hooks.PRE_TOOL_USE for entry in entries)
     if not checked:
         lines.append(("fail", "none of agent-sentinel's entries is under PreToolUse, so no tool call is checked "
