@@ -5,6 +5,7 @@ Module map:
   The core: what a program that runs tools uses
     detector.py       finds prompt injection in text            (no dependencies)
     leaks.py          recognises secrets in calls, results and logs  (uses textutil)
+    arguments_check.py  arguments two JSON readers may take differently (a key in two spellings, a large integer)
     policy.py         decides allow / ask / block for a call    (uses detector for severities)
     matchers.py       the ways a policy judges one argument's value (pattern, one_of, path, url, ...)
     commands.py       what a Bash or PowerShell command line does, in classes (network, install, ...)

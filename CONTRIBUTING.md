@@ -25,6 +25,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 |---|---|---|
 | `detector.py` | Finds prompt injection in text. Two profiles: `result` and `metadata` (tool descriptions, list entries, instructions). Pure functions, no state. Also says which views of a text it matches in (`VIEW_KINDS`), for the tail scan. | textutil |
 | `leaks.py` | Recognises secrets (built-in formats, custom formats, known values, canaries) in calls, results and logs, and redacts them. | textutil |
+| `arguments_check.py` | Finds arguments two JSON readers may take differently: keys that are one name after normalization, integers above 2^53 - 1, and JSON with a repeated key inside a string; and decodes such strings for the secret guard. | (none) |
 | `policy.py` | Loads a policy and answers allow / ask / block for a call, including command sections and flow rules. Holds the rule ids. | commands, detector, matchers, policy_errors, session, jsonutil, textutil |
 | `matchers.py` | The ways a policy judges one argument's value: pattern, contains, one_of, starts_with, ends_with, no_options, and the path, url, email and command types. | commands, policy_errors, textutil |
 | `commands.py` | Reads a Bash or PowerShell command line and sorts what it does into classes (`network`, `install`, `secret_read`, `config_write`, `obfuscation`, `encoded_host`, `destructive`), or says it is unreadable. `destructive` is judged against the working folder the hook gives (`run_as`). | templates, textutil |
