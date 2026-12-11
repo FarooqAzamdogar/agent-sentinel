@@ -1368,6 +1368,7 @@ What a pack is not:
 | `limits.max_sampling_tokens` | The most tokens (`maxTokens`) one sampling request of a server may ask the client's model for: 1 to 10,000,000. A request above it, or without a whole number there, is refused. Left out (the default): no limit. Proxy only. |
 | `limits.max_sampling_requests_per_session` | How many sampling requests each server may have passed on to the client in one run of the proxy: 1 to 1,000,000. The next ones are refused. Left out (the default): no limit. Proxy only. |
 | `limits.max_result_bytes` | The largest result of `tools/call`, `resources/read` or `prompts/get` the model is given, in bytes of the result's JSON in UTF-8: 1 to 1,073,741,824. A larger one is withheld, and the client gets an error result instead. A server that sends megabytes fills the model's context: you pay for every token, earlier instructions can be pushed out of what the model attends to, and injected text is easy to hide in it. 262144 (256 KiB) is a reasonable start. Left out (the default): no limit, though no message passes `--max-message-bytes` (16 MiB). Proxy only. |
+| `limits.lock_session_after` | `{"rules": ["secrets*", "flows*"], "count": 1, "scope": "sinks"}`: after `count` refusals by a rule whose id matches one of `rules` (only `*` is special), the session is **locked** (see [The session lock](#the-session-lock)). Left out (the default): off. The strict templates set it as shown. |
 | `approvals` | How long a refused "ask" is remembered. See [Approval memory](#approval-memory). |
 | `schema_checks` | What the proxy does when a call or a result does not match the tool's own schema. See [Schema checks](#schema-checks). Proxy only. |
 | `hook` | Settings for the Claude Code hook. See [Hook settings in the policy](#hook-settings-in-the-policy). |
@@ -1732,6 +1733,7 @@ Tool calls and resource reads are never decided by `client_requests`; the tool r
 | `secrets.known_values_ignore_case` | Names from `known_values_from_env` whose values are also matched with upper and lower case ignored, such as `["SIGNING_KEY"]`. A value made only of hex digits and `-` (a hex key, a UUID) is always matched that way. Default `[]`. |
 | `secrets.split_across_calls` | `block` (the default) follows a known value sent a few characters at a time over several calls of a session, and refuses the call that brings what they carried to half the value (see [The secret guard](#the-secret-guard)). `allow` counts nothing. |
 | `secrets.canaries` | Made-up strings (8 to 200 characters) that you plant in private files. A call that carries one is refused, ignoring case. |
+| `secrets.decoy_paths` | Files you plant for an agent that goes looking for credentials to find, such as `~/.aws/credentials-old.ini`: up to 64. A call with a word whose file name is a decoy's (in any folder, ignoring case; `*` matches anything) is refused under the rule `secrets.decoy`, and the agent is told what it is told for a secret. The folder is not compared, so give each a name nothing else has: at least 6 characters besides `*`. |
 | `secrets.patterns` | Your own token formats: `{"name", "prefix", "charset", "min_len", "max_len"}`. `charset` is one of `alnum`, `upper_alnum`, `alnum_dash`, `hex`, `base64`, `base64url`. |
 
 ### Session limits
@@ -1773,6 +1775,16 @@ Good to know:
 - `max_distinct` counts what the argument holds, ignoring case and surrounding spaces. Each entry of a list is a value of its own. A text such as `"a@x.example, b@y.example"` is one value, and an argument under another name (`recipient`) is not counted. Pair it with an `allow_args` entry that fixes the argument's shape, such as `"type": "email"`.
 - `max_sink_bytes_per_session` also counts a call that only counts as a sink: a tool the proxy has not seen listed, and a shell command that `labels_by_class` makes a sink.
 - If the counts cannot be read or kept, the call is refused (rule `session`). `validate` warns when a policy asks for more counters than a session can keep (1,000 counters, 4,096 different values).
+
+### The session lock
+
+Since 0.37, `limits.lock_session_after` turns a refusal into a lasting one. Once a session has had `count` calls refused by the rules it names (by default the secret guard, `secrets*`, which includes the decoys, and the flow rules, `flows*`), the session is locked:
+
+- With `"scope": "sinks"` (the default), every later call to a tool labelled `sink`, or a command that the command section labels so, is refused under the rule `session.locked`. With `"scope": "all"`, every later call is.
+- The lock holds in monitor mode too, but a refusal in monitor mode does not count toward it: monitor mode is for trying a policy out.
+- The audit log gets a `session_locked` note when the lock is set. The agent is told only that the session was locked.
+- In hook mode the lock is kept in the session's file in the state folder, so it holds for the whole session. A person unlocks it in a terminal with `agent-sentinel resume --session ID` (the id is in the refusal's audit record, and `--state-dir` names a state folder other than the default). A proxy keeps its session in memory, so its lock ends when the proxy does.
+- The strict templates lock after one refusal by the secret guard or a flow rule. An agent whose first way out was refused gets no second one in that session. The cost is that one false alarm locks the session's outgoing calls until you unlock it.
 
 ### Approval memory
 

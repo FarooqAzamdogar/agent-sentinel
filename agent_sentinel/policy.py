@@ -148,6 +148,8 @@ RULE_SECRETS_CANARIES = "secrets.canaries"
 RULE_SECRETS_KNOWN_VALUES = "secrets.known_values_from_env"
 # A call that brings what the session's calls carried of a known value, in parts, to most of it (0.27).
 RULE_SECRETS_PARTS = "secrets.split_across_calls"
+RULE_SECRETS_DECOY = "secrets.decoy"  # a call named a file of secrets.decoy_paths (0.37)
+RULE_SESSION_LOCKED = "session.locked"  # limits.lock_session_after locked the session (0.37)
 RULE_HOOK_CONFIG_CHANGES = "hook.config_changes"  # the Claude Code hook refused a settings change (hook section)
 # The Claude Code hook refused an event because the policy file is not the one the session began with.
 RULE_HOOK_POLICY_CHANGES = "hook.policy_changes"
@@ -291,13 +293,13 @@ _SENDS_OUT_NAME = re.compile(r"fetch|http|request|search|browse|webhook|post|upl
 _NAMES_LISTED = 5
 _SECRETS_KEYS = (
     "in_arguments", "in_results", "known_values_from_env", "known_values_ignore_case", "canaries", "patterns",
-    "split_across_calls",
+    "split_across_calls", "decoy_paths",
 )
 _INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark", "mark_media")
 _LIMITS_KEYS = (
     "max_calls_per_minute", "max_calls_per_session", "max_distinct", "max_sink_bytes_per_session",
     "max_identical_calls", "call_timeout_seconds", "max_sampling_tokens", "max_sampling_requests_per_session",
-    "max_result_bytes",
+    "max_result_bytes", "lock_session_after",
 )
 _APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
 # The keys of a flow rule, of a max_distinct entry and of a custom secret format.
@@ -433,6 +435,86 @@ class DistinctLimit:
         return f"at most {self.max} different value(s) of argument {quoted(self.arg)} in one session"
 
 
+# limits.lock_session_after (0.37): after `count` blocks by a rule whose id matches one of `rules` (only "*" is
+# special: "secrets*" is the secret guard's every rule, "flows*" every flow rule), the session is locked: every
+# later call to a sink ("sinks") or every later call ("all") is refused, in monitor mode too, until a person runs
+# `agent-sentinel resume --session ID`.
+LOCK_SCOPES = ("sinks", "all")
+LOCK_DEFAULT_RULES = ("secrets*", "flows*")
+MAX_LOCK_RULES = 32
+MAX_LOCK_RULE_CHARS = 100
+MAX_LOCK_COUNT = 100
+_LOCK_KEYS = ("rules", "count", "scope")
+# secrets.decoy_paths (0.37): files planted to be found, matched by their file name in any argument word.
+MAX_DECOY_PATHS = 64
+MAX_DECOY_PATH_CHARS = 300
+MIN_DECOY_NAME_CHARS = 6  # of the file name, without "*": a short one would match ordinary words
+
+
+@dataclass(frozen=True)
+class LockRule:
+    """limits.lock_session_after: which blocks count (`rules`, globs over rule ids), how many lock (`count`), and
+    which calls the lock refuses (`scope`: "sinks" or "all")."""
+
+    rules: tuple[str, ...] = LOCK_DEFAULT_RULES
+    count: int = 1
+    scope: str = "sinks"
+
+    def __post_init__(self) -> None:
+        _check_lock_rule(self.rules, self.count, self.scope)
+
+    def counts(self, rule_id: str) -> bool:
+        """Whether a block by this rule id counts toward the lock."""
+        return isinstance(rule_id, str) and any(glob_matches(pattern, rule_id) for pattern in self.rules)
+
+
+def _check_lock_rule(rules: Any, count: Any, scope: Any) -> None:
+    where = "limits.lock_session_after"
+    if not isinstance(rules, (tuple, list)) or not rules or len(rules) > MAX_LOCK_RULES:
+        raise PolicyError(f"{where}.rules must be a list of 1 to {MAX_LOCK_RULES} rule ids (\"*\" matches anything)")
+    for index, rule in enumerate(rules):
+        if not isinstance(rule, str) or not 0 < len(rule) <= MAX_LOCK_RULE_CHARS or not rule.isprintable() \
+                or rule.strip("*") == "":
+            raise PolicyError(f"{where}.rules[{index}] must be a rule id of 1 to {MAX_LOCK_RULE_CHARS} printable "
+                              "characters, not \"*\" alone (that would lock on every block)")
+    _expect_whole(count, f"{where}.count", 1, MAX_LOCK_COUNT)
+    _expect_choice(scope, f"{where}.scope", LOCK_SCOPES)
+
+
+def _lock_rule(spec: Any) -> LockRule | None:
+    """Read limits.lock_session_after: null or absent is off."""
+    if spec is None:
+        return None
+    _expect_object(spec, "limits.lock_session_after", allowed_keys=_LOCK_KEYS)
+    rules = spec.get("rules", list(LOCK_DEFAULT_RULES))
+    return LockRule(tuple(rules) if isinstance(rules, list) else rules, spec.get("count", 1),
+                    spec.get("scope", "sinks"))
+
+
+def _decoy_paths(specs: Any) -> tuple[str, ...]:
+    """Read secrets.decoy_paths. Error messages never repeat a decoy: an agent that learns one can avoid it."""
+    where = "secrets.decoy_paths"
+    if not isinstance(specs, (list, tuple)):
+        raise PolicyError(f"{where} must be a list of paths ([ ... ]), got {type_name(specs)}")
+    if len(specs) > MAX_DECOY_PATHS:
+        raise PolicyError(f"{where} can hold at most {MAX_DECOY_PATHS} paths")
+    for index, path in enumerate(specs):
+        if not isinstance(path, str) or not 0 < len(path) <= MAX_DECOY_PATH_CHARS or not path.isprintable() \
+                or path != path.strip():
+            raise PolicyError(f"{where}[{index}] must be printable text of 1 to {MAX_DECOY_PATH_CHARS} characters "
+                              "with no spaces at either end")
+        name = decoy_name(path)
+        if len(name.replace("*", "")) < MIN_DECOY_NAME_CHARS:
+            raise PolicyError(f"{where}[{index}]: its file name must have at least {MIN_DECOY_NAME_CHARS} characters "
+                              "besides \"*\", or it would match ordinary words")
+    return tuple(specs)
+
+
+def decoy_name(path: str) -> str:
+    """The file name a decoy path is matched by, folded: what follows its last slash or backslash."""
+    return path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+
+
 @dataclass(frozen=True)
 class SchemaChecks:
     """A "schema_checks" section, at the top of a policy or in a tool rule. None: not set here.
@@ -446,7 +528,7 @@ class SchemaChecks:
     remote_refs:     a tool whose schema refers outside itself: "warn" (reported) or "quarantine".
     ambiguous_args:  arguments two parsers may read differently (arguments_check: a key in two spellings, an
                      integer above 2^53, JSON text with either or a repeated key): "block" (the default,
-                     rules args.*) or "allow". Needs no schema, and applies in every mode.
+                     rules args.*) or "allow". Needs no schema; the proxy only (mcp_proxy).
     Policy.schema_checks_for gives the settings that apply to one tool, with every value set.
     """
 
@@ -827,6 +909,9 @@ class Policy:
     # True: delivered content that holds an image or audio block (which the detector cannot read) gives the
     # session the mark injection_mark, as content at or above mark_at does. Default false.
     mark_media: bool = False
+    # ---- added in 0.37
+    lock_session_after: LockRule | None = None
+    secrets_decoy_paths: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -883,6 +968,9 @@ class Policy:
         _expect_choice(self.secrets_in_arguments, "secrets.in_arguments", ("block", "allow"))
         _expect_choice(self.secrets_in_results, "secrets.in_results", SECRETS_IN_RESULTS)
         _expect_choice(self.secrets_split_across_calls, "secrets.split_across_calls", ("block", "allow"))
+        if self.lock_session_after is not None and not isinstance(self.lock_session_after, LockRule):
+            raise PolicyError(f"lock_session_after must be a LockRule, got {type_name(self.lock_session_after)}")
+        self.secrets_decoy_paths = _decoy_paths(_as_list(self.secrets_decoy_paths))
         # The same checks as the loader. Without them, a text written where a
         # tuple belongs (secrets_canaries="my-canary-1") would be read one
         # character at a time by the code that acts on these settings.
@@ -1038,6 +1126,8 @@ class Policy:
             max_result_bytes=_whole_setting(limits, "max_result_bytes", "limits", 1, MAX_RESULT_BYTES),
             secrets_split_across_calls=split_across_calls,
             mark_media=mark_media,
+            lock_session_after=_lock_rule(limits.get("lock_session_after")),
+            secrets_decoy_paths=_decoy_paths(secrets.get("decoy_paths", [])),
             max_distinct=_distinct_limits(limits.get("max_distinct", []), "limits.max_distinct"),
             refusal_window_seconds=_whole_setting(
                 approvals, "refusal_window_seconds", "approvals", 0, MAX_REFUSAL_WINDOW_SECONDS,
@@ -1476,6 +1566,11 @@ class Policy:
                           "state folder that cannot be written, or more values or counters than a session keeps)",
             RULE_STOP: "agent-sentinel was stopped (agent-sentinel stop): every call is refused until a person runs "
                        "agent-sentinel resume",
+            RULE_SESSION_LOCKED: "the session was locked after one of its calls was refused "
+                                 "(limits.lock_session_after): its calls to a sink, or all of them, are refused until "
+                                 "a person runs agent-sentinel resume --session ID",
+            RULE_SECRETS_DECOY: "the call named a decoy file (secrets.decoy_paths): a file planted so that only an "
+                                "agent looking for secrets finds it",
             RULE_HOOK_FAILED: "the Claude Code hook could not finish its checks (a policy that does not load, or "
                               "session state that cannot be used), so it refused",
             RULE_HOOK_CONFIG_CHANGES: f'hook.config_changes is "{self.hook.config_changes}": the Claude Code hook '

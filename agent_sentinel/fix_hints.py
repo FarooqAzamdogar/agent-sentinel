@@ -62,8 +62,10 @@ from .policy import (
     RULE_SECRETS_CANARIES,
     RULE_SECRETS_IN_RESULTS,
     RULE_SECRETS_KNOWN_VALUES,
+    RULE_SECRETS_DECOY,
     RULE_SECRETS_PARTS,
     RULE_SESSION,
+    RULE_SESSION_LOCKED,
     RULE_UNSCANNABLE,
     Policy,
     PolicyError,
@@ -90,6 +92,7 @@ _TOOL_COMMAND = re.compile(r"tools\.(.+)\.command\.(" + "|".join((*COMMAND_CLASS
 _FIXED_KINDS = {
     RULE_DEFAULT: "default",
     "limits.max_calls_per_minute": "limit_global",
+    "limits.lock_session_after": "session_locked",  # the setting; its refusals carry RULE_SESSION_LOCKED
     SESSION_CALLS_LIMIT: "session_limit",
     SINK_BYTES_LIMIT: "session_limit",
     IDENTICAL_CALLS_LIMIT: "session_limit",
@@ -98,6 +101,8 @@ _FIXED_KINDS = {
     RULE_SECRETS_CANARIES: "canary",
     RULE_SECRETS_KNOWN_VALUES: "known_value",
     RULE_SECRETS_PARTS: "secret_parts",
+    RULE_SECRETS_DECOY: "decoy",
+    RULE_SESSION_LOCKED: "session_locked",
     RULE_INJECTION: "injection",
     RULE_UNSCANNABLE: "unscannable",
     RULE_MALFORMED: "malformed",
@@ -144,7 +149,7 @@ PROTECTIVE_KINDS = frozenset({
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
-    "source", "capability", "ambiguous_args",
+    "source", "capability", "ambiguous_args", "decoy", "session_locked",
 })
 
 # ---- which blocks get a drafted exception (draft_exception, at the end of this module) ----
@@ -190,6 +195,14 @@ NO_DRAFT = {
     "secret_parts": (
         "The session's calls carried most of a guarded value in parts. An exception would let the rest of that "
         "very credential out."
+    ),
+    "decoy": (
+        "The call named a file planted so that only an agent looking for secrets would find it. An exception "
+        "would let the agent that went looking for it go on."
+    ),
+    "session_locked": (
+        "An earlier call of this session was refused as an attempt to send out a secret or private data, and the "
+        "policy locks a session after that. An exception would give that agent its second way out."
     ),
     "ambiguous_args": (
         "The call's arguments can be read two ways (a key that differs from another only in case or by a hidden "
@@ -619,6 +632,15 @@ _FIXED_HINTS = {
         "The calls of this session carried most of a known secret value in parts, a few characters at a time, "
         "and this call would have completed it. Find out how the agent got the value; do not loosen this. "
         '"secrets": {"split_across_calls": "allow"} stops counting parts, which is not recommended.'
+    ),
+    "decoy": (
+        "The call named one of the policy's decoy files (secrets.decoy_paths), which nothing has a reason to "
+        "touch: something made the agent look for credentials. Find out what it read before; do not loosen this."
+    ),
+    "session_locked": (
+        "An earlier call of this session was refused by a rule that limits.lock_session_after names, so the "
+        "session's calls that send something out (or all of them) are refused. Read the audit log for that "
+        "refusal; if it was harmless, unlock the session in a terminal: agent-sentinel resume --session ID."
     ),
     "ambiguous_args": (
         "The call's arguments could be read one way by the firewall and another by the server: two keys that "

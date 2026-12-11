@@ -116,13 +116,17 @@ from .policy import (
     RULE_SECRETS_CANARIES,
     RULE_SECRETS_IN_RESULTS,
     RULE_SECRETS_KNOWN_VALUES,
+    RULE_SECRETS_DECOY,
     RULE_SECRETS_PARTS,
     RULE_SESSION,
+    RULE_SESSION_LOCKED,
     RULE_STOP,
     RULE_UNSCANNABLE,
     SECRET_CHARSETS,
     Policy,
     Verdict,
+    decoy_name,
+    glob_matches,
     limit_rule,
 )
 from .server_env import secret_values
@@ -138,6 +142,7 @@ from .session import (
     SessionStore,
     as_session_store,
     content_values,
+    record_strike,
     keeps_provenance,
     labels_from_annotations,
     record_parts,
@@ -240,6 +245,12 @@ _WITHHELD_REFUSAL = "the content could not be checked, so it was withheld"
 _UNCHECKED_CALL_REFUSAL = "the call could not be checked, so it was not made"
 # What the agent is told while agent-sentinel is stopped: nothing about how to lift it (only a person may).
 _STOPPED_REFUSAL = "agent-sentinel has been stopped by the person who runs it, so no tool call is made"
+_LOCKED_REFUSAL = ("this session was locked after one of its calls was refused, so no call that sends anything out "
+                   "is made. A person can unlock it in a terminal")
+LOCK_EVENT = "session_locked"
+# How a call's texts are cut into words for secrets.decoy_paths: at blanks, quotes and shell punctuation; a word's
+# file name (after its last slash or backslash) is compared with each decoy's.
+_DECOY_WORD_BREAKS = re.compile(r"[\s'\"`=,;()<>|&{}\[\]]+")
 # How much of the reason written into the stop file is shown to the operator.
 MAX_STOP_REASON_CHARS = 200
 # How many hex characters of the policy's SHA-256 a record about a decision keeps, as "policy".
@@ -683,6 +694,9 @@ class Firewall:
                 tool, f"the arguments cannot be checked: {exc}", public_reason=_UNSCANNABLE_REFUSAL,
                 rule=RULE_UNSCANNABLE, call_id=call_id,
             )
+        locked = self._refuse_if_locked(tool, args, call_id)
+        if locked is not None:
+            return locked
         # From here on `args` is the JSON copy: the session limits (their counts, max_distinct values and
         # identical-call hashes) and approval memory read it too, so a Path and its text are one value.
         try:
@@ -696,7 +710,9 @@ class Firewall:
                     self._pending_approvals.pop(decision.call_id or "", None)
                 return self._unrecorded("call", tool, decision, ref=decision.ref)
             return decision
-        return self._finish("call", tool, decision, args=args)
+        finished = self._finish("call", tool, decision, args=args)
+        self._count_toward_lock(tool, decision)  # after the call's own record, which the lock's note follows
+        return finished
 
     def finish_approval(
         self, decision: Decision, approved: bool, answered_by: str, *, asked: bool = True,
@@ -1053,6 +1069,66 @@ class Firewall:
             return None
         return self.refuse(tool, reason, event=event, public_reason=_STOPPED_REFUSAL, rule=RULE_STOP, call_id=call_id)
 
+    def _refuse_if_locked(self, tool: str, args: dict[str, Any], call_id: str | None) -> Decision | None:
+        """The refusal (rule session.locked, held in monitor mode too) of a call the session lock covers; else None.
+
+        limits.lock_session_after: a locked session refuses every call to a
+        sink (the tool's labels, or what its command does) or, with scope
+        "all", every call. A lock that cannot be read refuses the call.
+        """
+        lock = self.policy.lock_session_after
+        if lock is None:
+            return None
+        try:
+            locked = self.session_store.read_state().locked
+        except SessionStateError as exc:
+            return self.refuse(tool, f"the session lock cannot be read: {exc}", public_reason=_UNCHECKED_CALL_REFUSAL,
+                               rule=RULE_SESSION, call_id=call_id)
+        if not locked:
+            return None
+        if lock.scope == "sinks":
+            labels = self.tool_labels(tool)
+            if SINK not in labels and SINK not in self.policy.command_labels(tool, args):
+                return None
+        reason = (f"the session is locked (limits.lock_session_after) since a call was refused by {locked}; "
+                  f"unlock it with: agent-sentinel resume --session {printable(self.session_id, limit=200)}")
+        return self.refuse(tool, reason, public_reason=_LOCKED_REFUSAL, rule=RULE_SESSION_LOCKED, call_id=call_id)
+
+    def _count_toward_lock(self, tool: str, decision: Decision) -> None:
+        """Count a block toward limits.lock_session_after, and lock the session when it reaches the count.
+
+        Only a block the policy's lock names counts (LockRule.counts), and not
+        in monitor mode, which only tries a policy out. The lock is noted in
+        the audit log (event session_locked). A count that cannot be kept is
+        noted too: the call was refused anyway.
+        """
+        lock = self.policy.lock_session_after
+        if lock is None or self.monitor or decision.allowed or decision.pending or not lock.counts(decision.rule or ""):
+            return
+        try:
+            locked_now = self.session_store.update_state(lambda state: record_strike(state, decision.rule, lock.count))
+        except SessionStateError as exc:
+            self.note(tool, f"the block could not be counted toward limits.lock_session_after: {exc}", LOCK_EVENT,
+                      call_id=decision.call_id)
+            return
+        if locked_now:
+            scope = "every call" if lock.scope == "all" else "every call to a sink"
+            self.note(tool, f"the session is locked after a call was refused by {decision.rule}: {scope} is refused "
+                            f"until a person runs agent-sentinel resume --session {printable(self.session_id, limit=200)}",
+                      LOCK_EVENT, call_id=decision.call_id)
+
+    def _names_a_decoy(self, args: dict[str, Any]) -> bool:
+        """Whether a word of the call's texts has the file name of one of secrets.decoy_paths (folded, "*" wild)."""
+        if not self.policy.secrets_decoy_paths:
+            return False
+        names = tuple(decoy_name(path) for path in self.policy.secrets_decoy_paths)
+        for text in texts_in(args):
+            for word in _DECOY_WORD_BREAKS.split(text):
+                base = word.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+                if base and any(glob_matches(name, base) for name in names):
+                    return True
+        return False
+
     def refuse(
         self, tool: str, reason: str, event: str = "call", public_reason: str = "", rule: str = RULE_MALFORMED,
         call_id: str | None = None,
@@ -1376,6 +1452,10 @@ class Firewall:
         if parted is not None:
             reason = f"the calls of this session together carry most of a secret in parts ({parted})"
             return Decision(False, reason, public_reason=_SECRET_REFUSAL, rule=RULE_SECRETS_PARTS, call_id=call_id)
+        if self._names_a_decoy(args):
+            # The agent is told what it is told for a secret: a decoy it learns of is one it can step around.
+            return Decision(False, "the call names a decoy file (secrets.decoy_paths)", public_reason=_SECRET_REFUSAL,
+                            rule=RULE_SECRETS_DECOY, call_id=call_id)
 
         verdict = self._verdict(tool, args)
         if verdict.action not in ("allow", "ask"):

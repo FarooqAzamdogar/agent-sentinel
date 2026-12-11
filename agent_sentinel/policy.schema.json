@@ -47,6 +47,10 @@
           "description": "block (the default): refuse the call that brings what a session's calls carried of a known value, in parts, to most of it."
         },
         "canaries": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 8, "maxLength": 200}},
+        "decoy_paths": {
+          "type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 300},
+          "description": "Files planted to be found. A call that names one (by its file name, in any folder) is refused (rule secrets.decoy)."
+        },
         "patterns": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/secretFormat"}}
       }
     },
@@ -62,7 +66,17 @@
         "call_timeout_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400},
         "max_sampling_tokens": {"type": "integer", "minimum": 1, "maximum": 10000000},
         "max_sampling_requests_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000},
-        "max_result_bytes": {"type": "integer", "minimum": 1, "maximum": 1073741824}
+        "max_result_bytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
+        "lock_session_after": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rules": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 100}},
+            "count": {"type": "integer", "minimum": 1, "maximum": 100},
+            "scope": {"enum": ["sinks", "all"]}
+          },
+          "description": "Lock the session after count blocks by these rules (default secrets* and flows*): every later call to a sink (or every call) is refused until agent-sentinel resume --session ID."
+        }
       }
     },
     "flows": {"type": "array", "items": {"$ref": "#/$defs/flow"}},

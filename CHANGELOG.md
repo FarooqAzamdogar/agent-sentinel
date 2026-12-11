@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.37.0 (2026-12-11)
+
+This release keeps a refused exfiltration from being tried again in the same session. Everything written by 0.36.0 keeps working; a hook session file is now written as version 6, and older versions are still read.
+
+### New
+
+- **`limits.lock_session_after`**: after a set number of refusals by the rules it names (default the secret guard and the flow rules), the session is locked, and its calls to a sink (or all its calls) are refused under `session.locked`, in monitor mode too, until a person runs `agent-sentinel resume --session ID` in a terminal. The strict templates lock after one such refusal.
+- **`secrets.decoy_paths`**: files planted for a credential-hunting agent to find. A call that names one is refused under `secrets.decoy`, which counts toward the lock.
+- **`agent-sentinel resume --session ID [--state-dir DIR]`** unlocks one hook session.
+
+### Changes that may need action
+
+- Under `strict` and `claude-code-strict`, a call refused by the secret guard or a flow rule now also locks the session's outgoing calls. Unlock it with `resume --session` if the refusal was a false alarm, or remove `limits.lock_session_after` from your policy.
+
 ## 0.36.0 (2026-12-11)
 
 This release teaches doctor the hosts' own advisories and follows the December hook documentation. Everything written by 0.35.0 keeps working.
