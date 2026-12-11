@@ -241,17 +241,23 @@ MAX_PARTS_MASK_CHARS = 256
 _PARTS_MASK = re.compile(f"[1-9a-f][0-9a-f]{{0,{MAX_PARTS_MASK_CHARS - 1}}}")
 
 FILE_FORMAT = "agent-sentinel-session"
-FILE_VERSION = 6
+FILE_VERSION = 7
 # Version 1 (0.5) has marks only; version 2 (0.6 to 0.9) adds the rest of the session state but provenance.
 # Both are still read, with no provenance (every marked label's is unknown). Version 3 (0.10 to 0.14) has no
 # values of the user's prompts, and is read with none. Version 4 (0.15 to 0.26) has no parts of secrets, and is
 # read with none. Version 5 (0.27 to 0.36) has no lock (strikes, locked), and is read as a session that is not
-# locked. All are written as version 6 the next time.
-READABLE_FILE_VERSIONS = (1, 2, 3, 4, 5, 6)
+# locked. Version 6 (0.37 to 0.39) has no calls done (done), and is read with none. All are written as version 7
+# the next time.
+READABLE_FILE_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 # The session lock (0.37, limits.lock_session_after): the most blocks counted, and the most characters of the
 # rule id that locked it.
 MAX_STRIKES = 1_000
 MAX_LOCKED_CHARS = 200
+# The calls done that a requires rule may name (0.40, tools.NAME.requires): the most kept (the oldest go first),
+# the most arguments of each, and the longest argument name.
+MAX_DONE = 64
+MAX_DONE_ARGS = 8
+MAX_DONE_ARG_CHARS = 128
 LOCK_FILE_NAME = "sessions.lock"
 
 # Session groups (GroupSessionStore).
@@ -486,6 +492,8 @@ class SessionState:
                calls carried in parts (leaks.SecretGuard.parts_in), a bit mask in hex ("Secrets sent in parts").
     strikes:   how many blocks limits.lock_session_after counted in this session.
     locked:    the rule id of the block that locked the session; "" while it is not locked.
+    done:      [keyed hash of the tool, when (seconds since 1970), {argument name: keyed hash of its value}] of
+               each call that succeeded of a tool a requires rule names, oldest first (record_done).
     """
 
     tails: dict[str, list[str]] = field(default_factory=dict)
@@ -501,6 +509,7 @@ class SessionState:
     parts: dict[str, str] = field(default_factory=dict)
     strikes: int = 0
     locked: str = ""
+    done: list[list[Any]] = field(default_factory=list)
 
     def copy(self) -> "SessionState":
         return SessionState(
@@ -509,7 +518,7 @@ class SessionState:
             [list(entry) for entry in self.refusals],
             {label: list(values) for label, values in self.provenance.items()}, self.provenance_key,
             self.prompt_count, list(self.prompt_values), list(self.first_prompt_values), dict(self.parts),
-            self.strikes, self.locked,
+            self.strikes, self.locked, [[entry[0], entry[1], dict(entry[2])] for entry in self.done],
         )
 
     def as_json(self) -> dict[str, Any]:
@@ -523,6 +532,7 @@ class SessionState:
             "prompt_count": self.prompt_count, "prompt_values": list(self.prompt_values),
             "first_prompt_values": list(self.first_prompt_values), "parts": dict(self.parts),
             "strikes": self.strikes, "locked": self.locked,
+            "done": [[entry[0], entry[1], dict(entry[2])] for entry in self.done],
         }
 
     @classmethod
@@ -531,13 +541,13 @@ class SessionState:
 
         A file of version 2 has no provenance members: its state has none. One of version 2 or 3 has no
         values of the user's prompts: its state has none of them. One of version 2 to 4 has no parts of secrets.
-        One of version 2 to 5 has no lock: its session is not locked.
+        One of version 2 to 5 has no lock: its session is not locked. One of version 2 to 6 has no calls done.
         """
         state = cls(document["tails"], document["counts"], document["distinct"], document["identical"],
                     document["refusals"], document.get("provenance", {}), document.get("provenance_key", ""),
                     document.get("prompt_count", 0), document.get("prompt_values", []),
                     document.get("first_prompt_values", []), document.get("parts", {}),
-                    document.get("strikes", 0), document.get("locked", ""))
+                    document.get("strikes", 0), document.get("locked", ""), document.get("done", []))
         problem = state.problem()
         return problem, (cls() if problem else state.copy())
 
@@ -560,6 +570,9 @@ class SessionState:
             return "the count of blocks is malformed"
         if not isinstance(self.locked, str) or len(self.locked) > MAX_LOCKED_CHARS or not self.locked.isprintable():
             return "the lock is malformed"
+        done = _done_problem(self.done, self.provenance_key)
+        if done is not None:
+            return done
         if not isinstance(tails, dict) or not all(
             channel in TAIL_CHANNELS and _valid_tail(texts) for channel, texts in tails.items()
         ):
@@ -584,6 +597,24 @@ class SessionState:
         ):
             return "a refused ask is malformed"
         return None
+
+
+def _done_problem(done: Any, key: Any) -> str | None:
+    """What is wrong with the calls done a session state keeps, or None (see SessionState)."""
+    if not isinstance(done, list) or len(done) > MAX_DONE:
+        return "the calls done are malformed"
+    for entry in done:
+        if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[0], str)
+                and _VALUE_HASH.fullmatch(entry[0]) and type(entry[1]) is int and entry[1] >= 0
+                and isinstance(entry[2], dict) and 0 < len(entry[2]) <= MAX_DONE_ARGS):
+            return "a call done is malformed"
+        for name, value in entry[2].items():
+            if not (isinstance(name, str) and 0 < len(name) <= MAX_DONE_ARG_CHARS and name.isprintable()
+                    and isinstance(value, str) and _VALUE_HASH.fullmatch(value)):
+                return "a call done is malformed"
+    if done and not key:
+        return "the calls done have no key"
+    return None
 
 
 def _is_hash(value: Any) -> bool:
@@ -641,6 +672,53 @@ def unlock(state: SessionState) -> str:
     """Lift the session lock and forget the blocks counted toward it; the rule that had locked it ("" for none)."""
     was, state.locked, state.strikes = state.locked, "", 0
     return was
+
+
+def _key_of(state: SessionState) -> bytes:
+    if not state.provenance_key:
+        state.provenance_key = token_hex(PROVENANCE_KEY_CHARS // 2)
+    return bytes.fromhex(state.provenance_key)
+
+
+def record_done(state: SessionState, tool: str, values: Mapping[str, str], when: int) -> None:
+    """Keep a call of `tool` that succeeded, with the values of the arguments a requires rule compares.
+
+    Only keyed hashes are kept, under the session's provenance key. Called
+    through the store's update_state; past MAX_DONE the oldest call goes.
+    """
+    named = {name: value for name, value in values.items() if 0 < len(name) <= MAX_DONE_ARG_CHARS
+             and name.isprintable()}
+    if not named:
+        return
+    key = _key_of(state)
+    hashed = dict(sorted((name, _value_hash(key, value)) for name, value in named.items())[:MAX_DONE_ARGS])
+    state.done.append([_value_hash(key, "tool\0" + tool), max(int(when), 0), hashed])
+    del state.done[:-MAX_DONE]
+
+
+def has_done(state: SessionState, tool: str, values: Mapping[str, str], since: int) -> bool:
+    """Whether a call of `tool` that succeeded at `since` or later had these values in these arguments."""
+    if not state.done or not state.provenance_key:
+        return False
+    key = bytes.fromhex(state.provenance_key)
+    tool_hash = _value_hash(key, "tool\0" + tool)
+    wanted = {name: _value_hash(key, value) for name, value in values.items()}
+    return any(entry[0] == tool_hash and entry[1] >= since
+               and all(entry[2].get(name) == hashed for name, hashed in wanted.items())
+               for entry in state.done)
+
+
+def reset_done(state: SessionState, values: Iterable[str]) -> int:
+    """Forget the calls done that had any of these values in an argument (a later call changed the resource).
+    How many were forgotten."""
+    if not state.done or not state.provenance_key:
+        return 0
+    key = bytes.fromhex(state.provenance_key)
+    hashed = {_value_hash(key, value) for value in values}
+    kept = [entry for entry in state.done if not hashed & set(entry[2].values())]
+    forgotten = len(state.done) - len(kept)
+    state.done[:] = kept
+    return forgotten
 
 
 def record_parts(state: SessionState, parts: Sequence[tuple[str, int]]) -> list[int]:
@@ -1507,6 +1585,9 @@ _FILE_KEYS = {
     6: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
         "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
         "locked"},
+    7: {"format", "version", "session", "started", "marks", "tails", "counts", "distinct", "identical", "refusals",
+        "provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
+        "locked", "done"},
 }
 # The members of a mark's cause: version 1 has the tool and the time; version 2 also the server and the channel.
 _CAUSE_KEYS = ({"tool", "time"}, {"tool", "time", "server", "channel"})

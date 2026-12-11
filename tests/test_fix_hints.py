@@ -204,6 +204,7 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
         "max_distinct": ["tools.t.max_distinct[0]"],
         "schema_checks": ["schema.arguments", "schema.result", "schema.remote_refs"],
         "sources": ["tools.t.sources"],
+        "requires": ["requires.missing"],
     }
     TOP_LEVEL_KEYS = {
         "$schema": [],  # for editors: the loader takes it and reads nothing from it

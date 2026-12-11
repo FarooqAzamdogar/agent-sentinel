@@ -2,6 +2,14 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.40.0 (2026-12-11)
+
+This release lets a policy require one step before another. Everything written by 0.39.0 keeps working; a hook session file is now written as version 7, and older versions are still read.
+
+### New
+
+- **`tools.NAME.requires`**: a call is refused under `requires.missing` unless an earlier call of the named tool succeeded in the same session, with the same values in `same_args`, within `within_seconds`, and with no `reset_by` tool called on those values since. The proxy, the hooks, `run` and `check --history` record the calls that succeeded; only keyed hashes of the compared values are kept.
+
 ## 0.39.0 (2026-12-11)
 
 This release knows wallet secrets by their checksums. Everything written by 0.38.0 keeps working.

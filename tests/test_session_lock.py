@@ -17,7 +17,7 @@ import support  # noqa: F401  (puts the project folder on sys.path)
 from cli_support import IsolatedHomeTest, run_cli
 from agent_sentinel import Firewall, Policy, cli_resume, home, templates
 from agent_sentinel.policy import LockRule, PolicyError
-from agent_sentinel.session import FileSessionStore, MemorySessionStore, SessionState
+from agent_sentinel.session import FILE_VERSION, FileSessionStore, MemorySessionStore, SessionState
 
 TOKEN = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0" + "P1o2N3m4L5k6J7i8"
 TOOLS = {"send": {"action": "allow", "labels": ["sink"]}, "read": {"action": "allow"}}
@@ -176,7 +176,7 @@ class TheHookSessionAndResume(IsolatedHomeTest):
         again, _ = self.firewall()  # the next hook process
         self.assertEqual(again.check_call("send", {"text": "hello"}).rule, "session.locked")
         document = json.loads(store.path.read_text(encoding="ascii"))
-        self.assertEqual((document["version"], document["strikes"], document["locked"]), (6, 1, "secrets"))
+        self.assertEqual((document["version"], document["strikes"], document["locked"]), (FILE_VERSION, 1, "secrets"))
         with mock.patch.object(cli_resume, "_is_terminal", return_value=True):
             code, out, _ = run_cli("resume", "--session", "session-1", stdin=b"no\n")
             self.assertEqual(code, 1)
@@ -208,7 +208,7 @@ class TheHookSessionAndResume(IsolatedHomeTest):
         firewall, store = self.firewall()
         store.begin()
         document = json.loads(store.path.read_text(encoding="ascii"))
-        older = {key: value for key, value in document.items() if key not in ("strikes", "locked")}
+        older = {key: value for key, value in document.items() if key not in ("strikes", "locked", "done")}
         store.path.write_text(json.dumps({**older, "version": 5}), encoding="ascii")
         self.assertTrue(self.firewall()[0].check_call("send", {"text": "hello"}).allowed)
 

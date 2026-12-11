@@ -405,7 +405,7 @@ class FileStore(FileStoreSetup):
         self.assertEqual(set(document), {"format", "version", "session", "started", "marks", "tails", "counts",
                                          "distinct", "identical", "refusals", "provenance", "provenance_key",
                                          "prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
-                                         "locked"})
+                                         "locked", "done"})
         self.assertEqual(document["version"], session.FILE_VERSION)
         self.assertEqual(document["parts"], {})
         self.assertEqual((document["prompt_count"], document["prompt_values"], document["first_prompt_values"]),
@@ -836,7 +836,7 @@ class ProvenanceInTheStores(FileStoreSetup):
         document = json.loads(store.path.read_text(encoding="ascii"))
         older = {key: value for key, value in document.items()
                  if key not in ("provenance", "provenance_key", "prompt_count", "prompt_values", "first_prompt_values",
-                                "parts", "strikes", "locked")}
+                                "parts", "strikes", "locked", "done")}
         store.path.write_text(json.dumps({**older, "version": 2}), encoding="ascii")
         fresh = self.store()
         self.assertEqual((fresh.read().labels, fresh.read().everything), ({"untrusted"}, False))
@@ -980,7 +980,7 @@ class ValuesTheUserTyped(FileStoreSetup):
         document = json.loads(store.path.read_text(encoding="ascii"))
         older = {key: value for key, value in document.items()
                  if key not in ("prompt_count", "prompt_values", "first_prompt_values", "parts", "strikes",
-                                "locked")}
+                                "locked", "done")}
         store.path.write_text(json.dumps({**older, "version": 3}), encoding="ascii")
         state = self.store().read_state()
         self.assertEqual((state.prompt_count, state.prompt_values, state.first_prompt_values), (0, [], []))

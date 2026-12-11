@@ -647,6 +647,9 @@ class _PendingRequest:
     progress_token: tuple[str, str | int] | None = None
     wants_logs: bool = False
     trace: str | None = None  # the W3C traceparent the request carried (mcp_protocol.traceparent), for its records
+    # tools/call of a tool a requires entry names (tools.NAME.requires): the call's arguments, for note_done once
+    # a reply that is no error is delivered. None for every other request.
+    arguments: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -3006,6 +3009,9 @@ class Proxy:
         method = message["method"]
         params = message.get("params")
         tool = params.get("name") if method == "tools/call" and isinstance(params, dict) else None
+        arguments = params.get("arguments") if isinstance(tool, str) and isinstance(params, dict) else None
+        if not isinstance(arguments, dict) or not self._firewall.policy.required_args(tool):
+            arguments = None
         cursor = _cursor_digest(message) if method in _LIST_ITEMS_KEY else None
         timeout = self._firewall.policy.call_timeout_seconds
         deadline = time.monotonic() + timeout if timeout is not None and method in _TIMED_METHODS else None
@@ -3021,6 +3027,7 @@ class Proxy:
                 self._pending[message["id"]] = _PendingRequest(
                     method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline,
                     progress_token=progress_token, wants_logs=wants_logs, trace=protocol.traceparent(message),
+                    arguments=arguments,
                 )
                 self._index_request_scope(message["id"], progress_token, wants_logs)
                 if method == "tools/list":
@@ -4105,6 +4112,9 @@ class Proxy:
                              f"{_reply_description(pending)} [rule {RULE_SECRETS_IN_RESULTS}]")
             delivered = self._mark_delivered(pending, decision)  # reports a reply it withholds
             decision = delivered if not delivered.allowed else decision
+            if (decision.allowed and member == "result" and pending.arguments is not None
+                    and not (isinstance(value, dict) and value.get("isError") is True)):
+                self._firewall.note_done(pending.tool or "", pending.arguments)
         if decision.allowed:
             content = checked.content
             if decision.notice and member == "result" and pending.method == "tools/call":
