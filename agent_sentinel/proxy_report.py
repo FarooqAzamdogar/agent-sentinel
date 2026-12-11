@@ -259,6 +259,8 @@ def policy_summary(policy: Policy) -> str:
         parts.append(f"sampling at most {policy.max_sampling_tokens} tokens")
     if policy.max_sampling_requests_per_session is not None:
         parts.append(f"at most {policy.max_sampling_requests_per_session} sampling request(s)")
+    if policy.max_result_bytes is not None:
+        parts.append(f"results of at most {policy.max_result_bytes} bytes")
     if policy.block_severity is not None:
         parts.append(f"injections blocked from {policy.block_severity}")
     return ", ".join(parts)

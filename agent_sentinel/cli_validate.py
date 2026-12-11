@@ -137,6 +137,8 @@ def _print_new_settings(policy: Policy) -> None:
         sampling.append(f"at most {policy.max_sampling_requests_per_session} per server and run")
     if sampling:
         extra.append(f"Sampling requests from a server (the proxy): {', '.join(sampling)}.")
+    if policy.max_result_bytes is not None:
+        extra.append(f"The proxy withholds a result larger than {policy.max_result_bytes} bytes.")
     if extra:
         print(" ".join(extra))
     if policy.server_requests:

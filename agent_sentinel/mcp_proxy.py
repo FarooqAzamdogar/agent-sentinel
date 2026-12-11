@@ -417,6 +417,7 @@ from .policy import (
     RULE_SECRETS_IN_RESULTS,
     RULE_UNDECLARED_CAPABILITY,
     RULE_UNSCANNABLE,
+    RESULT_BYTES_LIMIT,
     SAMPLING_CREATE,
     SAMPLING_REQUESTS_LIMIT,
     SAMPLING_TOKENS_LIMIT,
@@ -598,6 +599,7 @@ _UNCHECKED_CONTENT = "the content could not be checked, so it was withheld"
 # A call or result refused by schema_checks. Neither says which part failed: the audit record does.
 _SCHEMA_ARGUMENTS_REFUSAL = "the arguments do not match the tool's input schema"
 _SCHEMA_RESULT_REFUSAL = "the server sent a result that does not match the tool's output schema"
+_RESULT_SIZE_REFUSAL = "the server sent a result larger than the policy allows"
 # A property name a schema problem leaves out, and why (_ShownNames).
 _NAME_NOT_SHOWN = "[name not shown]"
 _NAMES_NOT_SHOWN = " (names are not shown: they hold what looks like a secret)"
@@ -4056,7 +4058,9 @@ class Proxy:
         marks of the request are set just before the reply is returned. A
         tools/call result with a warn notice gets it as a first text item.
         """
-        refusal = self._result_schema_refusal(pending, member, value)
+        refusal = self._result_size_refusal(pending, member, value)
+        if refusal is None:
+            refusal = self._result_schema_refusal(pending, member, value)
         if refusal is not None:
             self._report_block(f"blocked {_reply_description(pending)}", refusal)
             return _refusal_reply(pending.method, msg_id, refusal.public_reason, pending.modern)
@@ -4079,6 +4083,29 @@ class Proxy:
                 content = _with_notice(content, decision.notice)
             return {"jsonrpc": "2.0", "id": msg_id, member: content}
         return _refusal_reply(pending.method, msg_id, decision.public_reason, pending.modern)
+
+    def _result_size_refusal(self, pending: _PendingRequest, member: str, value: Any) -> Decision | None:
+        """Withhold a result larger than limits.max_result_bytes; the refusal, or None.
+
+        A result of tools/call, resources/read or prompts/get is what the model
+        reads, and a server that sends megabytes of it fills the model's
+        context: the user pays for every token, earlier instructions may be
+        pushed out of what the model attends to, and a few lines of injected
+        text are easy to hide in it. The size is the result's JSON in UTF-8,
+        as the server sent it (images and audio in base64 count as written).
+        An error result counts too. A block that monitor mode lifts.
+        """
+        most = self._firewall.policy.max_result_bytes
+        if most is None or member != "result" or pending.method not in _RESULT_METHODS:
+            return None
+        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass"))
+        if size <= most:
+            return None
+        reason = (f"the result is {size} bytes, more than the {most} that limits.max_result_bytes allows; "
+                  "it was withheld")
+        decision = self._firewall.block(pending.label, reason, event="result", public_reason=_RESULT_SIZE_REFUSAL,
+                                        rule=RESULT_BYTES_LIMIT, call_id=pending.call_id)
+        return None if decision.allowed else decision
 
     def _result_schema_refusal(self, pending: _PendingRequest, member: str, value: Any) -> Decision | None:
         """Check a tool's result against its checked outputSchema (schema_checks.results); a refusal, or None.

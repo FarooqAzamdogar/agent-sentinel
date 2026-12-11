@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.25.0 (2026-12-11)
+
+This release limits how large a result the model is given at once. Everything written by 0.24.0 keeps working.
+
+### New
+
+- **`limits.max_result_bytes`** (proxy): a result of `tools/call`, `resources/read` or `prompts/get` larger than this many bytes (its JSON in UTF-8, as the server sent it) is withheld, and the client gets an error result instead (rule `limits.max_result_bytes`; monitor mode records it and delivers the result). A server that sends megabytes fills the model's context: the user pays for every token, earlier instructions can be pushed out of what the model attends to, and injected text is easy to hide in the bulk. Off by default; `validate`, the proxy's startup line, `explain`, `report`, the policy's JSON Schema and `replay` know it.
+
+### Changes that may need action
+
+- None.
+
 ## 0.24.0 (2026-12-11)
 
 This release closes the way round 0.23's class `persistence` through the file tools. Everything written by 0.23.0 keeps working.

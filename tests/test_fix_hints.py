@@ -217,7 +217,8 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
                     "secrets.patterns[0]"],
         "limits": ["limits.max_calls_per_minute", "limits.max_calls_per_session", "limits.max_distinct[0]",
                    "limits.max_sink_bytes_per_session", "limits.max_identical_calls", "limits.call_timeout_seconds",
-                   "limits.max_sampling_tokens", "limits.max_sampling_requests_per_session"],
+                   "limits.max_sampling_tokens", "limits.max_sampling_requests_per_session",
+                   "limits.max_result_bytes"],
         "flows": ["flows[0]", "flows[0].unless_args[0]", "flows[0].other_args"],
         "classify_by_annotations": [],
         "hide_blocked_tools": [],
@@ -268,8 +269,8 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
         # A protective kind that is not drafted is refused; one that is not protective and not drafted has
         # nothing a draft could say (a number, another program's decision, a record that names no rule).
         self.assertEqual(set(fix_hints.NO_DRAFT) - PROTECTIVE_KINDS,
-                         {"limit_global", "limit_tool", "session_limit", "call_timeout", "sampling_limit", "caller",
-                          "none", "unknown"})
+                         {"limit_global", "limit_tool", "session_limit", "call_timeout", "sampling_limit",
+                          "result_limit", "caller", "none", "unknown"})
         self.assertLessEqual(PROTECTIVE_KINDS, fix_hints.DRAFTABLE_KINDS | set(fix_hints.NO_DRAFT))
 
     def test_the_checks_whose_loosening_defeats_the_firewall_are_never_drafted(self):
@@ -676,7 +677,7 @@ class NoExceptionForWhatProtects(unittest.TestCase):
     def test_a_limit_has_no_exception_to_draft(self):
         for rule in ("limits.max_calls_per_minute", "tools.read_file.max_calls_per_minute",
                      "limits.max_calls_per_session", "limits.call_timeout_seconds", "limits.max_sampling_tokens",
-                     "limits.max_sampling_requests_per_session"):
+                     "limits.max_sampling_requests_per_session", "limits.max_result_bytes"):
             with self.subTest(rule=rule):
                 self.assertIn("number", self.refused(blocked("read_file", {}, rule)))
 
