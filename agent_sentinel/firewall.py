@@ -109,6 +109,7 @@ from .policy import (
     NOT_PERMITTED,
     PERMITTED,
     RULE_AUDIT,
+    RULE_ANNOTATIONS,
     RULE_CALLER,
     RULE_INJECTION,
     RULE_MALFORMED,
@@ -248,6 +249,7 @@ _STOPPED_REFUSAL = "agent-sentinel has been stopped by the person who runs it, s
 _LOCKED_REFUSAL = ("this session was locked after one of its calls was refused, so no call that sends anything out "
                    "is made. A person can unlock it in a terminal")
 LOCK_EVENT = "session_locked"
+_ACTION_ORDER = {"allow": 0, "ask": 1, "block": 2}
 # How a call's texts are cut into words for secrets.decoy_paths: at blanks, quotes and shell punctuation; a word's
 # file name (after its last slash or backslash) is compared with each decoy's.
 _DECOY_WORD_BREAKS = re.compile(r"[\s'\"`=,;()<>|&{}\[\]]+")
@@ -577,6 +579,7 @@ class Firewall:
         # Labels learned from MCP tool annotations: tool name -> labels (empty for a tool whose annotations
         # imply none). Every tool whose annotations were read is here. Only ever grows.
         self._annotation_labels: dict[str, frozenset[str]] = {}
+        self._read_only: dict[str, bool] = {}  # tool -> whether every list showed it read-only (annotations_action)
         self._annotations_overflowed = False
         # presume_unlisted_tools: a tool whose annotations were never read counts as untrusted and a sink,
         # except these names (requests the policy checks under a tool's name, such as "resources/read").
@@ -1399,7 +1402,12 @@ class Firewall:
         if not isinstance(tool, str):
             return
         labels = labels_from_annotations(annotations)
+        read_only = (isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+                     and annotations.get("destructiveHint") is not True)
         with self._state_lock:
+            # Read-only only while every list says so: one list without the hint makes it "other" for good.
+            if tool in self._read_only or len(self._read_only) < MAX_ANNOTATED_TOOLS:
+                self._read_only[tool] = self._read_only.get(tool, True) and read_only
             known = self._annotation_labels.get(tool)
             if known is not None:
                 if labels:
@@ -1457,7 +1465,7 @@ class Firewall:
             return Decision(False, "the call names a decoy file (secrets.decoy_paths)", public_reason=_SECRET_REFUSAL,
                             rule=RULE_SECRETS_DECOY, call_id=call_id)
 
-        verdict = self._verdict(tool, args)
+        verdict = self._annotated_verdict(tool, self._verdict(tool, args))
         if verdict.action not in ("allow", "ask"):
             # Any other word means block, including one this code does not know.
             return Decision(
@@ -1615,6 +1623,31 @@ class Firewall:
         provenance = self._provenance(reached)
         return self.policy.evaluate(tool, args, marks=marks, extra_labels=labels, source=source,
                                     provenance=provenance)
+
+    def _annotated_verdict(self, tool: str, verdict: Verdict) -> Verdict:
+        """The verdict, made stricter by annotations_action where only a wildcard rule or the default reaches the tool.
+
+        Only for tools whose annotations were read (learn_annotations), or any
+        tool once presume_unlisted_tools was called: the proxy. A tool that a
+        rule names keeps that rule's verdict, and a block stays a block.
+        """
+        setting = self.policy.annotations_action
+        if setting is None or verdict.action not in ("allow", "ask") or not isinstance(tool, str):
+            return verdict
+        with self._state_lock:
+            read_only = self._read_only.get(tool)
+            if read_only is None and not self._presume_unlisted:
+                return verdict
+        if self.policy.named_by_a_rule(tool):
+            return verdict
+        action = setting.action_for(bool(read_only))
+        if _ACTION_ORDER.get(action, 2) <= _ACTION_ORDER[verdict.action]:
+            return verdict
+        what = "is annotated read-only" if read_only else (
+            "has no annotations" if read_only is None else "is not annotated read-only")
+        reason = (f"no rule names '{printable(tool, limit=80)}', and it {what}: annotations_action says "
+                  f"{action}")
+        return Verdict(action, reason, NOT_PERMITTED, RULE_ANNOTATIONS)
 
     def _provenance(self, reached: frozenset[str]) -> Provenance | None:
         """Where the values of the session's marked content came from, for a flow with args_from_marked that

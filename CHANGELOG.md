@@ -2,6 +2,15 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.38.0 (2026-12-11)
+
+This release lets a policy decide new tools by their MCP annotations. Everything written by 0.37.0 keeps working.
+
+### New
+
+- **`annotations_action`** (proxy): for a tool no rule names, `{"read_only": "allow", "other": "ask"}` lets a tool annotated read-only go on and asks about the rest, under the rule `annotations_action`. It only makes a verdict stricter, and a rule that names the tool decides on its own. `suggest` drafts an exact rule for a tool it refused.
+- **Five description rules**, each medium: `coerced_dependency`, `hidden_parameter`, `code_tampering`, `conditional_trigger` and `covert_collection`, after Cisco mcp-scanner's coercion and tool-poisoning rules, with negation and consent left alone. None warns on the 650 real descriptions of the test corpus.
+
 ## 0.37.0 (2026-12-11)
 
 This release keeps a refused exfiltration from being tried again in the same session. Everything written by 0.36.0 keeps working; a hook session file is now written as version 6, and older versions are still read.

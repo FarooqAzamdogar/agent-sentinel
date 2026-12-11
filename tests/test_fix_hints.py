@@ -227,6 +227,7 @@ class EveryRuleIdIsDraftableOrHasAReasonNotToBe(unittest.TestCase):
         "approvals": [],
         "hook": ["hook.config_changes", "hook.policy_changes", "hook.mcp_prompts.mcp__docs__*"],
         "schema_checks": ["schema.arguments", "schema.result", "schema.remote_refs"],
+        "annotations_action": ["annotations_action"],
     }
 
     def emitted(self):

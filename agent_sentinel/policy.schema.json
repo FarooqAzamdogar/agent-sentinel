@@ -107,7 +107,15 @@
         "mcp_prompts": {"$ref": "#/$defs/methodRules", "maxProperties": 1000}
       }
     },
-    "schema_checks": {"$ref": "#/$defs/schemaChecks"}
+    "schema_checks": {"$ref": "#/$defs/schemaChecks"},
+    "annotations_action": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read_only": {"$ref": "#/$defs/action"},
+        "other": {"$ref": "#/$defs/action"}
+      }
+    }
   },
   "$defs": {
     "action": {"enum": ["allow", "ask", "block"]},

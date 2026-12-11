@@ -150,6 +150,7 @@ RULE_SECRETS_KNOWN_VALUES = "secrets.known_values_from_env"
 RULE_SECRETS_PARTS = "secrets.split_across_calls"
 RULE_SECRETS_DECOY = "secrets.decoy"  # a call named a file of secrets.decoy_paths (0.37)
 RULE_SESSION_LOCKED = "session.locked"  # limits.lock_session_after locked the session (0.37)
+RULE_ANNOTATIONS = "annotations_action"  # a wildcard or the default reached a tool not annotated read-only (0.38)
 RULE_HOOK_CONFIG_CHANGES = "hook.config_changes"  # the Claude Code hook refused a settings change (hook section)
 # The Claude Code hook refused an event because the policy file is not the one the session began with.
 RULE_HOOK_POLICY_CHANGES = "hook.policy_changes"
@@ -276,7 +277,7 @@ SCHEMA_KEY = "$schema"
 _TOP_LEVEL_KEYS = (
     "default", "deny_args", "tools", "server_requests", "client_requests", "injection", "secrets", "limits",
     "flows", "classify_by_annotations", "hide_blocked_tools", "require_labels", "server_labels", "approvals", "hook",
-    "schema_checks", SCHEMA_KEY,
+    "schema_checks", "annotations_action", SCHEMA_KEY,
 )
 # The keys of a tool rule, and of its "command" section.
 _TOOL_RULE_KEYS = (
@@ -449,6 +450,35 @@ _LOCK_KEYS = ("rules", "count", "scope")
 MAX_DECOY_PATHS = 64
 MAX_DECOY_PATH_CHARS = 300
 MIN_DECOY_NAME_CHARS = 6  # of the file name, without "*": a short one would match ordinary words
+
+
+# annotations_action (0.38): for a tool that only a wildcard rule or the default reaches, the action its MCP
+# annotations call for. "read_only": a tool annotated readOnlyHint true and not destructiveHint true; "other":
+# every other tool, unannotated ones included. It only tightens: the stricter of it and the rule's verdict wins.
+ANNOTATION_CHOICES = {"read_only": ("allow", "ask", "block"), "other": ("ask", "block", "allow")}
+_ANNOTATIONS_KEYS = tuple(ANNOTATION_CHOICES)
+
+
+@dataclass(frozen=True)
+class AnnotationsAction:
+    """annotations_action: what a tool's MCP annotations ask for, where no rule names the tool."""
+
+    read_only: str = "allow"
+    other: str = "ask"
+
+    def __post_init__(self) -> None:
+        for key, choices in ANNOTATION_CHOICES.items():
+            _expect_choice(getattr(self, key), f"annotations_action.{key}", choices)
+
+    def action_for(self, read_only: bool) -> str:
+        return self.read_only if read_only else self.other
+
+
+def _annotations_action(spec: Any) -> AnnotationsAction | None:
+    if spec is None:
+        return None
+    _expect_object(spec, "annotations_action", allowed_keys=_ANNOTATIONS_KEYS)
+    return AnnotationsAction(spec.get("read_only", "allow"), spec.get("other", "ask"))
 
 
 @dataclass(frozen=True)
@@ -912,6 +942,8 @@ class Policy:
     # ---- added in 0.37
     lock_session_after: LockRule | None = None
     secrets_decoy_paths: tuple[str, ...] = ()
+    # ---- added in 0.38
+    annotations_action: AnnotationsAction | None = None
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -968,6 +1000,8 @@ class Policy:
         _expect_choice(self.secrets_in_arguments, "secrets.in_arguments", ("block", "allow"))
         _expect_choice(self.secrets_in_results, "secrets.in_results", SECRETS_IN_RESULTS)
         _expect_choice(self.secrets_split_across_calls, "secrets.split_across_calls", ("block", "allow"))
+        if self.annotations_action is not None and not isinstance(self.annotations_action, AnnotationsAction):
+            raise PolicyError(f"annotations_action must be an AnnotationsAction, got {type_name(self.annotations_action)}")
         if self.lock_session_after is not None and not isinstance(self.lock_session_after, LockRule):
             raise PolicyError(f"lock_session_after must be a LockRule, got {type_name(self.lock_session_after)}")
         self.secrets_decoy_paths = _decoy_paths(_as_list(self.secrets_decoy_paths))
@@ -1128,6 +1162,7 @@ class Policy:
             mark_media=mark_media,
             lock_session_after=_lock_rule(limits.get("lock_session_after")),
             secrets_decoy_paths=_decoy_paths(secrets.get("decoy_paths", [])),
+            annotations_action=_annotations_action(data.get("annotations_action")),
             max_distinct=_distinct_limits(limits.get("max_distinct", []), "limits.max_distinct"),
             refusal_window_seconds=_whole_setting(
                 approvals, "refusal_window_seconds", "approvals", 0, MAX_REFUSAL_WINDOW_SECONDS,
@@ -1209,6 +1244,10 @@ class Policy:
             # name that is no tool). The operator still gets the rule that matched.
             verdict = dataclasses.replace(verdict, public=NOT_PERMITTED)
         return verdict
+
+    def named_by_a_rule(self, tool: str) -> bool:
+        """Whether a tool rule with exactly this name decides for `tool` (not only a wildcard, or the default)."""
+        return any(not rule.is_glob for rule in _deciding_rules(self.tools, tool))
 
     def _argument_and_rule_verdict(self, tool: str, args: dict[str, Any], source: str | None = None) -> Verdict:
         """The policy-wide deny_args first; then the tool rules that decide for `tool`, or the default."""
@@ -1566,6 +1605,9 @@ class Policy:
                           "state folder that cannot be written, or more values or counters than a session keeps)",
             RULE_STOP: "agent-sentinel was stopped (agent-sentinel stop): every call is refused until a person runs "
                        "agent-sentinel resume",
+            RULE_ANNOTATIONS: "annotations_action: no rule names the tool, and its MCP annotations do not say it only "
+                              "reads (readOnlyHint true, destructiveHint not true), or say so and the setting still "
+                              "asks",
             RULE_SESSION_LOCKED: "the session was locked after one of its calls was refused "
                                  "(limits.lock_session_after): its calls to a sink, or all of them, are refused until "
                                  "a person runs agent-sentinel resume --session ID",

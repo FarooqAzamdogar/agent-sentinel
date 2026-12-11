@@ -66,6 +66,7 @@ from .policy import (
     RULE_SECRETS_PARTS,
     RULE_SESSION,
     RULE_SESSION_LOCKED,
+    RULE_ANNOTATIONS,
     RULE_UNSCANNABLE,
     Policy,
     PolicyError,
@@ -103,6 +104,7 @@ _FIXED_KINDS = {
     RULE_SECRETS_PARTS: "secret_parts",
     RULE_SECRETS_DECOY: "decoy",
     RULE_SESSION_LOCKED: "session_locked",
+    RULE_ANNOTATIONS: "annotations",
     RULE_INJECTION: "injection",
     RULE_UNSCANNABLE: "unscannable",
     RULE_MALFORMED: "malformed",
@@ -162,7 +164,7 @@ PROTECTIVE_KINDS = frozenset({
 # names the one call exactly, and it is refused when the call names a file agent-sentinel protects.
 DRAFTABLE_KINDS = frozenset({
     "default", "tool", "allow_tool", "other_args", "deny_global", "deny_tool", "command", "flow", "flow_exception",
-    "server_request", "client_request", "mcp_prompt",
+    "server_request", "client_request", "mcp_prompt", "annotations",
 })
 # The command classes no allow_programs entry lifts: every class but the two that are about a program.
 # Worked out from commands.py, so a class added there gets no draft until someone decides it should.
@@ -412,6 +414,8 @@ def fix_hint(
 
     if kind == "default":
         return _default_hint(tool)
+    if kind == "annotations":
+        return _annotations_hint(tool)
     if kind == "tool":
         return _tool_rule_hint(rule_id.tool_rule or "", tool, policy)
     if kind == "deny_global":
@@ -523,6 +527,16 @@ def _default_hint(tool: Any) -> str:
         f"No tool rule matches {_name(tool)}, so the default decided. If the agent should use this tool, add an "
         f'exact rule for it to "tools", such as {_json_name(tool)}: "allow" (or "ask", to have a person approve '
         f"each call). {drafts}"
+    )
+
+
+def _annotations_hint(tool: Any) -> str:
+    named = _name(tool) if isinstance(tool, str) else "the tool"
+    return (
+        f"No tool rule names {named}, and annotations_action made the call stricter because of what the server "
+        "says about the tool (readOnlyHint, destructiveHint), or because it says nothing. Those hints come from "
+        "the server and prove nothing; if the agent should use the tool, add an exact rule for it to \"tools\", "
+        "which annotations_action never overrides. `agent-sentinel suggest` drafts such rules."
     )
 
 
@@ -1327,6 +1341,7 @@ _Drafter = Callable[[Any, Policy, RuleId, Any, str, dict[str, Any]], Change]
 # For a call that the policy alone judges: the drafter of each kind of rule that can refuse it.
 _CALL_DRAFTERS: dict[str, _Drafter] = {
     "default": _draft_default,
+    "annotations": _draft_default,
     "tool": _draft_tool,
     "allow_tool": _draft_allow,
     "other_args": _draft_other_args,
