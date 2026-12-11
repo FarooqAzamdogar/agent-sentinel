@@ -996,7 +996,9 @@ class MetaOnInputRequestsAndAnswers(WithAnAuditLog):
         return entry
 
     def test_legacy_server_requests_keep_their_meta(self):
-        self.h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {}})
+        # The client declares sampling: without it the server's sampling request is refused (protocol.capability).
+        self.h.round_trip(initialize(1, "2025-11-25", {"sampling": {}}),
+                          {"protocolVersion": "2025-11-25", "capabilities": {}})
         for number, entry in enumerate((SAMPLING, ELICITATION, ROOTS)):
             with self.subTest(method=entry["method"]):
                 message = dict(request(70 + number, entry["method"]), params=self.with_meta(entry)["params"])
@@ -1004,7 +1006,8 @@ class MetaOnInputRequestsAndAnswers(WithAnAuditLog):
                 self.assertEqual(self.h.sent_to_client(), [message])
 
     def test_legacy_answers_keep_their_meta(self):
-        self.h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {}})
+        self.h.round_trip(initialize(1, "2025-11-25", {"sampling": {}}),
+                          {"protocolVersion": "2025-11-25", "capabilities": {}})
         answers = {
             "sampling/createMessage": {"role": "assistant", "content": {"type": "text", "text": "A summary."},
                                        "model": "m", **self.META},

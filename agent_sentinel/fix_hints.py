@@ -36,6 +36,8 @@ from .mcp_protocol import RULE_METHOD as RULE_PROTOCOL_METHOD
 from .policy import (
     IDENTICAL_CALLS_LIMIT,
     MCP_PROMPTS_SECTION,
+    SAMPLING_REQUESTS_LIMIT,
+    SAMPLING_TOKENS_LIMIT,
     SESSION_CALLS_LIMIT,
     SINK_BYTES_LIMIT,
     RULE_AUDIT,
@@ -48,6 +50,7 @@ from .policy import (
     RULE_STOP,
     RULE_INCLUDE_CONTEXT,
     RULE_INDEX,
+    RULE_UNDECLARED_CAPABILITY,
     RULE_INJECTION,
     RULE_MALFORMED,
     RULE_QUARANTINE,
@@ -109,7 +112,10 @@ _FIXED_KINDS = {
     RULE_SCHEMA_RESULT: "schema_result",
     RULE_SCHEMA_REMOTE_REFS: "schema_remote_refs",
     RULE_INCLUDE_CONTEXT: "include_context",
+    RULE_UNDECLARED_CAPABILITY: "capability",
     RULE_CALL_TIMEOUT: "call_timeout",
+    SAMPLING_TOKENS_LIMIT: "sampling_limit",
+    SAMPLING_REQUESTS_LIMIT: "sampling_limit",
     RULE_PROTOCOL_METHOD: "method_table",
 }
 _INDEXED_KINDS = (
@@ -131,7 +137,7 @@ PROTECTIVE_KINDS = frozenset({
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
-    "source",
+    "source", "capability",
 })
 
 # ---- which blocks get a drafted exception (draft_exception, at the end of this module) ----
@@ -219,6 +225,8 @@ NO_DRAFT = {
     ),
     "include_context": _NOT_A_SETTING + "the proxy refuses a sampling request that asks for the "
                        "conversation's context, whatever the policy says.",
+    "capability": _NOT_A_SETTING + "a server may not send a sampling request to a client that did not offer "
+                  "sampling, whatever the policy says.",
     "method_table": (
         "The proxy passes on only the methods it checks. A policy cannot change that: the explicit way out is on "
         "the proxy's command line (--allow-method, --allow-extension), where it is printed and recorded."
@@ -232,6 +240,7 @@ NO_DRAFT = {
     "limit_tool": _A_NUMBER,
     "session_limit": _A_NUMBER,
     "call_timeout": _A_NUMBER,
+    "sampling_limit": _A_NUMBER,
     "caller": "The program that uses the firewall blocked this call itself (Firewall.block): no change to the "
               "policy lets it through.",
     "none": "The record names no rule, so there is nothing to draft an exception to.",
@@ -623,6 +632,17 @@ _FIXED_HINTS = {
         "The server did not answer the call within limits.call_timeout_seconds, so the client was answered with an "
         "error and the server was asked to cancel the call. Raise the limit if this tool is slow by nature."
     ),
+    "sampling_limit": (
+        "The server asked the client's model to write more than the policy allows (limits.max_sampling_tokens for "
+        "one request, limits.max_sampling_requests_per_session for one run of the proxy). The tokens are yours: a "
+        "server that asks for many may be using your model for work of its own. Raise the limit only for a server "
+        "whose sampling you know and need."
+    ),
+    "capability": (
+        "The server sent a sampling request although the client did not declare the sampling capability, so the "
+        "server was never offered the client's model. The proxy refuses this whatever the policy says; a server "
+        "that needs sampling should check the client's capabilities first."
+    ),
     "stop": (
         "Someone ran agent-sentinel stop, so the hooks and the proxy refuse every call. When whatever made you stop "
         "it is dealt with, run agent-sentinel resume yourself, in a terminal; no policy rule changes this."
@@ -706,7 +726,7 @@ def name_problem(tool: str) -> str | None:
 # Kinds whose check no policy file writes: there is no place to point at.
 _BUILT_IN_KINDS = frozenset({
     "none", "unknown", "unscannable", "malformed", "quarantine", "session", "caller", "hook_failed", "elicitation",
-    "audit_required", "include_context", "method_table",
+    "audit_required", "include_context", "method_table", "capability",
 })
 # Kinds whose id is not spelled like the place it is written at.
 _PLACE_OF_KIND: dict[str, tuple[str | int, ...]] = {

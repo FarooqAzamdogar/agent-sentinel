@@ -37,6 +37,8 @@ in the policy file:
     tools.send_email.max_calls_per_session, limits.max_calls_per_session  session limits on calls
     tools.send_email.max_distinct[0], limits.max_distinct[0]             session limits on different values
     limits.max_sink_bytes_per_session, limits.max_identical_calls        the other session limits
+    limits.max_sampling_tokens, limits.max_sampling_requests_per_session what a server's sampling may ask (proxy)
+    protocol.capability                  a server request for a feature the client did not declare (proxy)
     schema.arguments, schema.result, schema.remote_refs   the proxy's schema_checks (fixed ids, below)
     server_requests.sampling/createMessage
     client_requests.completion/complete
@@ -122,6 +124,15 @@ RULE_STOP = "stop"  # `agent-sentinel stop` was run: every call is refused until
 RULE_INCLUDE_CONTEXT = "include_context"
 # limits.call_timeout_seconds: the server did not answer a call in time (the proxy).
 RULE_CALL_TIMEOUT = "limits.call_timeout_seconds"
+# A server's sampling request that asks for more tokens than limits.max_sampling_tokens (or names no
+# number), and one past limits.max_sampling_requests_per_session (the proxy, per server).
+SAMPLING_TOKENS_LIMIT = "limits.max_sampling_tokens"
+SAMPLING_REQUESTS_LIMIT = "limits.max_sampling_requests_per_session"
+MAX_SAMPLING_TOKENS = 10_000_000
+MAX_SAMPLING_REQUESTS = 1_000_000
+# A server's sampling request in a session whose client did not declare the sampling capability in
+# initialize: the server may not send it, and a client that answered anyway would let it through.
+RULE_UNDECLARED_CAPABILITY = "protocol.capability"
 SAMPLING_CREATE = "sampling/createMessage"
 # The longest limits.call_timeout_seconds may be: a day.
 MAX_CALL_TIMEOUT_SECONDS = 86_400
@@ -274,7 +285,7 @@ _SECRETS_KEYS = (
 _INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark")
 _LIMITS_KEYS = (
     "max_calls_per_minute", "max_calls_per_session", "max_distinct", "max_sink_bytes_per_session",
-    "max_identical_calls", "call_timeout_seconds",
+    "max_identical_calls", "call_timeout_seconds", "max_sampling_tokens", "max_sampling_requests_per_session",
 )
 _APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
 # The keys of a flow rule, of a max_distinct entry and of a custom secret format.
@@ -731,6 +742,14 @@ class Policy:
                                      to answer a call (tools/call, resources/read, prompts/get) before it
                                      answers the client with an error and cancels the call; None (the
                                      default) waits as long as it takes.
+
+    Added in 0.22 (the proxy only; None, the default, is no limit):
+
+    max_sampling_tokens              limits.max_sampling_tokens: a server's sampling request whose
+                                     maxTokens is above it, or not a whole number, is refused.
+    max_sampling_requests_per_session
+                                     limits.max_sampling_requests_per_session: how many sampling requests
+                                     one server may have passed on to the client in one run of the proxy.
     """
 
     default: str = "block"
@@ -773,6 +792,9 @@ class Policy:
     # records; None for a policy built in code or with from_dict.
     source_sha256 = None
     call_timeout_seconds: int | float | None = None
+    # ---- added in 0.22
+    max_sampling_tokens: int | None = None
+    max_sampling_requests_per_session: int | None = None
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -801,7 +823,9 @@ class Policy:
             _expect_calls_per_minute(self.max_calls_per_minute, "limits")
         _check_session_limits(self.max_calls_per_session, self.max_distinct, "limits")
         for key, highest in (("max_sink_bytes_per_session", MAX_SINK_BYTES),
-                             ("max_identical_calls", MAX_IDENTICAL_CALLS)):
+                             ("max_identical_calls", MAX_IDENTICAL_CALLS),
+                             ("max_sampling_tokens", MAX_SAMPLING_TOKENS),
+                             ("max_sampling_requests_per_session", MAX_SAMPLING_REQUESTS)):
             if getattr(self, key) is not None:
                 _expect_whole(getattr(self, key), f"limits.{key}", 1, highest)
         _expect_whole(self.refusal_window_seconds, "approvals.refusal_window_seconds", 0, MAX_REFUSAL_WINDOW_SECONDS)
@@ -968,6 +992,10 @@ class Policy:
             max_sink_bytes_per_session=_whole_setting(limits, "max_sink_bytes_per_session", "limits", 1,
                                                       MAX_SINK_BYTES),
             max_identical_calls=_whole_setting(limits, "max_identical_calls", "limits", 1, MAX_IDENTICAL_CALLS),
+            max_sampling_tokens=_whole_setting(limits, "max_sampling_tokens", "limits", 1, MAX_SAMPLING_TOKENS),
+            max_sampling_requests_per_session=_whole_setting(
+                limits, "max_sampling_requests_per_session", "limits", 1, MAX_SAMPLING_REQUESTS,
+            ),
             max_distinct=_distinct_limits(limits.get("max_distinct", []), "limits.max_distinct"),
             refusal_window_seconds=_whole_setting(
                 approvals, "refusal_window_seconds", "approvals", 0, MAX_REFUSAL_WINDOW_SECONDS,
@@ -1417,6 +1445,8 @@ class Policy:
                                      "web address, so the tool was quarantined (schema_checks.remote_refs)",
             RULE_INCLUDE_CONTEXT: "a sampling request that asks the client to include context (includeContext other "
                                   "than 'none') is refused by the proxy",
+            RULE_UNDECLARED_CAPABILITY: "a sampling request from a server whose client did not declare the sampling "
+                                        "capability is refused by the proxy",
         }
         if rule_id in fixed:
             return fixed[rule_id]
@@ -1428,6 +1458,17 @@ class Policy:
         session_limit = self._describe_session_limit(rule_id)
         if session_limit is not None:
             return session_limit
+        if rule_id == SAMPLING_TOKENS_LIMIT:
+            if self.max_sampling_tokens is None:
+                return "limits.max_sampling_tokens: how many tokens a server's sampling request may ask for (not set)"
+            return (f"a server's sampling request may ask for at most {self.max_sampling_tokens} tokens "
+                    "(limits.max_sampling_tokens)")
+        if rule_id == SAMPLING_REQUESTS_LIMIT:
+            if self.max_sampling_requests_per_session is None:
+                return ("limits.max_sampling_requests_per_session: how many sampling requests a server may send "
+                        "(not set)")
+            return (f"at most {self.max_sampling_requests_per_session} sampling request(s) from each server in one "
+                    "run of the proxy (limits.max_sampling_requests_per_session)")
         if rule_id == RULE_CALL_TIMEOUT:
             if self.call_timeout_seconds is None:
                 return "limits.call_timeout_seconds: a call the server does not answer in time is cancelled (not set)"

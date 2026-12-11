@@ -412,14 +412,15 @@ class ThePinnedProxy(TempFolderTest):
         firewall = Firewall(Policy.from_dict({"default": "allow"}), audit_path=self.audit, monitor=monitor)
         return Harness(firewall, pins=ToolPins(self.pins), pin_server=True, on_server_change=on_change)
 
-    def handshake(self, h, version="1.0.0", modern_era=False, instructions=None):
+    def handshake(self, h, version="1.0.0", modern_era=False, instructions=None, client_capabilities=None):
         extra = {"instructions": instructions} if instructions is not None else {}
         if modern_era:
             result = {"resultType": "complete", "supportedVersions": [MODERN], "capabilities": {"tools": {}},
                       "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "notes", "version": version}}, **extra}
             return h.round_trip(modern(1, "server/discover"), result)
-        return h.round_trip(initialize(1), {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                                            "serverInfo": {"name": "notes", "version": version}, **extra})
+        return h.round_trip(initialize(1, capabilities=client_capabilities),
+                            {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                             "serverInfo": {"name": "notes", "version": version}, **extra})
 
     def records(self):
         return audit_records(self.audit)  # without the chain's and the session's own records
@@ -491,7 +492,7 @@ class ThePinnedProxy(TempFolderTest):
                             for record in records))
         # The same server, unchanged, may ask and be read as before.
         h = self.proxy()
-        self.handshake(h)
+        self.handshake(h, client_capabilities={"sampling": {}})  # without it, sampling is refused for that
         sampling = request(30, "sampling/createMessage", {"messages": []})
         h.from_server(sampling)
         self.assertEqual(h.sent_to_client(), [sampling])

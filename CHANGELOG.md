@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.22.0 (2026-12-11)
+
+This release limits what an MCP server may ask of the client's model through sampling. Everything written by 0.21.0 keeps working.
+
+### New
+
+- **`limits.max_sampling_tokens`** refuses a server's sampling request whose `maxTokens` is above it, or is not a whole number. **`limits.max_sampling_requests_per_session`** refuses a server's sampling requests past that many in one run of the proxy. Palo Alto Networks Unit 42 described a server that uses sampling to spend the user's model quota on work of its own (resource theft); both limits are off by default and are lifted by monitor mode. `validate`, the proxy's startup line, `explain`, `report`, the policy's JSON Schema and `replay` know them.
+
+### Changes that may need action
+
+- **A sampling request from a server whose client did not declare the `sampling` capability in `initialize` is now refused** (rule `protocol.capability`). The server may not send one, and a client that answered anyway would hand the server its model without having offered it. A client that declares `sampling` is not affected; monitor mode lets such a request through and records it.
+
 ## 0.21.0 (2026-12-11)
 
 This release adds a way to see that the installed hook really answers. Everything written by 0.20.0 keeps working.
