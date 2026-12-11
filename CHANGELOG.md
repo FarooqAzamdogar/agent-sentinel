@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.23.0 (2026-12-11)
+
+This release adds a command class for what an agent leaves behind to run later. Everything written by 0.22.0 keeps working.
+
+### New
+
+- **The command class `persistence`**: a command that leaves something that runs later, outside the session. Jobs (`crontab -`, `crontab file`, `at`, `batch`), systemd (`systemctl enable` and the other subcommands that make a unit start again, `systemd-run` with a timer), launchd (`launchctl load`, `bootstrap`, `enable`, `submit`), Windows (`schtasks /create`, `Register-ScheduledTask`, `New-Service`, `sc.exe create`, `reg add` or `Set-ItemProperty` on a Run key, Winlogon or Image File Execution Options, `reg import`), and a write into a folder whose programs start by themselves (`~/Library/LaunchAgents`, `~/.config/autostart`, `~/.config/systemd/user`, `/etc/cron.d`, the Startup folder). It follows MITRE ATT&CK's persistence techniques T1053, T1543 and T1547. Listing, reading and removing such jobs stays ordinary. `scan-repo` reports it as `command.persistence`, and the policy's JSON Schema knows it.
+
+### Changes that may need action
+
+- **The templates ask about `persistence`, or refuse it**, as they treat `destructive`: `claude-code` and `copilot` ask; `claude-code-strict`, `codex`, `cursor`, `gemini` and `qwen` refuse. A policy written by an earlier `init` does not name the class and is not affected; add `"persistence"` to its `ask_classes` or `deny_classes`. `systemd-run --on-calendar=... CMD`, which was ordinary, is now `persistence`. `launchctl submit` stays `config_write` too.
+
 ## 0.22.0 (2026-12-11)
 
 This release limits what an MCP server may ask of the client's model through sampling. Everything written by 0.21.0 keeps working.

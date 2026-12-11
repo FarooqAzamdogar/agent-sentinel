@@ -55,6 +55,16 @@ says which of these classes the command line falls into:
                   itself, a .git folder, or a path outside the working folder and the temporary
                   folders; dd to a device, mkfs, shred. Each finding names its rule
                   (DESTRUCTIVE_RULES). See "Destructive commands" below for what stays ordinary.
+    persistence   leaves something that runs later, outside the session: a cron or at job
+                  (crontab, at, batch), a systemd unit enabled or a timer (systemctl enable,
+                  systemd-run --on-calendar), a launchd job (launchctl load, bootstrap, enable,
+                  submit), a scheduled task or a service on Windows (schtasks /create,
+                  Register-ScheduledTask, New-Service, sc.exe create), a Run key or another
+                  place Windows starts programs from (reg add, Set-ItemProperty), and a write
+                  into a folder of programs that start by themselves (~/Library/LaunchAgents,
+                  ~/.config/autostart, ~/.config/systemd/user, /etc/cron.d, the Startup folder).
+                  MITRE ATT&CK T1053, T1543 and T1547. Listing, removing and reading such jobs
+                  (crontab -l, atq, schtasks /query, systemctl status) take no class.
 
 PowerShell reads the typographic quotes (‘ ’ ‚ ‛ “ ” „) as quotes and the en
 dash, em dash and horizontal bar as "-"; so does this reader.
@@ -304,7 +314,8 @@ CONFIG_WRITE = "config_write"
 OBFUSCATION = "obfuscation"
 ENCODED_HOST = "encoded_host"
 DESTRUCTIVE = "destructive"
-CLASSES = (NETWORK, INSTALL, SECRET_READ, CONFIG_WRITE, OBFUSCATION, ENCODED_HOST, DESTRUCTIVE)
+PERSISTENCE = "persistence"
+CLASSES = (NETWORK, INSTALL, SECRET_READ, CONFIG_WRITE, OBFUSCATION, ENCODED_HOST, DESTRUCTIVE, PERSISTENCE)
 # What each class means, for the operator (validate, explain).
 CLASS_TEXT = {
     NETWORK: "talks to another machine",
@@ -315,6 +326,7 @@ CLASS_TEXT = {
     ENCODED_HOST: "names a host that looks like it carries data",
     DESTRUCTIVE: "may destroy work that cannot be got back: git history or uncommitted changes, or files outside "
                  "the working folder",
+    PERSISTENCE: "leaves something that runs later, outside the session: a scheduled job, a service, a login item",
 }
 # allow_programs can lift these classes for one program; the others are about words, not programs.
 PROGRAM_CLASSES = (NETWORK, INSTALL)
@@ -6306,7 +6318,7 @@ def _finding(kind: str, command: _Command, evidence: str, rule: str = "") -> Fin
 def _command_findings(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> list[Finding]:
     found = []
     for kind, check in ((NETWORK, _network), (INSTALL, _install), (SECRET_READ, _secret_read),
-                        (CONFIG_WRITE, _config_write), (OBFUSCATION, _obfuscation)):
+                        (CONFIG_WRITE, _config_write), (OBFUSCATION, _obfuscation), (PERSISTENCE, _persistence)):
         evidence = check(command, earlier, values)
         if evidence:
             found.append(_finding(kind, command, evidence))
@@ -6852,10 +6864,7 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
         given = next((word for word in words if _names_installed_code(word, shell, values)), None)
         if given is not None:
             return f"program 'find' changes the files it finds, and '{_shortened(given)}' is installed code"
-    writes = program in _PROGRAM_WRITERS or (
-        program in _IN_PLACE_EDITORS and any(word.startswith(("-i", "--in-place", "-pi")) for word in words)) or (
-        _writes_as_it_is_run(program, list(words))) or (
-        shell == "powershell" and any(_DOTNET_WRITE.search(word) for word in (command.written, *words)))
+    writes = _program_writes(command)
     if writes:
         for word in (*_write_targets(words), *command.groups):
             if _protected(word, shell, values):
@@ -6892,6 +6901,106 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
     if program == "launchctl" and command.words[:1] == ("submit",):
         return "'launchctl submit', which leaves a job that launchd keeps running, and starts again when it stops"
     return _changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
+
+
+def _program_writes(command: _Command) -> bool:
+    """Whether the program writes to the files it is given (cp, tee, sed -i, Set-Content, [IO.File]::...)."""
+    program, words = command.program, command.words
+    return program in _PROGRAM_WRITERS or (
+        program in _IN_PLACE_EDITORS and any(word.startswith(("-i", "--in-place", "-pi")) for word in words)) or (
+        _writes_as_it_is_run(program, list(words))) or (
+        command.shell == "powershell" and any(_DOTNET_WRITE.search(word) for word in (command.written, *words)))
+
+
+# ---- persistence (see "persistence" in the module docstring) ------------------------------------------------
+#
+# Read on 2026-12-11 in each program's manual: crontab(1) and at(1) (cronie, and the at package of
+# Debian), systemctl(1) and systemd-run(1) (systemd 257), launchctl(1) (ss64.com's copy), schtasks,
+# sc.exe create and reg add (Microsoft Learn), and the ScheduledTasks module's and New-Service's help.
+# The options that only show, test or remove what is there, after which nothing new runs later.
+_CRONTAB_SHOWS = frozenset({"-l", "-r", "-T", "-V", "-h", "--help", "--version"})
+_AT_SHOWS = frozenset({"-l", "-d", "-r", "-c", "-V", "--help", "--version"})
+# systemctl's subcommands that make a unit start again later: at boot, at login, or with another unit.
+_SYSTEMCTL_LASTING = frozenset({"enable", "reenable", "link", "preset", "preset-all", "add-wants", "add-requires",
+                                "edit", "set-default"})
+# systemctl's options that take a value as the next word.
+_SYSTEMCTL_WITH_VALUE = frozenset({"-t", "--type", "-p", "--property", "-s", "--signal", "-H", "--host", "-M",
+                                   "--machine", "-n", "--lines", "-o", "--output", "--root", "--image", "--kill-whom",
+                                   "--job-mode", "--what", "--when", "--timestamp", "--preset-mode", "--state",
+                                   "--boot-loader-entry", "--boot-loader-menu", "--reboot-argument", "--drop-in"})
+# systemd-run's options that leave a timer, which starts the command later.
+_SYSTEMD_RUN_TIMERS = ("--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive",
+                       "--on-calendar", "--on-clock-change", "--on-timezone-change", "--timer-property")
+_LAUNCHCTL_LASTING = frozenset({"load", "bootstrap", "enable", "submit"})
+# PowerShell commands that register a task, a job or a service.
+_POWERSHELL_SCHEDULERS = frozenset({"register-scheduledtask", "set-scheduledtask", "register-scheduledjob",
+                                    "new-service", "new-jobtrigger", "add-jobtrigger"})
+_PROPERTY_SETTERS = frozenset({"set-itemproperty", "new-itemproperty", "new-item", "set-item", "copy-itemproperty"})
+# Where Windows looks for programs to start by itself, in the registry: the Run keys, Winlogon's Shell and
+# Userinit, Image File Execution Options (a "debugger" that runs in place of a program), Active Setup and the
+# script settings of the group policy.
+_AUTOSTART_KEY = LazyPattern(
+    r"(?i)\\(?:currentversion\\(?:run|runonce|runonceex|runservices|runservicesonce|policies\\explorer\\run)"
+    r"|windows nt\\currentversion\\(?:winlogon|image file execution options|windows)"
+    r"|active setup\\installed components|group policy\\scripts)(?:\\|$)"
+)
+# Folders whose files start by themselves: launchd's, the desktop's autostart, systemd's for the user and the
+# machine, cron's, the init scripts, and the Startup folder of the Start menu.
+_AUTOSTART_FOLDER = LazyPattern(
+    r"(?i)(?:^|[\\/])(?:library[\\/]launch(?:agents|daemons)|\.config[\\/](?:autostart|systemd[\\/]user)"
+    r"|etc[\\/](?:systemd[\\/]system|cron\.(?:d|hourly|daily|weekly|monthly)|crontab|init\.d|rc\.local)"
+    r"|var[\\/]spool[\\/]cron|start menu[\\/]programs[\\/]startup)(?:[\\/]|$)"
+)
+
+
+def _key_name(found: str) -> str:
+    """The last name of a registry key _AUTOSTART_KEY found: "Run", "Winlogon"."""
+    return found.strip("\\").rsplit("\\", 1)[-1]
+
+
+def _persistence(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
+    """What in the command leaves something that runs later, outside the session; None when nothing does."""
+    program, words, shell = command.program, list(command.words), command.shell
+    lowered = [word.lower() for word in words]
+    if program == "crontab" and not _CRONTAB_SHOWS.intersection(words):
+        return "'crontab', which installs a table of jobs that cron runs later, outside the session"
+    if program in ("at", "batch") and not _AT_SHOWS.intersection(words):
+        return f"'{program}', which leaves a job that runs later, outside the session"
+    if program == "systemctl":
+        rest = _positional(words, _SYSTEMCTL_WITH_VALUE)
+        if rest and rest[0].lower() in _SYSTEMCTL_LASTING:
+            return f"'systemctl {rest[0].lower()}', which makes a unit start again later (at boot, at login)"
+    if program == "systemd-run":
+        timer = next((word for word in lowered if word.split("=", 1)[0] in _SYSTEMD_RUN_TIMERS), None)
+        if timer is not None:
+            return f"'systemd-run {_shortened(timer)}', which leaves a timer that runs the command later"
+    if program == "launchctl" and lowered[:1] and lowered[0] in _LAUNCHCTL_LASTING:
+        return f"'launchctl {lowered[0]}', which leaves a job that launchd starts by itself"
+    if program == "schtasks" and any(word.lstrip("/-") in ("create", "change") for word in lowered):
+        return "'schtasks' told to create or change a scheduled task"
+    if program in _POWERSHELL_SCHEDULERS:
+        return f"'{command.written or program}', which registers a task, a job or a service that runs later"
+    if program == "sc" and (shell != "powershell" or command.written.lower().endswith(".exe")) and (
+            lowered[:1] and lowered[0] in ("create", "config")):
+        return f"'sc {lowered[0]}', which creates or changes a Windows service"
+    if program == "reg" and lowered[:1] and lowered[0] in ("add", "import", "restore", "copy", "load"):
+        if lowered[0] != "add":
+            return f"'reg {lowered[0]}', which writes registry settings the line does not show"
+        key = next((found for word in words[1:2] if (found := _AUTOSTART_KEY.search(word))), None)
+        if key is not None:
+            return f"'reg add' to the key '{_key_name(key.group(0))}', which Windows starts programs from"
+    if program in _PROPERTY_SETTERS:
+        key = next((found for word in (*words, *command.groups) if (found := _AUTOSTART_KEY.search(word))), None)
+        if key is not None:
+            return (f"'{command.written or program}' with the key '{_key_name(key.group(0))}', which Windows "
+                    "starts programs from")
+    places = list(command.targets)
+    if _program_writes(command):
+        places.extend(_write_targets(words))
+    for word in places:
+        if any(_AUTOSTART_FOLDER.search(spelling) for spelling in _spellings(word)):
+            return f"a write to '{_shortened(word)}', a folder whose programs start by themselves"
+    return None
 
 
 def _changes_what_an_agent_loads(command: _Command) -> str | None:
