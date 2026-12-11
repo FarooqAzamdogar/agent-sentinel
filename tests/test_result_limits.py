@@ -9,7 +9,7 @@ from pathlib import Path
 from test_proxy import Harness, call, request, text_result
 from agent_sentinel import Firewall, Policy, PolicyError
 from agent_sentinel.fix_hints import classify, fix_hint
-from agent_sentinel.policy import RESULT_BYTES_LIMIT
+from agent_sentinel.policy import RESULT_BYTES_LIMIT, RESULT_SESSION_BYTES_LIMIT
 
 
 def size_of(value):
@@ -90,6 +90,72 @@ class ResultSize(unittest.TestCase):
                 Policy.from_dict({"limits": {"max_result_bytes": bad}})
         self.assertEqual(classify(RESULT_BYTES_LIMIT).kind, "result_limit")
         self.assertIn("Ask the tool for less", fix_hint(RESULT_BYTES_LIMIT))
+
+
+class ResultBudget(unittest.TestCase):
+    """limits.max_result_bytes_per_session (0.44): the results of one run of the proxy, in all."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.audit = folder / "audit.jsonl"
+
+    def harness(self, limits, monitor=False):
+        policy = Policy.from_dict({"default": "allow", "limits": limits})
+        h = Harness(Firewall(policy, monitor=monitor, audit_path=self.audit))
+        h.list_tools("read_file")
+        return h
+
+    def blocks(self):
+        lines = self.audit.read_text(encoding="utf-8").splitlines()
+        return [record for record in map(json.loads, lines) if record["action"] in ("block", "would_block")]
+
+    def test_results_are_given_until_the_budget_and_then_withheld(self):
+        result = text_result("a" * 100)
+        h = self.harness({"max_result_bytes_per_session": 2 * size_of(result) + size_of(text_result("b"))})
+        for msg_id in (1, 2):
+            self.assertEqual(h.round_trip(call(msg_id, "read_file", {}), result)["result"], result)
+        withheld = h.round_trip(call(3, "read_file", {}), result)
+        self.assertTrue(withheld["result"]["isError"])
+        self.assertIn("reached the size the policy allows", withheld["result"]["content"][0]["text"])
+        # A withheld result is not counted: a small one still fits.
+        small = text_result("b")
+        self.assertEqual(h.round_trip(call(4, "read_file", {}), small)["result"], small)
+        (record,) = self.blocks()
+        self.assertEqual(record["rule"], RESULT_SESSION_BYTES_LIMIT)
+        self.assertIn("this run of the proxy", record["reason"])
+
+    def test_resources_and_prompts_count_and_lists_do_not(self):
+        h = self.harness({"max_result_bytes_per_session": 150})
+        tools = {"tools": [{"name": f"t{i}", "description": "x" * 50, "inputSchema": {"type": "object"}}
+                           for i in range(5)]}
+        self.assertEqual(len(h.round_trip(request(1, "tools/list"), tools)["result"]["tools"]), 5)
+        resource = {"contents": [{"uri": "file:///a", "text": "c" * 60}]}
+        self.assertIn("contents", h.round_trip(request(2, "resources/read", {"uri": "file:///a"}), resource)["result"])
+        prompt = {"messages": [{"role": "user", "content": {"type": "text", "text": "d" * 60}}]}
+        refused = h.round_trip(request(3, "prompts/get", {"name": "p"}), prompt)
+        self.assertNotIn("d" * 60, json.dumps(refused))
+        self.assertEqual([record["rule"] for record in self.blocks()], [RESULT_SESSION_BYTES_LIMIT])
+
+    def test_monitor_mode_lets_it_through_and_records_it(self):
+        result = text_result("a" * 100)
+        h = self.harness({"max_result_bytes_per_session": size_of(result)}, monitor=True)
+        for msg_id in (1, 2):
+            self.assertEqual(h.round_trip(call(msg_id, "read_file", {}), result)["result"], result)
+        self.assertEqual([(r["action"], r["rule"]) for r in self.blocks()],
+                         [("would_block", RESULT_SESSION_BYTES_LIMIT)])
+
+    def test_the_two_limits_together_and_the_setting(self):
+        h = self.harness({"max_result_bytes": 50, "max_result_bytes_per_session": 10_000})
+        self.assertTrue(h.round_trip(call(1, "read_file", {}), text_result("a" * 100))["result"]["isError"])
+        self.assertEqual([record["rule"] for record in self.blocks()], [RESULT_BYTES_LIMIT])
+        for bad in (0, -1, 1.5, "1", True, 1024 ** 4 + 1):
+            with self.subTest(bad=bad), self.assertRaises(PolicyError):
+                Policy.from_dict({"limits": {"max_result_bytes_per_session": bad}})
+        policy = Policy.from_dict({"limits": {"max_result_bytes_per_session": 4096}})
+        self.assertIn("4096 bytes", policy.describe_rule(RESULT_SESSION_BYTES_LIMIT))
+        self.assertEqual(classify(RESULT_SESSION_BYTES_LIMIT).kind, "result_budget")
+        self.assertIn("Start a new session", fix_hint(RESULT_SESSION_BYTES_LIMIT))
 
 
 if __name__ == "__main__":
