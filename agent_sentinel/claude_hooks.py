@@ -224,7 +224,15 @@ from .policy import (
 )
 from .policy_errors import file_error_message
 from .session import MAX_SESSION_ID_CHARS, FileSessionStore, SessionStateError, prompt_values, record_prompt
-from .templates import CLAUDE_CODE_SANDBOX_SWITCH
+from .filelock import real_path
+from .templates import (
+    CLAUDE_CODE_SANDBOX_SWITCH,
+    CLAUDE_CODE_WRITE_TOOLS,
+    COPILOT_WRITE_TOOLS,
+    CURSOR_WRITE_TOOLS,
+    GEMINI_WRITE_TOOLS,
+    QWEN_WRITE_TOOLS,
+)
 from .textutil import UnscannableError, clean_value_for_forwarding, printable, texts_in
 
 PRE_TOOL_USE = "PreToolUse"
@@ -1190,14 +1198,80 @@ def _log_note(
 
 # ---- the tool events -------------------------------------------------------------------------------
 
+# The hosts' tools that write the file an argument names (0.41): that path is also judged with its links resolved.
+WRITE_PATH_TOOLS = frozenset({*CLAUDE_CODE_WRITE_TOOLS, *COPILOT_WRITE_TOOLS, *CURSOR_WRITE_TOOLS,
+                              *GEMINI_WRITE_TOOLS, *QWEN_WRITE_TOOLS})
+_WRITE_PATH_ARGUMENTS = ("file_path", "notebook_path", "path")
+_STRICTNESS = {"allow": 0, "ask": 1, "block": 2}
+SYMLINK_EVENT = "symlink"
+
+
+def resolved_write_input(event: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str]]] | None:
+    """The tool input of a write tool with each path it writes to resolved through its links, and the
+    (path, where it leads) pairs that changed; None when no path leads elsewhere.
+
+    A relative path is taken from the event's cwd. A path that leads to a
+    network share or a device is not resolved (filelock.real_path): that
+    would open a connection to its host.
+    """
+    tool, arguments = event.get("tool_name"), event.get("tool_input")
+    if tool not in WRITE_PATH_TOOLS or not isinstance(arguments, dict):
+        return None
+    folder = event.get("cwd")
+    changed: dict[str, Any] = {}
+    pairs: list[tuple[str, str]] = []
+    for name in _WRITE_PATH_ARGUMENTS:
+        written = arguments.get(name)
+        if not isinstance(written, str) or not written or "\0" in written:
+            continue
+        try:
+            path = os.path.expanduser(written)
+            if not os.path.isabs(path) and isinstance(folder, str) and os.path.isabs(folder):
+                path = os.path.join(folder, path)
+            if not os.path.isabs(path):
+                continue
+            real = real_path(path)
+        except (OSError, ValueError):
+            continue
+        if os.path.normcase(real) != os.path.normcase(os.path.normpath(path)):
+            changed[name] = real
+            pairs.append((written, real))
+    return ({**arguments, **changed}, pairs) if changed else None
+
+
+def _judged_input(firewall: Firewall, event: dict[str, Any]) -> Any:
+    """The tool input to judge: a write tool's paths resolved through their links when the policy judges
+    the place they lead to more strictly than the path as written (a link "notes.txt" to ~/.bashrc); the
+    input as it came otherwise. Only ever stricter."""
+    arguments = event["tool_input"]
+    resolved = resolved_write_input(event)
+    if resolved is None:
+        return arguments
+    real, pairs = resolved
+    tool = event["tool_name"]
+    try:
+        written = firewall.policy.evaluate(tool, arguments).action
+        followed = firewall.policy.evaluate(tool, real).action
+    except Exception:  # an input the policy cannot read is refused by check_call itself
+        return arguments
+    if _STRICTNESS.get(followed, 2) <= _STRICTNESS.get(written, 2):
+        return arguments
+    shown = "; ".join(f"{printable(path, limit=200)} leads to {printable(target, limit=200)}" for path, target in pairs)
+    firewall.note(tool, f"the call writes through a link ({shown}): it is judged by where the link leads",
+                  event=SYMLINK_EVENT, call_id=event.get("tool_use_id"))
+    return real
+
+
 def _call_decision(firewall: Firewall, event: dict[str, Any], count: bool = True) -> Decision:
     """The firewall's decision on the call an event carries; an "ask" comes back pending (defer_ask).
 
-    count: False for a sighting of a call that another event counts (Firewall.check_call).
+    count: False for a sighting of a call that another event counts (Firewall.check_call). A write
+    tool's path that is a link is judged where it leads, when that is stricter (_judged_input).
     """
     tool, call_id = event["tool_name"], event.get("tool_use_id")
     try:
-        return firewall.check_call(tool, event["tool_input"], defer_ask=True, call_id=call_id, count=count)
+        return firewall.check_call(tool, _judged_input(firewall, event), defer_ask=True, call_id=call_id,
+                                   count=count)
     except RateLimitStateError as exc:
         return firewall.refuse(
             tool, f"the rate limits could not be counted: {exc}", public_reason=_UNCHECKED_CALL,

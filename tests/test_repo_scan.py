@@ -3083,7 +3083,7 @@ class BoundedAndSafe(RepositoryTest):
     def test_a_link_to_a_file_outside_the_folder_is_not_followed_and_is_named(self):
         self.link(self.write("outside/secret.md", INJECTION), "AGENTS.md")
         scan = self.scan()
-        self.assertEqual((scan.findings, scan.files), ([], []))
+        self.assertEqual(([finding.rule for finding in scan.findings], scan.files), (["file.link-outside"], []))
         self.assertEqual([(skipped.file, skipped.why.split(",")[0]) for skipped in scan.not_read],
                          [("AGENTS.md", "a link that leads out of the scanned folder or to nothing")])
 
@@ -3115,6 +3115,33 @@ class BoundedAndSafe(RepositoryTest):
                          [(name, "a link to a folder") for name in (".claude", ".cursor", ".gemini", "web/.github")])
         self.assertEqual(scan.not_read_count, 4)
         self.assertIn("was not checked", scan.not_read[0].why)
+
+    def test_a_link_that_leads_outside_the_folder_is_reported(self):
+        # Write to `notes` writes ~/.bashrc when notes is a link to it, and a host judges the path as written.
+        self.write("outside/home/.bashrc", "x")
+        self.write("outside/other/readme.txt", "x")
+        self.put("inside/readme.txt", "x")
+        self.link(self.folder / "outside" / "home", "notes", folder=True)
+        self.link(self.folder / "outside" / "other", "deep/er/vendor", folder=True)
+        self.link(self.project / "inside", "again", folder=True)  # inside the folder: no finding
+        found = [(finding.rule, finding.file, finding.level) for finding in self.scan().findings]
+        self.assertEqual(sorted(found), [("file.link-outside", "deep/er/vendor", "medium"),
+                                         ("file.link-outside", "notes", "medium")])
+        message = self.scan().findings[0].message
+        self.assertIn("leads outside the scanned folder", message)
+
+    def test_a_link_to_nothing_outside_the_folder_is_reported(self):
+        self.link(self.folder / "outside" / "gone", "notes.txt")  # writing through it makes the file
+        self.assertEqual([finding.rule for finding in self.scan().findings], ["file.link-outside"])
+
+    def test_past_the_limit_the_links_leading_outside_are_not_named_one_by_one(self):
+        self.write("outside/x.txt", "x")
+        for number in range(5):
+            self.link(self.folder / "outside", f"link{number}", folder=True)
+        with mock.patch.object(repo_scan, "MAX_OUTSIDE_LINKS", 2):
+            findings = self.scan().findings
+        self.assertEqual(len(findings), 3)
+        self.assertIn("more than 2 links lead outside", findings[-1].message)
 
     def test_a_link_loop_ends(self):
         self.link(self.project, ".cursor/rules", folder=True)

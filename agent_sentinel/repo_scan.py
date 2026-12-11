@@ -193,6 +193,9 @@ from urllib.parse import urlsplit
 from . import clients, codex_config, commands, control_plane, doctor_baseline, home, jsonutil, launch, wrapping
 from .cli_common import readings, shell_line
 from .detector import SEVERITY_ORDER, scan_views
+from .filelock import names_a_share as _names_a_share
+from .filelock import real_path as _real_path
+from .filelock import through_a_share as _through_a_share
 from .firewall import shown_excerpt
 from .leaks import find_secrets
 from .server_env import looks_secret, only_a_reference
@@ -212,6 +215,7 @@ MAX_HOOK_COMMANDS = control_plane.MAX_HOOK_ENTRIES  # commands of one hook file 
 MAX_HOOK_NODES = 20_000  # hook entries of one file that are looked at
 MAX_SERVERS = 1_000  # server entries of one MCP configuration that are checked
 MAX_NAMED = 100  # files not read, and folders not entered, that are named; the rest are counted
+MAX_OUTSIDE_LINKS = 50  # links leading outside the folder reported one by one (file.link-outside)
 MAX_SHOWN_COMMAND_CHARS = 300  # of a command quoted in a finding
 MAX_ACCEPT_BYTES = 256 * 1024  # of the accept file
 MAX_ACCEPTED = 1_000  # entries of the accept file
@@ -834,6 +838,9 @@ RULES: tuple[Rule, ...] = (
     Rule("file.planted-tool", "high", "a program at the top of the folder is named like a tool that agents and "
                                       "editors start (git.exe, node.exe), which Windows may start from the folder "
                                       "in place of the installed one"),
+    # 0.41: a link in the folder that leads outside it.
+    Rule("file.link-outside", "medium", "a link in the folder leads outside it: a tool that writes the path the "
+                                        "repository gives writes the file the link leads to"),
     Rule("git.includes-config", "medium", "a git configuration in the folder includes another file of the folder, "
                                           "which can make git run a program"),
     Rule("mcp.malicious-package", "high", "a server is started from a package on the advisory list as malware"),
@@ -1119,56 +1126,6 @@ def _is_link_path(path: str | Path) -> bool:
     return stat.S_ISLNK(found.st_mode) or (junction is not None and getattr(found, "st_reparse_tag", 0) == junction)
 
 
-_MAX_LINK_HOPS = 40  # as many links in a row as Linux follows
-
-
-def _names_a_share(path: str) -> bool:
-    """Whether a path names a network share or a device (//host/share, //./pipe/x, //?/UNC/host/share, with
-    either slash): on Windows, resolving one opens a connection to its host, which can hand it the user's
-    credentials. A long local path (//?/C:/x) is no share."""
-    forward = path.replace("\\", "/")
-    if forward.startswith(("//?/", "/??/")) and forward[5:6] == ":" and forward[4:5].isalpha():
-        return False
-    return forward.startswith(("//", "/??/"))
-
-
-def _through_a_share(path: str) -> bool:
-    """Whether resolving a path would go to a network share or a device: the path names one, or a link on
-    its way leads to one. Each link is read, never followed, so nothing is opened to tell; too many links
-    in a row count as leading to one."""
-    if _names_a_share(path):
-        return True
-    drive, rest = os.path.splitdrive(os.path.abspath(path))
-    names, current, hops = [name for name in rest.replace(os.sep, "/").split("/") if name], drive + os.sep, 0
-    while names:
-        name = names.pop(0)
-        step = os.path.dirname(current) if name == ".." else current if name == "." else os.path.join(current, name)
-        try:
-            if name in (".", "..") or not os.path.islink(step):
-                current = step
-                continue
-            target = os.readlink(step)
-        except (OSError, ValueError):
-            return False  # nothing there: resolving it opens nothing either
-        hops += 1
-        if hops > _MAX_LINK_HOPS or _names_a_share(target):
-            return True
-        if target.replace("\\", "/").startswith(("//?/", "/??/")):
-            target = target[4:]  # a long local path
-        drive, rest = os.path.splitdrive(os.path.abspath(os.path.join(os.path.dirname(step), target)))
-        names = [name for name in rest.replace(os.sep, "/").split("/") if name] + names
-        current = drive + os.sep
-    return False
-
-
-def _real_path(path: str) -> str:
-    """os.path.realpath, but never through a network share or a device (ValueError then, as for a path
-    realpath cannot take)."""
-    if _through_a_share(path):
-        raise ValueError("the path leads to a network share or a device")
-    return os.path.realpath(path)
-
-
 class _Run:
     """One run of the scan: the result so far and what is left of each limit."""
 
@@ -1195,6 +1152,7 @@ class _Run:
         self.plugin_files: set[str] = set()  # the files of plugins read as their parts, by real path: each once
         self.plugin_bins: list[tuple[str, ...]] = []  # the files a plugin puts on the agent's PATH (PLUGIN_BIN)
         self.manifest_sniffs_left = MAX_MANIFEST_SNIFFS
+        self.outside_links = 0  # links found that lead outside the folder (_link_outside)
 
     # -- what was not read ------------------------------------------------------------------------
 
@@ -1230,6 +1188,7 @@ class _Run:
             for entry in entries:
                 inner = parts + (entry.name,)
                 if _is_link(entry):
+                    self._link_outside(entry, inner)
                     found = self._through_link(entry, inner, in_skill)
                     if found is not None:
                         yield (*found, in_plugin)
@@ -1494,6 +1453,36 @@ class _Run:
                 elif entry.is_dir(follow_symlinks=False):
                     below.append((entry.path, inner + (entry.name,)))
             stack.extend(reversed(below))
+
+    def _link_outside(self, entry: os.DirEntry[str], parts: tuple[str, ...]) -> None:
+        """A link whose target lies outside the scanned folder (file.link-outside), one that leads to nothing
+        there too: writing through such a link makes the file it names. The first MAX_OUTSIDE_LINKS are
+        reported one by one; the next one's finding says that the rest are not."""
+        try:
+            target = _real_path(entry.path)
+            outside = not clients.inside_folder(target, self.real_root)
+        except ValueError:
+            outside = True  # through a network share or a device
+        except OSError:
+            return
+        if not outside:
+            return
+        self.outside_links += 1
+        if self.outside_links > MAX_OUTSIDE_LINKS + 1:
+            return
+        if self.outside_links > MAX_OUTSIDE_LINKS:
+            self.add("file.link-outside", parts, f"more than {MAX_OUTSIDE_LINKS} links lead outside the scanned "
+                                                 "folder: this one and the ones after it are not named one by one")
+            return
+        try:
+            written = os.readlink(entry.path)
+        except (OSError, ValueError):
+            written = ""
+        said = f" ({written[:200]})" if written else ""
+        self.add("file.link-outside", parts,
+                 f"a link that leads outside the scanned folder{said}: an agent told to edit or write this path "
+                 "writes the file it leads to (a shell start-up file, a key, another project), and a host judges "
+                 "the path as written. Unless the repository needs it, remove the link")
 
     def _through_link(self, entry: os.DirEntry[str], parts: tuple[str, ...],
                       in_skill: bool) -> tuple[tuple[str, ...], str, str, bool] | None:
