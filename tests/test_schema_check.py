@@ -314,7 +314,8 @@ class ThePolicysSchemaChecks(unittest.TestCase):
     def test_the_defaults_report_remote_references_and_check_nothing_else(self):
         policy = Policy.from_dict({})
         self.assertEqual(policy.schema_checks_for("x"),
-                         SchemaChecks(arguments="off", results="off", undeclared_args="allow", remote_refs="warn"))
+                         SchemaChecks(arguments="off", results="off", undeclared_args="allow", remote_refs="warn",
+                                      ambiguous_args="block"))
         self.assertFalse(policy.uses_schema_checks)
 
     def test_top_level_and_per_tool_settings(self):
