@@ -1526,7 +1526,8 @@ class Firewall:
         """
         policy = self.policy
         ignore_case = policy.secrets_known_values_ignore_case
-        settings = (policy.secrets_patterns, policy.secrets_known_values_from_env, policy.secrets_canaries, ignore_case)
+        settings = (policy.secrets_patterns, policy.secrets_known_values_from_env, policy.secrets_canaries, ignore_case,
+                    policy.secrets_payment_numbers)
         state = self._guard_state
         if state is not None and state[0] == settings:
             return state[1]
@@ -1541,7 +1542,7 @@ class Firewall:
             for pattern in policy.secrets_patterns
         ]
         guard = SecretGuard(custom, values, policy.secrets_canaries, ignore_case=ignore_case,
-                            environment_values=unnamed)
+                            environment_values=unnamed, payment_numbers=policy.secrets_payment_numbers)
         self._guard_state = (settings, guard, warnings)
         return guard
 

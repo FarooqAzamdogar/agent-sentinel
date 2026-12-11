@@ -24,7 +24,8 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | File | What it does | Depends on |
 |---|---|---|
 | `detector.py` | Finds prompt injection in text. Two profiles: `result` and `metadata` (tool descriptions, list entries, instructions). Pure functions, no state. Also says which views of a text it matches in (`VIEW_KINDS`), for the tail scan. | textutil |
-| `leaks.py` | Recognises secrets (built-in formats, custom formats, known values, canaries) in calls, results and logs, and redacts them. | textutil |
+| `leaks.py` | Recognises secrets (built-in formats, custom formats, known values, canaries) in calls, results and logs, and redacts them. | textutil, wallets |
+| `wallets.py` | Secrets recognised by a checksum: BIP-39 seed phrases (the English word list is bundled), Bitcoin WIF and extended private keys (Base58Check), and the opt-in payment numbers (Luhn card numbers, mod-97 IBANs). Pure functions. | (none) |
 | `arguments_check.py` | Finds arguments two JSON readers may take differently: keys that are one name after normalization, integers above 2^53 - 1, and JSON with a repeated key inside a string; and decodes such strings for the secret guard. | (none) |
 | `policy.py` | Loads a policy and answers allow / ask / block for a call, including command sections and flow rules. Holds the rule ids. | commands, detector, matchers, policy_errors, session, jsonutil, textutil |
 | `matchers.py` | The ways a policy judges one argument's value: pattern, contains, one_of, starts_with, ends_with, no_options, and the path, url, email and command types. | commands, policy_errors, textutil |
@@ -138,7 +139,7 @@ None of them gets a token that can write on a push. A failed job shows only "exi
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.38.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.39.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.
@@ -169,7 +170,7 @@ Tests are in `tests/`, one file (or a few) per module. From the project folder, 
 | Area | Test files |
 |---|---|
 | Detector and text | `test_detector.py`, `test_textutil.py`, `test_hidden_text.py` (decoders, invisible text, words broken up), `test_result_rules.py` (poisoned output, links and hosts, terminal escapes), `test_attack_corpus.py` (with `attack_corpus/`) |
-| Secrets | `test_leaks.py`, `test_secret_guard.py` |
+| Secrets | `test_leaks.py`, `test_secret_guard.py`, `test_wallets.py` |
 | Policy | `test_policy.py`, `test_policy_errors.py`, `test_policy_sections.py`, `test_policy_hardening.py` (argument names, paths with variables, write protection, label warnings, the templates for Claude Code), `test_matchers.py`, `test_commands.py` (the command reader), `test_rule_ids.py`, `test_flows.py` |
 | Firewall | `test_firewall.py`, `test_call_arguments.py` (the JSON copy of the arguments), `test_results.py`, `test_approval.py`, `test_audit_identity.py`, `test_audit_chain.py` (the chain, rotation, keys, `audit verify`), `test_session.py`, `test_session_limits.py` (flow exceptions, session budgets, approval memory, `check --history`), `test_warnings_and_tail.py` (the notice, content marks, `server_labels`, the tail scan), `test_jsonutil.py`, `test_tool_guard.py`, `test_digests.py` |
 | Proxy | `test_proxy.py`, `test_proxy_hardening.py`, `test_proxy_lists.py`, `test_proxy_pins.py`, `test_proxy_client_requests.py`, `test_proxy_launch.py`, `test_proxy_approvals.py`, `test_proxy_report.py`, `test_stderr_lines.py` (a stderr that is missing, cannot be written or is never read), `test_approvers.py`, `test_proxy_gaps.py` (unseen tools, sampling, template quarantine, pages of a list, the call timeout), `test_proxy_schemas.py`, `test_schema_check.py`, `test_containment.py`, `test_session_groups.py`, `test_server_pins.py` |
@@ -355,7 +356,7 @@ The proxy takes no shortened option, so nothing more is needed for it. An option
 
 ## How to add a secret format
 
-Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix, have explicit length bounds, list its `needles` (literal text every match contains, so texts without them are skipped), and must not be able to match a double quote. Add a positive example, a negative example (a placeholder or a look-alike) and a hostile input to `tests/test_leaks.py`, and add the service to the list in the README.
+Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix (a format with a checksum may have a short one, and check the checksum in its `accept` function, as the wallet keys of `wallets.py` do), have explicit length bounds, list its `needles` (literal text every match contains, so texts without them are skipped), and must not be able to match a double quote. Add a positive example, a negative example (a placeholder or a look-alike) and a hostile input to `tests/test_leaks.py`, and add the service to the list in the README.
 
 ## How to update the advisories
 

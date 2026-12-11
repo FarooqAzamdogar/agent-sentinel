@@ -539,8 +539,9 @@ class TheCommandClaudeCodeRuns(InstallTest):
         "__main__", "arguments_check", "audit_chain", "auditlog", "claude_hooks", "cli_common", "cli_hook", "commands", "detector",
         "digests", "filelock", "firewall", "home", "hook_state", "jsonutil", "leaks", "matchers", "policy", "policy_errors",
         "server_env", "session", "session_limits", "shortened_options", "stderr_lines", "tail_scan", "templates",
-        "textutil"})  # server_env: the secret guard reads which variables hold a secret (server_env.secret_values);
-    # arguments_check: it also reads JSON text inside a string argument, decoded
+        "textutil", "wallets"})  # server_env: the secret guard reads which variables hold a secret
+    # (server_env.secret_values); arguments_check: it also reads JSON text inside a string argument, decoded;
+    # wallets: it looks for seed phrases and wallet keys in every call
     # Standard-library modules that are slow to load and that no plain call needs.
     NEVER_FOR_A_PLAIN_CALL = ("asyncio", "concurrent", "decimal", "difflib", "email", "getpass", "http", "logging",
                               "multiprocessing", "selectors", "socket", "ssl", "subprocess", "unittest")

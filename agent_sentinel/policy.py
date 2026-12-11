@@ -294,7 +294,7 @@ _SENDS_OUT_NAME = re.compile(r"fetch|http|request|search|browse|webhook|post|upl
 _NAMES_LISTED = 5
 _SECRETS_KEYS = (
     "in_arguments", "in_results", "known_values_from_env", "known_values_ignore_case", "canaries", "patterns",
-    "split_across_calls", "decoy_paths",
+    "split_across_calls", "decoy_paths", "payment_numbers",
 )
 _INJECTION_KEYS = ("block_severity", "warn_severity", "mark_at", "mark", "mark_media")
 _LIMITS_KEYS = (
@@ -944,6 +944,9 @@ class Policy:
     secrets_decoy_paths: tuple[str, ...] = ()
     # ---- added in 0.38
     annotations_action: AnnotationsAction | None = None
+    # ---- added in 0.39
+    # True: the secret guard also looks for card numbers (Luhn) and IBANs (mod 97), under the rule "secrets".
+    secrets_payment_numbers: bool = False
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -1000,6 +1003,7 @@ class Policy:
         _expect_choice(self.secrets_in_arguments, "secrets.in_arguments", ("block", "allow"))
         _expect_choice(self.secrets_in_results, "secrets.in_results", SECRETS_IN_RESULTS)
         _expect_choice(self.secrets_split_across_calls, "secrets.split_across_calls", ("block", "allow"))
+        _expect_bool(self.secrets_payment_numbers, "secrets.payment_numbers")
         if self.annotations_action is not None and not isinstance(self.annotations_action, AnnotationsAction):
             raise PolicyError(f"annotations_action must be an AnnotationsAction, got {type_name(self.annotations_action)}")
         if self.lock_session_after is not None and not isinstance(self.lock_session_after, LockRule):
@@ -1107,6 +1111,8 @@ class Policy:
         _expect_in_results(in_results)
         split_across_calls = secrets.get("split_across_calls", "block")
         _expect_choice(split_across_calls, "secrets.split_across_calls", ("block", "allow"))
+        payment_numbers = secrets.get("payment_numbers", False)
+        _expect_bool(payment_numbers, "secrets.payment_numbers")
 
         limits = data.get("limits", {})
         _expect_object(limits, "limits", allowed_keys=_LIMITS_KEYS)
@@ -1159,6 +1165,7 @@ class Policy:
             ),
             max_result_bytes=_whole_setting(limits, "max_result_bytes", "limits", 1, MAX_RESULT_BYTES),
             secrets_split_across_calls=split_across_calls,
+            secrets_payment_numbers=payment_numbers,
             mark_media=mark_media,
             lock_session_after=_lock_rule(limits.get("lock_session_after")),
             secrets_decoy_paths=_decoy_paths(secrets.get("decoy_paths", [])),

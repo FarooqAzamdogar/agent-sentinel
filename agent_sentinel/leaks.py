@@ -90,6 +90,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable, NamedTuple
 
+from . import wallets
 from .textutil import (
     MAX_CONTAINERS,
     EncodedRuns,
@@ -413,6 +414,22 @@ _FORMATS: tuple[_Format, ...] = (
         ),
         _varied_password, blocks=False,
     ),
+    # Cryptocurrency keys in Base58Check (wallets.py), checked by their checksum. An extended private key
+    # (BIP-32, and the SLIP-132 forms) is 111 characters; a Bitcoin key in Wallet Import Format is 51 ("5H",
+    # "5J", "5K") or, for a compressed key, 52 ("Kw" to "Kz", "L1" to "L5": the only starts its 34 bytes can
+    # have). A random run of Base58 passes the checksum once in 2^32.
+    _Format(
+        wallets.EXTENDED_KEY, ("xprv", "yprv", "zprv", "Yprv", "Zprv", "tprv", "uprv", "vprv", "Uprv", "Vprv"),
+        LazyPattern(rf"(?<![{wallets.BASE58_CHARS}])[xyzYZtuvUV]prv[{wallets.BASE58_CHARS}]{{100,108}}"
+                    rf"(?![{wallets.BASE58_CHARS}])"),
+        wallets.extended_private_key,
+    ),
+    _Format(
+        wallets.WIF_KEY, ("5H", "5J", "5K", "Kw", "Kx", "Ky", "Kz", "L1", "L2", "L3", "L4", "L5"),
+        LazyPattern(rf"(?<![{wallets.BASE58_CHARS}])(?:5[HJK][{wallets.BASE58_CHARS}]{{49}}"
+                    rf"|(?:K[w-z]|L[1-5])[{wallets.BASE58_CHARS}]{{50}})(?![{wallets.BASE58_CHARS}])"),
+        wallets.wif_key,
+    ),
     # header.payload.signature, each base64url; header and payload are JSON objects, so they start "eyJ".
     # Only where a run of base64url characters begins, or after a "_" ("token_eyJ..."): that keeps a
     # hostile "eyJeyJeyJ..." from being tried at every third position. The header does not run on
@@ -424,6 +441,22 @@ _FORMATS: tuple[_Format, ...] = (
             r"(?<![A-Za-z0-9-])eyJ(?:[A-Za-z0-9-]|_(?!eyJ)){5,2048}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{0,2048}"
         ),
         blocks=False,
+    ),
+)
+
+# Payment numbers, only with secrets.payment_numbers (SecretGuard(payment_numbers=True)): a card number
+# that starts like a card brand and passes the Luhn check, in groups of digits or as one run; an IBAN
+# whose mod-97 check holds. Numbers of other kinds pass the Luhn check one time in ten, hence the opt-in.
+_PAYMENT_FORMATS: tuple[_Format, ...] = (
+    _Format(
+        wallets.CARD_NUMBER, ("2", "3", "4", "5", "6"),
+        LazyPattern(r"(?<![0-9])[2-6][0-9](?:[ -]?[0-9]){11,17}(?![0-9])"),
+        wallets.card_number,
+    ),
+    _Format(
+        wallets.IBAN, ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
+        LazyPattern(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}(?![A-Za-z0-9])"),
+        wallets.iban,
     ),
 )
 
@@ -934,6 +967,7 @@ class SecretGuard:
                     are (Found.source ENVIRONMENT).
     url_passwords:  False leaves out the format "password in a URL" (the
                     module-level functions: see _BUILT_IN_ONLY).
+    payment_numbers: True adds card numbers and IBANs (secrets.payment_numbers).
 
     Known values of either kind are also looked for in pieces (PIECE_CHARS).
     Values shorter than MIN_VALUE_CHARS or longer than MAX_VALUE_CHARS are
@@ -949,8 +983,12 @@ class SecretGuard:
         ignore_case: Iterable[str] = (),
         environment_values: Mapping[str, str] | None = None,
         url_passwords: bool = True,
+        payment_numbers: bool = False,
     ) -> None:
         self._formats = _FORMATS if url_passwords else tuple(item for item in _FORMATS if item.kind != _URL_PASSWORD)
+        # Looked for apart from the others (see _NEEDLES); empty unless asked for.
+        self._payment_formats = _PAYMENT_FORMATS if payment_numbers else ()
+        self._payment_numbers = payment_numbers
         self._custom = tuple(custom_formats)
         caseless = frozenset(ignore_case)
         values = [
@@ -984,11 +1022,11 @@ class SecretGuard:
     def reads_numbers(self) -> bool:
         """True when a number can carry something the guard looks for, so that numbers are worth reading.
 
-        A known value or canary of digits only, or a custom format whose prefix
-        could stand in a number's JSON text ("4111"). No built-in format can:
-        each has letters in it.
+        A known value or canary of digits only, a custom format whose prefix
+        could stand in a number's JSON text ("4111"), or card numbers
+        (payment_numbers). No other built-in format can: each has letters in it.
         """
-        return bool(self._digit_values or self._number_formats)
+        return bool(self._digit_values or self._number_formats or self._payment_numbers)
 
     # ---- finding ---------------------------------------------------------------
 
@@ -1131,10 +1169,12 @@ class SecretGuard:
         if formats:
             if _holds_a_private_key(text):
                 found.append(Found(_PRIVATE_KEY, BUILT_IN))
+            if wallets.seed_phrases(text):
+                found.append(Found(wallets.SEED_PHRASE, BUILT_IN))
             found += [
                 Found(item.kind, BUILT_IN, blocks=item.blocks)
-                for item in _formats_that_may_be_in(text, self._formats)
-                if (item.blocks or redaction_only) and _format_found(item, text)
+                for item in (*_formats_that_may_be_in(text, self._formats), *self._payment_formats)
+                if (item.blocks or redaction_only) and item.may_be_in(text) and _format_found(item, text)
             ]
             found += [Found(custom.name, CUSTOM, index) for index, custom in enumerate(self._custom)
                       if custom.found_in(text)]
@@ -1384,7 +1424,8 @@ class _Redaction:
         """Replace the secrets written out in `text`, the base64, hex and base32 spellings of exact values, and
         each run of token characters that holds a piece of one."""
         text = self._private_keys(text)
-        for item in _formats_that_may_be_in(text, self.guard._formats):
+        text = self._seed_phrases(text)
+        for item in (*_formats_that_may_be_in(text, self.guard._formats), *self.guard._payment_formats):
             if item.pattern.search(text) is None:
                 continue
             text = item.pattern.sub(
@@ -1417,6 +1458,18 @@ class _Redaction:
                 position = end
         if not pieces:
             return text
+        pieces.append(text[position:])
+        return "".join(pieces)
+
+    def _seed_phrases(self, text: str) -> str:
+        spans = wallets.seed_phrases(text)
+        if not spans:
+            return text
+        pieces: list[str] = []
+        position = 0
+        for start, end in spans:
+            pieces += [text[position:start], self._marker(wallets.SEED_PHRASE, BUILT_IN)]
+            position = end
         pieces.append(text[position:])
         return "".join(pieces)
 
@@ -1573,6 +1626,7 @@ def _replace_label_runs(text: str, forms: Sequence[tuple[str, str]], marker: Cal
 
 
 # Any literal that some built-in format's matches contain: one search for it rules out every format.
+# Only the formats every guard has: the payment formats' needles are digits, which nearly every text holds.
 _NEEDLES = sorted({needle for item in _FORMATS for needle in item.needles}, key=len, reverse=True)
 _ANY_NEEDLE = LazyPattern("|".join(re.escape(needle) for needle in _NEEDLES))
 

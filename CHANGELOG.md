@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.39.0 (2026-12-11)
+
+This release knows wallet secrets by their checksums. Everything written by 0.38.0 keeps working.
+
+### New
+
+- **Seed phrases and wallet keys**: the secret guard refuses a BIP-39 seed phrase (its English word list is bundled, with its checksum), a Bitcoin key in Wallet Import Format and an extended private key (`xprv`, `tprv` and the SLIP-132 forms), by their checksums, and redacts them by kind.
+- **`secrets.payment_numbers`** (off by default): card numbers that pass the Luhn check and IBANs that pass mod 97 are refused too.
+
+### Changes that may need action
+
+- A call that carries a seed phrase or a wallet key is now refused under `secrets`. Test wallets' phrases (`abandon ... about`) are refused as well: they are real phrases.
+
 ## 0.38.0 (2026-12-11)
 
 This release lets a policy decide new tools by their MCP annotations. Everything written by 0.37.0 keeps working.
