@@ -277,6 +277,17 @@ AGENT_CONFIG_PATTERN = (
     r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\b"
     r"|(^|[\\/:])([\w.]+_)?profile\.ps1\b"
 )
+# Folders whose files start by themselves, so that a program written there runs later, outside the session
+# (MITRE ATT&CK T1543, T1547): launchd's (~/Library/LaunchAgents, /Library/LaunchDaemons), the desktop's
+# autostart (~/.config/autostart), systemd's for the user and the machine, cron's (/etc/cron.d and the
+# periodic folders, /etc/crontab, /var/spool/cron), the init scripts and rc.local, and the Startup folder of
+# the Start menu. The write tools of the templates are refused such a path (asked, in claude-code), and the
+# command reader's class "persistence" uses the same pattern for a command that writes there (0.24).
+AUTOSTART_PATH_PATTERN = (
+    r"(^|[\\/:])(Library[\\/]Launch(Agents|Daemons)|\.config[\\/](autostart|systemd[\\/]user)"
+    r"|etc[\\/](systemd[\\/]system|cron\.(d|hourly|daily|weekly|monthly)|crontab|init\.d|rc\.local)"
+    r"|var[\\/]spool[\\/]cron|Start Menu[\\/]Programs[\\/]Startup)[. ]*([\\/]|$)"
+)
 # A path spelled in a roundabout way: a "." or ".." part after a name, or two
 # separators in a row after a name ("app/.claude/./settings.json",
 # "app/.claude//settings.json", "app/.claude/x/../settings.json"). Every system
@@ -728,6 +739,10 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
     own folder is, because a person asked about one write among many is not
     a control to rest the firewall's own code on. They come last, so that the
     entries before them keep the positions their rule ids name.
+
+    Since 0.24 the path arguments may not name a folder whose files start by
+    themselves either (AUTOSTART_PATH_PATTERN), asked or refused as `action`
+    says. Those entries come after all the others, for the same reason.
     """
     entries: list[dict[str, Any]] = []
     for argument in arguments:
@@ -739,6 +754,11 @@ def write_protection(arguments: tuple[str, ...], action: str) -> list[dict[str, 
         for entry in entries:
             entry["action"] = "ask"
     entries.extend({"arg": argument, "pattern": OWN_INSTALL_PATTERN} for argument in arguments)
+    for argument in arguments:
+        entry = {"arg": argument, "pattern": AUTOSTART_PATH_PATTERN}
+        if action == "ask":
+            entry["action"] = "ask"
+        entries.append(entry)
     return entries
 
 
@@ -1185,7 +1205,7 @@ def _cursor() -> dict[str, Any]:
     tools.update(_rules(CURSOR_WRITE_TOOLS, {
         "action": "allow", "labels": [],
         "deny_args": [{"arg": "*", "pattern": AGENT_CONFIG_PATTERN}, {"arg": "*", "pattern": CONTROL_SETTING_PATTERN},
-                      {"arg": "*", "pattern": OWN_INSTALL_PATTERN}]}))
+                      {"arg": "*", "pattern": OWN_INSTALL_PATTERN}, {"arg": "*", "pattern": AUTOSTART_PATH_PATTERN}]}))
     tools["Task"] = {"action": "allow", "labels": []}
     tools["WebFetch"] = {"action": "allow", "labels": ["untrusted", "sink"],
                          "deny_args": [{"arg": "*", "pattern": LOCAL_NETWORK_URL}]}

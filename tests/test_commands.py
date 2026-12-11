@@ -7190,3 +7190,44 @@ class Persistence(unittest.TestCase):
                     self.assertEqual(verdict.action, action)
                     self.assertTrue(verdict.rule.endswith(".command.persistence"), verdict.rule)
 
+
+class AutostartFoldersForTheWriteTools(unittest.TestCase):
+    """0.24: the templates' write tools may not put a file into a folder whose programs start by themselves."""
+
+    PATHS = ("/Users/me/Library/LaunchAgents/com.x.plist", "/Library/LaunchDaemons/x.plist",
+             "/home/me/.config/autostart/x.desktop", "~/.config/systemd/user/x.service", "/etc/cron.d/job",
+             "/etc/crontab", "/etc/systemd/system/x.service", "/var/spool/cron/crontabs/me",
+             "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\x.bat",
+             "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/Startup./x.lnk")
+    ORDINARY = ("/home/me/project/src/app.py", "/home/me/project/docs/autostart.md", "/home/me/Library/notes.txt",
+                "/home/me/.config/autostart.bak/x", "/home/me/project/etc/cron.d.example")
+
+    def test_each_template_asks_or_refuses(self):
+        cases = (("claude-code", "Write", "file_path", "ask"), ("claude-code-strict", "Write", "file_path", "block"),
+                 ("gemini", "write_file", "file_path", "block"), ("qwen", "write_file", "file_path", "block"),
+                 ("cursor", "Write", "path", "block"))
+        for name, tool, argument, action in cases:
+            policy = Policy.from_dict(templates.template(name))
+            for path in self.PATHS:
+                with self.subTest(template=name, path=path):
+                    verdict = policy.evaluate(tool, {argument: path, "content": "x"}).action
+                    # A name with dots after it ("Startup.") is refused by an older entry, before any question.
+                    self.assertIn(verdict, (action, "block"))
+        codex = Policy.from_dict(templates.template("codex"))
+        self.assertEqual(codex.evaluate("apply_patch", {"paths": ["src/a.py", self.PATHS[0]]}).action, "block")
+
+    def test_ordinary_paths_stay_allowed(self):
+        policy = Policy.from_dict(templates.template("claude-code-strict"))
+        pattern = re.compile(templates.AUTOSTART_PATH_PATTERN, re.IGNORECASE)
+        for path in self.ORDINARY:
+            with self.subTest(path=path):
+                self.assertIsNone(pattern.search(path))
+        self.assertEqual(Policy.from_dict(templates.template("gemini")).evaluate(
+            "write_file", {"file_path": "/home/me/project/src/app.py", "content": "x"}).action, "allow")
+        self.assertTrue(policy)
+
+    def test_the_command_reader_uses_the_same_folders(self):
+        for path in self.PATHS[:8]:
+            with self.subTest(path=path):
+                self.assertIn(commands.PERSISTENCE, read_command(f"cp x '{path}'").kinds())
+

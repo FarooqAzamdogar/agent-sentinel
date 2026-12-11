@@ -2,6 +2,14 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.24.0 (2026-12-11)
+
+This release closes the way round 0.23's class `persistence` through the file tools. Everything written by 0.23.0 keeps working.
+
+### Changes that may need action
+
+- **The templates' file tools may not write into a folder whose programs start by themselves**: `~/Library/LaunchAgents`, `/Library/LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd/user`, `/etc/systemd/system`, `/etc/cron.d` and the other cron folders, `/etc/crontab`, `/var/spool/cron`, `/etc/init.d`, `/etc/rc.local` and the Startup folder of the Start menu (`templates.AUTOSTART_PATH_PATTERN`). Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are asked about in `claude-code` and refused in `claude-code-strict`; Codex's `apply_patch`, Cursor's `Write`, and Gemini CLI's and Qwen Code's write tools are refused; Copilot's `create` and `edit` ask about every write already. Before, a plist written with `Write` into `~/Library/LaunchAgents` passed where `cp` into it was `persistence`. The new entries come after the others of each tool, so the rule ids of the entries before them do not change. A policy written by an earlier `init` does not have them: write it again, or add `{"arg": "file_path", "pattern": ...}` from `templates.AUTOSTART_PATH_PATTERN` to its write tools. The command reader's class `persistence` uses the same pattern.
+
 ## 0.23.0 (2026-12-11)
 
 This release adds a command class for what an agent leaves behind to run later. Everything written by 0.22.0 keeps working.

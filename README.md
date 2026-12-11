@@ -496,6 +496,11 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         {
           "arg": "file_path",
           "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+        },
+        {
+          "arg": "file_path",
+          "pattern": "(^|[\\\\/:])(Library[\\\\/]Launch(Agents|Daemons)|\\.config[\\\\/](autostart|systemd[\\\\/]user)|etc[\\\\/](systemd[\\\\/]system|cron\\.(d|hourly|daily|weekly|monthly)|crontab|init\\.d|rc\\.local)|var[\\\\/]spool[\\\\/]cron|Start Menu[\\\\/]Programs[\\\\/]Startup)[. ]*([\\\\/]|$)",
+          "action": "ask"
         }
       ]
     },
@@ -528,6 +533,11 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         {
           "arg": "file_path",
           "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+        },
+        {
+          "arg": "file_path",
+          "pattern": "(^|[\\\\/:])(Library[\\\\/]Launch(Agents|Daemons)|\\.config[\\\\/](autostart|systemd[\\\\/]user)|etc[\\\\/](systemd[\\\\/]system|cron\\.(d|hourly|daily|weekly|monthly)|crontab|init\\.d|rc\\.local)|var[\\\\/]spool[\\\\/]cron|Start Menu[\\\\/]Programs[\\\\/]Startup)[. ]*([\\\\/]|$)",
+          "action": "ask"
         }
       ]
     },
@@ -560,6 +570,11 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         {
           "arg": "file_path",
           "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+        },
+        {
+          "arg": "file_path",
+          "pattern": "(^|[\\\\/:])(Library[\\\\/]Launch(Agents|Daemons)|\\.config[\\\\/](autostart|systemd[\\\\/]user)|etc[\\\\/](systemd[\\\\/]system|cron\\.(d|hourly|daily|weekly|monthly)|crontab|init\\.d|rc\\.local)|var[\\\\/]spool[\\\\/]cron|Start Menu[\\\\/]Programs[\\\\/]Startup)[. ]*([\\\\/]|$)",
+          "action": "ask"
         }
       ]
     },
@@ -592,6 +607,11 @@ In hook mode, tool names are Claude Code's names, so the policy needs rules for 
         {
           "arg": "notebook_path",
           "pattern": "(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-p(~[0-9]|ackages([. ]*:|\\.?[\\\\/]+((agent_sentinel(_mcp)?|sitecustomize|usercustomize)\\b|[^\\\\/]*(\\.(pth|start)\\b|~[0-9]))|[\\\\/. ]*$))|^(?=[\\s\\S]*(^|[\\s\\\\/:@='\\\"`<>|;&(,{\\u2018-\\u201e])(site|dist)-packages)[\\s\\S]*?(?:[^\\\\/:][\\\\/]{2,}|(^|[\\\\/:])(?!\\.\\.?[\\\\/])[^\\\\/:]+[\\\\/]+\\.\\.?([\\\\/]|$))"
+        },
+        {
+          "arg": "notebook_path",
+          "pattern": "(^|[\\\\/:])(Library[\\\\/]Launch(Agents|Daemons)|\\.config[\\\\/](autostart|systemd[\\\\/]user)|etc[\\\\/](systemd[\\\\/]system|cron\\.(d|hourly|daily|weekly|monthly)|crontab|init\\.d|rc\\.local)|var[\\\\/]spool[\\\\/]cron|Start Menu[\\\\/]Programs[\\\\/]Startup)[. ]*([\\\\/]|$)",
+          "action": "ask"
         }
       ]
     },
@@ -1511,7 +1531,7 @@ The class `persistence` (new in 0.23) is for a command that leaves something beh
 - **Windows**: `schtasks /create` and `/change`, `Register-ScheduledTask`, `Set-ScheduledTask`, `Register-ScheduledJob`, `New-Service`, `sc.exe create` and `config` (in PowerShell a bare `sc` is `Set-Content`), `reg add` to a Run key, Winlogon, Image File Execution Options or Active Setup, `reg import`, and `Set-ItemProperty` or `New-ItemProperty` on such a key.
 - **Folders whose programs start by themselves**: a write (a redirection, `cp`, `tee`, `Copy-Item` ...) into `~/Library/LaunchAgents`, `/Library/LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd/user`, `/etc/systemd/system`, `/etc/cron.d` and the other cron folders, `/etc/init.d`, `/etc/rc.local`, `/var/spool/cron` or the Startup folder of the Start menu.
 
-What stays ordinary: listing, reading, testing and removing (`crontab -l`, `crontab -r`, `atq`, `systemctl status`, `systemctl disable`, `launchctl list`, `schtasks /query`, `schtasks /delete`, `reg query`, `Get-ScheduledTask`), `systemd-run` without a timer, and `reg add` to any other key. The shell's own start-up files (`.bashrc`, `.zshrc`, `$PROFILE`) and git hooks were protected before, as `config_write`, and stay so. The templates ask about `persistence` where they ask about `destructive`, and refuse it where they refuse that; `allow_programs` cannot lift it. `scan-repo` reports `command.persistence` for a hook's or a skill's command.
+What stays ordinary: listing, reading, testing and removing (`crontab -l`, `crontab -r`, `atq`, `systemctl status`, `systemctl disable`, `launchctl list`, `schtasks /query`, `schtasks /delete`, `reg query`, `Get-ScheduledTask`), `systemd-run` without a timer, and `reg add` to any other key. The shell's own start-up files (`.bashrc`, `.zshrc`, `$PROFILE`) and git hooks were protected before, as `config_write`, and stay so. Since 0.24 the templates' file tools (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, Codex's `apply_patch`, Cursor's `Write`, Gemini CLI's `write_file` and `replace`, Qwen Code's `write_file`, `edit` and `notebook_edit`) may not write into the same folders either: `claude-code` asks, the others refuse (Copilot's `create` and `edit` ask about every write already). The templates ask about `persistence` where they ask about `destructive`, and refuse it where they refuse that; `allow_programs` cannot lift it. `scan-repo` reports `command.persistence` for a hook's or a skill's command.
 
 **A name the shell may expand to a protected file counts as that file.** The reader cannot tell where `~/.agent-s*/policy.json`, `{.cl,x}aude/settings.json`, `{x,.claude}/settings.json`, `.cl?ude`, `~/.agent-$d/policy.json`, `.git/hoo*/pre-commit`, `.claude/sett*.json`, `.claude/settings.jso?` or `CLAUDE.m?` lands, so it treats such a word as the file it may name: a write to it is `config_write`, and any command that names one is `secret_read` **and** `obfuscation`. One wildcard character is enough, and the answer is the same whichever character it replaces: `settings.jso?`, `sett*.json`, `settings.*`, `?ettings.json` and `settings.json*` all count. The same holds for `$AGENT_SENTINEL_HOME` and `$CLAUDE_CONFIG_DIR`, for a name built in a PowerShell group (`('.agent-' + 'sentinel')`), and for a `find` that writes what it finds or a writing program fed by `xargs` from such a pipeline.
 

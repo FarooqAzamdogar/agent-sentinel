@@ -297,6 +297,7 @@ from typing import Any, Iterable, Iterator, NamedTuple
 
 from .templates import (
     AGENT_CONFIG_PATTERN,
+    AUTOSTART_PATH_PATTERN,
     AGENT_SENTINEL_HOME_PATTERN,
     CREDENTIAL_PATTERN,
     FOLDER_STREAM,
@@ -6944,13 +6945,8 @@ _AUTOSTART_KEY = LazyPattern(
     r"|windows nt\\currentversion\\(?:winlogon|image file execution options|windows)"
     r"|active setup\\installed components|group policy\\scripts)(?:\\|$)"
 )
-# Folders whose files start by themselves: launchd's, the desktop's autostart, systemd's for the user and the
-# machine, cron's, the init scripts, and the Startup folder of the Start menu.
-_AUTOSTART_FOLDER = LazyPattern(
-    r"(?i)(?:^|[\\/])(?:library[\\/]launch(?:agents|daemons)|\.config[\\/](?:autostart|systemd[\\/]user)"
-    r"|etc[\\/](?:systemd[\\/]system|cron\.(?:d|hourly|daily|weekly|monthly)|crontab|init\.d|rc\.local)"
-    r"|var[\\/]spool[\\/]cron|start menu[\\/]programs[\\/]startup)(?:[\\/]|$)"
-)
+# Folders whose files start by themselves (templates.AUTOSTART_PATH_PATTERN, which the write tools are refused).
+_AUTOSTART_FOLDER = LazyPattern(AUTOSTART_PATH_PATTERN, re.IGNORECASE)
 
 
 def _key_name(found: str) -> str:

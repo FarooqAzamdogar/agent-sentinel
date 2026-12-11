@@ -897,11 +897,15 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
             self.assertEqual([entry.get("pattern") or entry.get("roots") for entry in one[:4]],
                              [templates.AGENT_CONFIG_PATTERN, list(templates.HOME_CONFIG_ROOTS),
                               templates.ROUNDABOUT_PATH_PATTERN, templates.CONTROL_SETTING_PATTERN])
-            self.assertEqual(one[4:], [{"arg": "path", "pattern": templates.OWN_INSTALL_PATTERN}])
+            self.assertEqual(one[4:5], [{"arg": "path", "pattern": templates.OWN_INSTALL_PATTERN}])
             self.assertEqual(all(entry.get("action") == "ask" for entry in one[:4]), action == "ask")
+            # 0.24: the autostart folders after them, asked or refused as the others are.
+            autostart = {"arg": "path", "pattern": templates.AUTOSTART_PATH_PATTERN}
+            self.assertEqual(one[5:], [dict(autostart, action="ask") if action == "ask" else autostart])
             two = templates.write_protection(("source", "destination"), action)
-            self.assertEqual(two[7:], [{"arg": "source", "pattern": templates.OWN_INSTALL_PATTERN},
-                                       {"arg": "destination", "pattern": templates.OWN_INSTALL_PATTERN}])
+            self.assertEqual(two[7:9], [{"arg": "source", "pattern": templates.OWN_INSTALL_PATTERN},
+                                        {"arg": "destination", "pattern": templates.OWN_INSTALL_PATTERN}])
+            self.assertEqual([entry["arg"] for entry in two[9:]], ["source", "destination"])
             self.assertEqual(two[6]["pattern"], templates.CONTROL_SETTING_PATTERN)
         # A write tool of another server gets the same rule from the same function.
         policy = Policy.from_dict({"tools": {"save_note": {
