@@ -578,7 +578,9 @@ class TheTemplatesOfAllEightLanes(unittest.TestCase):
         for name, template in templates.TEMPLATES.items():
             with self.subTest(template=name):
                 document = template.policy
-                self.assertEqual(set(document.get("limits", {})), {"max_calls_per_minute"})
+                # The strict templates lock a session after a refused exfiltration (since 0.37).
+                locks = {"lock_session_after"} if "strict" in name else set()
+                self.assertEqual(set(document.get("limits", {})), {"max_calls_per_minute"} | locks)
                 for key in ("server_labels", "approvals", "hook", "require_labels"):
                     self.assertNotIn(key, document)
                 loaded = Policy.from_dict(document)
@@ -744,7 +746,9 @@ class TheHookTemplatesAndTheShell(HookTest):
                     self.fetch_a_page()
                     self.assertEqual(self.asked(tool, tool_input), "allow")
                     self.assertEqual(self.send_out(), "deny")
-                    self.assertEqual(self.records()[-1]["rule"], "flows[1]" if "strict" in name else "flows[0]")
+                    # The last call's record: under the strict template the session_locked note follows it.
+                    calls = [record for record in self.records() if record.get("event") == "call"]
+                    self.assertEqual(calls[-1]["rule"], "flows[1]" if "strict" in name else "flows[0]")
 
     def test_a_page_fetched_through_the_shell_is_web_content_like_one_fetched_with_webfetch(self):
         self.use("claude-code")
