@@ -36,6 +36,7 @@ from .mcp_protocol import RULE_METHOD as RULE_PROTOCOL_METHOD
 from .policy import (
     IDENTICAL_CALLS_LIMIT,
     MCP_PROMPTS_SECTION,
+    RESULT_BYTES_LIMIT,
     SAMPLING_REQUESTS_LIMIT,
     SAMPLING_TOKENS_LIMIT,
     SESSION_CALLS_LIMIT,
@@ -116,6 +117,7 @@ _FIXED_KINDS = {
     RULE_CALL_TIMEOUT: "call_timeout",
     SAMPLING_TOKENS_LIMIT: "sampling_limit",
     SAMPLING_REQUESTS_LIMIT: "sampling_limit",
+    RESULT_BYTES_LIMIT: "result_limit",
     RULE_PROTOCOL_METHOD: "method_table",
 }
 _INDEXED_KINDS = (
@@ -241,6 +243,7 @@ NO_DRAFT = {
     "session_limit": _A_NUMBER,
     "call_timeout": _A_NUMBER,
     "sampling_limit": _A_NUMBER,
+    "result_limit": _A_NUMBER,
     "caller": "The program that uses the firewall blocked this call itself (Firewall.block): no change to the "
               "policy lets it through.",
     "none": "The record names no rule, so there is nothing to draft an exception to.",
@@ -641,6 +644,11 @@ _FIXED_HINTS = {
         "one request, limits.max_sampling_requests_per_session for one run of the proxy). The tokens are yours: a "
         "server that asks for many may be using your model for work of its own. Raise the limit only for a server "
         "whose sampling you know and need."
+    ),
+    "result_limit": (
+        "The server sent a result larger than limits.max_result_bytes, so it was withheld: a result that large "
+        "fills the model's context, costs you its tokens and can hide injected text. Ask the tool for less (a "
+        "page, a range, a filter), or raise the limit if this tool's results are large by nature."
     ),
     "capability": (
         "The server sent a sampling request although the client did not declare the sampling capability, so the "

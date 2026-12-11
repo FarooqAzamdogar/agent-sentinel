@@ -2,6 +2,30 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.26.0 (2026-12-11)
+
+This release shows whether the hooks saw every tool call of a session. Everything written by 0.25.0 keeps working.
+
+### New
+
+- **`agent-sentinel audit coverage AUDIT_LOG --transcript FILE`**: lists the tool calls of a Claude Code transcript that the audit log has no record of. The hook writes each call's `tool_use` id into its records as the `call_id`, so a call without a record was never shown to agent-sentinel: a hook switched off for a while, removed from the settings, not installed for that tool, or writing to another log. Before, such a gap looked like a quiet session. `--transcript` can be given again (a subagent's transcript), `--ignore-tool` leaves out a tool the hooks are not installed for on purpose, and `--format json` prints JSON. Exit code 1 when a call has no record or a transcript line cannot be read. It reads only the files it is given.
+
+### Changes that may need action
+
+- None.
+
+## 0.25.0 (2026-12-11)
+
+This release limits how large a result the model is given at once. Everything written by 0.24.0 keeps working.
+
+### New
+
+- **`limits.max_result_bytes`** (proxy): a result of `tools/call`, `resources/read` or `prompts/get` larger than this many bytes (its JSON in UTF-8, as the server sent it) is withheld, and the client gets an error result instead (rule `limits.max_result_bytes`; monitor mode records it and delivers the result). A server that sends megabytes fills the model's context: the user pays for every token, earlier instructions can be pushed out of what the model attends to, and injected text is easy to hide in the bulk. Off by default; `validate`, the proxy's startup line, `explain`, `report`, the policy's JSON Schema and `replay` know it.
+
+### Changes that may need action
+
+- None.
+
 ## 0.24.0 (2026-12-11)
 
 This release closes the way round 0.23's class `persistence` through the file tools. Everything written by 0.23.0 keeps working.

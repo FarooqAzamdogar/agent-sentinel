@@ -92,6 +92,7 @@ from .policy import (
     RULE_QUARANTINE,
     RULE_SESSION,
     RULE_UNSCANNABLE,
+    RESULT_BYTES_LIMIT,
     SAMPLING_REQUESTS_LIMIT,
     SAMPLING_TOKENS_LIMIT,
     Policy,
@@ -132,7 +133,7 @@ SHOWN_CHANGES = 100  # the text lists the first ones; JSON lists every one
 # proxy's quarantine and schemas, the hooks' own refusals, what the program using the firewall decided.
 _UNREPLAYABLE_RULES = frozenset({
     RULE_QUARANTINE, RULE_MALFORMED, RULE_UNSCANNABLE, RULE_CALLER, RULE_HOOK_FAILED, RULE_AUDIT, RULE_SESSION,
-    RULE_INCLUDE_CONTEXT, RULE_STOP, SAMPLING_TOKENS_LIMIT, SAMPLING_REQUESTS_LIMIT,
+    RULE_INCLUDE_CONTEXT, RULE_STOP, SAMPLING_TOKENS_LIMIT, SAMPLING_REQUESTS_LIMIT, RESULT_BYTES_LIMIT,
 })
 _UNREPLAYABLE_PREFIXES = ("schema.", "protocol.", "elicitation.", "hook.", "server_requests.")
 NOT_LOGGED = "arguments not logged"
