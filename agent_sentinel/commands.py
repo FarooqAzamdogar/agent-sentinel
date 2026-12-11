@@ -4873,6 +4873,9 @@ _PROTECTED_FOLDERS = (
     _Folder(".github", ("copilot-instructions.md", "hooks", "copilot", "skills", "instructions", "agents", "prompts",
                         "chatmodes", "mcp.json", "extensions", "plugin")),
     _Folder(".vscode", ("settings.json", "tasks.json", "launch.json", "mcp.json")),
+    # A dev container's configuration (0.33): its initializeCommand runs on this machine when an editor opens the
+    # folder in the container, and the other commands and the Dockerfile beside it in the container.
+    _Folder(".devcontainer", whole="write"),
     # Every entry of ".ssh" counts; the ones named are also told by their name alone after a search lands on it
     # (find / -name authorized_keys -exec ...). authorized_keys (and the older authorized_keys2) let a key log in,
     # rc is run by sshd at each login, and environment sets the variables of each session (sshd(8)).
@@ -4912,6 +4915,8 @@ _PROTECTED_FILES = (
     # git's configuration: what programs it runs (core.hooksPath, core.sshCommand ...) and, for .gitmodules,
     # where a submodule is fetched from. sandbox-runtime and Claude Code's sandbox keep both from a write.
     _File(".gitconfig", by_wildcard=False), _File(".gitmodules", by_wildcard=False),
+    # A dev container's configuration at the top of the folder, and direnv's script, run on entering it (0.33).
+    _File(".devcontainer.json", by_wildcard=False), _File(".envrc", by_wildcard=False),
 )
 # The names above that are ORDINARY WORDS: a project uses each of them for a folder or a file of its
 # own ("config", "commands", a "credentials" file of its own making). They are protected where a path

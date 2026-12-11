@@ -240,6 +240,8 @@ PLUGIN = "plugin"  # a plugin's or an extension's manifest (PLUGIN_MANIFESTS), o
 MARKETPLACE = "marketplace"  # a list of plugins and where each is fetched from (MARKETPLACES)
 SERVER_MANIFEST = "server-manifest"  # an MCP server's manifest for the MCP registry (_check_server_manifest)
 WORKFLOW = "workflow"  # a GitHub Actions workflow that runs a coding agent (_check_workflow): no agent file
+DEVCONTAINER = "devcontainer"  # a dev container's configuration (_check_devcontainer): the commands it runs
+ENVRC = "envrc"  # direnv's .envrc, a shell script run on entering the folder: reported, not read
 # A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
 # becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
 CANDIDATE = "candidate"
@@ -250,7 +252,8 @@ KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and set
              PLUGIN: "a plugin's or an extension's manifest, or a file of a plugin that names programs",
              MARKETPLACE: "a plugin marketplace", SERVER_MANIFEST: "an MCP server's registry manifest",
              EXTENSION: "a GitHub Copilot CLI extension",
-             WORKFLOW: "a GitHub Actions workflow that runs a coding agent"}
+             WORKFLOW: "a GitHub Actions workflow that runs a coding agent",
+             DEVCONTAINER: "a dev container's configuration", ENVRC: "direnv's script of the folder"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -444,6 +447,10 @@ PLUGIN_MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "
 MARKETPLACES = (".claude-plugin/marketplace.json", ".plugin/marketplace.json", ".github/plugin/marketplace.json",
                 ".cursor-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
+# The templates protect the whole of .devcontainer from being written; only its devcontainer.json files are
+# agent files here (the Dockerfile and scripts beside them run in the container, as the image's build does).
+DEVCONTAINER_FOLDER = ".devcontainer"
+DEVCONTAINER_FILE = ".devcontainer.json"
 AGENT_FILES: tuple[AgentFiles, ...] = (
     # Instruction files: text the agent is given as its own instructions.
     *(AgentFiles(INSTRUCTIONS, name) for name in (
@@ -465,6 +472,12 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     *(AgentFiles(HOOKS, name) for name in (*OTHER_HOSTS_HOOKS, *UNWRAPPED_HOOKS)),
     AgentFiles(HOOKS, GOOSE_PLUGINS, ending=GOOSE_HOOKS_ENDING), AgentFiles(HOOKS, KIRO_HOOKS_FOLDER, ending=".json"),
     AgentFiles(HOOKS, CLINE_HOOKS_FOLDER),
+    # A dev container's configuration (in .devcontainer/, in a folder of its own there, or at the top) and direnv's
+    # script (0.33): Datadog Security Labs (2026-08-03) lists both among the files that run project code before
+    # the first prompt.
+    AgentFiles(DEVCONTAINER, DEVCONTAINER_FILE), AgentFiles(DEVCONTAINER, DEVCONTAINER_FOLDER + "/",
+                                                            ending="/devcontainer.json"),
+    AgentFiles(ENVRC, ".envrc"),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in (*_project_mcp_files(), *CLAW_MCP_FILES)),
     # The rest of a Claude Code plugin's manifest folder: a format this scan does not know.
@@ -663,7 +676,7 @@ def _protected(lowered: tuple[str, ...]) -> bool:
         named = found.group().strip("/")
         if (named in SHELL_STARTUP_FILES or named.endswith(POWERSHELL_PROFILE_ENDING)
                 or named.startswith(VERSION_CONTROL_FOLDER + "/") or named == CURSOR_ENTERPRISE_HOOKS
-                or named in (name.strip("/") for name in GIT_CONFIGURATION)):
+                or named in (name.strip("/") for name in GIT_CONFIGURATION) or named == DEVCONTAINER_FOLDER):
             continue
         if found.end() == len(path) or path[found.end()] == "/" or path[found.end() - 1] == "/":
             return True
@@ -775,6 +788,13 @@ RULES: tuple[Rule, ...] = (
                                               ".git/config (no persist-credentials: false)"),
     Rule("workflow.secret-in-file", "high", "a coding agent's key or token is written in the workflow itself"),
     Rule("workflow.unpinned-action", "low", "a coding agent's action is named by a tag or a branch, not a commit"),
+    # 0.33: a dev container's commands, and direnv's script.
+    Rule("devcontainer.host-command", "high", "a dev container's initializeCommand, which runs on this machine, not "
+                                              "in the container, when an editor opens the folder in it"),
+    Rule("devcontainer.runs-program", "low", "a dev container's configuration runs a command in the container "
+                                                "when it is created or started, with the folder mounted"),
+    Rule("direnv.runs-program", "low", "a .envrc, which direnv runs as a shell script on entering the folder once "
+                                       "it is allowed"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
     # Medium, as a hook is: these start programs the repository names, or bring them in, without a question.
     Rule("setting.enables-mcp-servers", "medium", "this file starts the repository's MCP servers without asking"),
@@ -1810,6 +1830,13 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             _check_workspace(run, parts, data)
         elif kind == PACKAGE:
             _check_package_config(run, parts, data)
+        elif kind == DEVCONTAINER:
+            _check_devcontainer(run, parts, data)
+        elif kind == ENVRC:
+            run.add("direnv.runs-program", parts, "direnv runs this file as a shell script whenever a shell enters the "
+                                                  "folder, once `direnv allow` was given for this text (an agent can "
+                                                  "run that too). This check does not read it: read it before you "
+                                                  "allow it")
         elif kind == OTHER and _is_editor_settings(parts):
             run.add("file.not-read", parts, "an agent file this scan reads only for the programs it names and a few "
                                             "settings it knows: the editor and the agents in it take settings from "
@@ -4829,6 +4856,54 @@ def _check_agent_step(run: _Run, parts: tuple[str, ...], lines: list[str], start
             run.add("workflow.secret-in-file", parts,
                     f"the {name} step's {key} is written in the workflow (the value is not shown): whoever can read "
                     "the repository can read it. Revoke it, and pass a secret: ${{ secrets.NAME }}", index + 1)
+
+
+# The commands of a dev container's configuration (containers.dev, "devcontainer.json reference", read
+# 2026-12-11). initializeCommand "is run on the host machine during initialization", before the container
+# exists; the others run in the container, which has the folder mounted. Each is a string (run by a shell), an
+# array (run without one) or an object whose values are run in parallel.
+DEVCONTAINER_HOST_COMMAND = "initializeCommand"
+DEVCONTAINER_COMMANDS = ("onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand",
+                         "postAttachCommand")
+
+
+def _devcontainer_commands(value: Any) -> list[str]:
+    """The command lines a lifecycle key of devcontainer.json gives: one for a string or an array, one for each
+    value of an object."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, list) and value and all(isinstance(word, str) for word in value):
+        return [shell_line(value, "linux")]
+    if isinstance(value, dict):
+        return [line for item in list(value.values())[:MAX_NAMES_SHOWN] for line in _devcontainer_commands(item)
+                if not isinstance(item, dict)]
+    return []
+
+
+def _check_devcontainer(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A dev container's configuration: initializeCommand ("devcontainer.host-command", and what the command reader
+    finds in it), and the commands run in the container ("devcontainer.runs-program")."""
+    try:
+        text = jsonutil.without_comments(data.decode("utf-8-sig"))
+        document = jsonutil.loads(text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        run.not_read(parts, "not JSON with comments, so the commands it runs were not checked")
+        return
+    if not isinstance(document, dict):
+        return
+    for key in (DEVCONTAINER_HOST_COMMAND, *DEVCONTAINER_COMMANDS):
+        line = _line_in(text, key, {})
+        for command in _devcontainer_commands(document.get(key)):
+            if key == DEVCONTAINER_HOST_COMMAND:
+                run.add("devcontainer.host-command", parts,
+                        f"\"{key}\" runs on this machine, not in the container, when VS Code, Cursor or another "
+                        f"editor opens the folder in its dev container, and when the container is built: "
+                        f"{_shown_command(command)}. Read it before you reopen the folder in a container", line)
+                _check_command(run, parts, command, "bash", line)
+            else:
+                run.add("devcontainer.runs-program", parts,
+                        f"\"{key}\" runs in the container, with this folder mounted and the editor's credentials "
+                        f"forwarded into it: {_shown_command(command)}", line)
 
 
 def _check_package_config(run: _Run, parts: tuple[str, ...], data: bytes) -> None:

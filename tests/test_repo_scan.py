@@ -194,7 +194,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             [".git/hooks", ".git/config", "profile.ps1", repo_scan.CURSOR_ENTERPRISE_HOOKS,
              *repo_scan.SHELL_STARTUP_FILES, *repo_scan.GIT_CONFIGURATION,
              # 0.15.0: a submodule's and a linked working tree's git files, as .git/config and .git/hooks above.
-             ".git/modules/NAME/config", ".git/modules/NAME/hooks", ".git/worktrees/NAME/config.worktree"]))
+             ".git/modules/NAME/config", ".git/modules/NAME/hooks", ".git/worktrees/NAME/config.worktree",
+             # 0.33: the templates protect all of .devcontainer; only its devcontainer.json files are agent files.
+             ".devcontainer/"]))
         # Agent files the scan reports as not read ("file.not-read"): their format is not known to it.
         # The system settings of Gemini CLI and Qwen Code and Devin's user folder joined the templates in 0.12.0.
         # They are not a repository's files, but repo_scan does not list them beside CURSOR_ENTERPRISE_HOOKS
@@ -215,7 +217,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             ".grok/",
             # 0.15.0: the other hosts' plugin manifest folders joined the templates whole; the scan reads the
             # manifests and marketplaces in them, and reports any other file there as not read.
-            ".codex-plugin/", ".cursor-plugin/", ".plugin/", ".github/plugin"]))
+            ".codex-plugin/", ".cursor-plugin/", ".plugin/", ".github/plugin",
+            # 0.33: Claude Code's auto-memory notes, in the user's folder, never a repository's.
+            ".claude/projects/NAME/memory"]))
         for name in (".gemini/settings.json", ".windsurf/workflows/a.md", ".codex/requirements.toml"):
             self.assertIsNotNone(repo_scan.kind_of(tuple(name.split("/"))), name)
 
