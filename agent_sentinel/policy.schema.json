@@ -46,6 +46,10 @@
           "enum": ["block", "allow"],
           "description": "block (the default): refuse the call that brings what a session's calls carried of a known value, in parts, to most of it."
         },
+        "payment_numbers": {
+          "type": "boolean",
+          "description": "true: also refuse card numbers that pass the Luhn check and IBANs whose mod-97 check holds. Off by default: other numbers pass the Luhn check one time in ten."
+        },
         "canaries": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 8, "maxLength": 200}},
         "decoy_paths": {
           "type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 300},
