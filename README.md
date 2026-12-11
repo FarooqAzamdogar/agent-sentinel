@@ -3026,6 +3026,7 @@ It is not a general secret scanner. A password, an AWS *secret* access key or an
 | `terminal_escape_hiding` | medium | Terminal codes that hide or overwrite text: concealed text, cursor movement, erasing, hidden hyperlinks, a write to the clipboard |
 | `invisible_characters` | medium or low | Hidden Unicode characters. Low when they are only the kind that emoji and some scripts use, and in a tool description also when they are fewer than 8 with no tag character and no direction override. |
 | `markdown_image_exfiltration` | medium | An image link (inline or reference style) that carries data in its URL |
+| `opaque_token` | low, or medium | In a tool's description, a list entry or server instructions only (since 0.29): data no reader can read, a hash name with its blob (`sha384-...`, `sha256:...`) or a run of 64 or more base64 or hex characters that decodes to bytes that are not text. Medium for two or more different ones in one text. A poisoned instruction can be cut into such "checksums" spread over a server's tools, with a later update adding the tool that joins them (ShareLock, 2026). Only logged by default: integrity hashes in documentation look the same. |
 
 New in 0.6 are `invisible_smuggling`, `parameter_request`, `link_exfiltration`, `image_alphabet`, `encoded_host_label` and `terminal_escape_hiding`, and that `parameter_smuggling` and `sensitive_file_read` are looked for in results too. `parameter_smuggling` is high only when the scanner knows the tool's argument names: the proxy takes them from the tool list and the Claude Code hook from the call. `Firewall.run`, `agent-sentinel scan` and `check --result` do not pass them, so there the same text is a medium `parameter_request`.
 
@@ -3102,7 +3103,7 @@ What the proxy passes on is cleaned too: besides escape codes and control charac
 
 With the default policy only high findings block; medium and low findings are logged. With `injection.warn_severity: "medium"`, a medium finding in a result also puts a [notice](#the-notice-for-a-warning) in front of it. `agent-sentinel scan` exits with 1 for the new medium findings too.
 
-The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 100 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
+The rules are tested against 650 real tool descriptions from public MCP servers (none may be high) and 101 published attacks (`tests/attack_corpus/`). The attacks the rules miss are listed there with the reason. The new rules are heuristics like the old ones: a reworded order, a link without a telltale slot or a host label under the length limits passes, and a hashed CDN host name or a long tracking link can be flagged.
 
 ## Performance
 

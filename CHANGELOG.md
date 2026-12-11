@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.29.0 (2026-12-11)
+
+This release reports data hidden in tool descriptions as checksums. Everything written by 0.28.0 keeps working.
+
+### New
+
+- **The detector rule `opaque_token`** (tool descriptions, list entries and server instructions only): a hash name followed by its blob (`sha384-...`, `sha256:...`, `md5=...`) or a run of 64 or more base64 or hex characters, with digits and both cases, that decodes to bytes that are not text. Low for one, medium for two or more different ones in one text; only logged by default. ShareLock (2026) cut a poisoned instruction into base64 "checksums" spread over the tools of one server, with a later update adding the tool that joins them: no rule that reads text saw any share. None of the 650 real descriptions of the test corpus has one. The published attack corpus has the case (101 attacks).
+
+### Changes that may need action
+
+- None. A tool description with such a run now leaves a low or medium record in the audit log, and `inspect` and `scan` show it.
+
 ## 0.28.0 (2026-12-11)
 
 This release lets images and audio, which the detector cannot read, mark the session. Everything written by 0.27.0 keeps working.
