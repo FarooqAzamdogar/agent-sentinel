@@ -150,6 +150,7 @@ RULE_SECRETS_KNOWN_VALUES = "secrets.known_values_from_env"
 RULE_SECRETS_PARTS = "secrets.split_across_calls"
 RULE_SECRETS_DECOY = "secrets.decoy"  # a call named a file of secrets.decoy_paths (0.37)
 RULE_SESSION_LOCKED = "session.locked"  # limits.lock_session_after locked the session (0.37)
+RULE_REQUIRES = "requires.missing"  # a tool rule's requires: the call's precondition was not met (0.40)
 RULE_ANNOTATIONS = "annotations_action"  # a wildcard or the default reached a tool not annotated read-only (0.38)
 RULE_HOOK_CONFIG_CHANGES = "hook.config_changes"  # the Claude Code hook refused a settings change (hook section)
 # The Claude Code hook refused an event because the policy file is not the one the session began with.
@@ -282,8 +283,14 @@ _TOP_LEVEL_KEYS = (
 # The keys of a tool rule, and of its "command" section.
 _TOOL_RULE_KEYS = (
     "action", "deny_args", "allow_args", "other_args", "max_calls_per_minute", "labels", "command",
-    "max_calls_per_session", "max_distinct", "schema_checks", "sources",
+    "max_calls_per_session", "max_distinct", "schema_checks", "sources", "requires",
 )
+_REQUIREMENT_KEYS = ("tool", "same_args", "within_seconds", "reset_by")
+MAX_REQUIREMENTS = 8  # per tool rule
+MAX_SAME_ARGS = 8
+MAX_RESET_BY = 32
+MAX_WITHIN_SECONDS = 7 * 24 * 3600
+DEFAULT_WITHIN_SECONDS = 3600
 _COMMAND_KEYS = ("arg", "shell", "deny_classes", "ask_classes", "allow_programs", "labels_by_class", "unreadable")
 MAX_ALLOW_PROGRAMS = 100
 
@@ -604,11 +611,63 @@ class ToolRule(_NamedRule):
     # input (KNOWN_SOURCES). None: the rule says nothing about sources. A call whose source is not listed,
     # or that comes with none at all, is refused; see source_of_call and _source_refusal.
     sources: tuple[str, ...] | None = None
+    # "requires" (0.40): calls that must have succeeded earlier in the session, on the same values.
+    requires: tuple["Requirement", ...] = ()
 
     @property
     def labelled(self) -> bool:
         """True if the rule has labels, or says it has none on purpose."""
         return self.labels_given or bool(self.labels)
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """One entry of a tool rule's "requires": a call of `tool` must have succeeded earlier in the session.
+
+    same_args:      arguments both calls have, whose values must be equal (text values only).
+    within_seconds: how long ago that call may have been.
+    reset_by:       tool names (with "*") whose later call, with one of those values in any argument,
+                    makes the earlier call no longer count: what changed the resource after it was checked.
+    """
+
+    tool: str
+    same_args: tuple[str, ...]
+    within_seconds: int = DEFAULT_WITHIN_SECONDS
+    reset_by: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        reset = f", unless {listed(self.reset_by)} changed it since" if self.reset_by else ""
+        return (f"an earlier call of {quoted(self.tool)} that succeeded, with the same {listed(self.same_args)}, "
+                f"in the last {self.within_seconds} seconds{reset}")
+
+
+def _requirements(spec: Any, where: str) -> tuple[Requirement, ...]:
+    if not isinstance(spec, list) or not 1 <= len(spec) <= MAX_REQUIREMENTS:
+        raise PolicyError(f"{where} must be a list of 1 to {MAX_REQUIREMENTS} objects, got {type_name(spec)}")
+    found = []
+    for index, entry in enumerate(spec):
+        place = f"{where}[{index}]"
+        _expect_object(entry, place, allowed_keys=_REQUIREMENT_KEYS)
+        if "tool" not in entry or "same_args" not in entry:
+            raise PolicyError(f"{place} needs a 'tool' and its 'same_args'")
+        _expect_name(entry["tool"], f"{place}.tool")
+        if "*" in entry["tool"]:
+            raise PolicyError(f"{place}.tool names one tool: {quoted(entry['tool'])} holds a '*'")
+        same = entry["same_args"]
+        if not isinstance(same, list) or not 1 <= len(same) <= MAX_SAME_ARGS:
+            raise PolicyError(f"{place}.same_args must be a list of 1 to {MAX_SAME_ARGS} argument names")
+        _expect_argument_names(same, f"{place}.same_args")
+        reset_by = entry.get("reset_by", [])
+        if not isinstance(reset_by, list) or len(reset_by) > MAX_RESET_BY:
+            raise PolicyError(f"{place}.reset_by must be a list of at most {MAX_RESET_BY} tool names")
+        for position, name in enumerate(reset_by):
+            _expect_name(name, f"{place}.reset_by[{position}]")
+        found.append(Requirement(
+            entry["tool"], tuple(same),
+            _whole_setting(entry, "within_seconds", place, 1, MAX_WITHIN_SECONDS, DEFAULT_WITHIN_SECONDS),
+            tuple(reset_by),
+        ))
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -1252,6 +1311,20 @@ class Policy:
             verdict = dataclasses.replace(verdict, public=NOT_PERMITTED)
         return verdict
 
+    def requirements_for(self, tool: str) -> tuple[Requirement, ...]:
+        """The requires entries of the rules that decide for `tool` (tools.NAME.requires)."""
+        return tuple(req for rule in _deciding_rules(self.tools, tool) for req in rule.requires)
+
+    def required_args(self, tool: str) -> frozenset[str]:
+        """The arguments of `tool` that some requires entry compares: what a call of it that succeeded must keep."""
+        return frozenset(name for rule in self.tools for req in rule.requires if req.tool == tool
+                         for name in req.same_args)
+
+    def resets_requirements(self, tool: str) -> bool:
+        """Whether a call of `tool` makes earlier calls done stop counting (a requires entry's reset_by)."""
+        return any(glob_matches(pattern, tool) for rule in self.tools for req in rule.requires
+                   for pattern in req.reset_by)
+
     def named_by_a_rule(self, tool: str) -> bool:
         """Whether a tool rule with exactly this name decides for `tool` (not only a wildcard, or the default)."""
         return any(not rule.is_glob for rule in _deciding_rules(self.tools, tool))
@@ -1612,6 +1685,8 @@ class Policy:
                           "state folder that cannot be written, or more values or counters than a session keeps)",
             RULE_STOP: "agent-sentinel was stopped (agent-sentinel stop): every call is refused until a person runs "
                        "agent-sentinel resume",
+            RULE_REQUIRES: "a tool rule's requires: the call needs an earlier call of another tool that succeeded, "
+                           "with the same values (tools.NAME.requires)",
             RULE_ANNOTATIONS: "annotations_action: no rule names the tool, and its MCP annotations do not say it only "
                               "reads (readOnlyHint true, destructiveHint not true), or say so and the setting still "
                               "asks",
@@ -2681,6 +2756,7 @@ def _tool_rule(name: Any, spec: Any) -> ToolRule:
         schema_checks=_schema_checks(spec["schema_checks"], f"{where}.schema_checks") if "schema_checks" in spec
         else None,
         sources=_expect_sources(spec["sources"], f"{where}.sources", (list,)) if "sources" in spec else None,
+        requires=_requirements(spec["requires"], f"{where}.requires") if "requires" in spec else (),
     )
 
 

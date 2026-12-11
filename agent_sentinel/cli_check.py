@@ -466,6 +466,8 @@ def _played(firewall: Firewall, step: HistoryStep, as_proxy: bool = False, serve
     if not decision.allowed:
         return f"result of {printable(step.tool, limit=80)}{when} -> withheld ({printable(decision.rule, limit=120)})"
     firewall.mark_delivered(step.tool, args=step.call_args, decision=decision, server_marks=server_marks)
+    if not (isinstance(step.content, dict) and step.content.get("isError") is True):
+        firewall.note_done(step.tool, step.call_args)
     marks = sorted(firewall.session_marks().labels)
     shown = f"; the session's marks: {', '.join(marks)}" if marks else ""
     return f"result of {printable(step.tool, limit=80)}{when} -> delivered{shown}"

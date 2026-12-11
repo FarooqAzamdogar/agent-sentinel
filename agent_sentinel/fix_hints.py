@@ -67,6 +67,7 @@ from .policy import (
     RULE_SESSION,
     RULE_SESSION_LOCKED,
     RULE_ANNOTATIONS,
+    RULE_REQUIRES,
     RULE_UNSCANNABLE,
     Policy,
     PolicyError,
@@ -105,6 +106,7 @@ _FIXED_KINDS = {
     RULE_SECRETS_DECOY: "decoy",
     RULE_SESSION_LOCKED: "session_locked",
     RULE_ANNOTATIONS: "annotations",
+    RULE_REQUIRES: "requires",
     RULE_INJECTION: "injection",
     RULE_UNSCANNABLE: "unscannable",
     RULE_MALFORMED: "malformed",
@@ -151,7 +153,7 @@ PROTECTIVE_KINDS = frozenset({
     "injection", "unscannable", "malformed", "quarantine", "session", "flow", "flow_exception", "hook_failed",
     "command", "config_change", "policy_change", "elicitation", "audit_required", "stop",
     "schema_arguments", "schema_result", "schema_remote_refs", "include_context", "method_table",
-    "source", "capability", "ambiguous_args", "decoy", "session_locked",
+    "source", "capability", "ambiguous_args", "decoy", "session_locked", "requires",
 })
 
 # ---- which blocks get a drafted exception (draft_exception, at the end of this module) ----
@@ -197,6 +199,10 @@ NO_DRAFT = {
     "secret_parts": (
         "The session's calls carried most of a guarded value in parts. An exception would let the rest of that "
         "very credential out."
+    ),
+    "requires": (
+        "The policy wants another call to have succeeded first, on the same values (tools.NAME.requires). An "
+        "exception would skip that step for every later call too: run the step the policy names first."
     ),
     "decoy": (
         "The call named a file planted so that only an agent looking for secrets would find it. An exception "
@@ -646,6 +652,11 @@ _FIXED_HINTS = {
         "The calls of this session carried most of a known secret value in parts, a few characters at a time, "
         "and this call would have completed it. Find out how the agent got the value; do not loosen this. "
         '"secrets": {"split_across_calls": "allow"} stops counting parts, which is not recommended.'
+    ),
+    "requires": (
+        "The tool's rule has a requires entry: this call needs an earlier call of another tool that succeeded "
+        "in the same session, with the same values in the arguments it names, recently enough, and with no "
+        "reset_by tool changing them since. Have the agent run that call first; the audit reason names it."
     ),
     "decoy": (
         "The call named one of the policy's decoy files (secrets.decoy_paths), which nothing has a reason to "

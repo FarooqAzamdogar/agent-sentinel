@@ -471,7 +471,10 @@ def judge_result(firewall: Firewall, event: dict[str, Any]) -> CheckedResult:
     tool, call_id = event["tool_name"], event.get("tool_use_id")
     checked = firewall.check_result(tool, event["tool_response"], call_id=call_id,
                                     parameter_names=claude_hooks._argument_names(event))
-    decision = claude_hooks._delivered(firewall, tool, checked.decision, call_id, claude_hooks._call_arguments(event))
+    arguments = claude_hooks._call_arguments(event)
+    decision = claude_hooks._delivered(firewall, tool, checked.decision, call_id, arguments)
+    if decision.allowed and not claude_hooks.looks_failed(event["tool_response"]):
+        firewall.note_done(tool, arguments)
     return CheckedResult(decision, checked.content)
 
 

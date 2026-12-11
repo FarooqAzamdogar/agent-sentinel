@@ -209,7 +209,7 @@ def _starts(size: int, length: int) -> list[int]:
 
 def seed_phrases(text: str) -> list[tuple[int, int]]:
     """Where `text` holds a BIP-39 seed phrase: (start, end) of each. A run in the list's own order
-    (a copy of the word list) is not one."""
+    (a copy of the word list), or of one word only, is not one."""
     if len(text) < 47:  # twelve words of three letters and the spaces between them
         return []
     # A first pass in few steps: twelve list words in a row, whatever stands between them. Most text has none.
@@ -218,6 +218,8 @@ def seed_phrases(text: str) -> list[tuple[int, int]]:
     if len(words) < PHRASE_LENGTHS[-1]:
         return []
     if "1" * PHRASE_LENGTHS[-1] not in "".join(["1" if word in index else "0" for word in words]):
+        return []
+    if len(index.keys() & set(words)) < 2:  # one list word over and over ("word word word ...")
         return []
     found: list[tuple[int, int]] = []
     budget = MAX_SEED_WINDOWS
@@ -232,7 +234,9 @@ def seed_phrases(text: str) -> list[tuple[int, int]]:
                     continue
                 budget -= 1
                 window = places[first:first + length]
-                if all(a < b for a, b in zip(window, window[1:])):
+                # One word over and over is no phrase ("word word word ..."), and the list's own order is a
+                # copy of the list: neither is checked.
+                if len(set(window)) < 2 or all(a < b for a, b in zip(window, window[1:])):
                     continue
                 if _checksum_holds(window):
                     found.append((run[first][1], run[first + length - 1][2]))

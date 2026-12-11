@@ -111,6 +111,7 @@ from .policy import (
     RULE_AUDIT,
     RULE_ANNOTATIONS,
     RULE_CALLER,
+    RULE_REQUIRES,
     RULE_INJECTION,
     RULE_MALFORMED,
     RULE_SECRETS,
@@ -131,6 +132,7 @@ from .policy import (
     limit_rule,
 )
 from .server_env import secret_values
+from .policy_errors import listed
 from .session import (
     MAX_SESSION_ID_CHARS,
     SINK,
@@ -143,7 +145,10 @@ from .session import (
     SessionStore,
     as_session_store,
     content_values,
+    has_done,
+    record_done,
     record_strike,
+    reset_done,
     keeps_provenance,
     labels_from_annotations,
     record_parts,
@@ -715,6 +720,8 @@ class Firewall:
             return decision
         finished = self._finish("call", tool, decision, args=args)
         self._count_toward_lock(tool, decision)  # after the call's own record, which the lock's note follows
+        if finished.allowed:
+            self._reset_requirements(tool, args)
         return finished
 
     def finish_approval(
@@ -1465,7 +1472,7 @@ class Firewall:
             return Decision(False, "the call names a decoy file (secrets.decoy_paths)", public_reason=_SECRET_REFUSAL,
                             rule=RULE_SECRETS_DECOY, call_id=call_id)
 
-        verdict = self._annotated_verdict(tool, self._verdict(tool, args))
+        verdict = self._required_first(tool, args, self._annotated_verdict(tool, self._verdict(tool, args)))
         if verdict.action not in ("allow", "ask"):
             # Any other word means block, including one this code does not know.
             return Decision(
@@ -1624,6 +1631,64 @@ class Firewall:
         provenance = self._provenance(reached)
         return self.policy.evaluate(tool, args, marks=marks, extra_labels=labels, source=source,
                                     provenance=provenance)
+
+    def note_done(self, tool: str, args: Any) -> None:
+        """Record that a call of `tool` succeeded, for the requires entries that name it (tools.NAME.requires).
+
+        Call it once the call's result is let through to the agent, for a
+        result that is no error: the hooks do after PostToolUse, the proxy for
+        a reply without isError, `run` after the function returns. Only the
+        arguments a requires entry compares are kept, as keyed hashes. A store
+        that cannot be written is not an error here: the call that needs this
+        one is then refused, which is the safe side.
+        """
+        if not isinstance(tool, str) or not isinstance(args, dict):
+            return
+        names = self.policy.required_args(tool)
+        values = {name: args[name] for name in names if isinstance(args.get(name), str)}
+        if not values:
+            return
+        when = int(time.time())
+        try:
+            self.session_store.update_state(lambda state: record_done(state, tool, values, when))
+        except SessionStateError:
+            pass
+
+    def _required_first(self, tool: str, args: dict[str, Any], verdict: Verdict) -> Verdict:
+        """The verdict, or a block if a requires entry of the tool's rule is not met (see Requirement)."""
+        if verdict.action not in ("allow", "ask"):
+            return verdict
+        requirements = self.policy.requirements_for(tool)
+        if not requirements:
+            return verdict
+        try:
+            state = self.session_store.read_state()
+        except SessionStateError as exc:
+            return Verdict("block", f"requires: the session state cannot be read ({exc})", NOT_PERMITTED,
+                           RULE_REQUIRES)
+        now = int(time.time())
+        for requirement in requirements:
+            values = {name: args.get(name) for name in requirement.same_args}
+            missing = [name for name, value in values.items() if not isinstance(value, str)]
+            if missing:
+                return Verdict("block", f"requires: the call has no text argument {listed(missing)} to compare "
+                                        f"with {requirement.describe()}", NOT_PERMITTED, RULE_REQUIRES)
+            if not has_done(state, requirement.tool, values, now - requirement.within_seconds):
+                return Verdict("block", f"requires: the session has no {requirement.describe()}", NOT_PERMITTED,
+                               RULE_REQUIRES)
+        return verdict
+
+    def _reset_requirements(self, tool: str, args: dict[str, Any]) -> None:
+        """A call let through whose tool a reset_by names: forget the calls done that had one of its values."""
+        if not self.policy.resets_requirements(tool):
+            return
+        _, strings = keys_and_strings(args)
+        if not strings:
+            return
+        try:
+            self.session_store.update_state(lambda state: reset_done(state, strings))
+        except SessionStateError:
+            pass  # a call done that was not forgotten: the next check reads the state again
 
     def _annotated_verdict(self, tool: str, verdict: Verdict) -> Verdict:
         """The verdict, made stricter by annotations_action where only a wildcard rule or the default reaches the tool.
@@ -2042,6 +2107,7 @@ class Firewall:
         refused = self._deliver(tool, call_id, checked.decision, args)
         if refused is not None:
             raise BlockedError(refused)
+        self.note_done(tool, args)
         return checked.content
 
     def _deliver(

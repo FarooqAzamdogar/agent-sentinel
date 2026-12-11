@@ -20,7 +20,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 
 Every tool (each command, each hook host, the library, the GitHub Action and the pre-commit hook), each run on a real-world example, with the output it printed: https://farooqazamdogar.github.io/agent-sentinel/#tools. `python tests/tool_examples.py` runs them all again in a temporary folder and says what each gave.
 
-> **Status: early version (0.39.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.40.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 Not to be confused with "AgentSentinel", a research system from a 2025 paper that monitors agents with a language model. This project uses no model: every check is a rule you can read and test.
 
@@ -1400,7 +1400,27 @@ The schema has every key and the kind of value each takes, so it catches a typo 
 | `max_calls_per_session`, `max_distinct` | Budgets for a whole session, for the tools this rule matches. See [Session limits](#session-limits). |
 | `labels` | Flow labels for this tool, such as `["untrusted"]`, `["private"]` or `["sink"]`. An empty list means "no flow label, on purpose". |
 | `sources` | Claude Code hook only: the places the MCP server of a call may come from, such as `["user", "managed"]`. A call from another source, or with none, is refused. See [Where an MCP server comes from](#where-an-mcp-server-comes-from). |
+| `requires` | Since 0.40: calls that must have succeeded earlier in the session, on the same values. A list of up to 8 entries, each `{"tool": "scan_file", "same_args": ["path"], "within_seconds": 3600, "reset_by": ["write_*"]}`; see [A step that must come first](#a-step-that-must-come-first-since-040). A call that has no such earlier call is refused under `requires.missing`. |
 | `schema_checks` | The [schema checks](#schema-checks) for this tool, where they differ from the top-level setting. |
+
+#### A step that must come first (since 0.40)
+
+Some workflows need one call before another on the same thing: scan a file before uploading it, run the tests before deploying a branch, read a ticket before closing it. An agent recovering from an error, or steered by what it read, can skip the step. A `requires` entry makes the later call wait for it:
+
+```json
+{
+  "tools": {
+    "upload_file": {"action": "allow", "requires": [
+      {"tool": "scan_file", "same_args": ["path"], "within_seconds": 3600, "reset_by": ["write_*", "edit_file"]}
+    ]},
+    "scan_file": "allow"
+  }
+}
+```
+
+`upload_file(path="report.pdf")` is let through only if `scan_file(path="report.pdf")` succeeded in the same session in the last hour (`within_seconds`, 3600 by default, at most a week), and no tool that `reset_by` names (with `*`) was called since with `report.pdf` in any argument. The values of `same_args` must be text, in both calls, and equal. Every entry must be met; otherwise the call is refused under `requires.missing`, and the audit reason names the call that is missing. Monitor mode only logs it.
+
+A call counts as succeeded when its result reaches the agent and is no error: the proxy reads `isError`, the hooks a response with `isError`, `"success": false`, text in `"error"` or a non-zero exit code (Claude Code sends a failed call as `PostToolUseFailure`, which never counts), and `run` a function that returned. Only keyed hashes of the compared values are kept, in the session's state; the hooks keep them in the session file (version 7), so a later hook process sees them. `check --history` replays the results of a history (`{"result": "scan_file", "args": {"path": "a"}, "content": "clean"}`). `replay` does not: a log has no record of which results were errors.
 
 ### Argument entries and matchers
 

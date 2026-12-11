@@ -1391,6 +1391,8 @@ def _post_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
         checked, cleaned = _cleaned(firewall, tool, checked, call_id, names, _clock() - began)
     arguments = _call_arguments(event)
     decision = _delivered(firewall, tool, checked.decision, call_id, arguments)
+    if decision.allowed and not looks_failed(output):
+        firewall.note_done(tool, arguments)  # tools.NAME.requires: a call that a later one may need first
     if decision.allowed:
         if cleaned:
             firewall.note(tool, "cleaned: terminal escape sequences, control characters, Unicode tag characters or "
@@ -1560,6 +1562,23 @@ def _delivered(
     except SessionStateError as exc:
         return firewall.withhold(tool, exc, call_id=call_id)
     return decision
+
+
+def looks_failed(response: Any) -> bool:
+    """Whether a tool's response says the call failed: isError, "success": false, an "error" with text in it,
+    or a non-zero exit code. A call that failed does not count for a requires entry (Firewall.note_done)."""
+    if not isinstance(response, dict):
+        return False
+    if response.get("isError") is True or response.get("is_error") is True or response.get("success") is False:
+        return True
+    error = response.get("error")
+    if isinstance(error, str) and error.strip() or isinstance(error, dict) and error:
+        return True
+    for name in ("exit_code", "exitCode", "returncode", "return_code"):
+        code = response.get(name)
+        if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+            return True
+    return response.get("interrupted") is True
 
 
 def _mark_as_read(firewall: Firewall, tool: str, decision: Decision | None = None, args: Any = None) -> None:
