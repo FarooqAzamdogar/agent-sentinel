@@ -939,15 +939,34 @@ class InstructionsArePinned(WithATemporaryFolder):
 
 class TheProxyUpgradesAPinsFileFrom04(WithATemporaryFolder):
     def run_proxy(self, pins_file, *options):
+        """The tools the proxy lists, and what it wrote to stderr. Its input stays open until the list came: a
+        proxy whose input ends gives the server only SHUTDOWN_GRACE_SECONDS to answer, less than a slow machine
+        may need to start it."""
         messages = [initialize(1), request(2, "tools/list")]
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [sys.executable, "-m", "agent_sentinel", "proxy", "--policy", str(EXAMPLE_POLICY_PATH),
              "--pins", str(pins_file), *options, "--", sys.executable, str(ROOT / "examples" / "fake_mcp_server.py")],
-            input="".join(json.dumps(m) + "\n" for m in messages).encode(), capture_output=True, cwd=ROOT, timeout=60,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=ROOT,
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
-        replies = {m["id"]: m for m in map(json.loads, proc.stdout.decode().splitlines())}
-        return [tool["name"] for tool in replies[2]["result"]["tools"]], proc.stderr.decode()
+        replies, errors = {}, []
+        reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
+        reader.start()
+        try:
+            proc.stdin.write("".join(json.dumps(m) + "\n" for m in messages).encode())
+            proc.stdin.flush()
+            for line in proc.stdout:
+                message = json.loads(line)
+                replies[message.get("id")] = message
+                if 2 in replies:
+                    break
+        finally:
+            proc.stdin.close()
+            proc.stdout.read()
+            proc.wait(timeout=60)
+            reader.join(timeout=60)
+        stderr = b"".join(errors).decode(errors="replace")
+        self.assertEqual(proc.returncode, 0, stderr)
+        return [tool["name"] for tool in replies[2]["result"]["tools"]], stderr
 
     def test_a_version_1_file_is_upgraded_and_a_tool_that_changed_is_still_caught(self):
         # Learn the fake server's definitions from a first run, then write what 0.4 would have written.
