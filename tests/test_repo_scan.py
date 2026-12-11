@@ -3613,7 +3613,8 @@ class PackageManagerConfigurations(RepositoryTest):
                 self.put(".npmrc", line + "\n")
                 self.put("BASH.CMD", "@echo off\n")
                 found = [(finding.rule, finding.level) for finding in self.scan().findings]
-                self.assertEqual(found, [("npm.runs-program", level)])
+                # BASH.CMD at the top of the folder is also a planted tool (0.32).
+                self.assertEqual(found, [("npm.runs-program", level), ("file.planted-tool", "high")])
 
     def test_the_other_files_are_matched_line_by_line_and_say_they_were_not_parsed(self):
         self.put(".yarnrc.yml", "yarnPath: ./tools/yarn.js\ninjectEnvironmentFiles:\n  - .env.local\n"
@@ -4008,7 +4009,8 @@ class Marketplaces(RepositoryTest):
         # The line of the plugin's name, or of the value the finding is about.
         self.assertEqual(sorted((finding.rule, finding.line, finding.level) for finding in scan.findings), sorted([
             ("plugin.path-escape", 13, "medium"), ("marketplace.unpinned", 16, "low"),
-            ("marketplace.plain-http", 31, "medium"), ("marketplace.unpinned", 39, "low"),
+            ("marketplace.plain-http", 31, "medium"), ("marketplace.unpinned", 31, "low"),  # a "ref" is no pin
+            ("marketplace.unpinned", 39, "low"),
             ("marketplace.unpinned", 48, "low"), ("marketplace.plain-http", 56, "medium"),
             ("marketplace.plain-http", 74, "medium"), ("marketplace.unpinned", 74, "low"),
             ("marketplace.runs-program", 79, "medium"),

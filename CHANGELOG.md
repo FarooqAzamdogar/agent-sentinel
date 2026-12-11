@@ -2,6 +2,23 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.32.0 (2026-12-11)
+
+This release teaches `scan-repo` the repository files that this autumn's advisories abused. Everything written by 0.31.0 keeps working.
+
+### New
+
+- **`git.hook-script`**: a script in `.git/hooks` (not a `.sample`). High for the hooks git runs at commands an agent or an editor runs by itself, such as `post-index-change` at `git status` (the mcp-server-git advisories of 2026-12-05); low for one written by pre-commit, husky, lefthook or `git lfs install`.
+- **`file.planted-tool`** (high): a `git.exe`, `node.cmd`, `rg` and the like at the top of the folder, which Windows may start in place of the installed tool (Claude Desktop for Windows, GHSA-4p2j-qj3c-6x84).
+- **`git.attributes-elsewhere`** (medium): `attr.tree` or `core.attributesFile`, which let a filter that no `.gitattributes` names run (Codex Desktop, CVE-2026-19593). With either set, a `git-lfs`-like driver is no longer lowered to low.
+- **`pdm.toml`'s `cache_dir`** is a medium `package.setting` (PDM 2.27.0 to 2.29.7, GHSA-fv38-chg5-6pg2).
+- **A marketplace `"ref"` spelled like a commit is no pin** (low `marketplace.unpinned`): a branch or a tag of that name is taken first (Claude Code before 2.1.179, GHSA-pq7j-f95f-qfcv). Put the commit in `"sha"`.
+- **`workflow.risky-input`** also reports Gemini CLI's `GEMINI_CLI_TRUST_WORKSPACE: true` and its shell tool named for any command (`"run_shell_command"`), medium (CVE-2026-85259).
+
+### Changes that may need action
+
+- `scan-repo` may report hooks you installed yourself in `.git/hooks` (medium, or low when an installer it knows wrote them), and a marketplace whose plugins are pinned by `"ref"`.
+
 ## 0.31.0 (2026-12-11)
 
 This release closes two ways past the command reader and one past the secret guard. Everything written by 0.30.0 keeps working.
