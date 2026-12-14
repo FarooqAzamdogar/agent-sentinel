@@ -111,8 +111,27 @@ _AGENT_SIGN_IN_FILES = (
 _APPDATA_FOLDER = r"(appdata" + _FOLDER_END + r"[\\/]roaming|%appdata%|\$\{?(env:)?appdata\}?)"
 _HUGGINGFACE_FOLDER = ("(" + _spelled(".cache") + _FOLDER_END + r"[\\/]" + _spelled("huggingface") + "|"
                        + _spelled(".huggingface") + ")")
+# Since 0.45 the files other tools keep a sign-in in, each in a folder of the home folder that holds ordinary
+# files too: Terraform's, Pulumi's, Composer's, Fly's and Cargo's tokens, and the access keys of Gradle's build
+# scans (two folders deep). The names are those sandbox-runtime keeps from a read in a user's profile
+# (github.com/anthropic-experimental/sandbox-runtime, README, read 2026-12-11).
+_TOOL_SIGN_IN_FILES = (
+    (".terraform.d", ("credentials.tfrc.json",)), (".pulumi", ("credentials.json",)),
+    (".composer", ("auth.json",)), (".fly", ("config.yml",)),
+)
+# Cargo's file has two names, one the start of the other, so it is written out: the longer name first, and the
+# shorter only where the longer does not follow (else "credentials.toml.example" would be read as "credentials").
+_CARGO_FOLDER = _spelled(".cargo")
+_CARGO_FILE = "(" + _spelled("credentials.toml") + "|" + _short_name("credentials") + r"(?!\.tom)|credentials(?!\.toml))"
+_GRADLE_FOLDER = _spelled(".gradle")
+# The files and folders of the home folder that are a sign-in whole, by the same list: the keys of boto and
+# s3cmd, of the Oracle, IBM, Railway, Kaggle, Snowflake and Databricks command lines, Vault's token and
+# Terraform's settings file, which holds the tokens of its registries.
+_TOOL_SIGN_IN_NAMES = (".boto", ".s3cfg", ".oci", ".bluemix", ".ibmcloud", ".railway", ".kaggle", ".snowsql",
+                       ".databrickscfg", ".vault-token", ".terraformrc")
 _CREDENTIAL_FOLDERS = (_CONFIG_FOLDER, _GEM_FOLDER, _PROC_FOLDER, _EDITOR_FOLDER, _CODE_USER_FOLDER,
-                       *(_spelled(folder) for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER)
+                       *(_spelled(folder) for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER,
+                       *(_spelled(folder) for folder, _ in _TOOL_SIGN_IN_FILES), _CARGO_FOLDER, _GRADLE_FOLDER)
 
 # The credential preset of policy.example.json (a test keeps the two the same).
 # Every alternative ends with _EXAMPLE_FILE, so no name is refused in its
@@ -123,7 +142,8 @@ CREDENTIAL_PATTERN = (
     + r"|id_(rsa|dsa|ecdsa|ed25519)" + _EXAMPLE_FILE
     + r"|" + _NAME_START + r"(ssh|aws|azure|docker|gnupg|kube|env|netrc|npmrc|pypirc|pgpass|git-cr|id_ed2)~[0-9]"
     + _EXAMPLE_FILE
-    + r"|" + _NAME_START + _CONFIG_FOLDER + _FOLDER_END + r"[\\/](gh|gcloud|" + _spelled("github-copilot") + r")\b"
+    + r"|" + _NAME_START + _CONFIG_FOLDER + _FOLDER_END + r"[\\/](gh|gcloud|doctl|op|hub|git"
+    + _FOLDER_END + r"[\\/]credentials|" + _spelled("github-copilot") + r")\b"
     + _EXAMPLE_FILE
     # RubyGems' API key: "The push command will use ~/.gem/credentials" (guides.rubygems.org, read 2026-12-07).
     + r"|" + _NAME_START + _GEM_FOLDER + _FOLDER_END + r"[\\/]" + _spelled("credentials") + r"\b" + _EXAMPLE_FILE
@@ -171,7 +191,16 @@ CREDENTIAL_PATTERN = (
     # where the system has no keychain, "mcp-oauth-config/" ("MCP OAuth token, registration, and PKCE fallback
     # files") and "mcp-secrets/" ("fallback file storage and an index for MCP secret placeholders"), each whole
     # (docs.github.com, "GitHub Copilot CLI configuration directory", read 2026-12-09).
-    + r"|" + _spelled(".copilot") + _FOLDER_END + r"[\\/]" + _spelled("mcp-oauth-config", "mcp-secrets") + r"\b)"
+    + r"|" + _spelled(".copilot") + _FOLDER_END + r"[\\/]" + _spelled("mcp-oauth-config", "mcp-secrets") + r"\b"
+    # Since 0.45, in the same alternative: the sign-in files of other tools (_TOOL_SIGN_IN_NAMES and
+    # _TOOL_SIGN_IN_FILES above), ".config/doctl", ".config/op" and ".config/hub" (DigitalOcean's, 1Password's
+    # and hub's command lines) and git's stored passwords in ".config/git/credentials" beside them.
+    + r"|" + _spelled(*_TOOL_SIGN_IN_NAMES) + r"\b"
+    + r"|(" + "|".join(_spelled(folder) + _FOLDER_END + r"[\\/]" + _spelled(*files)
+                       for folder, files in _TOOL_SIGN_IN_FILES)
+    + "|" + _CARGO_FOLDER + _FOLDER_END + r"[\\/]" + _CARGO_FILE + r")\b"
+    + r"|" + _GRADLE_FOLDER + _FOLDER_END + r"[\\/](enterprise|develocity)[\\/]" + _spelled("keys.properties")
+    + r"\b)"
     + _EXAMPLE_FILE
     # Since 0.14's fix pass, each folder and file above that has a Windows short name is named by it too
     # (_spelled, _short_name), and a folder with the dots and blanks after it that Windows drops (_FOLDER_END).

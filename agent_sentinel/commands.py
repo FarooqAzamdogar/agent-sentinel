@@ -4689,13 +4689,24 @@ _AGENT_PROGRAMS = {
     ),
     "grok": _AgentProgram(frozenset(), (), _GROK_SWITCHES, (_Switch(("--always-approve",)),), (), _GROK_SWITCHES),
     # agent-sentinel's own commands that only a person may give: allow-once (0.15.0) lets a call it refused run
-    # once, resume (0.17.0) lifts agent-sentinel stop. stop itself only tightens, and stays ordinary.
+    # once, resume (0.17.0) lifts agent-sentinel stop. stop itself only tightens, and stays ordinary. Since 0.45
+    # the commands that take the guard out or put another policy in its place count too: hook install and
+    # uninstall, wrap and unwrap, and the pins commands that accept, forget or renew what a server was pinned
+    # to. "python -m agent_sentinel" is the same program (_as_agent_sentinel). What only reads or tightens
+    # (check, test, validate, explain, scan, scan-repo, doctor, report, audit, stop, pins list/show/diff) is not.
     "agent-sentinel": _AgentProgram(
-        frozenset({("allow-once",), ("resume",)}), (),
+        frozenset({("allow-once",), ("resume",), ("hook", "install"), ("hook", "uninstall"), ("wrap",),
+                   ("unwrap",), ("pins", "accept"), ("pins", "forget"), ("pins", "renew")}), (),
         "https://github.com/FarooqAzamdogar/agent-sentinel this project's own commands, agent_sentinel/"
-        "cli_allow_once.py and cli_resume.py (read 2026-12-11)",
+        "cli_allow_once.py, cli_resume.py, cli_hook.py, cli_wrap.py, cli_unwrap.py and cli_pins.py (read "
+        "2026-12-12)",
     ),
 }
+# The names agent-sentinel is installed under, as a package manager compares them (lowercase, "-" for "_"
+# and "."): taking the package out takes the hooks' program away (_guard_removed).
+_OWN_PACKAGES = frozenset({"agent-sentinel", "agent-sentinel-mcp"})
+_OWN_MODULES = frozenset({"agent_sentinel", "agent_sentinel.__main__"})
+_UNINSTALL_WORDS = frozenset({"uninstall", "remove", "rm"})
 # The variables of those programs, by their name in lowercase: the program and the variable.
 _AGENT_VARIABLES = {variable.name.lower(): (program, variable)
                     for program, entry in _AGENT_PROGRAMS.items() for variable in entry.variables}
@@ -6976,7 +6987,7 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
     if program == "launchctl" and command.words[:1] == ("submit",):
         return "'launchctl submit', which leaves a job that launchd keeps running, and starts again when it stops"
     return (_changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
-            or _package_source_changed(command))
+            or _package_source_changed(command) or _guard_removed(command))
 
 
 def _program_writes(command: _Command) -> bool:
@@ -7088,31 +7099,64 @@ def _changes_what_an_agent_loads(command: _Command) -> str | None:
     a prompt that only talks about these commands is not one ("claude -p 'how do I ...'" is one word).
     Words after a "--" belong to something else: the server command of "mcp add".
     """
-    entry = _AGENT_PROGRAMS.get(command.program)
+    program, words = _as_agent_sentinel(command)
+    entry = _AGENT_PROGRAMS.get(program)
     if entry is None:
         return None
-    starts = _AGENT_SUBCOMMAND_STARTS[command.program]
+    starts = _AGENT_SUBCOMMAND_STARTS[program]
     path: tuple[str, ...] = ()
     reading, after_option = True, False
-    for word in command.words:
+    for word in words:
         lowered = word.lower()
         if lowered == "--":
             break
         if lowered.startswith("-") and lowered != "-":
             option = _agent_option(word, entry.options)
             if option is not None:
-                return f"'{command.program} {option}', which changes what the agent loads"
+                return f"'{program} {option}', which changes what the agent loads"
             after_option = "=" not in lowered
             continue
         if reading:
             longer = (*path, lowered)
             if longer in entry.changing:
-                return f"'{command.program} {' '.join(longer)}', which changes what the agent loads"
+                if program == "agent-sentinel":
+                    return (f"'agent-sentinel {' '.join(longer)}', which only a person may run: it loosens or "
+                            "removes what agent-sentinel checks")
+                return f"'{program} {' '.join(longer)}', which changes what the agent loads"
             if longer in starts:
                 path = longer
             elif not after_option:
                 reading = False  # the options are still looked at
         after_option = False
+    return None
+
+
+def _as_agent_sentinel(command: _Command) -> tuple[str, tuple[str, ...]]:
+    """The program and its words, with "python -m agent_sentinel ..." read as "agent-sentinel ..."."""
+    if _PYTHONS.fullmatch(command.program):
+        module = _python_module(list(command.words))
+        if module is not None and module[0] in _OWN_MODULES:
+            return "agent-sentinel", tuple(module[1])
+    return command.program, command.words
+
+
+def _guard_removed(command: _Command) -> str | None:
+    """A package manager told to take agent-sentinel itself out (pip uninstall agent-sentinel-mcp, python -m
+    pip uninstall, pipx uninstall, uv pip uninstall, uv tool uninstall): the hooks then have no program to
+    run. None for any other command, and for an uninstall of another package."""
+    program, words = command.program, list(command.words)
+    module = _python_module(words) if _PYTHONS.fullmatch(program) else None
+    if module and _PYTHON_PACKAGE_MODULES.fullmatch(module[0]):
+        program, words = module[0], module[1]
+    if not (_PIPS.fullmatch(program) or program in ("pipx", "uv", "conda", "mamba", "micromamba", "poetry", "pdm")):
+        return None
+    positional = [word.lower() for word in _positional(words)]
+    if not any(word in _UNINSTALL_WORDS for word in positional[:3]):
+        return None
+    for word in positional:
+        name = re.sub(r"[-_.]+", "-", re.split(r"[\[=<>!~; ]", word, maxsplit=1)[0])
+        if name in _OWN_PACKAGES:
+            return f"'{command.program}' told to uninstall '{name}', which takes agent-sentinel itself out"
     return None
 
 

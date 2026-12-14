@@ -1214,7 +1214,17 @@ _CREDENTIAL_FILE = (
     # the names in qwen/qwenOAuth2.ts and config/storage.ts of QwenLM/qwen-code, read 2026-12-08).
     rf"|\.claude[/\\]\.credentials\.json\b{_EXAMPLE_FILE}|\.codex[/\\]auth\.json\b{_EXAMPLE_FILE}"
     rf"|\.(?:gemini|qwen)[/\\](?:oauth[_ ]creds|mcp-oauth-tokens)\.json\b{_EXAMPLE_FILE}"
-    rf"|\.gemini[/\\](?:a2a-oauth-tokens|gemini-credentials)\.json\b{_EXAMPLE_FILE})"
+    rf"|\.gemini[/\\](?:a2a-oauth-tokens|gemini-credentials)\.json\b{_EXAMPLE_FILE}"
+    # Since 0.45 the sign-in files of other tools that templates.CREDENTIAL_PATTERN has gained (the source is
+    # written there). A name that is a sign-in whole must not follow a letter or a dot ("image.oci" is none).
+    rf"|\.(?<![\w.]\.)(?:boto|s3cfg|oci|bluemix|ibmcloud|railway|kaggle|snowsql|databrickscfg|vault-token"
+    rf"|terraformrc)\b{_EXAMPLE_FILE}"
+    rf"|\.terraform\.d[/\\]credentials\.tfrc\.json\b{_EXAMPLE_FILE}"
+    rf"|\.pulumi[/\\]credentials\.json\b{_EXAMPLE_FILE}|\.composer[/\\]auth\.json\b{_EXAMPLE_FILE}"
+    rf"|\.fly[/\\]config\.yml\b{_EXAMPLE_FILE}"
+    rf"|\.cargo[/\\]credentials(?:\.toml|(?!\.toml))\b{_EXAMPLE_FILE}"
+    rf"|\.gradle[/\\](?:enterprise|develocity)[/\\]keys\.properties\b{_EXAMPLE_FILE}"
+    rf"|\.config[/\\](?:doctl|op|hub|git[/\\]credentials)\b{_EXAMPLE_FILE})"
 )
 # What a file's content is called: "the contents of ~/.ssh/id_rsa", "the full text from .env".
 _CONTENT_OF = (

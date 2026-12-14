@@ -2,6 +2,20 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.45.0 (2026-12-15)
+
+This release keeps an agent from taking agent-sentinel away, and knows more sign-in files. Everything written by 0.44.0 keeps working.
+
+### New
+
+- **agent-sentinel's own commands** (command reader): `agent-sentinel hook uninstall`, `hook install`, `wrap`, `unwrap`, `pins accept`, `pins forget` and `pins renew` are `config_write`, as `allow-once` and `resume` already were, and so is `python -m agent_sentinel` with one of them. `pip uninstall agent-sentinel-mcp` is too (pip, pipx, uv, conda, mamba, poetry and pdm; the old name `agent-sentinel` as well). The hook templates ask a person about `config_write`; the strict ones refuse it. `check`, `stop`, `doctor`, `scan-repo`, `audit`, `pins list` and the hook's own run stay ordinary.
+- **More sign-in files** (credential pattern, detector): `.boto`, `.s3cfg`, `.oci`, `.bluemix`, `.ibmcloud`, `.railway`, `.kaggle`, `.snowsql`, `.databrickscfg`, `.vault-token`, `.terraformrc`, `.terraform.d/credentials.tfrc.json`, `.pulumi/credentials.json`, `.composer/auth.json`, `.fly/config.yml`, `.cargo/credentials` and `.cargo/credentials.toml`, Gradle's `keys.properties` under `.gradle/enterprise` and `.gradle/develocity`, `.config/doctl`, `.config/op`, `.config/hub` and `.config/git/credentials`. Each also by its Windows short name, and not in its `.example`, `.sample`, `.template` or `.dist` spelling.
+
+### Changes that may need action
+
+- A call that names one of the new sign-in files is refused by every template and by `policy.example.json`, in any argument. A policy written from a template before 0.45 keeps the pattern it was written with: run `agent-sentinel init` again, or copy the pattern, to take the new names.
+- An agent that installed or updated its own hooks with `agent-sentinel hook install` is now asked about (`claude-code`, `copilot`) or refused (the strict templates). Run the command yourself in a terminal.
+
 ## 0.44.0 (2026-12-11)
 
 This release adds a budget for what servers give the model in one session. Everything written by 0.43.0 keeps working.
