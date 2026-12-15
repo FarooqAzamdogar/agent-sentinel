@@ -65,15 +65,15 @@ class GeminiTest(IsolatedHomeTest):
 
     def begun(self, session="s1"):
         """A session that has started, so that its flow marks begin empty."""
-        self.assertEqual(self.answer({**SESSION, "session_id": session}), hosts.HookAnswer())
+        self.assertEqual(self.answer({**SESSION, "session_id": session}), hosts.HookAnswer({}))
 
     def records(self, **wanted):
         return [record for record in support.audit_records(self.audit)
                 if all(record.get(key) == value for key, value in wanted.items())]
 
     def allowed(self, answer):
-        """Let through: nothing on stdout, and exit code 0."""
-        self.assertEqual((answer.output, answer.exit_code), (None, 0), answer.message)
+        """Let through: an empty object on stdout (never plain text Gemini CLI would read as an allow), exit code 0."""
+        self.assertEqual((answer.output, answer.exit_code), ({}, 0), answer.message)
 
     def denied(self, answer):
         """The text of a refusal, after checking it is exactly the deny form, with exit code 2."""
@@ -378,7 +378,7 @@ class ASessionStarts(GeminiTest):
         for source in ("startup", "resume", "clear", None):
             with self.subTest(source=source):
                 event = dict(SESSION, source=source) if source else {k: v for k, v in SESSION.items() if k != "source"}
-                self.assertEqual(self.answer(event), hosts.HookAnswer())
+                self.assertEqual(self.answer(event), hosts.HookAnswer({}))
         record = [record for record in map(json.loads, self.audit.read_text(encoding="utf-8").splitlines())
                   if record["event"] == "session_start"][0]
         self.assertEqual(record["server"], "gemini")
@@ -386,7 +386,7 @@ class ASessionStarts(GeminiTest):
 
     def test_an_unknown_source_says_why_on_stderr_with_exit_code_0(self):
         answer = self.answer({**SESSION, "source": "compress"})
-        self.assertEqual((answer.output, answer.exit_code), (None, 0))
+        self.assertEqual((answer.output, answer.exit_code), ({}, 0))
         self.assertTrue(answer.message)
 
     def test_a_second_start_of_one_session_keeps_its_marks(self):
@@ -396,7 +396,7 @@ class ASessionStarts(GeminiTest):
         self.answer(after("google_web_search", {"query": "x"}, "page"))
         for source in ("resume", "startup", "clear"):
             with self.subTest(source=source):
-                self.assertEqual(self.answer({**SESSION, "source": source}), hosts.HookAnswer())
+                self.assertEqual(self.answer({**SESSION, "source": source}), hosts.HookAnswer({}))
                 self.denied(self.answer(before("google_web_search", {"query": "x"})))
 
     def test_a_session_whose_start_the_hook_did_not_see_has_every_mark_set(self):
@@ -431,7 +431,7 @@ class TheCommandGeminiRuns(GeminiTest):
         self.assertEqual(json.loads(out)["decision"], "deny")
         self.assertIn("Blocked by agent-sentinel", err)
 
-    def test_an_allowed_call_prints_nothing_and_loads_no_other_hosts_module(self):
+    def test_an_allowed_call_prints_an_empty_object_and_loads_no_other_hosts_module(self):
         code = ("import sys\n"
                 "from agent_sentinel.__main__ import main\n"
                 "status = main(sys.argv[1:])\n"
@@ -440,7 +440,7 @@ class TheCommandGeminiRuns(GeminiTest):
                 "sys.exit(status)\n")
         self.run_hook(SESSION)
         status, out, err = self.run_hook(before("ask_user", {"question": "x"}), code=code)
-        self.assertEqual((status, out), (0, ""), err)
+        self.assertEqual((status, out.strip()), (0, "{}"), err)
         loaded = set(err.split())
         self.assertLessEqual({"cli_hook", "hosts", "gemini_hooks", "claude_hooks", "firewall"}, loaded)
         for module in ("gemini_config", "cursor_hooks", "cursor_config", "copilot_hooks", "copilot_config",

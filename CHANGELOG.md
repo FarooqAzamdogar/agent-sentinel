@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.54.0 (2026-12-15)
+
+This release closes gaps in the hook adapters that a review of them found. Everything written by 0.53.0 keeps working; on Codex, a call that only starts a shell is now refused (see below).
+
+### Fixed
+
+- **A bare shell on Codex**: Codex sends input to a running command with `write_stdin`, which runs no PreToolUse. A `Bash` call that only starts a shell, an interpreter, a database client or a remote session with nothing given to run (`bash`, `sh -i`, `python3`, `python3 -`, `node`, `pwsh`, `psql mydb`, `ssh host`) let everything typed into it afterwards pass unjudged. Such a call is now refused. A script, a `-c` or `-m` command, a version check and a pipe into the program are not affected.
+- **Flow marks of a call whose result never arrives** (Qwen Code, Cursor, Copilot, Gemini CLI, Codex): web and MCP tools set their flow marks when their result was delivered, but these hosts send the after-call event only for a call that succeeded, and the model still reads a failed call's error. A read, a fetch that failed, and then a fetch carrying data went through. On every host but Claude Code (which also sends PostToolUseFailure), the marks are now set before the call, as they already were for other tools.
+- **A subagent's report in `SubagentHandback`** (Claude Code, with `--scan-subagent-reports`): the report is in the tool's input (`tool_input.message`), and only its response was scanned. The report is now scanned too. A background subagent's report reaches the main agent as a new turn, which no hook event carries; the option's help and the README now say so.
+- **An after-call event too large or too deeply nested to read** (Qwen Code, Cursor and the other non-Claude hosts): it was answered as a refused call, which Qwen Code and Cursor do not apply to a result, so the unscanned result stayed. The event's name is now read from its start, as the Claude Code adapter does, and the result is withheld.
+- **Gemini CLI reading stray stderr as "allow"**: with an empty stdout Gemini CLI reads stderr, and takes plain text at exit code 0 for an explicit allow. An allowed call now always gets `{}` on stdout, so a warning a library prints on stderr cannot become one.
+
 ## 0.53.0 (2026-12-15)
 
 This release has the command reader read the forms a review of its parser found it misread: text that Bash, PowerShell or cmd runs as commands, which the reader passed over. Everything written by 0.52.0 keeps working.

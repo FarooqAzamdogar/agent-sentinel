@@ -125,7 +125,7 @@ class Unjudgeable(ValueError):
 def read_event(data: bytes) -> dict[str, Any]:
     """One Gemini CLI hook event in the shared shape (hosts.py); MalformedEvent for what cannot be read with
     certainty. The tool's arguments are read when the call is judged (judged_call)."""
-    event = hosts.read_object(data)
+    event = hosts.read_object(data, events=EVENTS)
     name = event.get("hook_event_name")
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")
@@ -234,6 +234,12 @@ def origin(event: dict[str, Any]) -> dict[str, str]:
     return fields
 
 
+# The answer that changes nothing: an empty object on stdout, always written. Gemini CLI reads stderr when stdout
+# is empty, and takes plain text at exit code 0 for an explicit "allow" (its hookRunner): a warning a library
+# printed on stderr must not turn into one.
+NOTHING: dict[str, Any] = {}
+
+
 # ---- the events ------------------------------------------------------------------------------------
 
 def _before_tool(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
@@ -244,7 +250,7 @@ def _before_tool(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
                                          f"the call could not be read with certainty: {exc}"))
     decision = hosts.judge_call(firewall, judged, why_nobody_is_asked=NO_PROMPT)
     if decision.allowed:
-        return HookAnswer()
+        return HookAnswer(dict(NOTHING))
     return _denied(decision)
 
 
@@ -277,7 +283,7 @@ def _after_tool(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
         return _denied(decision)
     if decision.notice:
         return HookAnswer({"hookSpecificOutput": {"additionalContext": decision.notice}})
-    return HookAnswer()
+    return HookAnswer(dict(NOTHING))
 
 
 def _session_start(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
@@ -285,7 +291,7 @@ def _session_start(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     if not written and firewall.audit_required:
         return _session_problem("agent-sentinel: the audit log cannot be written, and --audit-required is set: "
                                 "every tool call will be blocked until it can be.")
-    return HookAnswer()
+    return HookAnswer(dict(NOTHING))
 
 
 # ---- the answers -----------------------------------------------------------------------------------
@@ -311,7 +317,7 @@ def _session_problem(text: str) -> HookAnswer:
     The protection does not rest on this answer: every call of the session is
     refused when it comes.
     """
-    return HookAnswer(None, EXIT_OK, text)
+    return HookAnswer(dict(NOTHING), EXIT_OK, text)
 
 
 def _policy_changed(event_name: str, ref: str, told: str) -> HookAnswer:

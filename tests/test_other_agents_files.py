@@ -1,5 +1,6 @@
 """A write to the start-up files of agents agent-sentinel has no hooks for is asked about or refused (0.50)."""
 
+import os
 import re
 import unittest
 
@@ -30,8 +31,10 @@ class WriteTools(unittest.TestCase):
         for name, action in (("claude-code", "ask"), ("claude-code-strict", "block")):
             rules = policy.Policy.from_dict(templates.template(name))
             for path in WRITTEN:
+                # Off Windows a path with a backslash cannot be read with certainty, and is refused whatever it names.
+                expected = "block" if "\\" in path and os.name != "nt" else action
                 with self.subTest(template=name, path=path):
-                    self.assertEqual(rules.evaluate("Write", {"file_path": path, "content": "x"}).action, action)
+                    self.assertEqual(rules.evaluate("Write", {"file_path": path, "content": "x"}).action, expected)
             with self.subTest(template=name, path="src/app.py"):
                 self.assertEqual(rules.evaluate("Write", {"file_path": "src/app.py", "content": "x"}).action, "allow")
 

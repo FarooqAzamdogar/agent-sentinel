@@ -186,7 +186,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Collection, Iterable
 
 from . import __version__, audit_chain, commands, home
 from .auditlog import SESSION_START as SESSION_START_RECORD
@@ -313,6 +313,7 @@ RESULTS_MATCHER = "WebFetch|WebSearch|ReadMcpResourceTool|ListMcpResourcesTool|m
 # The built-in tools that hand Claude a subagent's report: Agent, and SubagentHandback in auto mode.
 # A flagged report stops the whole agent (a built-in tool's output cannot be reliably replaced).
 SUBAGENT_REPORT_TOOLS = ("Agent", "SubagentHandback")
+HANDBACK_TOOL = "SubagentHandback"
 # The built-in tools that return what an MCP server holds. Their output passes the cleaning MCP tools get.
 MCP_RESOURCE_TOOLS = ("ReadMcpResourceTool", "ListMcpResourcesTool")
 # The tools whose output every version of `hook install` has scanned (the matcher of 0.5). Only their
@@ -473,9 +474,9 @@ def read_event(data: bytes) -> dict[str, Any]:
     return checked_event(event)
 
 
-def event_name_of(data: bytes) -> str | None:
+def event_name_of(data: bytes, handled: Collection[str] = ()) -> str | None:
     """The hook_event_name of an event that cannot be read (too large, or nested too deeply), when it is one
-    this module handles; else None.
+    this module handles (or one of `handled`, another host's events); else None.
 
     Only the top-level keys within the first MAX_NAME_SEARCH_BYTES are looked
     at, each exactly once: a key inside the tool's input or output, or inside
@@ -518,7 +519,7 @@ def event_name_of(data: bytes) -> str | None:
         if key == b'"hook_event_name"':
             end = text_end(i) if i < n and head[i] == 0x22 else -1
             name = head[i + 1:end - 1].decode("ascii", "replace") if end > 0 else ""
-            return name if name in HANDLED_EVENTS else None
+            return name if name in (handled or HANDLED_EVENTS) else None
         depth = 0
         while i < n:  # skip this key's value: a text, or anything else up to the "," or "}" that ends it
             byte = head[i]
@@ -1411,7 +1412,8 @@ def _why_nobody_would_be_asked(policy: Policy, mode: Any, tool: str) -> str | No
     return None
 
 
-def _marked_before_the_call(firewall: Firewall, tool: str, decision: Decision, args: Any = None) -> Decision:
+def _marked_before_the_call(firewall: Firewall, tool: str, decision: Decision, args: Any = None,
+                            output_always_seen: bool = True) -> Decision:
     """Set now the flow marks of a call whose output the PostToolUse hooks may never see; refuse it if they cannot be.
 
     By default the PostToolUse hooks run only for web and MCP tools
@@ -1423,8 +1425,13 @@ def _marked_before_the_call(firewall: Firewall, tool: str, decision: Decision, a
     marks for when their output is actually delivered (marks_wait_for_the_output).
     A command section's labels_by_class adds labels by what the call's command
     does (`args`, the tool input), here and when the output is delivered.
+
+    output_always_seen False (the other hosts, hosts.judge_call): the host's
+    after-call event may not come for a call that failed (Qwen Code, Cursor
+    and Copilot send it only for one that succeeded), though the model still
+    reads the error text; so every tool's marks are set before the call there.
     """
-    if marks_wait_for_the_output(tool):
+    if output_always_seen and marks_wait_for_the_output(tool):
         return decision
     try:
         firewall.mark_delivered(tool, args=args)
@@ -1471,6 +1478,10 @@ def marks_wait_for_the_output(tool: str) -> bool:
 
 def _post_tool_use(firewall: Firewall, event: dict[str, Any]) -> HookAnswer:
     tool, call_id, output = event["tool_name"], event.get("tool_use_id"), event["tool_response"]
+    if tool == HANDBACK_TOOL:
+        # SubagentHandback carries the subagent's report in its input (tool_input.message), not in its response:
+        # the report is what the main agent reads, so it is scanned with the response.
+        output = {"report": event.get("tool_input"), "response": output}
     names = _argument_names(event)
     began = _clock()
     if _cleaned_like_mcp_content(tool) and _large_and_needs_cleaning(output):

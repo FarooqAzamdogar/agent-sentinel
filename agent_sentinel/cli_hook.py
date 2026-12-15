@@ -232,7 +232,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                               "resources")
     results.add_argument("--scan-subagent-reports", action="store_true",
                          help="also scan a subagent's report (Agent, SubagentHandback). A flagged report stops the "
-                              "whole agent, so this is off by default")
+                              "whole agent, so this is off by default. A background subagent's report comes "
+                              "as a new turn, which no hook event carries, and is not scanned")
     install.add_argument("--scan-network-output", action="store_true",
                          help="claude-code: also scan what a Bash or PowerShell command printed, when the command "
                               "talks to another machine (the reader's class network) or cannot be read. A flagged "

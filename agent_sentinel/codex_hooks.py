@@ -114,6 +114,8 @@ is Codex's to decide: see "Codex CLI" in SECURITY.md.
 
 from __future__ import annotations
 
+import re
+import shlex
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -210,7 +212,7 @@ def read_event(data: bytes) -> dict[str, Any]:
     is judged (judged_arguments), so that a refusal of them is recorded with
     the session and the tool it belongs to.
     """
-    event = hosts.read_object(data)
+    event = hosts.read_object(data, events=EVENTS)
     name = event.get("hook_event_name")
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")
@@ -243,6 +245,49 @@ def read_event(data: bytes) -> dict[str, Any]:
     return read
 
 
+# Programs that read commands or code typed into them when they are given no script or command text (Codex's
+# write_stdin sends that text later, without a PreToolUse event: its documentation, read 2026-12-15).
+_INTERACTIVE_PROGRAMS = frozenset({
+    "bash", "sh", "dash", "zsh", "ksh", "fish", "nu", "elvish", "pwsh", "powershell", "cmd", "python", "python3",
+    "py", "pypy", "pypy3", "ipython", "node", "deno", "bun", "ruby", "irb", "perl", "php", "lua", "luajit", "julia",
+    "r", "ghci", "tclsh", "wish", "psql", "mysql", "mariadb", "sqlite3", "duckdb", "mongosh", "redis-cli",
+    "osascript", "jshell", "scala", "clojure", "sbcl", "guile", "racket", "erl", "iex", "ssh", "telnet", "nc",
+})
+# Words after which such a program does not wait for typed input: it runs a text given here, or prints and ends.
+_NOT_INTERACTIVE = frozenset({
+    "-c", "-e", "-m", "-r", "-p", "-f", "-x", "--command", "--eval", "--print", "--file", "--execute", "--version",
+    "-v", "-V", "--help", "-h", "-command", "-encodedcommand", "-file", "-version", "-help", "/c", "/k", "-noninteractive",
+})
+_VERSIONED_PYTHON = re.compile(r"python\d+(?:\.\d+)?")
+
+
+def _waits_for_typed_input(command: str) -> bool:
+    """Whether a shell command only starts a shell, an interpreter, a database client or a remote session with no
+    script or command text: "bash", "python3 -i", "psql", "ssh host". Not when anything is piped into it or it
+    is one of several commands (the command reader judges those), nor when it is given a file to run."""
+    if any(mark in command for mark in "|;&<>\n`$("):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    while words and (words[0] in ("exec", "command", "env", "nohup", "sudo") or re.fullmatch(r"\w+=\S*", words[0])):
+        words = words[1:]
+    if not words:
+        return False
+    program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe")
+    if program not in _INTERACTIVE_PROGRAMS and not _VERSIONED_PYTHON.fullmatch(program):
+        return False
+    rest = words[1:]
+    if any(word.lower() in _NOT_INTERACTIVE or word.lower().startswith(("--command=", "--eval=")) for word in rest):
+        return False
+    if program in ("ssh", "telnet", "nc", "psql", "mysql", "mariadb", "mongosh", "redis-cli"):
+        return True  # a host or database name is no script: a session waits for what is typed
+    if program in ("sqlite3", "duckdb"):
+        return sum(not word.startswith("-") for word in rest) <= 1  # a database file and no SQL text
+    return all(word.startswith("-") for word in rest)  # "python3 -i", "bash -l"; a script file is read
+
+
 def judged_arguments(event: dict[str, Any]) -> dict[str, Any]:
     """The arguments the policy judges for the call of an event, by the tool's recorded shape. Unjudgeable otherwise."""
     tool, given = event["tool_name"], event["tool_input"]
@@ -252,6 +297,10 @@ def judged_arguments(event: dict[str, Any]) -> dict[str, Any]:
             if _BEGIN_PATCH in command:
                 raise Unjudgeable("the shell command holds a patch (\"*** Begin Patch\"), and nothing records "
                                   "whether Codex applies it as one: its files could not be judged")
+            if _waits_for_typed_input(command):
+                raise Unjudgeable("it starts a shell or an interpreter that waits for typed input, and Codex sends "
+                                  "that input later with write_stdin, which runs no hook: what it would run could "
+                                  "not be judged")
             return {COMMAND_KEY: command}
         paths: list[str] = []
         for patched in patched_files(command):

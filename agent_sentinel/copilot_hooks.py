@@ -185,7 +185,7 @@ def read_named_event(data: bytes, named: str | None) -> dict[str, Any]:
         raise MalformedEvent("this hook does not answer Copilot's "
                              f"{printable(named[:MAX_EVENT_NAME_CHARS], limit=MAX_EVENT_NAME_CHARS)} events")
     try:
-        event = hosts.read_object(data)
+        event = hosts.read_object(data, events=EVENTS)
     except MalformedEvent as exc:  # refused as the event the entry names: a result is replaced, not passed
         raise MalformedEvent(str(exc), named) from exc
     other = [key for key in OTHER_PAYLOAD_FIELDS if key in event]
