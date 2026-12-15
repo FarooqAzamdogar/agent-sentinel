@@ -443,7 +443,10 @@ class HookPolicyChanges(unittest.TestCase):
         for value in ("block", "audit"):
             policy = Policy.from_dict({"hook": {"policy_changes": value}})
             self.assertEqual(policy.hook.policy_changes, value)
-            self.assertEqual(policy.warnings(), Policy.from_dict({}).warnings())
+            extra = [warning for warning in policy.warnings() if warning not in Policy.from_dict({}).warnings()]
+            # Since 0.56 validate names a guard switched off.
+            self.assertEqual([warning.split(":")[0] for warning in extra],
+                             ['hook.policy_changes is "audit"'] if value == "audit" else [])
         self.assertIn("the policy file changed during the Claude Code session",
                       Policy.from_dict({}).describe_rule("hook.policy_changes"))
 

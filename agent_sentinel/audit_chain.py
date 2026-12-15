@@ -111,6 +111,11 @@ MAX_PROBLEMS_KEPT = 20
 # the records that name another one past these are counted together.
 MAX_POLICIES_COUNTED = 64
 _POLICY_HASH = re.compile(r"[0-9a-f]{12}")
+# How many sessions a check follows the policy of (_follow_policy); the ones past these are not followed.
+MAX_SESSIONS_FOLLOWED = 4096
+# The note the Claude Code hook writes when it takes up a changed policy file (claude_hooks.POLICY_CHANGE_EVENT).
+_POLICY_CHANGE_EVENT = "policy_change"
+MAX_SWITCHED_SESSIONS_SHOWN = 3
 # A "trace" as the proxy writes it (mcp_protocol.traceparent): a W3C traceparent of 55 characters.
 _TRACE = re.compile(r"[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
 
@@ -563,6 +568,10 @@ class ChainReport:
     other_policies: int = 0
     without_policy: int = 0
     traced: int = 0
+    # Records whose policy is not the one the earlier records of their session named, with no session_start
+    # and no policy_change note between (since 0.56): the sessions, as "server/session", the first few kept.
+    policy_switches: int = 0
+    switched_sessions: list[str] = field(default_factory=list)
 
     @property
     def state(self) -> str:
@@ -611,6 +620,14 @@ class ChainReport:
         return f"Integrity: hash chain intact, seq {self.first_seq} to {self.last_seq}; {macs}."
 
 
+def _session_key(record: dict[str, Any]) -> tuple[str, str] | None:
+    """The server and session a record comes from, or None when it names no session."""
+    session, server = record.get("session"), record.get("server", "")
+    if not isinstance(session, str) or not session or not isinstance(server, str):
+        return None
+    return server, session
+
+
 class ChainChecker:
     """Checks a log line by line, as it is read: `start_file`, then `add` each raw line, then `finish`.
 
@@ -634,6 +651,7 @@ class ChainChecker:
         self._line = 0
         self._files = 0
         self._other_keys: set[str] = set()
+        self._session_policies: dict[tuple[str, str], str] = {}
 
     def start_file(self, label: str = "") -> None:
         """Begin the next file; `label` names it in problems when several files are checked."""
@@ -693,6 +711,13 @@ class ChainChecker:
                 f"{len(self._other_keys)} chain start(s) name another key (key id "
                 f"{', '.join(sorted(self._other_keys)[:3])}): those records were signed with a different key"
             )
+        if self.report.policy_switches:
+            self.report.notes.append(
+                f"{self.report.policy_switches} record(s) name another policy than the earlier records of their "
+                f"session, with no session start and no policy_change note between "
+                f"({', '.join(self.report.switched_sessions)}): the policy file changed during a session and the "
+                "hook did not see the change, for example because its record in the state folder was rewritten"
+            )
         return self.report
 
     def _tally(self, record: dict[str, Any]) -> None:
@@ -701,15 +726,48 @@ class ChainChecker:
         if isinstance(record.get("trace"), str) and _TRACE.fullmatch(record["trace"]):
             report.traced += 1
         event = record.get("event")
+        if event == SESSION_START:
+            self._session_policies.pop(_session_key(record), None)  # a new run may take a new policy
         if isinstance(event, str) and event in META_EVENTS:  # a record can hold any type: never hash a list
             return
         policy = record.get("policy")
+        if isinstance(policy, str) and _POLICY_HASH.fullmatch(policy):
+            self._follow_policy(record, policy)
         if not isinstance(policy, str) or not _POLICY_HASH.fullmatch(policy):
             report.without_policy += 1
         elif policy in report.policies or len(report.policies) < MAX_POLICIES_COUNTED:
             report.policies[policy] = report.policies.get(policy, 0) + 1
         else:
             report.other_policies += 1
+
+    def _follow_policy(self, record: dict[str, Any], policy: str) -> None:
+        """Note a record whose session decided under another policy before, with nothing to say it changed.
+
+        The Claude Code hook refuses a session whose policy file changed, or
+        records the change (a policy_change note) under "audit". A session
+        whose records switch policy without either was judged by a policy the
+        hook did not see change: its record of the starting policy was
+        rewritten or removed (SECURITY.md: the state folder needs the care
+        the policy file does).
+        """
+        key = _session_key(record)
+        if key is None:
+            return
+        before = self._session_policies.get(key)
+        if before is None:
+            if len(self._session_policies) < MAX_SESSIONS_FOLLOWED:
+                self._session_policies[key] = policy
+            return
+        if before == policy:
+            return
+        self._session_policies[key] = policy
+        if record.get("event") == _POLICY_CHANGE_EVENT:
+            return
+        report = self.report
+        report.policy_switches += 1
+        shown = printable(f"{key[0]}/{key[1]}" if key[0] else key[1], limit=80)
+        if len(report.switched_sessions) < MAX_SWITCHED_SESSIONS_SHOWN and shown not in report.switched_sessions:
+            report.switched_sessions.append(shown)
 
     # ---- one line ----
 

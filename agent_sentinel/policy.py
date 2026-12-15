@@ -1327,8 +1327,15 @@ class Policy:
         return verdict
 
     def requirements_for(self, tool: str) -> tuple[Requirement, ...]:
-        """The requires entries of the rules that decide for `tool` (tools.NAME.requires)."""
-        return tuple(req for rule in _deciding_rules(self.tools, tool) for req in rule.requires)
+        """The requires entries of every tool rule that matches `tool` (tools.NAME.requires).
+
+        Since 0.56 a wildcard's entries apply next to an exact rule's, as its
+        deny_args and labels do: a requirement only ever adds a refusal, and
+        an exact rule written to change a tool's action must not drop it.
+        """
+        if not isinstance(tool, str):
+            return ()
+        return tuple(dict.fromkeys(req for rule in self.tools if rule.matches(tool) for req in rule.requires))
 
     def required_args(self, tool: str) -> frozenset[str]:
         """The arguments of `tool` that some requires entry compares: what a call of it that succeeded must keep."""
@@ -1527,17 +1534,24 @@ class Policy:
     def schema_checks_for(self, tool: str) -> SchemaChecks:
         """The schema_checks that apply to `tool` (the proxy's checks against the server's schemas), every value set.
 
-        For each setting: the tool rules that decide for the tool (the exact
-        rule if there is one, otherwise every wildcard that matches, as for
-        actions), and of those that set it, the strictest; else the top-level
+        For each setting: the exact rule of the tool, if it sets it; else the
+        strictest of the wildcards that match and set it; else the top-level
         "schema_checks"; else SCHEMA_CHECK_DEFAULTS. So an exact rule can make
-        an exception for one tool with a sloppy schema, as it can for an action.
+        an exception for one tool with a sloppy schema, as it can for an
+        action, but only by naming the setting: since 0.56 an exact rule that
+        says nothing of it no longer drops a wildcard's.
         """
-        rules = _deciding_rules(self.tools, tool) if isinstance(tool, str) else []
+        matching = [rule for rule in self.tools if rule.matches(tool)] if isinstance(tool, str) else []
+        exact = [rule for rule in matching if not rule.is_glob]
+        wildcards = [rule for rule in matching if rule.is_glob]
         settings: dict[str, str] = {}
         for key, choices in SCHEMA_CHECK_CHOICES.items():
-            given = [getattr(rule.schema_checks, key) for rule in rules if rule.schema_checks is not None]
-            given = [value for value in given if value is not None]
+            given = []
+            for rules in (exact, wildcards):
+                given = [getattr(rule.schema_checks, key) for rule in rules if rule.schema_checks is not None]
+                given = [value for value in given if value is not None]
+                if given:
+                    break
             if given:
                 settings[key] = max(given, key=choices.index)  # the choices are listed from loosest to strictest
             else:
@@ -1673,6 +1687,10 @@ class Policy:
         found.extend(_client_request_warnings(self))
         found.extend(_source_warnings(self))
         found.extend(known_value_warnings(self))
+        found.extend(_guard_off_warnings(self))
+        found.extend(_method_name_warnings(self))
+        found.extend(_tool_case_warnings(self))
+        found.extend(_nested_arg_warnings(self))
         return found
 
     def describe_rule(self, rule_id: str) -> str | None:
@@ -2691,6 +2709,92 @@ def _client_request_warnings(policy: Policy) -> list[str]:
             f'tools rule matches it, so the default "{policy.default}" applies to every prompt; '
             'add a rule for "prompts/get" to tools'
         )
+    return found
+
+
+def _guard_off_warnings(policy: Policy) -> list[str]:
+    """Warn about each setting that switches off a guard that is on by default (since 0.56)."""
+    found = []
+    if policy.secrets_in_arguments == "allow":
+        found.append('secrets.in_arguments is "allow": a call that carries what looks like a key or token is let '
+                     "through; the secret guard is off for arguments")
+    if policy.secrets_split_across_calls == "allow":
+        found.append('secrets.split_across_calls is "allow": a secret sent in pieces over several calls is not '
+                     "put together and refused")
+    if policy.block_severity is None:
+        found.append("injection.block_severity is null: no injection finding refuses a result, however severe; "
+                     "findings are only reported")
+    if policy.hook.policy_changes == "audit":
+        found.append('hook.policy_changes is "audit": a policy file rewritten during a session (by the agent, '
+                     "too) is recorded and taken up instead of refusing the session's calls")
+    return found
+
+
+def _method_name_warnings(policy: Policy) -> list[str]:
+    """Warn about a server_requests or client_requests entry that names no MCP method (since 0.56).
+
+    Method names are a closed set and case-sensitive: "sampling/createmessage"
+    matches nothing, so a "block" written for it blocks nothing. A method an
+    operator adds with the proxy's --allow-method is not in the table, so
+    this is a warning, not an error.
+    """
+    from .mcp_protocol import METHODS  # loaded here: only validate needs the table
+
+    known = sorted({row.name for row in METHODS})
+    found = []
+    for section, rules in (("server_requests", policy.server_requests),
+                           ("client_requests", policy.client_requests or ())):
+        for rule in rules:
+            if rule.is_glob or rule.name in known:
+                continue
+            meant = did_you_mean(rule.name, known)
+            found.append(f"{section}.{rule.name}: no MCP method has this name (method names are case-sensitive), "
+                         "so the entry matches nothing" + (f"; did you mean '{meant}'?" if meant else ""))
+    return found
+
+
+def _tool_case_warnings(policy: Policy) -> list[str]:
+    """Warn about a tool rule named like one of Claude Code's own tools in another case (since 0.56).
+
+    Tool names are case-sensitive: a rule for "bash" does nothing for "Bash",
+    and under a default or wildcard that allows, the slip lets the tool
+    through without a word. A one-word name ("read", "write", "task") is
+    also an everyday MCP tool's name, which a proxy's policy names as the
+    server does, so only names that can mean nothing else are compared:
+    those of several words (WebFetch, NotebookEdit) and Bash. A name
+    another host gives its own tool (Copilot CLI's "bash" and "powershell",
+    as its template names them) is not a slip.
+    """
+    from .cli_hook import BUILT_IN_TOOLS, OTHER_BUILT_IN_TOOLS  # loaded here: only validate needs them
+    from .templates import TEMPLATES
+
+    by_case = {name.casefold(): name for name in (*BUILT_IN_TOOLS, *OTHER_BUILT_IN_TOOLS)
+               if name == "Bash" or sum(letter.isupper() for letter in name) > 1}
+    other_hosts = {name for entry in TEMPLATES.values() for name in entry.policy.get("tools", {})}
+    found = []
+    for rule in policy.tools:
+        meant = by_case.get(rule.name.casefold())
+        if meant is not None and meant != rule.name and rule.name not in other_hosts:
+            found.append(f"tools.{rule.name}: tool names are case-sensitive, and Claude Code's tool is '{meant}'; "
+                         "this rule does not apply to it")
+    return found
+
+
+def _nested_arg_warnings(policy: Policy) -> list[str]:
+    """Warn about a deny_args entry whose arg looks like a path into an argument (since 0.56).
+
+    A named entry reads the top-level argument of that name: "options.url" or
+    "headers/Authorization" matches nothing in {"options": {"url": ...}}.
+    "arg": "*" reads every value, nested ones too.
+    """
+    lists = [("deny_args", policy.deny_args)] + [(f"tools.{rule.name}.deny_args", rule.deny_args)
+                                                 for rule in policy.tools]
+    found = []
+    for where, entries in lists:
+        for index, entry in enumerate(entries):
+            if entry.arg != "*" and any(mark in entry.arg for mark in (".", "/", "[")):
+                found.append(f"{where}[{index}]: the arg '{entry.arg}' is read as one top-level argument name, not "
+                             'a path into a nested one; to check nested values use "arg": "*" with a matcher')
     return found
 
 

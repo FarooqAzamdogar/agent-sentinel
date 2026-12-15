@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.56.0 (2026-12-15)
+
+This release closes policy slips that loaded and then did nothing, which a review of the policy loader found, and makes a policy switched under a session visible in the audit log. A policy whose exact rule sat next to a wildcard with `requires` or `schema_checks` may now refuse calls it let through (see below); everything else written by 0.55.0 keeps working.
+
+### Fixed
+
+- **An exact rule dropped a wildcard's `requires` and `schema_checks`**: with `"mcp__fs__*"` requiring a read before a write and enforcing schemas, an exact rule `"mcp__fs__write_file": "allow"` written only to set its action removed both. A wildcard's `requires` now apply next to an exact rule's, as its `deny_args` and labels do, and a `schema_checks` setting the exact rule does not name stays the wildcard's. An exact rule still makes an exception by naming the setting.
+
+### New
+
+- **`validate` warns about more slips**: a setting that switches off a guard that is on by default (`secrets.in_arguments` or `secrets.split_across_calls` set to `"allow"`, `injection.block_severity` set to null, `hook.policy_changes` set to `"audit"`); a `server_requests` or `client_requests` entry that names no MCP method, with the method meant when only the case differs (`sampling/createmessage`); a tool rule named like a Claude Code tool in another case (`webfetch`, `notebookedit`; not a name another host gives its own tool, such as Copilot CLI's `bash`); and a `deny_args` entry whose `arg` looks like a path into a nested argument (`options.url`), which reads one top-level name and matches nothing.
+- **`audit verify` notes a policy switched under a session**: records of one session that name another policy than its earlier ones, with no session start and no `policy_change` note between, mean the hook did not see the change (its record in the state folder was rewritten or removed). The text output names the sessions; `--format json` has `policy_switches`.
+
 ## 0.55.0 (2026-12-15)
 
 This release closes gaps in the MCP proxy and in allow-once codes that a review of them found. Everything written by 0.54.0 keeps working.
