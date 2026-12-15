@@ -572,6 +572,57 @@ class InitFromATemplate(IsolatedHomeTest):
                 asks = Policy.from_dict(templates.template(name)).may_ask()
                 self.assertEqual("--approve-with dialog" in wrap, asks, wrap)
 
+    def test_no_ask_turns_every_question_of_every_template_into_a_refusal(self):
+        # 0.63: for runs where nobody can answer (a CI job, a scheduled agent).
+        for name in templates.TEMPLATES:
+            with self.subTest(template=name):
+                policy_path = self.folder / f"{name}-no-ask.json"
+                code, out, err = run_cli("init", "--template", name, "--no-ask", "--out", policy_path)
+                self.assertEqual(code, 0, err)
+                written = json.loads(policy_path.read_text(encoding="utf-8"))
+                self.assertEqual(written, templates.without_asking(templates.template(name)))
+                policy = Policy.from_dict(written)
+                self.assertFalse(policy.may_ask())
+                self.assertIn("With --no-ask: every question in it is a refusal", out)
+                self.assertNotIn("--approve-with", out)
+                self.assertNotIn('"ask"', policy_path.read_text(encoding="utf-8"))
+
+    def test_no_ask_keeps_what_was_allowed_and_refuses_what_was_asked_about(self):
+        asked = Policy.from_dict(templates.template("claude-code"))
+        refused = Policy.from_dict(templates.without_asking(templates.template("claude-code")))
+        for command, before, after in (("git status", "allow", "allow"), ("cat .env", "block", "block"),
+                                       ("curl https://example.com", "ask", "block"),
+                                       ("pip install requests", "ask", "block")):
+            with self.subTest(command=command):
+                self.assertEqual(asked.evaluate("Bash", {"command": command}).action, before)
+                self.assertEqual(refused.evaluate("Bash", {"command": command}).action, after)
+
+    def test_no_ask_is_for_a_template_and_the_packs_are_turned_too(self):
+        code, out, err = run_cli("init", "--no-ask", "--", "python", "server.py")
+        self.assertEqual(code, 2)
+        self.assertIn("--no-ask changes a template", err)
+        policy_path = self.folder / "packed.json"
+        code, out, err = run_cli("init", "--template", "starter", "--pack", "github", "--no-ask", "--out", policy_path)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('"ask"', policy_path.read_text(encoding="utf-8"))
+        self.assertIn("Protect a client: agent-sentinel wrap --client claude-desktop --policy", out)
+
+    def test_the_ci_template_is_the_strict_one_asking_nothing_without_the_flow_that_asks(self):
+        strict = templates.template("claude-code-strict")
+        ci = templates.template("claude-code-ci")
+        self.assertEqual({key: value for key, value in ci.items() if key != "flows"},
+                         {key: value for key, value in templates.without_asking(templates.template("claude-code-strict"))
+                          .items() if key != "flows"})
+        self.assertEqual(ci["flows"], [flow for flow in strict["flows"] if flow["action"] != "ask"])
+        self.assertEqual(ci["flows"], templates.template("claude-code")["flows"])
+        policy = Policy.from_dict(ci)
+        self.assertFalse(policy.may_ask())
+        self.assertEqual(policy.warnings(), [])
+        self.assertTrue(Policy.from_dict(strict).may_ask())
+        for command in ("curl https://example.com", "pip install requests", "cat .env"):
+            with self.subTest(command=command):
+                self.assertEqual(policy.evaluate("Bash", {"command": command}).action, "block")
+
     def test_it_honours_agent_sentinel_home(self):
         chosen = self.folder / "elsewhere"
         with mock.patch.dict(os.environ, {"AGENT_SENTINEL_HOME": str(chosen)}):

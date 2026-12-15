@@ -1027,7 +1027,7 @@ PROXY_READ_CALLS = tuple((tool, argument) for tool, arguments in templates._PATH
 HOOK_READ_CALLS = (("Read", "file_path"), ("Grep", "path"), ("Grep", "glob"), ("Glob", "path"), ("Glob", "pattern"))
 READ_CALLS = {
     "starter": PROXY_READ_CALLS, "strict": PROXY_READ_CALLS, "readonly": PROXY_READ_CALLS,
-    "claude-code": HOOK_READ_CALLS, "claude-code-strict": HOOK_READ_CALLS,
+    "claude-code": HOOK_READ_CALLS, "claude-code-strict": HOOK_READ_CALLS, "claude-code-ci": HOOK_READ_CALLS,
     "copilot": (("view", "path"), ("glob", "pattern"), ("grep", "path"), ("rg", "path")),
     "cursor": (("Read", "path"), ("Grep", "path")),
     "gemini": (("read_file", "file_path"), ("list_directory", "dir_path"), ("glob", "dir_path"), ("glob", "path"),
@@ -1374,7 +1374,8 @@ class PublicNamesOfLocalAddresses(unittest.TestCase):
 
     # Each template's fetch tool, and the arguments a call to it gives a URL in.
     FETCHES = {"starter": ("fetch", "url"), "claude-code": ("WebFetch", "url"),
-               "claude-code-strict": ("WebFetch", "url"), "copilot": ("web_fetch", "url"),
+               "claude-code-strict": ("WebFetch", "url"), "claude-code-ci": ("WebFetch", "url"),
+               "copilot": ("web_fetch", "url"),
                "cursor": ("WebFetch", "url"), "gemini": ("web_fetch", "prompt"), "qwen": ("web_fetch", "url")}
     LOCAL = ("http://169.254.169.254.nip.io/latest/meta-data/iam/security-credentials/",
              "http://127.0.0.1.nip.io:8080/admin", "http://a9fea9fe.nip.io/latest/", "https://www-10-0-0-1.nip.io/",

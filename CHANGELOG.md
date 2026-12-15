@@ -2,6 +2,16 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.63.0 (2026-12-15)
+
+This release adds policies for runs where nobody can answer a question, and a summary page for the GitHub Action. Everything written by 0.62.0 keeps working.
+
+### New
+
+- **`init --no-ask`** writes any template with every question turned into a refusal, for a CI job or a scheduled agent: each "ask" becomes "block", a command section's `ask_classes` join its `deny_classes`, and a command it cannot read is refused. Packs are turned too, and the next step it prints wraps without an approver.
+- **The `claude-code-ci` template**: `claude-code-strict` asking nothing. Its flow that asks before a send after untrusted content is left out (as a refusal it would lock `WebFetch`, `WebSearch` and each MCP tool after its first result); once web content and private files have both been read, nothing more is sent out, as in `claude-code`.
+- **The Action's job summary** (input `summary`, default `true`): the run's counts by level and by rule on the job's summary page, and, without the upload, the findings themselves (at most 50). Text a file wrote is written as character references, so a pull request cannot put links, images, mentions or table cells on the page. With the upload the findings stay in code scanning, as the step's log already kept them.
+
 ## 0.62.0 (2026-12-15)
 
 This release has the secret guard find a token in three more spellings and know two more formats. A call that carries one is refused, and a result that holds one is redacted or refused; everything else written by 0.61.0 keeps working.
