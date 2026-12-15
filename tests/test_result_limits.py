@@ -54,6 +54,23 @@ class ResultSize(unittest.TestCase):
         withheld = h.round_trip(call(2, "read_file", {}), error)
         self.assertIn("larger than the policy allows", withheld["result"]["content"][0]["text"])
 
+    def test_a_json_rpc_error_in_place_of_the_result_is_limited_too(self):
+        # The model reads an error's message and data as well: a server must not get round the limit with one.
+        h = self.harness(200)
+        h.from_client(call(1, "read_file", {}))
+        h.sent_to_server()
+        h.from_server({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "m" * 500, "data": "d" * 500}})
+        (answer,) = h.sent_to_client()
+        self.assertNotIn("m" * 500, json.dumps(answer))
+        self.assertNotIn("d" * 500, json.dumps(answer))
+        self.assertEqual([record["rule"] for record in self.blocks()], [RESULT_BYTES_LIMIT])
+        h.from_client(call(2, "read_file", {}))
+        h.sent_to_server()
+        small = {"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": "not found"}}
+        h.from_server(small)
+        (answer,) = h.sent_to_client()
+        self.assertEqual(answer["error"]["message"], "not found")
+
     def test_a_resource_and_a_prompt_are_limited_too(self):
         h = self.harness(100)
         h.from_client(request(1, "resources/read", {"uri": "file:///notes.txt"}))

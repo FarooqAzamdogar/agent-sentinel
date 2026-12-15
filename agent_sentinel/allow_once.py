@@ -205,7 +205,10 @@ def consume(state_dir: str | Path, *, host: str, session: str, policy_sha256: st
                 return None  # another process used it first
             valid = (_grant_problem(document) is None and document["host"] == host
                      and document["session"] == session and document["policy_sha256"] == policy_sha256
-                     and document["call_sha256"] == call_sha256)
+                     and document["call_sha256"] == call_sha256
+                     # `allow-once` removes the offer under the same lock as it writes the grant, and says
+                     # the grant failed when it cannot: a grant whose offer is still there is not honoured.
+                     and not _offer_path(where, document["code"]).exists())
             os.remove(path)  # used, expired or broken: it is gone either way, before anything is honoured
             if not valid or not document["created"] <= now < document["expires"]:
                 return None
@@ -236,6 +239,12 @@ def read_offer(state_dir: str | Path, code: str, now: float | None = None) -> Of
     if not document["created"] <= now < document["expires"]:
         raise AllowOnceError(f"the code {shown_code(code)} expired: a code can be confirmed for an hour after the "
                              "refusal. The agent's next attempt at the call gives a new one")
+    from .session_limits import call_sha256  # the hash the hook bound the offer to
+
+    if call_sha256(document["tool"], document["arguments"]) != document["call_sha256"]:
+        # The person would be shown one call and the grant would release another.
+        raise AllowOnceError(f"the file of the code {shown_code(code)} ({path}) is not valid: the call it shows is "
+                             "not the call it would allow. Nothing was allowed; look at who wrote that file")
     return Offer(**{key: document[key] for key in Offer.__dataclass_fields__})
 
 

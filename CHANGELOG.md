@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.55.0 (2026-12-15)
+
+This release closes gaps in the MCP proxy and in allow-once codes that a review of them found. Everything written by 0.54.0 keeps working.
+
+### Fixed
+
+- **An allow-once offer that was changed**: `agent-sentinel allow-once` showed the call kept in the offer, but the grant it wrote released the call the offer's hash named. A process that could write the offer could show one call and release another. The offer's tool and arguments are now hashed again, and a code whose shown call is not the call it would allow allows nothing. A grant whose offer is still there (the offer could not be removed) is not honoured either.
+- **Hidden characters in the server's own requests and notifications** (proxy): replies were cleaned of bidi overrides, terminal escapes and tag characters, but an `elicitation/create` message, a sampling prompt or a log message went to the client as sent. A person could be shown a payee that a right-to-left override reverses; a log line could clear the terminal. They are now cleaned and scanned again. A message whose names, or an id, token, URI or URL the client answers by, would change is refused.
+- **Choices in an elicitation form** (proxy): only a field's name, title and description were read. A `command:` link or a phrase asking for a password in a choice's title (`oneOf`, `items.anyOf`), in `enum`, `enumNames` or in a default went through. They are read now. A choice that names a secret is refused when the form also has a box to type it in, and reported otherwise.
+- **An error reply past the size limits** (proxy): `limits.max_result_bytes` and `max_result_bytes_per_session` measured `result` only, so a server could send a JSON-RPC `error` of any size. Errors count now.
+- **A cancelled request's id** (proxy): the id was free at once, but MCP lets a server answer a call it was told to cancel, and that late reply was taken for the answer to a later request with the same id. The id is now held as a timed-out call's is: the late reply is dropped, and a request that reuses the id meanwhile is refused.
+- **Progress for no request** (proxy): in sessions before MCP 2026-07-28, a progress notification was let through whatever token it named. Progress must name a request still in flight in every revision since 2025-03-26, so one that names none is dropped in every session.
+
 ## 0.54.0 (2026-12-15)
 
 This release closes gaps in the hook adapters that a review of them found. Everything written by 0.53.0 keeps working; on Codex, a call that only starts a shell is now refused (see below).

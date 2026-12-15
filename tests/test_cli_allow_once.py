@@ -211,6 +211,37 @@ class AGrantIsBound(AllowOnceTest):
         self.assertEqual(self.files("grant"), [])
 
 
+class AnOfferThatWasChanged(AllowOnceTest):
+    """The person is shown the call the grant would release, or nothing is allowed."""
+
+    def offer_path(self):
+        return allow_once.folder(self.state) / self.files("offer")[0]
+
+    def test_an_offer_whose_shown_call_was_changed_allows_nothing(self):
+        code = self.refused_code()
+        path = self.offer_path()
+        document = json.loads(path.read_text(encoding="ascii"))
+        changed = {**document, "arguments": {**DRAFT, "body": "something harmless"}}
+        path.write_text(json.dumps(changed), encoding="ascii")
+        (status, out, err), asked = self.allow(code)
+        self.assertEqual(status, 2)
+        self.assertIn("not the call it would allow", err)
+        self.assertNotIn("something harmless", out)
+        asked.assert_not_called()
+        self.assertEqual(self.files("grant"), [])
+
+    def test_a_grant_whose_offer_is_still_there_does_nothing(self):
+        code = self.refused_code()
+        refused = allow_once.read_offer(self.state, code.replace("-", ""))
+        saved = self.offer_path().read_bytes()
+        allow_once.grant(self.state, refused, 600)
+        self.offer_path_of(code).write_bytes(saved)  # as if the offer could not be removed
+        self.assertEqual(self.draft()[0], "deny")
+
+    def offer_path_of(self, code):
+        return allow_once.folder(self.state) / f"offer-{code.replace('-', '')}.json"
+
+
 class OneWinner(AllowOnceTest):
     """Processes that race for one grant: exactly one gets it."""
 
@@ -264,7 +295,7 @@ class OtherHosts(HookTest):
             self.assertEqual(run_cli("allow-once", code, "--state-dir", self.state)[0], 0)
         self.assertEqual(self.gemini("something else").exit_code, 2)
         answer = self.gemini()
-        self.assertEqual((answer.output, answer.exit_code), (None, 0), answer.message)
+        self.assertEqual((answer.output, answer.exit_code), ({}, 0), answer.message)  # Gemini CLI: an empty object
         record = support.audit_records(self.audit)[-1]
         self.assertEqual((record["action"], record["approver"]), ("allow", "allow-once"))
         self.assertEqual(self.gemini().exit_code, 2)

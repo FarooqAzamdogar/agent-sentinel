@@ -1528,7 +1528,7 @@ class TheProxyAndWhatTheServerSends(EndToEndTest):
             {"method": "notifications/tools/list_changed"},
             {"method": "notifications/message", "params": {"level": "info", "data": INJECTION}},
             {"method": "notifications/resources/updated", "params": {"uri": "file:///notes/todo.txt"}},
-        ]})), "sent")
+        ]}, _meta={"progressToken": "t1"})), "sent")  # progress comes only for a request that gave its token
         self.assertEqual([m["method"] for m in proxy.unsolicited],
                          ["notifications/progress", "notifications/tools/list_changed",
                           "notifications/resources/updated"])  # the injected log message was dropped
