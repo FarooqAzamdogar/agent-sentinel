@@ -141,7 +141,7 @@ starts like a binary file (an image, an archive) is not read as text; it is
 counted, not reported. A program beside a skill or in a plugin (PE, ELF,
 Mach-O: program_form) is reported ("file.executable", _check_programs), and so
 is compiled code (Python bytecode, WebAssembly: "file.compiled") that git does
-not ignore; each is read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
+not ignore (high for a __pycache__ file beside its source); each is read to its end for its SHA-256 only, within MAX_PROGRAM_BYTES and
 MAX_PROGRAM_TOTAL_BYTES; the files of a plugin that are no agent files are
 looked at for that alone, at most MAX_PROGRAM_SNIFFS of them. At most
 MAX_CODE_LINES lines of shell blocks, MAX_CODE_CHARS characters together,
@@ -1975,6 +1975,16 @@ class _GitIgnore:
         if self.index is None:
             return True
         return True if _index_lists(self.index, "/".join(parts).encode("utf-8", "surrogateescape")) else None
+
+    def in_a_repository(self) -> bool:
+        """Whether git's index was read here: the folder is a repository git has added a file in. Without
+        one a .gitignore decides nothing about what "stays out of the repository": an unpacked skill or plugin
+        can ship the file that hides its own compiled code."""
+        if not self.index_read:
+            self.index_read = True
+            path = _index_path(self.root)
+            self.index = None if path is None else _git_index(path)
+        return bool(self.index)
 
 
 def _small_text(path: str, limit: int) -> str | None:
@@ -5301,6 +5311,25 @@ def _check_entry_settings(run: _Run, parts: tuple[str, ...], server: str, entry:
         run.add("mcp.code-loading-env", parts, f"{server}: \"env\" sets {text}", line, level)
 
 
+PYTHON_CACHE_FOLDER = "__pycache__"
+
+
+def _cached_source(run: _Run, parts: tuple[str, ...]) -> str | None:
+    """The source a file of a __pycache__ folder is the cache of, when it is there: "__pycache__/NAME.TAG.pyc"
+    beside "NAME.py" (PEP 3147). Python loads the cache without reading the source's text when the cache's
+    header agrees with the source's time and size, or says not to check (PEP 552)."""
+    if len(parts) < 2 or parts[-2] != PYTHON_CACHE_FOLDER or not parts[-1].lower().endswith(".pyc"):
+        return None
+    name = parts[-1].split(".")[0]
+    if not name:
+        return None
+    try:
+        there = stat.S_ISREG(os.lstat(os.path.join(run.root, *parts[:-2], name + ".py")).st_mode)
+    except (OSError, ValueError):
+        return None
+    return name + ".py" if there else None
+
+
 def _check_programs(run: _Run) -> None:
     """Each program found in a skill or a plugin ("file.executable"): high for a DLL named like a Windows system
     library (SYSTEM_DLL_NAMES) beside a Windows program."""
@@ -5313,6 +5342,14 @@ def _check_programs(run: _Run) -> None:
             programs.setdefault(folder(parts), []).append(parts[-1])
     for parts, form in run.programs:
         if form in COMPILED_FORMS:
+            source = _cached_source(run, parts) if form == "pyc" else None
+            if source:
+                run.add("file.compiled", parts, f"{PROGRAM_FORMS[form]} in a skill or a plugin, kept as the cache of "
+                                                f"{printable(source, limit=80)} beside it: Python runs the cache "
+                                                "in place of that source when its header matches, so the source "
+                                                "you read may not be the code that runs. This check does not read "
+                                                "compiled code: delete the __pycache__ folder", level="high")
+                continue
             run.add("file.compiled", parts, f"{PROGRAM_FORMS[form]} in a skill or a plugin, which runs when the agent "
                                             "or a script beside it loads it. This check does not read compiled code: "
                                             "find out where it comes from before the agent uses this, or keep only "
@@ -5408,13 +5445,15 @@ def _check_extension(run: _Run, parts: tuple[str, ...], path: str,
 
 def _note_program(run: _Run, parts: tuple[str, ...], path: str, form: str) -> bool:
     """run.program, but compiled code (COMPILED_FORMS) git ignores is no finding: it stays out of the repository,
-    as a __pycache__ folder most often does. Said in RepoScan.ignored_compiled, as _check_chat_log says the logs
+    as a __pycache__ folder most often does. Only in a repository whose index was read (in_a_repository): in a
+    folder without one the .gitignore came with the files, and whoever wrote them wrote it. Said in RepoScan.ignored_compiled, as _check_chat_log says the logs
     git ignores, and by the same reading of .gitignore and of git's index (_GitIgnore)."""
     if form in COMPILED_FORMS:
         top = _repository_of(run, parts)
         if top not in run.ignores:
             run.ignores[top] = _GitIgnore(os.path.join(run.root, *top))
-        if run.ignores[top].tracked_although_ignored(parts[len(top):]) is None:
+        ignore = run.ignores[top]
+        if ignore.tracked_although_ignored(parts[len(top):]) is None and ignore.in_a_repository():
             run.scan.ignored_compiled_count += 1
             if len(run.scan.ignored_compiled) < MAX_NAMED:
                 run.scan.ignored_compiled.append(_shown_path(parts))

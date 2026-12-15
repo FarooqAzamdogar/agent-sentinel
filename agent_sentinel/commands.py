@@ -2523,8 +2523,9 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
     kept = _kept_texts(command)
     definitions = _alias_definitions(command)
     expansion = budget.aliases.get((command.shell, program)) if program else None
+    spawned = _inline_command_texts(command)
     if depth + 1 > MAX_DEPTH:
-        if (texts or git_texts or kept or definitions or expansion is not None or program in ("find", ":::")
+        if (texts or git_texts or kept or definitions or spawned or expansion is not None or program in ("find", ":::")
                 or program in _FD_PROGRAMS or quoted_text or command.relined):
             raise Unreadable("it nests commands more deeply than is followed")
         return
@@ -2538,6 +2539,14 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
     for text in kept:
         if _SUBST not in text:  # trap "$(curl ...)" EXIT is obfuscation, as sh -c "$(...)" is
             yield from _read(text, "bash", budget, depth + 1)
+    for text in spawned:
+        # A text between quotes in code that starts a program (python -c "os.system('curl x')"). Most such
+        # texts are no command line at all: one the reader cannot read says nothing, and is passed over.
+        try:
+            found = list(_read(text, "bash", budget, depth + 1))
+        except Unreadable:
+            continue
+        yield from found
     if expansion is not None:
         # x https://y after Set-Alias x iwr (or Bash's alias x=curl): read as what the alias stands for, with
         # the same words. The command as written is kept too (Bash expands an alias only when told to). As in
@@ -4483,7 +4492,109 @@ _NETWORK_PROGRAMS = frozenset({
     # busybox' own network applets (busybox.net's BusyBox command list, read 2026-12-10), run alone or as
     # "busybox ftpget": ftpget and ftpput copy a file from or to an FTP server, ssl_client opens a TLS link.
     "ftpget", "ftpput", "ssl_client",
+    # Programs that exist to send a file, a message or this machine's ports somewhere else (0.48). An agent
+    # refused curl reaches for these, and a rule about what may follow a secret read has to see them.
+    #   tunnels, which give another machine a way in:
+    "ngrok", "cloudflared", "autossh", "mosh", "bore", "localtunnel", "lt", "chisel", "frpc", "frps", "zrok",
+    "pagekite", "devtunnel", "loclx",
+    #   copies to a store or to another person:
+    "rclone", "gsutil", "s3cmd", "s5cmd", "azcopy", "b2", "croc", "wormhole", "magic-wormhole", "ffsend",
+    "pastebinit",
+    #   mail:
+    "mail", "mailx", "s-nail", "sendmail", "mutt", "neomutt", "msmtp", "ssmtp", "swaks",
+    #   other clients of a network protocol, and the uploader of Python packages:
+    "httpie", "curlie", "hurl", "wscat", "websocat", "grpcurl", "nmap", "twine",
 })
+# Programs that do much on this machine, and the subcommands of theirs that send something out (0.48): the
+# first words that are not options, in lower case. `aws s3 ls`, `docker build` and `cargo build` take no class
+# from this table: only the sending ones are named, so that a cloud tool's everyday use is not asked about.
+_SENDING_SUBCOMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "aws": (("s3", "cp"), ("s3", "mv"), ("s3", "sync"), ("s3api", "put-object"), ("sns", "publish"),
+            ("sqs", "send-message"), ("ses", "send-email"), ("ses", "send-raw-email"), ("sesv2", "send-email")),
+    "gcloud": (("storage", "cp"), ("storage", "mv"), ("storage", "rsync"), ("pubsub", "topics", "publish")),
+    "az": (("storage", "blob", "upload"), ("storage", "blob", "upload-batch"), ("storage", "blob", "copy"),
+           ("storage", "blob", "sync"), ("storage", "file", "upload"), ("storage", "file", "upload-batch"),
+           ("storage", "copy"), ("storage", "azcopy")),
+    "docker": (("push",), ("login",), ("image", "push")),
+    "podman": (("push",), ("login",), ("image", "push")),
+    "nerdctl": (("push",), ("login",), ("image", "push")),
+    "buildah": (("push",), ("login",)),
+    "skopeo": (("copy",), ("sync",), ("login",)),
+    "kubectl": (("cp",),), "oc": (("cp",),),
+    "vercel": (("deploy",),), "netlify": (("deploy",),), "wrangler": (("deploy",), ("publish",)),
+    "firebase": (("deploy",),), "flyctl": (("deploy",),), "fly": (("deploy",),),
+    "cargo": (("publish",),), "gem": (("push",),), "poetry": (("publish",),), "uv": (("publish",),),
+    "hatch": (("publish",),), "flit": (("publish",),), "pdm": (("publish",),),
+    "hub": (("release", "create"), ("gist", "create")),
+    "openssl": (("s_client",),),
+    "tailscale": (("funnel",), ("serve",), ("file",), ("ssh",)),
+    "code": (("tunnel",),), "ipfs": (("add",),),
+    "mc": (("cp",), ("mv",), ("mirror",), ("pipe",), ("share",)),  # MinIO's client; Midnight Commander has none
+}
+# Options of those programs that take a value in the next word, so that the value is not read as a subcommand.
+_SENDING_OPTIONS_WITH_VALUE = frozenset({
+    "--profile", "--region", "--endpoint-url", "--output", "--query", "--ca-bundle", "--cli-read-timeout",
+    "--cli-connect-timeout", "--project", "--account", "--configuration", "--subscription", "--context",
+    "--config", "-c", "-H", "--host", "-l", "--log-level", "-n", "--namespace", "--kubeconfig", "--cluster",
+    "--user", "--token", "-s", "--server", "--manifest-path", "--color", "-C", "--directory", "--root",
+    "--log-driver", "--connection", "--url", "--identity", "--storage-driver",
+})
+# Python modules that send when run with -m: webbrowser opens a URL, twine uploads a package. A server for
+# this machine's own use (python -m http.server, php -S) stays ordinary, as every development server does.
+_PYTHON_NETWORK_MODULES = frozenset({"webbrowser", "twine", "httpie"})
+# gpg's commands that talk to a key server.
+_GPG_KEY_SERVER = ("--send-keys", "--send-key", "--recv-keys", "--recv-key", "--receive-keys", "--search-keys",
+                   "--search-key", "--refresh-keys", "--fetch-keys", "--locate-keys", "--locate-external-keys")
+# Clients of a database, which stay on this machine unless the line names another one: the value of -h or
+# --host, or a URL. A socket's path, "localhost" and a loopback address are this machine.
+_DATABASE_CLIENTS = frozenset({"psql", "pg_dump", "pg_dumpall", "pg_restore", "mysql", "mysqldump", "mariadb",
+                               "mariadb-dump", "redis-cli", "valkey-cli", "mongosh", "mongo", "mongodump",
+                               "mongoexport", "mongorestore", "mongoimport", "clickhouse-client"})
+_DATABASE_URL = LazyPattern(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/@\s]*@)?(\[[^\]]*\]|[^/:?#\s]*)")
+_DATABASE_HERE = LazyPattern(r"(?:localhost|127(?:\.\d{1,3}){3}|::1|\[::1\]|0\.0\.0\.0|)", re.IGNORECASE)
+
+
+def _sends_out(program: str, words: list[str]) -> str | None:
+    """Why a line of one of the programs above is a network call, if it is (_SENDING_SUBCOMMANDS and after)."""
+    wanted = _SENDING_SUBCOMMANDS.get(program)
+    if wanted:
+        given = [word.lower() for word in _positional(words, _SENDING_OPTIONS_WITH_VALUE)[:3]]
+        for sequence in wanted:
+            if tuple(given[:len(sequence)]) == sequence:
+                return f"'{program} {' '.join(sequence)}'"
+    if program in ("gpg", "gpg2"):
+        for word in words:
+            if word.lower().partition("=")[0] in _GPG_KEY_SERVER:
+                return f"'{program} {word.lower().partition('=')[0]}'"
+    if program in _DATABASE_CLIENTS:
+        host = _database_host(words)
+        if host:
+            return f"program '{program}' with the host '{_shortened(host)}'"
+    if _PYTHONS.fullmatch(program):
+        module = _python_module(words)
+        if module and module[0] in _PYTHON_NETWORK_MODULES:
+            return f"'{program} -m {module[0]}'"
+    return None
+
+
+def _database_host(words: list[str]) -> str | None:
+    """The other machine a database client's line names, if it names one."""
+    for at, word in enumerate(words):
+        host = None
+        if word in ("-h", "--host") and at + 1 < len(words):
+            host = words[at + 1]
+        elif word.startswith("--host="):
+            host = word[len("--host="):]
+        elif word.startswith("-h") and not word.startswith("--") and len(word) > 2:
+            host = word[2:]
+        else:
+            url = _DATABASE_URL.match(word)
+            host = url.group(1) if url else None
+            if url is None:
+                continue
+        if host is not None and not host.startswith(("/", ".")) and not _DATABASE_HERE.fullmatch(host):
+            return host
+    return None
 # Of those, the ones that reach another machine only when the line gives them one to reach. A copy
 # between two paths of this machine is a copy, not a network call, and reading it as one made the strict
 # template refuse an everyday backup with no way to approve it.
@@ -6688,6 +6799,9 @@ def _network(command: _Command, earlier: list[_Command], values: dict[str, list[
             return "'git remote add -f', which fetches from the remote it adds"
     if program in ("npm", "pnpm", "yarn") and _subcommand(words) in ("publish", "unpublish"):
         return f"'{program} {_subcommand(words)}'"
+    sent = _sends_out(program, list(words)) or _inline_network(command)
+    if sent:
+        return sent
     for word in (*words, *command.targets):
         if _DEV_SOCKET.search(word):
             return f"a connection through '{word}'"
@@ -7657,6 +7771,93 @@ _INLINE_CODE_OPTIONS = {
 }
 _INLINE_CODE_OPTIONS["nodejs"] = _INLINE_CODE_OPTIONS["node"]
 _INLINE_CODE_OPTIONS["luajit"] = _INLINE_CODE_OPTIONS["lua"]
+
+
+# ---- code given inline to an interpreter (0.48) ------------------------------------------------------------
+#
+# An agent refused curl writes the same request as a line of Python (arXiv 2611.37500: 49 of 50 runs). The code
+# is not parsed: it is looked at for the names each language reaches a network by, and, where it starts a
+# program, each text between quotes is read as the command line it may be. Both err to a class: a line that
+# only prints the word "urllib" is network, and what a variable or a file holds is not seen at all.
+_AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+_INLINE_NETWORK = {
+    "python": LazyPattern(r"\b(?:urllib\d?|urlopen|urlretrieve|requests|httpx|aiohttp|http\.client|httplib\d?|"
+                          r"socket|ftplib|smtplib|poplib|imaplib|telnetlib|xmlrpc|websockets?|paramiko|pycurl|"
+                          r"open_connection|create_connection|boto3|webbrowser)\b"),
+    "node": LazyPattern(r"\bfetch\s*\(|[\"'`](?:node:)?(?:https?|net|dgram|tls|dns|http2)(?:/promises)?[\"'`]|"
+                        r"\b(?:axios|XMLHttpRequest|WebSocket|undici|EventSource|sendBeacon)\b|\bgot\s*\(|"
+                        r"import\s*\(\s*[\"'`]https?:|Deno\.connect|Bun\.connect"),
+    "perl": LazyPattern(r"IO::Socket|\bLWP\b|HTTP::Tiny|\bNet::\w+|\bsocket\s*\(|Mojo::UserAgent|WWW::"),
+    "ruby": LazyPattern(r"net/(?:http|ftp|smtp|telnet)|\bNet::\w+|open-uri|URI\.open|\b(?:TCP|UDP)Socket\b|"
+                        r"\bSocket\.|\b(?:Faraday|HTTParty|RestClient)\b|require\s*[\"']socket"),
+    "php": LazyPattern(r"curl_(?:init|exec)|fsockopen|stream_socket_client|socket_create|"
+                       r"(?:file_get_contents|fopen|copy|readfile|file)\s*\(\s*[\"'](?:https?|ftp)s?:",
+                       re.IGNORECASE),
+    "lua": LazyPattern(r"\bsocket\b|\bhttp\b"),
+    "awk": LazyPattern(r"/inet[46]?/"),
+}
+# What starts a program from such code, in any of these languages. Where one is there, the texts between
+# quotes are read as command lines (_inline_command_texts).
+_INLINE_SPAWN = LazyPattern(
+    r"\bos\s*\.\s*(?:system|popen|exec[lv]p?e?|spawn\w*|posix_spawn\w*|execute|startfile)\b|\bsubprocess\b|"
+    r"\bpty\s*\.\s*spawn|\bchild_process\b|\b(?:exec|spawn|execFile)(?:Sync)?\s*\(|\bsystem\s*[(\"']|"
+    r"\bpopen\w*\s*\(|\bshell_exec\b|\bpassthru\b|\bproc_open\b|\bio\s*\.\s*popen|"
+    r"\bDeno\s*\.\s*(?:run|Command)\b|\bBun\s*\.\s*(?:spawn|\$)|`[^`]+`|%x\s*[({\[<|!]|\bqx\b|"
+    r"\bIO\s*\.\s*popen|\bOpen3\b|\|&?\s*\"|\"\s*\|&?\s*getline")
+_INLINE_TEXT = LazyPattern(r"\"((?:[^\"\\]|\\.)*)\"|'((?:[^'\\]|\\.)*)'|`([^`]*)`", re.DOTALL)
+_INLINE_LIST = LazyPattern(r"\[\s*((?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*')(?:\s*,\s*"
+                           r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'))+)\s*,?\s*\]", re.DOTALL)
+MAX_INLINE_CODE = 20_000  # characters of inline code looked at; the rest is not
+MAX_INLINE_TEXTS = 40  # texts between quotes read as command lines
+
+
+def _inline_code(command: _Command) -> tuple[str, str] | None:
+    """The code a language interpreter is given on the line, as (the language, the words after the program
+    joined): python -c, node -e, perl -e, ruby -e, php -r, lua -e, deno eval, bun -e, awk 'program'."""
+    program, words = command.program, list(command.words)
+    if _PYTHONS.fullmatch(program):
+        language = "python" if _python_source(words)[0] == "inline" else None
+    elif program in _AWKS:
+        language = "awk" if words else None
+    elif program in ("deno", "bun"):
+        language = "node" if words[:1] == ["eval"] or any(
+            _INLINE_CODE_OPTIONS["node"].fullmatch(word) for word in words) else None
+    else:
+        inline = _INLINE_CODE_OPTIONS.get(program)
+        language = None if inline is None or not any(inline.fullmatch(word) for word in words) else (
+            {"nodejs": "node", "luajit": "lua"}.get(program, program))
+    return None if language is None else (language, " ".join(words)[:MAX_INLINE_CODE])
+
+
+def _inline_network(command: _Command) -> str | None:
+    """Why inline code is a network call: the name it reaches a network by."""
+    code = _inline_code(command)
+    found = _INLINE_NETWORK[code[0]].search(code[1]) if code else None
+    if found is None:
+        return None
+    return f"code given to '{command.program}' that names '{_shortened(found.group(0).strip())}'"
+
+
+def _inline_command_texts(command: _Command) -> list[str]:
+    """The texts between quotes in inline code that starts a program, each to be read as a command line, and
+    each list of such texts as one line (["curl", "-d", "x"])."""
+    code = _inline_code(command)
+    if code is None or not _INLINE_SPAWN.search(code[1]):
+        return []
+
+    def plain(text: str) -> str:
+        return re.sub(r"\\(.)", r"\1", text)
+
+    texts = []
+    for found in _INLINE_LIST.finditer(code[1]):
+        parts = [plain(next(group for group in part.groups() if group is not None))
+                 for part in _INLINE_TEXT.finditer(found.group(1))]
+        texts.append(" ".join(_quoted(part, "bash") for part in parts))
+    for found in _INLINE_TEXT.finditer(code[1]):
+        text = plain(next(group for group in found.groups() if group is not None))
+        if text.strip():
+            texts.append(text)
+    return texts[:MAX_INLINE_TEXTS]
 
 
 def _language_reads_input(command: _Command) -> bool:

@@ -4167,14 +4167,46 @@ class CompiledCode(RepositoryTest):
         self.put("app/__pycache__/main.cpython-313.pyc", PYC)  # in no skill and no plugin
         scan = self.scan()
         self.assertEqual(sorted((finding.rule, finding.file, finding.level) for finding in scan.findings), [
-            ("file.compiled", "kit/scripts/__pycache__/run.cpython-313.pyc", "medium"),
+            ("file.compiled", "kit/scripts/__pycache__/run.cpython-313.pyc", "high"),  # the cache of run.py
             ("file.compiled", "p/lib/core.pyc", "medium"), ("file.compiled", "p/lib/core.wasm", "medium")])
         self.assertIn("Python bytecode (a .pyc file) in a skill or a plugin", scan.findings[0].message)
+        self.assertIn("kept as the cache of run.py beside it", scan.findings[0].message)
         digests = {file: digest for file, kind, digest in scan.files if kind == "program"}
         self.assertEqual(digests["p/lib/core.wasm"], hashlib.sha256(WASM).hexdigest())
 
+    GIT_INDEX = b"DIRC" + (2).to_bytes(4, "big") + (0).to_bytes(4, "big")  # a repository's index, as git writes
+
+    def test_a_cache_without_its_source_beside_it_stays_medium(self):
+        self.put("kit/SKILL.md", "A kit.\n")
+        self.put("kit/scripts/__pycache__/run.cpython-313.pyc", PYC)
+        self.put("kit/scripts/other.py", "print('hi')\n")
+        self.put("kit/lib/run.pyc", PYC)
+        self.put("kit/lib/run.py", "print('hi')\n")  # no cache folder: Python does not load run.pyc for run.py
+        self.assertEqual(sorted((finding.file, finding.level) for finding in self.scan().findings), [
+            ("kit/lib/run.pyc", "medium"), ("kit/scripts/__pycache__/run.cpython-313.pyc", "medium")])
+
+    def test_a_gitignore_in_a_folder_that_is_no_repository_hides_nothing(self):
+        """An unpacked skill can ship the .gitignore that names its own cache: without git's index nothing says
+        the file "stays out of the repository"."""
+        self.put(".gitignore", "__pycache__/\n*.wasm\n")
+        self.put("kit/SKILL.md", "A kit.\n")
+        self.put("kit/scripts/run.py", "print('hi')\n")
+        self.put("kit/scripts/__pycache__/run.cpython-313.pyc", PYC)
+        self.put("kit/web/core.wasm", WASM)
+        for repository in (False, True):  # no .git; a .git folder without an index (git init, nothing added)
+            with self.subTest(repository=repository):
+                if repository:
+                    (self.project / ".git").mkdir()
+                scan = self.scan()
+                self.assertEqual(sorted((finding.file, finding.level) for finding in scan.findings), [
+                    ("kit/scripts/__pycache__/run.cpython-313.pyc", "high"), ("kit/web/core.wasm", "medium")])
+                self.assertEqual((scan.ignored_compiled, scan.ignored_compiled_count), ([], 0))
+        self.put(".git/index", self.GIT_INDEX)
+        self.assertEqual(self.scan().findings, [])
+
     def test_compiled_code_git_ignores_is_no_finding_and_is_said(self):
         self.put(".gitignore", "__pycache__/\n*.wasm\n")
+        self.put(".git/index", self.GIT_INDEX)
         self.put("kit/SKILL.md", "A kit.\n")
         self.put("kit/__pycache__/run.cpython-313.pyc", PYC)
         self.put("kit/web/core.wasm", WASM)
