@@ -522,7 +522,7 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
         _follow_chains(budget.values, shell)
         found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget),
                  *_git_destinations_in_variables(commands, budget, shell), *_hooks_skipped_by_variables(commands, budget),
-                 *_downgrades_by_variables(commands, budget, shell)]
+                 *_downgrades_by_variables(commands, budget, shell), *_prompt_expansions_assigned(budget, shell)]
         return Reading(tuple(found))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
@@ -850,6 +850,10 @@ class _BashSplitter(_Splitter):
                 body, i = _bash_closing_paren(text, i + 2, self.depth)
                 self.nested(body, "bash")
                 parts.append(self.current.pop())
+            elif c == "$" and _starts_a_brace_command(text, i):
+                body, i = _bash_closing_brace(text, i + 2, self.depth)
+                self.nested(body, "bash")
+                parts.append(self.current.pop())
             elif c == "`":
                 body, i = _bash_backticks(text, i + 1)
                 self.nested(body, "bash")
@@ -860,8 +864,17 @@ class _BashSplitter(_Splitter):
         raise Unreadable("a quote is not closed")
 
     def parameter(self, start: int) -> int:
-        """Copy a ${...}, reading any $( ) inside it ("${x:-$(curl ...)}") as a command."""
+        """Copy a ${...}, reading any $( ) inside it ("${x:-$(curl ...)}") as a command.
+
+        "${ command; }" and "${| command; }" are commands themselves (bash 5.3, as ksh93 and mksh have them): the
+        shell runs what stands between the braces and puts its output, or REPLY, in the place of the whole. They
+        are read as a $( ) is.
+        """
         text, i, n = self.text, start + 2, len(self.text)
+        if _starts_a_brace_command(text, start):
+            body, end = _bash_closing_brace(text, i, self.depth)
+            self.nested(body, "bash")
+            return end
         parts = ["${"]
         open_braces = 1
         while i < n:
@@ -869,6 +882,11 @@ class _BashSplitter(_Splitter):
             if c == "\\" and i + 1 < n:
                 parts.append(text[i:i + 2])
                 i += 2
+                continue
+            if c == "$" and _starts_a_brace_command(text, i):
+                body, i = _bash_closing_brace(text, i + 2, self.depth)
+                self.nested(body, "bash")
+                parts.append(self.current.pop())
                 continue
             if c == "$" and text[i + 1:i + 2] == "(":
                 body, i = _bash_closing_paren(text, i + 2, self.depth)
@@ -980,6 +998,50 @@ def _bash_closing_paren(text: str, start: int, depth: int) -> tuple[str, int]:
                     return text[start:i], i + 1
             i += 1
     raise Unreadable("a '$(' is not closed")
+
+
+def _starts_a_brace_command(text: str, at: int) -> bool:
+    """Whether the "$" at `at` opens a "${ command; }" or a "${| command; }": a "${" and then a blank, a line
+    break or a "|", which no parameter's name begins with."""
+    return text.startswith("${", at) and text[at + 2:at + 3] in (" ", "\t", "\n", "\r", "|")
+
+
+def _bash_closing_brace(text: str, start: int, depth: int) -> tuple[str, int]:
+    """The body of a "${ command; }" whose text starts at `start` (after the "${"), and the index after its "}".
+
+    Quotes, $( ), backticks and braces inside it are passed over whole. A leading "|" (the form that takes its
+    value from REPLY) is no part of the command.
+    """
+    if depth > MAX_DEPTH:
+        raise Unreadable("it nests commands more deeply than is followed")
+    i, n, open_braces = start, len(text), 1
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                raise Unreadable("a quote is not closed")
+            i = end + 1
+        elif c == '"':
+            i = _bash_skip_double_quoted(text, i + 1, depth)
+        elif c == "$" and text[i + 1:i + 2] == "(":
+            i = _bash_closing_paren(text, i + 2, depth + 1)[1]
+        elif c == "`":
+            i = _bash_backticks(text, i + 1)[1]
+        elif c == "{":
+            open_braces += 1
+            i += 1
+        elif c == "}":
+            open_braces -= 1
+            i += 1
+            if open_braces == 0:
+                body = text[start:i - 1]
+                return (body[1:] if body.startswith("|") else body), i
+        else:
+            i += 1
+    raise Unreadable("a '${' is not closed")
 
 
 def _bash_skip_double_quoted(text: str, start: int, depth: int) -> int:
@@ -3039,6 +3101,65 @@ def _git_settings(words: list[str]) -> list[tuple[str, str]]:
             key, _, value = setting.partition("=")
             pairs.append((key, value))
     return pairs
+
+
+# Since 0.47: "git config" told to keep a setting whose value git runs later (GIT_PROGRAM_SETTINGS), where the
+# program is a file named by its path: git config core.fsmonitor ./x.sh, git config alias.st '!~/bin/x',
+# git config hook.lint.command /tmp/x.sh. The same change made by a write of .git/config is one the templates
+# ask about; made through git it was allowed, and the file runs at the next git status, with no further
+# call. A program found on PATH (core.editor vim, core.pager "less -R", alias.lg "!git log --graph") or
+# under a folder of the system's own programs stays ordinary: its text is read as a command all the same
+# (_git_setting_texts). "git -c key=value" sets the value for that one command only, which is then no more
+# than running the file. And init.templateDir, the folder whose hooks git copies into every repository it
+# makes or clones afterwards (git-init, "TEMPLATE DIRECTORY").
+_GIT_TEMPLATE_SETTING = LazyPattern(r"init\.templatedir", re.IGNORECASE)
+_SYSTEM_PROGRAM_FOLDERS = ("/usr/", "/bin/", "/sbin/", "/opt/", "/snap/", "/nix/", "/applications/", "/library/",
+                           "/system/", "c:/program files", "c:/windows/", "/c/program files", "/mnt/c/program files")
+
+
+def _git_program_kept(words: list[str]) -> str | None:
+    """Why a git command line keeps, in git's configuration, a program for git to run later (config_write)."""
+    options = _leading_options(words, _GIT_OPTIONS_WITH_VALUE)
+    following = words[len(options):]
+    if [word.lower() for word in following[:1]] != ["config"]:
+        return None
+    given, skip = [], False
+    for word in following[1:]:
+        if not skip and word.startswith("-"):
+            given.append(word)
+        skip = not skip and word in _GIT_CONFIG_WITH_VALUE
+    if any(option in _GIT_CONFIG_NOT_SETTING for option in given):
+        return None
+    rest = _positional(following, _GIT_CONFIG_WITH_VALUE)
+    rest = rest[2:] if rest[1:2] == ["set"] else rest[1:]
+    if len(rest) < 2:
+        return None
+    key, value = rest[0], rest[1].strip()
+    if _GIT_TEMPLATE_SETTING.fullmatch(key):
+        return f"git setting 'init.templateDir' -> '{_shortened(value)}', whose hooks every new repository gets"
+    path_kind = _GIT_PROGRAM_SETTING.fullmatch(key) and not _GIT_HELPER_SETTING.fullmatch(key)
+    if not (_GIT_COMMAND_SETTING.fullmatch(key) or path_kind):
+        return None
+    if not path_kind:
+        if _GIT_UPDATE_SETTING.fullmatch(key) and not value.startswith("!"):
+            return None  # checkout, rebase, merge or none
+        if key.lower().startswith("alias.") and not value.startswith("!"):
+            return None  # another git subcommand
+        value = value[1:].lstrip() if value.startswith("!") else value
+    if path_kind:
+        program = value
+    elif value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+        program = value[1:value.find(value[0], 1)]  # a quoted path with blanks in it
+    else:
+        program = (value.split() or [""])[0]
+    program = program.strip("'\"").replace("\\", "/")
+    named_by_path = "/" in program or program.startswith(("~", ".", "$"))
+    whole = value.strip("'\"").replace("\\", "/").lower()  # "C:/Program Files/..." has a blank in it
+    if not named_by_path or program.lower().startswith(_SYSTEM_PROGRAM_FOLDERS) or whole.startswith(
+            _SYSTEM_PROGRAM_FOLDERS):
+        return None
+    return (f"git setting '{printable(key, limit=_WORD_IN_A_REASON)}' -> '{_shortened(program)}', a file git "
+            "runs later")
 
 
 def _git_hooks_folder_set(words: list[str]) -> str | None:
@@ -6985,6 +7106,9 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
         destination = _git_destination_changed(list(words))
         if destination is not None:
             return destination
+        kept = _git_program_kept(list(words))
+        if kept is not None:
+            return kept
     if program == "launchctl" and command.words[:1] == ("submit",):
         return "'launchctl submit', which leaves a job that launchd keeps running, and starts again when it stops"
     return (_changes_what_an_agent_loads(command) or _switched_off(command) or _a_lasting_setting(command)
@@ -7258,6 +7382,16 @@ def _skips_hooks(name: str, value: str | None) -> bool:
     return switches_off is None or value.strip().lower() in switches_off
 
 
+def _prompt_expansions_assigned(budget: _Budget, shell: str) -> Iterator[Finding]:
+    """obfuscation for a variable the line sets to a "${name@P}" (x=${p@P}): the commands in p's text run when
+    the value is made, and an assignment is no command for _obfuscation to see. On no program, so that no
+    allow_programs entry lifts it."""
+    if shell != "bash":
+        return
+    if any(_PROMPT_EXPANSION.search(text) for texts in budget.values.values() for text in texts):
+        yield Finding(OBFUSCATION, "", (), "an expansion that runs the commands in a variable's text (${name@P})")
+
+
 def _hooks_skipped_by_variables(commands: list[_Command], budget: _Budget) -> Iterator[Finding]:
     """config_write on the first git command of a line that also sets a variable that switches the
     repository's hooks off (_HOOK_SKIPPING_VARIABLES): HUSKY=0 git commit, export SKIP=lint; git commit,
@@ -7461,6 +7595,11 @@ def _agent_option(word: str, options: tuple[str, ...]) -> str | None:
     return word[:2] if word[:2] in options else None
 
 
+# "${name@P}": the value of the variable expanded "as if it were a prompt string" (bash, Shell Parameter
+# Expansion), which runs the $( ) and backticks in it. What runs is the variable's text, built somewhere else.
+_PROMPT_EXPANSION = LazyPattern(r"\$\{[^{}]{0,200}@P\}")
+
+
 def _obfuscation(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     program, words = command.program, command.words
     if program == "eval":
@@ -7492,6 +7631,8 @@ def _obfuscation(command: _Command, earlier: list[_Command], values: dict[str, l
         return f"program '{program}' runs a command's output as its script"
     if program in _INTERPRETERS and any(_decodes(other) for other in earlier):
         return f"decoded text piped to '{program}'"
+    if command.shell == "bash" and any(_PROMPT_EXPANSION.search(word) for word in (program, *words)):
+        return "an expansion that runs the commands in a variable's text (${name@P})"
     if command.shell == "powershell" and any(_DOTNET_DECODE.search(word) for word in (program, *words)):
         return "[Convert]::FromBase64String"
     found = _expanded_word(command, values)

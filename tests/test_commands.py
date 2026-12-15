@@ -5370,10 +5370,14 @@ class ConfigDefinedGitHooks(unittest.TestCase):
 
     def test_the_other_hook_settings_stay_ordinary(self):
         for text in ("git -c hook.x.enabled=false status", "git config set --append hook.x.event pre-commit",
-                     "git config hook.pre-commit.enabled false", "git config set hook.x.command ~/bin/linter",
+                     "git config hook.pre-commit.enabled false", "git config set hook.x.command linter",
                      "git -c hook.x.commands=1 status"):
             with self.subTest(text=text):
                 self.assertEqual(kinds(text), set())
+
+    def test_a_kept_command_named_by_a_path_is_a_configuration_write(self):
+        # Since 0.47: the setting stays after this command, and the file it names may be one the agent wrote.
+        self.assertEqual(kinds("git config set hook.x.command ~/bin/linter"), {"config_write"})
 
 
 class ADoubleSlashIsAShareForEveryOtherProgram(unittest.TestCase):
