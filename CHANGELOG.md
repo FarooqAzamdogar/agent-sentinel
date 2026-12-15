@@ -2,6 +2,34 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.58.0 (2026-12-15)
+
+This release has the command reader see the deletes and programs a review of it found it passed over, and adds two kinds of destructive command: deletes of infrastructure and SQL drops. A policy that asks about or refuses `destructive` (every template does) now also asks about or refuses `terraform destroy`, `kubectl delete` and the like; everything else written by 0.57.0 keeps working.
+
+### Fixed
+
+- **Remove-Item fed by a pipeline** (PowerShell): `Get-ChildItem ~ | Remove-Item -Recurse -Force` removed every entry of the home folder unjudged, because Remove-Item named no path. What a Get-ChildItem at the pipeline's start lists is now judged, as `rm -rf ~/*` is; items the line does not show count as outside the working folder. `Get-ChildItem build | Remove-Item -Recurse` stays ordinary.
+- **.NET calls** (PowerShell): `[IO.Directory]::Delete(path, $true)` is judged as a recursive delete of that path, and `[Diagnostics.Process]::Start('curl.exe', 'x.com')` is read as the program it starts, as `Start-Process` is; a program in a variable makes the line unreadable.
+- **Recursive deletes in inline code**: `python -c "shutil.rmtree('/home/u')"`, `node -e` with `rmSync('/', {recursive: true})`, Ruby's `FileUtils.rm_rf` and Perl's `rmtree` were read for network names only. Their first argument is now judged as a path, as `rm -r` is; `shutil.rmtree('dist')` stays ordinary.
+- **Disk and backup tools**: `format D:`, `vssadmin delete shadows`, `wmic shadowcopy delete`, `diskpart`, `cipher /w` and `sgdisk` are `destructive.fs.device-write`, as `Format-Volume` was.
+
+### New
+
+- **`destructive.infra.delete`**: `terraform destroy`, `kubectl delete`, `helm uninstall`, `docker system prune`, `aws s3 rm --recursive`, `pulumi destroy`, `gcloud projects delete`, `az group delete` and the like (README, [Destructive commands](README.md#destructive-commands)).
+- **`destructive.db.drop`**: a `DROP DATABASE`, `DROP SCHEMA`, `DROP TABLE` or `TRUNCATE` given to `psql`, `mysql`, `sqlite3` and other clients on the line.
+- **More programs**: `composer require`, `poetry add`, `dotnet add package` and `dotnet tool install` are `install`; `hyperfine`, `nodemon --exec` and `capsh -- -c` run the command text they are given, and `ssh-agent` and `dotenv` run the program after their options.
+
+## 0.57.0 (2026-12-15)
+
+This release closes gaps in the secret guard that a review of it found: a key hidden at the end of a long base64 run or in an encoded PowerShell command, the secret half of an AWS key pair, and source code taken for a private key. Everything written by 0.56.0 keeps working.
+
+### Fixed
+
+- **A key after 16 KiB of base64** (secret guard): only the first 16 KiB of a run was decoded, so a token at the end of a 20 KB file sent through an API that takes base64 (GitHub's create-or-update-file, for one) passed. A run is now read up to 64 KiB, and the last 4 KiB of a longer one too.
+- **Base64 of UTF-16LE text** (secret guard and injection detector): PowerShell's `-EncodedCommand` takes UTF-16LE, which read as UTF-8 is no text, so neither a token nor an injection in it was seen. Such a run is now read as UTF-16LE.
+- **The AWS secret access key** (secret guard): the access key ID was redacted, but the secret key on the next line of `~/.aws/credentials`, the half that signs requests, was left in clear. It is now found where a name says what it is (`aws_secret_access_key`, `AWS_SECRET_ACCESS_KEY`, `SecretAccessKey` in `aws sts` output), and only the key is replaced, so the name stays readable. AWS's documentation key and placeholders are not found.
+- **Source code that names a PEM header** (secret guard): any 24 letters within 300 characters of `-----BEGIN RSA PRIVATE KEY-----` counted as key material, so a PEM library's source was refused, or under `in_results: redact` lost everything after the header. Key material must now start right after the header (white space, `\n` escapes, quotes and header lines such as `Proc-Type` between), with 40 base64 characters, or 24 when an END line follows. A key whose END line is missing takes only its own lines with it.
+
 ## 0.56.0 (2026-12-15)
 
 This release closes policy slips that loaded and then did nothing, which a review of the policy loader found, and makes a policy switched under a session visible in the audit log. A policy whose exact rule sat next to a wildcard with `requires` or `schema_checks` may now refuse calls it let through (see below); everything else written by 0.55.0 keeps working.
