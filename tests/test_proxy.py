@@ -288,8 +288,10 @@ class ProxyUnitTests(unittest.TestCase):
                 self.h.from_client(line)
                 self.assertEqual(self.h.sent_to_server(), [])
         errors = [m for group in self.h.sent_to_client() for m in (group if isinstance(group, list) else [group])]
-        self.assertEqual([m["id"] for m in errors], [9])  # only the batch gets an answer
+        # The batch gets an answer, and so does the request that is not JSON, whose envelope shows its id.
+        self.assertEqual([m["id"] for m in errors], [9, 9])
         self.assertIn("batched", errors[0]["error"]["message"])
+        self.assertEqual(errors[1]["error"]["code"], -32700)
 
     def test_malformed_server_traffic_is_never_delivered(self):
         for line in [b"not json", b"[1, 2]", b'"text"', b'{"jsonrpc":"2.0","id":[1],"result":{}}']:

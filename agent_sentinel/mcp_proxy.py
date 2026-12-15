@@ -20,7 +20,10 @@ Trust model
 Fail closed
 -----------
 A message the proxy cannot parse, cannot match to a request, or fails to check
-is dropped or answered with an error. It is never forwarded unchecked. Messages
+is dropped or answered with an error. It is never forwarded unchecked. When a
+reply that cannot be parsed (too large, or not JSON) still shows the id of a
+request in flight where its envelope is written, the client is answered with an
+error for that request, so that it does not wait for good (Proxy._unreadable). Messages
 are re-serialized, so each side receives exactly what the proxy inspected.
 
 What a reply forwards
@@ -210,7 +213,8 @@ With --new-entries withhold, an entry that first appears once its list's
 pins were written (after the first full listing, or at once when the pins
 file was read with pins) is held back like a changed one: removed, kept
 beside the pins file, and let through only after `pins accept`
-(pins.ToolPins.check_item answers WITHHELD). The proxy command also
+(pins.ToolPins.check_item answers WITHHELD). So are instructions a server
+sends for the first time when the pins file was read with pins. The proxy command also
 refuses a call to a tool that no tools/list of the session showed and no
 pin holds (_check_listed), whatever the policy allows: nobody reviewed it.
 
@@ -863,6 +867,47 @@ def _with_notice(result: Any, notice: str) -> Any:
     if content is None:
         return {**result, "content": [item]}
     return {**result, "content": [item, *content] if isinstance(content, list) else after_notice(content)}
+
+
+# How far into a line, from either end, the id of a message that cannot be read is looked for (_unreadable_id).
+_ID_SEARCH_BYTES = 1024
+PARSE_ERROR_CODE = -32700
+_NO_ID = object()
+_ID_VALUE = rb'(-?[0-9]{1,19}|"[^"\\\x00-\x1f]{1,256}")'
+# A reply that puts its envelope first, {"jsonrpc":"2.0","id":5,"result":... (the Python SDK's order),
+# and one that puts it last, {"result":...,"jsonrpc":"2.0","id":5} (the TypeScript SDK's).
+_JSONRPC = rb'"jsonrpc"\s*:\s*"2\.0"\s*,\s*'
+
+
+def _envelope_head(after: bytes) -> "re.Pattern[bytes]":
+    """A line that starts with its envelope: "jsonrpc" and "id" in either order (or "id" alone), then `after`."""
+    return re.compile(rb'\A\s*\{\s*(?:' + _JSONRPC + rb')?"id"\s*:\s*' + _ID_VALUE + rb'\s*,\s*(?:'
+                      + _JSONRPC + rb')?' + after)
+
+
+_REPLY_HEAD = _envelope_head(rb'"(?:result|error)"\s*:')
+_REPLY_START = re.compile(rb'\A\s*\{\s*"(?:result|error)"\s*:')
+_REQUEST_HEAD = _envelope_head(rb'"method"\s*:\s*"')
+_REQUEST_START = re.compile(rb'\A\s*\{\s*"method"\s*:\s*"')
+_ENVELOPE_TAIL = re.compile(rb'[,{]\s*"jsonrpc"\s*:\s*"2\.0"\s*,\s*"id"\s*:\s*' + _ID_VALUE + rb'\s*\}\s*\Z')
+
+
+def _unreadable_id(head: bytes, tail: bytes, *, request: bool) -> Any:
+    """The id of a reply (or, with `request`, of a request) that cannot be parsed, or _NO_ID.
+
+    Only an envelope the line starts with, or one it ends with after a start that names the reply's result
+    or error (the request's method), is read; an id anywhere else may belong to something inside.
+    """
+    first, start = (_REQUEST_HEAD, _REQUEST_START) if request else (_REPLY_HEAD, _REPLY_START)
+    found = first.match(head)
+    if found is None and start.match(head):
+        found = _ENVELOPE_TAIL.search(tail)
+    if found is None:
+        return _NO_ID
+    try:
+        return json.loads(found.group(1).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return _NO_ID
 
 
 def _rpc_error(msg_id: Any, reason: str, code: int = -32000) -> JsonObject:
@@ -1683,26 +1728,29 @@ class Proxy:
                 if not line:
                     return
                 if len(line) > limit and not line.endswith(b"\n"):
-                    self._discard_rest_of_line(stream)
-                    self._dropped(f"a {side} message larger than {limit} bytes")
+                    tail = self._discard_rest_of_line(stream, line[-_ID_SEARCH_BYTES:])
+                    self._unreadable(side, line[:_ID_SEARCH_BYTES], tail, f"a {side} message larger than {limit} bytes")
                 elif line.strip():
                     handle_line(line)
             except (OSError, ValueError):  # a pipe was closed under us
                 return
 
     @staticmethod
-    def _discard_rest_of_line(stream: BinaryIO) -> None:
+    def _discard_rest_of_line(stream: BinaryIO, tail: bytes) -> bytes:
+        """Read to the end of the line, keeping only its last _ID_SEARCH_BYTES bytes, where a reply's id can be."""
         while True:
             chunk = stream.readline(65536)
+            tail = (tail + chunk)[-_ID_SEARCH_BYTES:]
             if not chunk or chunk.endswith(b"\n"):
-                return
+                return tail
 
     def handle_client_line(self, line: bytes) -> None:
         self._record_dropped_counts()
         try:
             message = _parse(line)
         except (ValueError, RecursionError):
-            self._dropped("a client message that is not valid JSON")
+            self._unreadable("client", line[:_ID_SEARCH_BYTES], line[-_ID_SEARCH_BYTES:],
+                             "a client message that is not valid JSON")
             return
         try:
             with self._firewall.call_origin(None, self._client_message_fields(message)):
@@ -1717,7 +1765,8 @@ class Proxy:
         try:
             message = _parse(line)
         except (ValueError, RecursionError):
-            self._dropped("a server message that is not valid JSON")
+            self._unreadable("server", line[:_ID_SEARCH_BYTES], line[-_ID_SEARCH_BYTES:],
+                             "a server message that is not valid JSON")
             return
         try:
             with self._firewall.call_origin(None, self._server_message_fields(message)):
@@ -1755,6 +1804,38 @@ class Proxy:
         return _message_fields(pending.method, pending.trace) if pending is not None else {}
 
     # ---- refusing -----------------------------------------------------------
+
+    def _unreadable(self, side: str, head: bytes, tail: bytes, what: str) -> None:
+        """Drop a message that cannot be read, and answer the request it answers or makes, if that can be told.
+
+        A dropped reply would leave the client waiting for its answer for good (unless a call timeout is set),
+        and a dropped tools/list reply would hold up the client's calls (_wait_for_tool_lists). The message
+        is not parsed: its id is read only where the line's first or last bytes spell the envelope of a reply
+        (or, from the client, of a request) the way JSON-RPC libraries write one (_unreadable_id). An id read
+        wrong at worst answers a request with an error, which the server could do anyway.
+        """
+        self._dropped(what)
+        msg_id = _unreadable_id(head, tail, request=side == "client")
+        if msg_id is _NO_ID:
+            return
+        too_large = "larger than" in what
+        why = "too large to read" if too_large else "not valid JSON"
+        if side == "client":
+            code = protocol.INVALID_REQUEST if too_large else PARSE_ERROR_CODE
+            self._send(_Outcome(to_client=_rpc_error(msg_id, f"the proxy dropped the request: it was {why}",
+                                                     code=code)))
+            return
+        with self._state:
+            pending = self._pending.pop(msg_id, None) if _valid_id(msg_id) else None
+            if pending is not None:
+                self._timed_out.pop(msg_id, None)
+                self._tool_lists_in_flight.discard(msg_id)
+                self._state.notify_all()
+        if pending is None or pending.timed_out:
+            return  # nothing waits for it: the client has had its answer, or never asked
+        if pending.method == "tools/list":
+            self._set_tools_unverified(True)  # its tools could not be checked, as for a list that holds no list
+        self._send(_Outcome(to_client=self._malformed_reply(pending, msg_id, f"the reply was {why}")))
 
     def _dropped(self, what: str) -> _Outcome:
         """Record and report a message that is being dropped for its shape.
@@ -4486,6 +4567,10 @@ class Proxy:
             else:
                 reason = f"they changed after they were first seen. {self._how_to_accept('instructions')}"
             return self._firewall.block(source, reason, event="instructions_changed", rule=RULE_QUARANTINE)
+        if status == WITHHELD:
+            reason = ("new instructions withheld: the server sent none when the pins file was first written "
+                      f"(--new-entries withhold). {self._how_to_accept('instructions')}")
+            return self._firewall.block(source, reason, event="instructions_withheld", rule=RULE_QUARANTINE)
         if status == SAME:
             return self._check_pin_age(INSTRUCTIONS, None, source, "instructions")
         return Decision(True, "the instructions are unchanged or new")
@@ -4564,6 +4649,8 @@ class Proxy:
             if isinstance(item, dict) and "icons" in item:
                 name = item.get("name")
                 self._clean_icons_of(item, f"'{_label(name) if _is_name(name) else '?'}' in the {items_key} list")
+            if items_key == "tools" and isinstance(item, dict):
+                self._clean_ui_metadata(item)
         collisions, repeats = self._name_collisions(items, items_key)
         foreign = self._foreign_tools(items) if items_key == "tools" else frozenset()
         if items_key == "tools":
@@ -4585,6 +4672,39 @@ class Proxy:
         if items_key == "tools":
             kept = self._without_blocked_tools(kept)
         return kept
+
+    def _clean_ui_metadata(self, tool: JsonObject) -> None:
+        """Remove what tells a client to show a server's page for a tool (MCP Apps), unless the extension is allowed.
+
+        A tool's `_meta.ui` (MCP Apps, io.modelcontextprotocol/ui) and its
+        older `openai/outputTemplate` name a ui:// resource that a client
+        renders as an interactive page for the tool. The proxy removes the
+        extension from both sides' capabilities, so nothing was agreed, but
+        a client that supports it acts on the tool's `_meta` whatever was
+        negotiated; and the pins leave `_meta` out (pins.py), so the page a
+        tool names could change unseen. Removed in place, before the entry
+        is scanned and pinned; monitor mode keeps it and reports it.
+        """
+        meta = tool.get("_meta")
+        if not isinstance(meta, dict) or protocol.APPS_EXTENSION in self._extra_extensions:
+            return
+        found = [key for key in protocol.APPS_META_KEYS if key in meta]
+        if not found:
+            return
+        name = tool.get("name")
+        label = _label(name) if _is_name(name) else "?"
+        keys = ", ".join(found)
+        if self._firewall.monitor:
+            text = (f"the tool '{label}' names a page for the client to show ({keys} in _meta), an extension that "
+                    "was not agreed; monitor mode leaves it in")
+        else:
+            for key in found:
+                del meta[key]
+            if not meta:
+                del tool["_meta"]
+            text = (f"removed {keys} from the _meta of the tool '{label}' (a page for the client to show): the "
+                    f"extension was not agreed (--allow-extension {protocol.APPS_EXTENSION} lets it through)")
+        self._report_once(text, "apps", label)
 
     def _note_opaque_shares(self, tools: list[Any]) -> None:
         """Record when two or more tools of the list carry opaque tokens (detector.opaque_tokens) in their definitions.

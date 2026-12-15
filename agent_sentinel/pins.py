@@ -141,7 +141,9 @@ it a pin and the proxy restarts. The baseline of a list is written:
 
 * when the pins file read at startup already holds a pin of any list, or of
   the instructions: the server was listed by an earlier run, so every list
-  of it has its baseline, an empty one included;
+  of it has its baseline, an empty one included, and so do the
+  instructions: instructions such a server sends for the first time are
+  held back too (check_instructions);
 * otherwise, once this run has seen that list to its end (close_baseline:
   a reply without a nextCursor). Until then its entries are pinned as
   before, so the first listing, every page of it, builds the baseline.
@@ -1104,6 +1106,7 @@ class ToolPins:
         # The lists whose baseline is written (see "New entries"): all of them when the file was read with a pin.
         listed_before = self._pins.instructions is not None or any(self._pins.lists.values())
         self._baselines: set[str] = set(PINNED_LISTS) if listed_before else set()
+        self._listed_before = listed_before
         # The catalog (see "The catalog"): the names each list is compared with when it is next seen to its end
         # (None: nothing to compare with, a first listing), and the names seen since it was last seen to its end.
         self._catalog: dict[str, set[str] | None] = {
@@ -1252,12 +1255,21 @@ class ToolPins:
             return CHANGED
 
     def check_instructions(self, text: str) -> str:
-        """Compare the server's instructions with their pin: SAME, CHANGED or NEW (now pinned)."""
+        """Compare the server's instructions with their pin: SAME, CHANGED, NEW (now pinned) or WITHHELD.
+
+        WITHHELD is instructions seen for the first time when the pins file
+        was read with pins (the server was listed by an earlier run, without
+        them), with withhold_new: clients put them in the system prompt, so
+        they are held back like a new tool (see "New entries").
+        """
         if not self._enabled:
             return SAME
         definition = {INSTRUCTIONS: text}
         sha = fingerprint(definition)
         with self._lock:
+            if self._pins.instructions is None and self._withhold_new and self._listed_before:
+                self._note_pending(INSTRUCTIONS, None, definition, sha)
+                return WITHHELD
             if self._pins.instructions is None:
                 self._pins.instructions = self._new_pin(definition, INSTRUCTIONS, None)
                 return NEW

@@ -125,6 +125,12 @@ IMPLEMENTED_EXTENSIONS: frozenset[str] = frozenset()
 # know, and reports a tool whose schema uses the keyword. Read from "Exploring File Uploads and Downloads in
 # MCP" (https://blog.modelcontextprotocol.io/posts/exploring-file-uploads-and-downloads-in-mcp/, 2026-11-10).
 FILES_EXTENSION = "io.modelcontextprotocol/files"
+# MCP Apps (SEP-1865): a tool names, in its _meta, a ui:// resource the client renders as an interactive page
+# for it ("ui", with "resourceUri"; earlier "ui/resourceUri"), as the OpenAI Apps SDK did before it with
+# "openai/outputTemplate". Unless --allow-extension names the extension, the proxy removes these keys from
+# each listed tool (proxy._clean_ui_metadata), as the extension was removed from the capabilities.
+APPS_EXTENSION = "io.modelcontextprotocol/ui"
+APPS_META_KEYS = ("ui", "ui/resourceUri", "openai/outputTemplate")
 FILE_ARGUMENT_KEYWORD = "x-mcp-file"
 MAX_FILE_ARGUMENT_NODES = 100_000  # objects and lists of one schema read for FILE_ARGUMENT_KEYWORD
 MAX_FILE_ARGUMENTS_SHOWN = 4
