@@ -2,6 +2,21 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.51.0 (2026-12-15)
+
+This release has the command reader read four more forms. Everything written by 0.50.0 keeps working.
+
+### New
+
+- **`find` writing to a file** (command reader): `find . -fprint .claude/settings.json` (also `-fprintf`, `-fprint0` and `-fls`) is `config_write` when the file is a protected one. Until now it was read as a read of that file.
+- **A download the same line runs** (command reader): `curl -o x.sh URL && sh x.sh`, `curl -O URL; ./x.sh`, `wget URL && python i.py` and `Invoke-WebRequest URL -OutFile a.ps1; ./a.ps1` are `install`, as `curl URL | sh` is. A download that is only unpacked or read stays `network`.
+- **A command in an array subscript** (command reader): `test -v 'a[$(cmd)]'`, `[[ -v 'a[$(cmd)]' ]]`, `printf -v`, `read`, `unset` and `declare` given such a name are `obfuscation`: bash runs the command when it reads the name, single quotes or not.
+- **Password managers** (command reader): `op read`, `op item get`, `pass show`, `gopass show`, `vault kv get`, `vault read`, `security find-generic-password -w` (and `find-internet-password`, `dump-keychain -d`), `secret-tool lookup`, `keyring get`, `bw get`, `lpass show` and `doppler secrets` are `secret_read`, as `gh auth token` is.
+
+### Changes that may need action
+
+- `claude-code-strict` refuses `secret_read`, so an agent that fetched a secret with `vault kv get` or `op read` is now refused there; under the other templates the call is marked `private` and what follows it to a network is judged by the flow rule.
+
 ## 0.50.0 (2026-12-15)
 
 This release keeps a guarded agent from writing the start-up files of other coding agents. Everything written by 0.49.0 keeps working.

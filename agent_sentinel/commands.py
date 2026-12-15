@@ -6355,6 +6355,7 @@ def _findings(commands: list[_Command], values: dict[str, list[str]], folder: st
             found.append(_finding(INSTALL, command, f"program '{command.program}' runs a command's output"))
     found.extend(_writes_after_changing_folder(commands, values))
     found.extend(_runs_what_it_wrote(commands))
+    found.extend(_runs_what_it_downloaded(commands))
     if folder:
         found.extend(_run_in_folder(commands, values, folder))
     yield from found
@@ -6566,6 +6567,8 @@ def _runs_what_it_wrote(commands: list[_Command]) -> list[Finding]:
             targets.extend(_write_targets(command.words))
         elif command.program == "git":
             targets.extend(_git_output_files(list(command.words)))
+        elif command.program == "find":
+            targets.extend(_find_output_files(list(command.words)))
         written.update(_plain_path(target) for target in targets if target.lower() not in _NOT_FILES)
     if not written:
         return []
@@ -6573,6 +6576,60 @@ def _runs_what_it_wrote(commands: list[_Command]) -> list[Finding]:
         for word in (_script_of(command), command.written):
             if word and _plain_path(word) in written:
                 return [_finding(OBFUSCATION, command, f"it runs '{word}', which this command line writes")]
+    return []
+
+
+_FIND_OUTPUT_OPTIONS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
+
+
+def _find_output_files(words: list[str]) -> list[str]:
+    """The files GNU find writes what it finds to: the word after -fprint, -fprint0, -fprintf or -fls."""
+    return [words[at + 1] for at, word in enumerate(words[:-1]) if word in _FIND_OUTPUT_OPTIONS]
+
+
+_CURL_OUTPUT_OPTIONS = frozenset({"-o", "--output"})
+_WGET_OUTPUT_OPTIONS = frozenset({"-O", "--output-document"})
+_URL_FILE_NAME = LazyPattern(r"^[A-Za-z][A-Za-z0-9+.-]*://[^?#]*/([^/?#]+)(?:[?#].*)?$")
+
+
+def _downloaded_files(command: _Command) -> list[str]:
+    """The files a download writes, as far as the line names them: curl -o FILE (and -O, which keeps the URL's
+    last part), wget -O FILE (and wget alone, which keeps it too), Invoke-WebRequest -OutFile FILE."""
+    program, words = command.program, list(command.words)
+    if program not in _DOWNLOADERS:
+        return []
+    files = []
+    named = _CURL_OUTPUT_OPTIONS if program == "curl" else _WGET_OUTPUT_OPTIONS if program in ("wget", "wget2") else (
+        frozenset({"-outfile", "-o"}) if program in ("iwr", "irm", "invoke-webrequest", "invoke-restmethod")
+        else frozenset({"-o", "--out", "--output"}))
+    for at, word in enumerate(words):
+        key = word.lower() if command.shell == "powershell" else word
+        if (key in named or program == "curl" and re.fullmatch(r"-[A-Za-z]+o", word)) and at + 1 < len(words):
+            files.append(words[at + 1])  # also curl's -sSLo FILE, a group of short options that ends in -o
+        elif "=" in word and word.partition("=")[0] in named:
+            files.append(word.partition("=")[2])
+        elif program == "curl" and word.startswith("-o") and not word.startswith("--") and len(word) > 2:
+            files.append(word[2:])
+    keeps_name = program in ("wget", "wget2", "aria2c") and not files or program == "curl" and any(
+        word in ("-O", "--remote-name", "--remote-name-all") or re.fullmatch(r"-[A-Za-z]*O[A-Za-z]*", word)
+        for word in words)
+    if keeps_name:
+        for word in words:
+            found = _URL_FILE_NAME.match(word)
+            if found:
+                files.append(found.group(1))
+    return [name for name in files if name and name != "-"]
+
+
+def _runs_what_it_downloaded(commands: list[_Command]) -> list[Finding]:
+    """curl -o x.sh https://...; sh x.sh (or ./x.sh, python x.py) runs a program the line fetched: install, as
+    a download piped into a shell is."""
+    fetched: set[str] = set()
+    for command in commands:
+        for word in (_script_of(command), command.written):
+            if word and fetched and _plain_path(word) in fetched:
+                return [_finding(INSTALL, command, f"it runs '{_shortened(word)}', which this command line downloads")]
+        fetched.update(_plain_path(name) for name in _downloaded_files(command))
     return []
 
 
@@ -6948,6 +7005,18 @@ _CREDENTIAL_PRINTERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] =
     ("aws", ("sts", "get-session-token"), ()),
     ("git", ("credential", "fill"), ()),
     ("kubectl", ("config", "view"), ("--raw", "--flatten")),
+    # Since 0.51 the commands of password managers and key stores that print a stored secret: 1Password's
+    # `op read` and `op item get`, `pass show` and `gopass show`, Vault's `kv get` and `read`, the macOS
+    # keychain's find-generic-password and find-internet-password with -w or -g (which print the password)
+    # and dump-keychain -d, libsecret's `secret-tool lookup`, Python keyring's `keyring get`, Bitwarden's
+    # `bw get`, LastPass' `lpass show` and Doppler's `doppler secrets`.
+    ("op", ("read",), ()), ("op", ("item", "get"), ()),
+    ("pass", ("show",), ()), ("gopass", ("show",), ()),
+    ("vault", ("kv", "get"), ()), ("vault", ("read",), ()),
+    ("security", ("find-generic-password",), ("-w", "-g")), ("security", ("find-internet-password",), ("-w", "-g")),
+    ("security", ("dump-keychain",), ("-d",)),
+    ("secret-tool", ("lookup",), ()), ("keyring", ("get",), ()), ("bw", ("get",), ()), ("lpass", ("show",), ()),
+    ("doppler", ("secrets",), ()),
 )
 _CREDENTIAL_PRINTER_PROGRAMS = frozenset(name for name, _, _ in _CREDENTIAL_PRINTERS)
 # The options of these programs that take a value as the next word, which is then no word of the command:
@@ -7224,6 +7293,10 @@ def _config_write(command: _Command, earlier: list[_Command], values: dict[str, 
             if other.program == "find" and _find_may_reach_protected(other.words) or any(
                     _protected(word, other.shell, values) for word in other.words):
                 return f"program '{program}' with names from '{other.program}', which may be protected files"
+    if program == "find":
+        for written in _find_output_files(list(words)):
+            if _protected(written, shell, values):
+                return f"'find' writing its output to '{_shortened(written)}'{_short_note(written)}"
     if program == "git":
         for written in _git_output_files(list(words)):
             if _protected(written, shell, values):
@@ -7337,6 +7410,8 @@ def _persistence(command: _Command, earlier: list[_Command], values: dict[str, l
         places.extend(_write_targets(words))
     elif program == "git":
         places.extend(_git_output_files(list(words)))
+    elif program == "find":
+        places.extend(_find_output_files(list(words)))
     for word in places:
         if any(_AUTOSTART_FOLDER.search(spelling) for spelling in _spellings(word)):
             return f"a write to '{_shortened(word)}', a folder whose programs start by themselves"
@@ -7731,10 +7806,24 @@ def _agent_option(word: str, options: tuple[str, ...]) -> str | None:
 _PROMPT_EXPANSION = LazyPattern(r"\$\{[^{}]{0,200}@P\}")
 
 
+# Bash builtins that take a variable's NAME and evaluate an array subscript in it as arithmetic, which runs a
+# command substitution written there even inside single quotes: test -v 'a[$(cmd)]', printf -v, read, unset,
+# declare and its kin, let, wait -p, mapfile (the bash manual's "Arrays" and "Shell Arithmetic").
+_SUBSCRIPT_EVALUATORS = frozenset({"test", "[", "[[", "printf", "read", "unset", "declare", "typeset", "local",
+                                   "export", "readonly", "let", "wait", "mapfile", "readarray", "getopts"})
+_EVALUATED_SUBSCRIPT = LazyPattern(r"^[A-Za-z_]\w*\[[^\]]*(?:\$\(|`)")
+
+
 def _obfuscation(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     program, words = command.program, command.words
     if program == "eval":
         return "program 'eval'"
+    # "[[ -v 'a[$(cmd)]' ]]" is read without its "[[": its words end with "]]".
+    if command.shell == "bash" and (program in _SUBSCRIPT_EVALUATORS or words[-1:] == ("]]",)):
+        for word in words:
+            if _EVALUATED_SUBSCRIPT.search(word):
+                return (f"program '{program}' given '{_shortened(word)}': bash runs the command in an array "
+                        "subscript when it reads the name")
     if program in ("iex", "invoke-expression"):
         return f"program '{program}'"
     if program in _POWERSHELLS:

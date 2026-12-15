@@ -5803,7 +5803,8 @@ class ADoubleSlashWordThatIsNoShare(unittest.TestCase):
                      "aws ssm get-parameter --name //app/prod/db_host",
                      "az role assignment list --scope //subscriptions/0000/resourceGroups/rg",
                      "gn desc out/Default //chrome/browser:browser", "ibazel run //app/web:dev",
-                     "buildozer 'add deps //lib/util:strings' //app/main:lib", "vault kv get //secret/app/config",
+                     "buildozer 'add deps //lib/util:strings' //app/main:lib", "vault kv list //secret/app",  # (kv get prints a secret: secret_read since 0.51)
+                    
                      "bazel build //src/main:app", "bazel test //pkg:target", "bazel query //pkg/...",
                      "mytool //pkg:target"):
             with self.subTest(text=text):
