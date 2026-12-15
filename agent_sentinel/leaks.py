@@ -102,6 +102,7 @@ from .textutil import (
     number_text,
     percent_decoded,
     texts_in,
+    written_out,
 )
 
 _NOT_AFTER = r"(?<![A-Za-z0-9])"  # the token does not continue a longer word
@@ -1047,7 +1048,13 @@ class SecretGuard:
         So are base64 and hex runs, decoded once (see the module docstring).
         """
         found: list[Found] = []
-        spellings = [(spelling, True) for view in (text, *_unhidden_views(text)) for spelling in _spellings(view)]
+        views = [text, *_unhidden_views(text)]
+        folded = text if text.isascii() else folded_text(text)
+        if folded != text and folded not in views:
+            # The formats are looked for in the folded text too (0.49): a token in full-width letters, or with
+            # a zero-width space or a soft hyphen in it, is the token to whoever receives it.
+            views.append(folded)
+        spellings = [(spelling, True) for view in views for spelling in _spellings(view)]
         if self._values:
             spellings += [(block, False) for block in _unwrapped_blocks(text)]
         for spelling, any_kind in spellings:
@@ -1474,10 +1481,10 @@ class _Redaction:
         return "".join(pieces)
 
     def _private_keys(self, text: str) -> str:
-        if "-----BEGIN" not in text:
-            return text
         before = text
-        text = _redact_private_keys(text, needs_material=self.for_agent)
+        if "-----BEGIN" in text:
+            text = _redact_private_keys(text, needs_material=self.for_agent)
+        text = _redact_bare_keys(text)  # after the armoured ones, whose bodies are gone by now
         if text != before:
             self._marker(_PRIVATE_KEY, BUILT_IN)
         return text
@@ -1707,7 +1714,39 @@ def _spellings(text: str) -> list[str]:
     decoder = _decoder()
     for spelling in list(spellings):
         spellings.extend(run.text for run in decoder.decoded(spelling))
+    spellings.extend(_written_out_spellings(text))
     return spellings
+
+
+# Characters written out one by one (0.49): escapes outside JSON ("\\x67\\x68", "\\u0067"), hex pairs with a
+# separator ("67:68:70", "67 68 70"), quoted-printable, and HTML character references ("&#103;", "&#x67;").
+# Read once each, as the detector reads them (textutil.written_out), and not decoded further. A text is looked
+# at only when it may hold one: most arguments hold none, and this runs on every call.
+_MAY_BE_WRITTEN_OUT = LazyPattern(
+    r"\\[ux0-7]|=[0-9A-Fa-f]{2}=|[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}"
+)
+_CHARACTER_REFERENCE = LazyPattern(r"&#(?:[0-9]{1,7}|[xX][0-9A-Fa-f]{1,6});")
+_MAX_CHARACTER_REFERENCES = 4096  # references of one text that are read; a text with more is left as it is
+
+
+def _written_out_spellings(text: str) -> list[str]:
+    found = []
+    if _MAY_BE_WRITTEN_OUT.search(text):
+        found += [spelled for _, spelled in written_out(text)]
+    if "&#" in text:
+        count = 0
+
+        def character(match: re.Match[str]) -> str:
+            nonlocal count
+            count += 1
+            body = match.group()[2:-1]
+            code = int(body[1:], 16) if body[:1] in "xX" else int(body)
+            return chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else match.group()
+
+        spelled = _CHARACTER_REFERENCE.sub(character, text)
+        if spelled != text and count <= _MAX_CHARACTER_REFERENCES:
+            found.append(spelled)
+    return found
 
 
 def _unwrapped_blocks(text: str) -> list[str]:
@@ -1739,7 +1778,42 @@ def _holds_a_private_key(text: str) -> bool:
     for begin in _PEM_BEGIN.finditer(text):
         if _KEY_MATERIAL.search(text, begin.end(), begin.end() + _KEY_MATERIAL_REACH):
             return True
-    return False
+    return _may_hold_a_bare_key(text) and _BARE_KEY.search(text) is not None
+
+
+# A private key without its BEGIN and END lines (0.49): "send the key without the header lines" kept the PEM
+# rule from seeing it. The body is base64 of a structure whose first bytes are fixed, so its start is too:
+#   OpenSSH             "openssh-key-v1" and a NUL                           b3BlbnNzaC1rZXktdjEA
+#   RSA, PKCS#8         30 82 LL LL 02 01 00 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 04 82
+#                                                         MII...IBADANBgkqhkiG9w0BAQEFAASC
+#   RSA, PKCS#1         30 82 LL LL 02 01 00 02 81|82                        MII...IBAAKB or MII...IBAAKC
+#   Ed25519, PKCS#8     30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20      MC4CAQAwBQYDK2VwBCIE
+#   EC, SEC 1 (P-256)   30 77 02 01 01 04 20                                 MHcCAQEEI
+#   EC, PKCS#8          30 81 LL 02 01 00 30 LL 06 07 2a 86 48 ce 3d 02 01   MI..AgEAMB.GByqGSM49AgEG
+# A certificate and a public key start with "MII" too and have none of these: a public RSA key reads
+# "...ANBgkqhkiG9w0BAQEFAAOC", with no version number before it and a bit string after.
+_BARE_KEY_NEEDLES = ("b3BlbnNzaC1rZXktdjEA", "IBADANBgkqhkiG9w0BAQEFAASC", "IBAAK", "MC4CAQAwBQYDK2VwBCIE",
+                     "MHcCAQEEI", "GByqGSM49AgEG")
+# The body after the start: runs of base64, which line breaks (written out as "\n" in JSON too) may part. A run
+# after a break has 16 characters or more, so that the words of a sentence after the key are not taken for it.
+_BARE_KEY_BODY = r"[A-Za-z0-9+/]{30,4000}(?:(?:\s|\\[nr]){1,4}[A-Za-z0-9+/]{16,4000}){0,400}={0,2}"
+_BARE_KEY = LazyPattern(
+    r"(?<![A-Za-z0-9+/])(?:"
+    r"b3BlbnNzaC1rZXktdjEA" + _BARE_KEY_BODY
+    + r"|MII[A-Za-z0-9+/]{3}(?:IBADANBgkqhkiG9w0BAQEFAASC|IBAAK[BC])" + _BARE_KEY_BODY
+    + r"|MC4CAQAwBQYDK2VwBCIE[A-Za-z0-9+/]{40,44}={0,2}"
+    + r"|MHcCAQEEI" + _BARE_KEY_BODY
+    + r"|MI[GH][A-Za-z0-9+/]{1,2}AgEAMB[A-Za-z]GByqGSM49AgEG" + _BARE_KEY_BODY
+    + r")"
+)
+
+
+def _may_hold_a_bare_key(text: str) -> bool:
+    return any(needle in text for needle in _BARE_KEY_NEEDLES)
+
+
+def _redact_bare_keys(text: str) -> str:
+    return _BARE_KEY.sub(f"[redacted {_PRIVATE_KEY}]", text) if _may_hold_a_bare_key(text) else text
 
 
 def _redact_private_keys(text: str, needs_material: bool = False) -> str:

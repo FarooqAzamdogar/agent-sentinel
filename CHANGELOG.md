@@ -2,6 +2,16 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.49.0 (2026-12-15)
+
+This release has the secret guard read more spellings of a key. Everything written by 0.48.0 keeps working.
+
+### New
+
+- **A private key without its header lines** (secret guard): the base64 body of an OpenSSH, RSA (PKCS#8 and PKCS#1), Ed25519 or EC private key is a private key, told by the fixed characters such a body starts with, on one line, wrapped, or with `\n` written out as in JSON. It is refused in a call and replaced in results and in the audit log. A certificate and a public key are left alone.
+- **Token formats in the folded text** (secret guard): a GitHub token (or any other built-in format) in full-width or mathematical letters, or with a zero-width space, a soft hyphen or a word joiner inside it, is found. Until now only known values and canaries were.
+- **Token formats written out character by character** (secret guard): `\x67\x68...`, `\u0067...` outside JSON, hex pairs with a separator (`67:68:70`, `67 68 70`, `0x67, 0x68`), quoted-printable and HTML character references (`&#103;`, `&#x67;`).
+
 ## 0.48.0 (2026-12-15)
 
 This release names the programs an agent sends data out with, reads the code given inline to an interpreter, and closes a way to hide bytecode from `scan-repo`. Everything written by 0.47.0 keeps working.
