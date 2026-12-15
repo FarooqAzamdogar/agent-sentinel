@@ -20,7 +20,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 
 Every tool (each command, each hook host, the library, the GitHub Action and the pre-commit hook), each run on a real-world example, with the output it printed: https://farooqazamdogar.github.io/agent-sentinel/#tools. `python tests/tool_examples.py` runs them all again in a temporary folder and says what each gave.
 
-> **Status: early version (0.45.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.46.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 Not to be confused with "AgentSentinel", a research system from a 2025 paper that monitors agents with a language model. This project uses no model: every check is a rule you can read and test.
 
@@ -742,8 +742,8 @@ It adds one handler for eight events: SessionStart, PreToolUse, PostToolUse, Pos
 | `--audit-required` | Block every call whose audit record cannot be written. |
 | `--audit-max-bytes BYTES` | Start a new log file past about this size (65536 to 268435456). Nothing is deleted. |
 | `--scan-all-results` | Scan what every tool returns, not only web and MCP tools. |
-| `--scan-subagent-reports` | Also scan a subagent's report (`Agent`, `SubagentHandback`). A flagged report stops the whole agent, so this is off by default. Not together with `--scan-all-results`. |
-| `--scan-network-output` | Also scan what a `Bash` or `PowerShell` command printed, but only for a command the reader classes `network` (or cannot read). A flagged output stops the whole agent, so this is off by default. Not together with `--scan-all-results`, which scans every output already. |
+| `--scan-subagent-reports` | Also scan a subagent's report (`Agent`, `SubagentHandback`). A flagged report stops the agent it ran in (inside a subagent, only that subagent), so this is off by default. Not together with `--scan-all-results`. |
+| `--scan-network-output` | Also scan what a `Bash` or `PowerShell` command printed, but only for a command the reader classes `network` (or cannot read). A flagged output stops the agent it ran in (inside a subagent, only that subagent), so this is off by default. Not together with `--scan-all-results`, which scans every output already. |
 | `--managed` | Write the hooks as a managed-settings file to `--out FILE`, for an administrator to put in place. Not together with `--settings` or `--apply`. See [A managed install](#a-managed-install). |
 | `--out FILE` | With `--managed`: the new file to write. Never one of the places Claude Code reads managed settings from, and never over a file that exists. |
 
@@ -980,7 +980,7 @@ The second command shows the change and writes nothing. The third writes agent-s
 
 ### The copilot template
 
-`agent-sentinel init --template copilot` writes a policy with Copilot's tool names. The table of tools it knows is dated 2026-12-03 (`templates.COPILOT_DOCUMENTED_TOOLS`) and a test holds the template to it.
+`agent-sentinel init --template copilot` writes a policy with Copilot's tool names. The table of tools it knows is dated 2026-12-15 (`templates.COPILOT_DOCUMENTED_TOOLS`) and a test holds the template to it.
 
 | Tool | What the template does |
 |---|---|
@@ -989,6 +989,7 @@ The second command shows the change and writes nothing. The third writes agent-s
 | `create`, `edit`, `str_replace_editor`, `apply_patch` | Asked about, every time: the template cannot tell which argument is the file. Refused when any argument names the code agent-sentinel runs from, or what the baseline protects. |
 | `web_fetch` | Asked about. Refused for this machine and the local network. |
 | `web_search`, `task`, `ask_user`, `update_todo` | Allowed. A subagent's own tool calls come to the hooks one by one. |
+| `run_program` | Asks (since 0.46). It runs a program that calls other tools, in the Copilot CLI when programmatic tool calling is on. Its arguments are not documented, so the program's text is not read; each call the program makes comes to the hooks as any other. |
 | MCP tools and every other tool | No rule, so the default refuses it. Add a rule under the name the audit log shows, or protect the server with `wrap`. |
 
 Because "ask" is a refusal in the cloud agent and in autopilot mode (Copilot CLI 1.0.97 and later), this template lets no file be written there. Change a rule's `"action"` to `"allow"` where you accept that. A result that holds a secret reaches the model with the secret replaced, and once untrusted content and private data have both been read, nothing more is sent out.
@@ -2362,7 +2363,7 @@ The proxy speaks stdio. A remote server (an entry with `url`, or `serverUrl` for
 agent-sentinel wrap --client cursor --policy ~/.agent-sentinel/policy.json --bridge
 ```
 
-After the proxy's `--`, the entry starts `npx -y mcp-remote@0.17.1 https://mcp.example.com/mcp --transport http-first`. Without `--bridge`, `wrap` leaves remote entries alone, as before.
+After the proxy's `--`, the entry starts `npx -y mcp-remote@0.18.1 https://mcp.example.com/mcp --transport http-first`. Without `--bridge`, `wrap` leaves remote entries alone, as before.
 
 What the bridge adds: every message between the client and the remote server goes through the proxy, as for a local server. The policy, the injection checks, the pins and the audit log apply to it.
 
@@ -2384,7 +2385,7 @@ What is bridged. Anything else is skipped, with a line that says why, and stays 
 
 `AGENT_SENTINEL_BRIDGE` in the entry's `"env"` marks it as written by `wrap --bridge`. `unwrap` reads it and gives back the remote entry exactly as it was. If the bridged entry was changed since, `unwrap` gives back its command, the bridge's, as it does for any wrapped entry, and says so; the backup `wrap` made holds the original. An entry that starts mcp-remote behind the proxy without the mark (written by hand) is judged as any wrapped server.
 
-`doctor` and `clients` say **protected, through the bridge mcp-remote 0.17.1** with the address, any credential in it removed. `doctor --format json` gives such a server the status `bridged` and a `bridge` key (package, spec, version, address, protected), and its summary a `bridged` count. A bridge that is not pinned or has an advisory is a `[fail]` with the rule `doctor.server-bridge`.
+`doctor` and `clients` say **protected, through the bridge mcp-remote 0.18.1** with the address, any credential in it removed. `doctor --format json` gives such a server the status `bridged` and a `bridge` key (package, spec, version, address, protected), and its summary a `bridged` count. A bridge that is not pinned or has an advisory is a `[fail]` with the rule `doctor.server-bridge`.
 
 ## Checking how a server is started
 
@@ -2900,6 +2901,7 @@ One JSON object per line. For example, a blocked call (the two hashes are shorte
 | `answer_seconds` | On an `approval` record of the proxy, since 0.8.0: how long the approver took to answer, in seconds to the millisecond, counted from when the question was put to it. Absent when no answer of the approver's came (the time ran out, it failed, nobody was asked). It decides nothing; `report` counts the approvals that came in under 3 seconds. |
 | `call_digest` | On the two records of a call that waits for a person (the `call` record with action `ask`, and the `approval` record): the digest of that call, as the proxy's question shows it. The first 16 hex characters of the SHA-256 of the tool's name and the arguments: see [Asking a person](#asking-a-person-approval). |
 | `mcp_source` | Hook mode, on the records of an MCP tool's call and output: where Claude Code says the tool's server is configured (`user`, `project`, `plugin` ...), `(none)` when it named no source (Claude Code older than v2.1.274), or `(unreadable)`. See [Where an MCP server comes from](#where-an-mcp-server-comes-from). |
+| `agent_id`, `agent_type`, `parent_agent_id` | Hook mode, since 0.46, on the records of a call made inside a subagent: which subagent it was, as Claude Code (`agent_id`, `agent_type`) or Copilot (`agentId`, `agentType`, `parentAgentId`) names it. Made printable and cut to 200 characters. Absent for the main agent. Recorded, never judged: a subagent's definition can come from a repository and choose its own name. |
 | `hook_event`, `command_name`, `command_source`, `invoked_by` | Hook mode, on the records of a shell command that a skill or a command ran while it loaded: `hook_event` is `PreSkillShellCommand`, and the others say which skill or command it was, where that comes from and who invoked it, as Claude Code names them. |
 | `redacted` | The kinds of secret replaced in a result, never the values. |
 | `findings` | What the scanner found: the rule, its severity and a short excerpt. An excerpt that starts `[joined]` was found across two results; `[invisible]` in hidden text. |

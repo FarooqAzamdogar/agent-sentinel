@@ -206,6 +206,7 @@ def read_named_event(data: bytes, named: str | None) -> dict[str, Any]:
     if named == SESSION_START:
         read["source"] = hosts.text_field(event, "source", MAX_SOURCE_CHARS, named)
         return read
+    read.update(hosts.agent_fields(event))  # which subagent the call was made in, for the audit record
     read["tool_name"] = hosts.text_field(event, "toolName", MAX_TOOL_NAME_CHARS, named)
     if "toolArgs" not in event:
         raise MalformedEvent("the event has no toolArgs", named)
@@ -393,6 +394,7 @@ ADAPTER = hosts.Adapter(
     exit_block=EXIT_BLOCK,
     new_session_sources=NEW_SESSION_SOURCES,
     deadline_seconds=DEADLINE_SECONDS,
+    origin=hosts.agent_fields,
 )
 
 

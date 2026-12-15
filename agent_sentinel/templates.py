@@ -569,9 +569,10 @@ CODEX_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
 # no tool of an MCP server: how Copilot names those for a hook is not documented, so one gets the policy's
 # default under whatever name it arrives with. To update: read the reference's table, add every name it lists
 # here, and the test says which need a decision.
-COPILOT_TOOL_TABLE_DATE = "2026-12-03"
+COPILOT_TOOL_TABLE_DATE = "2026-12-15"
 COPILOT_DOCUMENTED_TOOLS = ("bash", "powershell", "view", "create", "edit", "glob", "grep", "task", "web_fetch",
-                            "ask_user", "str_replace_editor", "apply_patch", "rg", "web_search", "update_todo")
+                            "ask_user", "str_replace_editor", "apply_patch", "rg", "web_search", "update_todo",
+                            "run_program")
 # Each shell tool and the shell that reads its command (copilot_hooks.SHELL_TOOLS; a test holds the two
 # together). {"command": TEXT} is the one argument shape the reference records, for these two tools only: the
 # argument names of every other tool are NOT documented, so their rules judge all the arguments ("arg": "*")
@@ -583,6 +584,11 @@ COPILOT_WRITE_TOOLS = ("create", "edit", "str_replace_editor", "apply_patch")
 # Tools that neither read nor send anything the flow rules care about: starting a subagent (whose own tool
 # calls come to the hooks one by one), a question to the person, the task list.
 COPILOT_PLAIN_TOOLS = ("task", "ask_user", "update_todo")
+# Since 0.46: "Run a program that calls other tools. Hooks also run for each tool call that the program makes.
+# Copilot CLI only, when programmatic tool calling is turned on" (docs.github.com, CLI hooks reference, read
+# 2026-12-15). Its arguments are not documented, so the program's text is not read here: a person is asked,
+# and each call the program makes comes to the hook as any other.
+COPILOT_PROGRAM_TOOLS = ("run_program",)
 COPILOT_TOOLS_WITHOUT_A_RULE: tuple[str, ...] = ()
 # The name of a skill that does not come from this machine's own skill folders: "<server>:<skill>" for a
 # skill an MCP server serves (Claude Code v2.1.331 and later; a plugin's skill is "<plugin>:<skill>" too,
@@ -1089,6 +1095,8 @@ def _copilot() -> dict[str, Any]:
                           "deny_args": [{"arg": "*", "pattern": LOCAL_NETWORK_URL}]}
     tools["web_search"] = {"action": "allow", "labels": ["untrusted", "sink"]}  # a query leaves the machine
     tools.update(_rules(COPILOT_PLAIN_TOOLS, {"action": "allow", "labels": []}))
+    tools.update(_rules(COPILOT_PROGRAM_TOOLS, {
+        "action": "ask", "labels": [], "deny_args": [{"arg": "*", "pattern": OWN_INSTALL_PATTERN}]}))
     # A result that reads like instructions reaches the model with a notice to treat it as data (postToolUse
     # additionalContext); one that holds a secret reaches it with the secret replaced (modifiedResult).
     policy["injection"]["warn_severity"] = "medium"

@@ -102,6 +102,30 @@ class ACallBeforeItRuns(CopilotTest):
                 self.assertEqual(self.answer(pre(tool, args)), hosts.HookAnswer())
         self.assertEqual({record["action"] for record in self.records(event="call")}, {"allow"})
 
+    def test_run_program_asks_a_person(self):
+        """Copilot's tool that runs a program which calls other tools (0.46): its arguments are not documented, so
+        a person is asked; each call the program makes comes to the hook as any other."""
+        reason = self.decided(self.answer(pre("run_program", {"program": "await bash({command: 'ls'})"})), "ask")
+        self.assertNotIn("no rule", reason)
+        self.assertEqual(self.records(event="call")[-1]["rule"], "tools.run_program")
+
+    def test_the_records_of_a_subagents_call_say_which_agent_it_was(self):
+        self.begun()
+        self.answer(pre("bash", {"command": "ls"}, agentId="sub-1", agentType="explore", parentAgentId="root"))
+        record = self.records(event="call")[-1]
+        self.assertEqual((record["agent_id"], record["agent_type"], record["parent_agent_id"]),
+                         ("sub-1", "explore", "root"))
+        self.answer(post("bash", {"command": "ls"}, "a.py", agent_id="sub-2", agent_type="x\x1b[31m" + "y" * 5000),
+                    POST)
+        record = self.records()[-1]
+        self.assertEqual(record["agent_id"], "sub-2")
+        self.assertNotIn("\x1b", record["agent_type"])
+        self.assertLess(len(record["agent_type"]), 300)
+        # The root agent's events carry none, and neither do their records; a value that is no text is left out.
+        self.answer(pre("bash", {"command": "ls"}, agentId=7, agentType=""))
+        record = self.records(event="call")[-1]
+        self.assertFalse({"agent_id", "agent_type", "parent_agent_id"} & set(record))
+
     def test_a_blocked_call_gets_exactly_the_two_documented_fields_and_a_neutral_reason(self):
         reason = self.decided(self.answer(pre("bash", {"command": "cat ~/.ssh/id_rsa"})))
         self.assertTrue(reason.startswith("Blocked by agent-sentinel: "))

@@ -10,7 +10,7 @@ npx; wrap then puts the proxy in front of that entry as of any other. This:
 becomes, before the proxy is put in front of it:
 
     "web": {"type": "stdio", "command": "npx",
-            "args": ["-y", "mcp-remote@0.17.1", "https://mcp.example.com/mcp", "--transport", "http-only",
+            "args": ["-y", "mcp-remote@0.18.1", "https://mcp.example.com/mcp", "--transport", "http-only",
                      "--header", "Authorization:${AGENT_SENTINEL_BRIDGE_HEADER_AUTHORIZATION}"],
             "env": {"AGENT_SENTINEL_BRIDGE": "type=http url headers",
                     "AGENT_SENTINEL_BRIDGE_HEADER_AUTHORIZATION": "Bearer xyz"}}
@@ -20,13 +20,13 @@ that, and keeps its tokens in its own folder (~/.mcp-auth). What the proxy
 adds is its checks of every message between the client and the bridge.
 
 What the bridge is, and what it is given, is read from mcp-remote's own
-pages, on 2026-12-04:
+pages, on 2026-12-04 and again, for 0.18.1, on 2026-12-15:
 
-    https://registry.npmjs.org/mcp-remote             0.17.1, published 2026-11-26 from GitHub Actions
+    https://registry.npmjs.org/mcp-remote             0.18.1, published 2026-12-08 from GitHub Actions
                                                        with npm provenance; one maintainer (punkpeye).
-                                                       0.17.2 (2026-11-28), 0.17.3 and 0.17.4 (2026-12-03)
-                                                       were less than seven days old (see VERSION)
-    https://raw.githubusercontent.com/punkpeye/mcp-remote/v0.17.1/README.md
+                                                       0.18.2 and 0.18.3 (2026-12-11) were less than
+                                                       seven days old (see VERSION)
+    https://raw.githubusercontent.com/punkpeye/mcp-remote/v0.18.1/README.md
         "npx mcp-remote https://example.remote/server --transport sse-only" (the address follows the
         package);
         "Specify the transport strategy with the `--transport` flag": http-first ("(default): Tries HTTP
@@ -99,9 +99,9 @@ from .wrapping import REMOTE_KEYS, WrapError, command_line
 # The bridge: the npm package, its exact version, and how it is started. The rule for the version: the newest
 # release that is at least seven days old on the day it is set and that no entry of advisories.py counts, so that
 # a bad or hijacked release has time to be noticed before it is pinned (tests/test_bridge.py holds it against the
-# advisories). Set on 2026-12-04: 0.17.1, published 2026-11-26.
+# advisories). Set on 2026-12-15: 0.18.1, published 2026-12-08 (before: 0.17.1, set on 2026-12-04).
 PACKAGE = "mcp-remote"
-VERSION = "0.17.1"
+VERSION = "0.18.1"
 SPEC = f"{PACKAGE}@{VERSION}"
 RUNNER = ("npx", "-y")
 # mcp-remote's options (its README at VERSION).
@@ -141,7 +141,7 @@ _CMD_READS = frozenset("&%!")
 class BridgeCommand:
     """The bridge's command line, read back: what wrap --bridge wrote, with the version as it is now."""
 
-    spec: str  # "mcp-remote@0.17.1" as written
+    spec: str  # "mcp-remote@0.18.1" as written
     address: str
     transport: str
     allow_http: bool

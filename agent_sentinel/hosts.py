@@ -377,6 +377,10 @@ def _policy_change_refusal(adapter: Adapter, settings: HookSettings, firewall: F
     return adapter.policy_changed(name, ref, told)
 
 
+# Which agent a hook fired in, for the audit records of its calls (claude_hooks.agent_fields).
+agent_fields = claude_hooks.agent_fields
+
+
 def _in_claude_codes_names(adapter: Adapter, event: dict[str, Any]) -> dict[str, Any]:
     """An event as claude_hooks.policy_change reads one: a session start under Claude Code's name for it, with
     a source of Claude Code's that says whether the session begins anew. Any other event as it is."""

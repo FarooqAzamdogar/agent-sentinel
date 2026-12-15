@@ -758,6 +758,26 @@ def call_source(event: dict[str, Any]) -> str | None:
     return source_of_call(server.get("source")) if isinstance(server, dict) else None
 
 
+# Which agent a hook fired in, as an audit record carries it (0.46): the subagent's id, its type, and its
+# parent's id. Claude Code sends "agent_id" and "agent_type" ("populated when the hook fires inside a
+# subagent", code.claude.com/docs/en/hooks); Copilot sends "agentId", "agentType" and "parentAgentId", or the
+# snake_case names in its other payload ("Hooks that fire inside a subagent include extra fields in their
+# input", docs.github.com, CLI hooks reference; both read 2026-12-15). Recorded, never judged: a subagent's
+# definition can come from a repository and choose its own name.
+AGENT_FIELDS = (("agent_id", "agentId"), ("agent_type", "agentType"), ("parent_agent_id", "parentAgentId"))
+MAX_AGENT_FIELD_CHARS = 200
+
+
+def agent_fields(event: dict[str, Any]) -> dict[str, str]:
+    """The AGENT_FIELDS an event carries as text, printable and short, under their snake_case names."""
+    fields = {}
+    for name, other in AGENT_FIELDS:
+        value = event.get(name, event.get(other))
+        if isinstance(value, str) and value:
+            fields[name] = printable(value, limit=MAX_AGENT_FIELD_CHARS)
+    return fields
+
+
 def origin_fields(event: dict[str, Any]) -> dict[str, str]:
     """What the audit records of an event's call carry about where it comes from (Firewall.call_origin).
 
@@ -767,9 +787,13 @@ def origin_fields(event: dict[str, Any]) -> dict[str, str]:
     not recorded a second time: it is untrusted text, and the tool's name
     already holds it. A PreSkillShellCommand: "hook_event", so that the
     record is told from a call Claude made, and which skill or command ran
-    it, from where, and who invoked that (printable, and short).
+    it, from where, and who invoked that (printable, and short). Either
+    kind, since 0.46: "agent_id" and "agent_type" when the hook fired inside
+    a subagent (hosts.agent_fields).
     """
     name, fields = event.get("hook_event_name"), {}
+    if name in TOOL_EVENTS or name == PRE_SKILL_SHELL_COMMAND:
+        fields.update(agent_fields(event))
     if name in TOOL_EVENTS:
         server, tool = event.get("mcp_server"), event.get("tool_name")
         if server is not None or (isinstance(tool, str) and is_mcp_tool(tool)):

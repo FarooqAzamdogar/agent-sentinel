@@ -2,6 +2,25 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.46.0 (2026-12-15)
+
+This release follows two changes of the hosts' hook interfaces. Everything written by 0.45.0 keeps working.
+
+### New
+
+- **`run_program`** (`copilot` template): Copilot CLI's tool that runs a program which calls other tools has a rule, `ask`. Without one it fell to the default and was refused. Each call the program makes still comes to the hook.
+- **Which subagent made a call** (audit log, Claude Code and Copilot hooks): the records of a call made inside a subagent carry `agent_id`, `agent_type` and, from Copilot, `parent_agent_id`. Nothing is decided by them.
+- **The bridge** (`wrap --bridge`) starts mcp-remote 0.18.1 (was 0.17.1): the newest release that is seven days old. The releases between them fix the cancelling of a request to a 2026-07-28 server and a call left hanging when a reply stream ends early. An entry bridged by an older agent-sentinel keeps its version until it is wrapped again.
+
+### Corrected
+
+- README and SECURITY said a flagged output "stops the whole agent". Inside a subagent Claude Code stops only that subagent; the documents now say so, and say what still holds (the session's marks).
+- SECURITY now says that a file named with `@` in a Claude Code prompt is read with no hook, and how to close that.
+
+### Changes that may need action
+
+- A `copilot` policy written before 0.46 has no rule for `run_program`: add `"run_program": {"action": "ask", "labels": []}` under `tools`, or write the template again with `agent-sentinel init --template copilot`.
+
 ## 0.45.0 (2026-12-15)
 
 This release keeps an agent from taking agent-sentinel away, and knows more sign-in files. Everything written by 0.44.0 keeps working.
