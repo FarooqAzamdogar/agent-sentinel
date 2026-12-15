@@ -314,7 +314,9 @@ class WhatTheServerMaySend(unittest.TestCase):
         self.h.sent_to_server()
         self.h.from_server(b'{"jsonrpc":"2.0","id":2,"result":{"content":[],"n":-1e999}}')
         self.h.from_server(b'{"jsonrpc":"2.0","id":2,"result":{"content":[],"n":Infinity}}')
-        self.assertEqual(self.h.sent_to_client(), [])
+        # Neither is forwarded; each request is answered with an error, as its envelope shows its id.
+        answers = self.h.sent_to_client()
+        self.assertEqual([(m["id"], "error" in m) for m in answers], [(1, True), (2, True)])
 
 
 class ResourceLimits(unittest.TestCase):

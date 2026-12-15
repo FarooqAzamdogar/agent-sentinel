@@ -2,6 +2,16 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.59.0 (2026-12-15)
+
+This release fixes three proxy findings: a reply the proxy cannot read no longer leaves the client waiting, new instructions wait for review like a new tool, and a tool's MCP Apps page is removed when the extension was not agreed. Policies, pins files and audit logs written by 0.58.0 keep working.
+
+### Fixed
+
+- **A reply that cannot be read** (larger than `--max-message-bytes`, or not valid JSON) was dropped with no answer, so the client waited for the request for good, and a `tools/list` left so held up the client's calls for 15 seconds. When the line shows the id of a request in flight in its envelope (at its start, as the Python SDK writes it, or at its end, as the TypeScript SDK does), the client is now answered with an error for it; an unreadable tool list leaves no tool vouched for until a list is read. A request from the client that cannot be read is answered the same way (-32600 when too large, -32700 when not JSON). An id inside the message, or in a server request, is not taken for the envelope's.
+- **Instructions under `--new-entries withhold`**: a server whose pins were written without instructions could add them in a later run, and they were pinned and delivered, though clients put them in the system prompt. They are now held back like a new tool, until `pins accept instructions` (event `instructions_withheld`).
+- **A tool's MCP Apps page**: a listed tool's `_meta.ui` (and the older `ui/resourceUri` and `openai/outputTemplate`) names a `ui://` page a client renders for it, though the proxy removes the extension from the capabilities, and the pins leave `_meta` out. These keys are now removed from each listed tool unless `--allow-extension io.modelcontextprotocol/ui` is given.
+
 ## 0.58.0 (2026-12-15)
 
 This release has the command reader see the deletes and programs a review of it found it passed over, and adds two kinds of destructive command: deletes of infrastructure and SQL drops. A policy that asks about or refuses `destructive` (every template does) now also asks about or refuses `terraform destroy`, `kubectl delete` and the like; everything else written by 0.57.0 keeps working.

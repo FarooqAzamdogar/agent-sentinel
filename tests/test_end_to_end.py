@@ -1580,7 +1580,13 @@ class TheProxyAndWhatTheServerSends(EndToEndTest):
         self.assertEqual(len(text_of(proxy.call(20, "big", {"size": 100}))), 100)
         proxy.send(call(21, "big", {"size": 5000}))  # a reply over --max-message-bytes is dropped
         proxy.send(call(22, "echo", {"text": "x" * 5000}))  # and so is a request over it
-        self.assertEqual(proxy.nothing_for(1.5), [])
+        # Each is answered with an error, as its envelope shows its id (Proxy._unreadable).
+        answers = proxy.nothing_for(1.5)
+        for _ in range(10):
+            if len(answers) >= 2:
+                break
+            answers += proxy.nothing_for(1.0)
+        self.assertEqual(sorted((m["id"], m["error"]["code"]) for m in answers), [(21, -32000), (22, -32600)])
         self.assertEqual(text_of(proxy.call(23, "echo", {"text": "still here"})), "still here")
         self.assertEqual(proxy.unsolicited, [])
         self.assertEqual(proxy.stop(), 0)
