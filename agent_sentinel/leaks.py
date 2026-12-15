@@ -193,6 +193,8 @@ class _Format(NamedTuple):
     pattern: re.Pattern[str]
     accept: Callable[[str], bool] | None = None  # an extra test of the whole match
     blocks: bool = True  # False: only ever redacted, never a reason to refuse
+    # A pattern with a group named "secret" matches the name it is assigned to as well: only that group is
+    # replaced, so that "aws_secret_access_key = [redacted ...]" still says what was there.
 
     def may_be_in(self, text: str) -> bool:
         return any(needle in text for needle in self.needles)
@@ -211,6 +213,17 @@ _FORMATS: tuple[_Format, ...] = (
     _Format(
         "AWS access key", ("AKIA", "ASIA"),
         LazyPattern(_NOT_AFTER + r"(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}" + _NOT_BEFORE),
+    ),
+    # The other half of the pair, which is what signs requests (0.57): 40 characters of base64 with no prefix
+    # of their own, so only where a name says what they are. aws_secret_access_key in ~/.aws/credentials and
+    # in the environment, SecretAccessKey in what `aws sts` and the SDKs print, and names such as
+    # AWS_SECRET_KEY: "aws", then "secret" within a few characters (detect-secrets' AWSKeyDetector reads
+    # them the same way). Not the key AWS's own documentation prints (it holds EXAMPLE), nor a placeholder.
+    _Format(
+        "AWS secret access key", ("ecret", "ECRET"),
+        LazyPattern(r"(?:(?i:aws)[A-Za-z0-9_.-]{0,24}?(?i:secret)[A-Za-z0-9_.-]{0,24}?|SecretAccessKey|secretAccessKey)"
+                    r"[\"']?[ \t]*(?:=|:|=>|:=)[ \t]*[\"']?(?P<secret>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])"),
+        lambda match: "EXAMPLE" not in match[-40:] and _varied(match[-40:]),
     ),
     # Classic tokens (personal, OAuth, user-to-server, server-to-server, refresh) and fine-grained ones,
     # and the longer App installation tokens rolled out from 2026-04-27 (Actions' GITHUB_TOKEN among
@@ -599,9 +612,22 @@ _PRIVATE_KEY = "private key"
 _PEM_BEGIN = LazyPattern(r"-----BEGIN (?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END = "-----END"
 _PEM_MAX_BODY = 100_000  # longer than a large PGP key block; bounds the search for the END line
-# What follows a real key header: base64. Text that merely mentions the header does not have it.
-_KEY_MATERIAL = LazyPattern(r"[A-Za-z0-9+/]{24}")
-_KEY_MATERIAL_REACH = 300
+# What follows a real key header: base64, right after it. Between them only what parts the lines of a key
+# written out in a file, a JSON string or source code: white space, "\n" and "\r" escapes, quotes, "+" and
+# ","; and up to four header lines ("Proc-Type: 4,ENCRYPTED", "DEK-Info: ...", PGP's "Version: ..."). Then a
+# run of 40 base64 characters at the least: a PEM line has 64, an OpenSSH one 70. Source code that
+# only names the header (a constant, then a function decodePrivateKeyFromPemString) is no key (0.57).
+_KEY_SEPARATOR = r"(?:[\s\"'`+,]|\\[nr])"
+_KEY_START = _KEY_SEPARATOR + r"*(?:[A-Za-z][A-Za-z-]{0,39}:[^\n\\]{0,200}" + _KEY_SEPARATOR + r"+){0,4}"
+_KEY_MATERIAL = LazyPattern(_KEY_START + r"[A-Za-z0-9+/]{40}")
+# A shorter first run counts when an END line follows: a key written with short lines, or a short test key.
+_SHORT_KEY_MATERIAL = LazyPattern(_KEY_START + r"[A-Za-z0-9+/]{24}")
+# The body of a key whose END line is out of reach: the rest of its first line, then lines of 16 base64
+# characters or more (or a short last one that ends in "="), so that redaction removes the key and not the
+# words of the text after it.
+_KEY_BODY = LazyPattern(
+    r"[A-Za-z0-9+/]*={0,2}(?:" + _KEY_SEPARATOR + r"+(?:[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{1,15}={1,2}))*"
+)
 
 _DECODE_ROUNDS = 3
 _PERCENT_ESCAPE = LazyPattern("%[0-9A-Fa-f]{2}")
@@ -616,6 +642,13 @@ _MAX_PERCENT_RUNS = 256
 # runs, and this many decoded bytes in all (see textutil.EncodedRuns).
 _MAX_ENCODED_RUNS = 64
 _MAX_DECODED_BYTES = 64 * 1024
+# A base64 run longer than one decoder reads (_MAX_DECODED_BYTES) is read at its end as well (0.57): a key put
+# after 20 KB of filler, as in a file committed through an API that takes base64, was not read before. The
+# last _TAIL_BYTES of at most _MAX_LONG_RUNS such runs; lines that `base64` wraps are joined first.
+_TAIL_BYTES = 4096
+_MAX_LONG_RUNS = 8
+_LONG_RUN = LazyPattern(r"[A-Za-z0-9+/_-]{76,}(?:\r?\n[A-Za-z0-9+/_-]{4,})*={0,2}")
+_LONG_RUN_CHARS = 4 * _MAX_DECODED_BYTES // 3
 # Shorter than the detector's minimum lengths, because one key is short: an
 # AWS access key is 28 characters of base64 and 40 of hex.
 _MIN_BASE64_CHARS = 24
@@ -1562,6 +1595,17 @@ class _Redaction:
             kind = "secret"  # the operator's names (and the environment's) are not for the agent
         return f"[redacted {kind}{f' ({encoding})' if encoding else ''}]"
 
+    def _format_replaced(self, item: _Format, match: re.Match[str]) -> str:
+        """What a match of a built-in format becomes: a marker, in place of its "secret" group if it has one."""
+        if item.accept is not None and not item.accept(match.group()):
+            return match.group()
+        marker = self._marker(item.kind, BUILT_IN)
+        if "secret" not in match.re.groupindex:
+            return marker
+        start, end = match.span("secret")
+        whole = match.group()
+        return whole[: start - match.start()] + marker + whole[end - match.start():]
+
     def _plain(self, text: str) -> str:
         """Replace the secrets written out in `text`, the base64, hex and base32 spellings of exact values, and
         each run of token characters that holds a piece of one."""
@@ -1570,11 +1614,7 @@ class _Redaction:
         for item in (*_formats_that_may_be_in(text, self.guard._formats), *self.guard._payment_formats):
             if item.pattern.search(text) is None:
                 continue
-            text = item.pattern.sub(
-                lambda match, item=item: self._marker(item.kind, BUILT_IN)
-                if item.accept is None or item.accept(match.group()) else match.group(),
-                text,
-            )
+            text = item.pattern.sub(partial(self._format_replaced, item), text)
         for custom in self.guard._custom:
             text = custom.replaced(text, partial(self._marker, custom.name, CUSTOM))
         if self._values:
@@ -1654,6 +1694,10 @@ class _Redaction:
             found = self._probe(run.text)
             if found is not None:
                 text = text.replace(run.run, self._marker(*found, run.kind))
+        for run, end in _long_run_tails(text):
+            found = self._probe(end)
+            if found is not None:  # the whole run goes: what is before the key cannot be told apart from it
+                text = text.replace(run, self._marker(*found, "base64"))
         return text
 
     def _percent_runs(self, text: str) -> str:
@@ -1875,6 +1919,7 @@ def _spellings(text: str) -> list[str]:
     decoder = _decoder()
     for spelling in list(spellings):
         spellings.extend(run.text for run in decoder.decoded(spelling))
+        spellings.extend(end for _, end in _long_run_tails(spelling))
     spellings.extend(_written_out_spellings(text))
     return spellings
 
@@ -1928,16 +1973,62 @@ def _unwrapped_blocks(text: str) -> list[str]:
 
 
 def _decoder() -> EncodedRuns:
-    """A decoder of base64 and hex runs with the limits of one text; binary runs come back as Latin-1."""
+    """A decoder of base64 and hex runs with the limits of one text; binary runs come back as Latin-1.
+
+    One run is read up to the decoder's whole budget (_MAX_DECODED_BYTES),
+    not the 16 KiB textutil reads by default (0.57); _long_run_tails reads
+    the end of a longer one.
+    """
     return EncodedRuns(
         max_attempts=_MAX_ENCODED_RUNS, max_kept=_MAX_ENCODED_RUNS, max_bytes=_MAX_DECODED_BYTES,
-        min_base64_chars=_MIN_BASE64_CHARS, min_hex_chars=_MIN_HEX_CHARS, binary=True,
+        max_run_bytes=_MAX_DECODED_BYTES, min_base64_chars=_MIN_BASE64_CHARS, min_hex_chars=_MIN_HEX_CHARS,
+        binary=True,
     )
+
+
+def _long_run_tails(text: str) -> list[tuple[str, str]]:
+    """The base64 runs in `text` too long for the decoder to read whole, each with the text of its end.
+
+    (run as written, decoded end): the last _TAIL_BYTES of each, read as
+    UTF-8 with what is not UTF-8 replaced, and as Latin-1, joined by a line
+    break, so that a token in text or in binary data is found. Base64url is
+    read too. At most _MAX_LONG_RUNS runs.
+    """
+    if len(text) < _LONG_RUN_CHARS:
+        return []
+    found: list[tuple[str, str]] = []
+    for match in _LONG_RUN.finditer(text):
+        run = match.group()
+        compact = "".join(run.split()).rstrip("=")
+        if len(compact) <= _LONG_RUN_CHARS:
+            continue
+        start = len(compact) - 4 * _TAIL_BYTES // 3
+        start += -start % 4  # a whole group of four, counted from the run's start
+        tail = compact[start:].replace("-", "+").replace("_", "/")
+        try:
+            data = base64.b64decode(tail + "=" * (-len(tail) % 4))
+        except ValueError:
+            continue
+        found.append((run, data.decode("utf-8", errors="replace") + "\n" + data.decode("latin-1")))
+        if len(found) >= _MAX_LONG_RUNS:
+            break
+    return found
+
+
+def _key_material(text: str, header_end: int) -> int | None:
+    """Where the start of the key material after a BEGIN line ends, or None when none follows it (_KEY_MATERIAL)."""
+    found = _KEY_MATERIAL.match(text, header_end)
+    if found is not None:
+        return found.end()
+    found = _SHORT_KEY_MATERIAL.match(text, header_end)
+    if found is not None and text.find(_PEM_END, found.end(), min(len(text), header_end + _PEM_MAX_BODY)) != -1:
+        return found.end()
+    return None
 
 
 def _holds_a_private_key(text: str) -> bool:
     for begin in _PEM_BEGIN.finditer(text):
-        if _KEY_MATERIAL.search(text, begin.end(), begin.end() + _KEY_MATERIAL_REACH):
+        if _key_material(text, begin.end()) is not None:
             return True
     return _may_hold_a_bare_key(text) and _BARE_KEY.search(text) is not None
 
@@ -1983,20 +2074,25 @@ def _redact_private_keys(text: str, needs_material: bool = False) -> str:
     Done by hand instead of with one regular expression: a pattern with an
     open-ended body is slow on text that repeats the BEGIN line many times.
     If no END line is in reach (a key that was cut off, or a very long block)
-    everything in reach is removed: better to lose some text than to keep
-    key material. needs_material: leave a header that no key material follows
-    (text that only mentions it), as the blocking check does.
+    the header and the key's lines after it are removed, up to the first
+    text that cannot be part of a key; for the log (needs_material false),
+    everything in reach. needs_material: leave a header that no key material
+    follows (text that only mentions it), as the blocking check does.
     """
     pieces: list[str] = []
     pos = 0
     for begin in _PEM_BEGIN.finditer(text):
         if begin.start() < pos:
             continue  # inside a key that was already replaced
-        if needs_material and not _KEY_MATERIAL.search(text, begin.end(), begin.end() + _KEY_MATERIAL_REACH):
+        material = _key_material(text, begin.end())
+        if needs_material and material is None:
             continue
         limit = min(len(text), begin.end() + _PEM_MAX_BODY)
         end = text.find(_PEM_END, begin.end(), limit)
         stop = limit
+        if end == -1 and material is not None and needs_material:
+            body = _KEY_BODY.match(text, material, limit)
+            stop = body.end() if body is not None else material
         if end != -1:
             closing = text.find("-----", end + len(_PEM_END), min(limit, end + 80))
             stop = closing + 5 if closing != -1 else end + len(_PEM_END)

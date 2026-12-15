@@ -2112,6 +2112,13 @@ class EncodedRuns:
         if sample is None:
             return None  # not valid base64 or hex
         whole = sample_cut >= len(bare)  # the sample is the whole run
+        if _is_utf16le_text(sample):
+            # PowerShell's -EncodedCommand takes UTF-16LE: "i\0w\0r\0 \0" read as UTF-8 is no text (0.57).
+            raw, _ = (sample, sample_cut) if whole else _raw_bytes(bare, kind, limit)
+            if raw is not None:
+                self.bytes_left -= len(raw)
+                text = raw[: len(raw) // 2 * 2].decode("utf-16-le", errors="replace").removeprefix("\ufeff")
+                return DecodedRun(kind, text, run)
         found = _start_of_text(sample, truncated=not whole)
         if found is not None and found[1]:
             # Text from its first bytes on, as far as the sample goes: decoded as far as the limits allow.
@@ -2152,6 +2159,18 @@ class EncodedRuns:
             raw = _raw_bytes(bare, kind, min(limit, MAX_BINARY_BYTES))[0] or raw
         self.bytes_left -= len(raw)
         return DecodedRun(kind, raw[:MAX_BINARY_BYTES].decode("latin-1"), run, binary=True)
+
+
+def _is_utf16le_text(sample: bytes) -> bool:
+    """Whether decoded bytes are text written in UTF-16LE: a NUL after nearly every byte, and those bytes
+    printable ASCII (a byte order mark FF FE in front is allowed). Text outside ASCII is not recognised."""
+    if sample[:2] == b"\xff\xfe":
+        sample = sample[2:]
+    if len(sample) < 16:
+        return False
+    low, high = sample[0::2], sample[1::2]
+    printable = sum(32 <= byte < 127 or byte in (9, 10, 13) for byte in low)
+    return high.count(0) >= 0.9 * len(high) and printable >= 0.9 * len(low)
 
 
 def _is_text(found: DecodedRun | None) -> bool:
