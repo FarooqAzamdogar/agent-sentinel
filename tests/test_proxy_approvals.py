@@ -1152,6 +1152,21 @@ class HowLongTheAnswerTook(ApprovalTest):
                 self.settled(h)
                 self.assertNotIn("answer_seconds", self.answer_record())
 
+    def test_no_time_is_recorded_when_the_approvers_own_clock_ran_out_before_the_proxys(self):
+        # 0.62: a command approver stops its program at the same timeout the proxy waits for; on a fast machine
+        # its "no answer" came first and was recorded as an answer with the time it took (seen on macOS).
+        class OutOfTime(FakeApprover):
+            def ask(self, request, timeout):
+                self.asked.append((request, timeout))
+                return Answer(False, "no answer within 10 seconds", timed_out=True)
+
+        h = self.proxy(OutOfTime(), timeout=10.0)
+        h.from_client(call(1, "send_email", EMAIL))
+        self.settled(h)
+        answered = self.answer_record()
+        self.assertEqual((answered["action"], answered["approval"]), ("block", "refused"))
+        self.assertNotIn("answer_seconds", answered)
+
     def test_a_call_the_client_withdrew_has_no_time(self):
         gate = self.gate()
         h = self.proxy(FakeApprover(gate=gate))

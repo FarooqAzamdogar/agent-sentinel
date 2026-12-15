@@ -11,7 +11,7 @@ python -m unittest discover tests -v     # run all tests (about ten minutes)
 python -m agent_sentinel demo            # see the library and the proxy at work
 ```
 
-The code must run on Python 3.10: no `except*`, `ExceptionGroup`, `add_note`, `tomllib` or typing features newer than 3.10. CI runs the tests on Linux and Windows with Python 3.10 to 3.13. Its test and build jobs are given 45 minutes each, so that a slow hosted runner is not cancelled with every test passing.
+The code must run on Python 3.10: no `except*`, `ExceptionGroup`, `add_note`, `tomllib` or typing features newer than 3.10. CI runs the tests on Linux and Windows with Python 3.10 to 3.14. Its test and build jobs are given 45 minutes each, so that a slow hosted runner is not cancelled with every test passing.
 
 Run the tests with `AGENT_SENTINEL_HOME` unset, or set to a folder named `.agent-sentinel` (see "The tests").
 
@@ -122,7 +122,7 @@ The distribution is named `agent-sentinel-mcp` (`name` in `pyproject.toml`, and 
 
 | Workflow | Started by | What it does |
 |---|---|---|
-| `tests.yml` | every push and pull request | The whole test suite on Linux and Windows, Python 3.10 to 3.13, then installs the package and starts it. |
+| `tests.yml` | every push and pull request | The whole test suite on Linux and Windows, Python 3.10 to 3.14, then installs the package and starts it. |
 | `release-build.yml` | every push | The checks of `release.yml`'s build job but those of the tag: the two files built with the pinned tools at the time of the pushed commit, named for the distribution at the package's version; the source archive written again, compared with the files git tracks, and the tests run from it; the wheel installed with no index and started from an empty folder. Each of its named steps but its first and its last is a copy of the step of that name in `release.yml`, and `test_integration.py` holds the two `run` texts equal: change them together. |
 | `action-runs.yml` | every push; its `upload` job only by hand | The repository's GitHub Action, from the checkout (`uses: ./`), on Linux and Windows, for `scan-repo`, `doctor` and `scan`, on the two folders of `tests/action_fixtures/`: `clean` has nothing to find, `planted` a finding of each kind. Each run copies its folder to the top of the checkout and runs the action there with `upload: false`. `scan-repo` checks the whole checkout, so no other file of the repository may be an agent file (`AGENTS.md`, `.mcp.json`, `.claude/`...; `test_sarif.py` holds that); `tests/action_check.py` then checks the outputs, the SARIF log, the rule id and file of every result, and whether the action's step failed as its inputs say. That file holds what each run must give, and `test_sarif.py` makes the same runs and holds them to the same table. |
 | `release.yml` | a pushed `v*` tag, and nothing else | The release: see below. |
@@ -139,7 +139,7 @@ None of them gets a token that can write on a push. A failed job shows only "exi
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.61.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.62.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.

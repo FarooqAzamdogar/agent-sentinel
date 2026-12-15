@@ -485,8 +485,8 @@ class OnePinsFileAndSeveralWriters(WithATemporaryFolder):
         looper.start()
         self.addCleanup(looper.join)
         self.addCleanup(stop.set)
-        while not rounds:
-            time.sleep(0.001)
+        while len(rounds) < 2:  # the writer is taking the lock again and again (on macOS the waiting one may
+            time.sleep(0.001)  # have it at the first release, which is fair, so the loop is shown going first)
         started = time.monotonic()
         with mock.patch.object(pins_module, "LOCK_SECONDS", 3.0):
             with pins_module.pins_lock(self.pins_file):

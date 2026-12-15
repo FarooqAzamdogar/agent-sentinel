@@ -586,7 +586,7 @@ class TheWorkflows(unittest.TestCase):
         job = self.release_test_job()
         systems, pythons = self.matrix_of(job)
         self.assertEqual((systems, pythons), self.matrix_of(tests))
-        self.assertEqual((systems, len(pythons)), (["ubuntu-latest", "windows-latest"], 4))  # the search works
+        self.assertEqual((systems, len(pythons)), (["ubuntu-latest", "windows-latest"], 5))  # the search works
         claimed = re.findall(r'"Programming Language :: Python :: (3\.\d+)"',
                              (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(sorted(pythons), sorted(claimed))

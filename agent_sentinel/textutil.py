@@ -861,11 +861,26 @@ _QP_RUN = LazyPattern(rf"(?:=[0-9A-Fa-f]{{2}}|=\r?\n){{{MIN_WRITTEN_OUT},}}")
 _QP_SOFT_BREAK = LazyPattern(r"=\r?\n")
 
 
+# Decimal character codes (since 0.62): "103,104,112,95" as String.fromCharCode or a list of codes writes "ghp_".
+# Printable ASCII only (32 to 126), at least MIN_DECIMAL_CODES in a row: a shorter list of such numbers is common.
+MIN_DECIMAL_CODES = 8
+_DECIMAL_CODE = r"(?:3[2-9]|[4-9][0-9]|1[01][0-9]|12[0-6])"
+_DECIMAL_CODE_RUN = LazyPattern(
+    rf"(?<![0-9.]){_DECIMAL_CODE}(?:, ?{_DECIMAL_CODE}){{{MIN_DECIMAL_CODES - 1},}}(?![0-9.])"
+)
+_DIGITS = LazyPattern(r"[0-9]+")
+
+
+def _spelled_decimal_codes(run: str) -> str:
+    return "".join(chr(int(number)) for number in _DIGITS.findall(run))
+
+
 def written_out(text: str) -> list[tuple[str, str]]:
     """`text` once for each notation it has runs of, each run replaced by what it spells: (notation, text).
 
     The notations are "escapes" (\\u0041, \\u{41}, \\x41, \\101), "hex pairs"
-    ("41 42", "41:42", "41-42", "0x41,0x42") and "quoted-printable" (=41=42). Escapes of
+    ("41 42", "41:42", "41-42", "0x41,0x42"), "quoted-printable" (=41=42) and
+    "decimal codes" ("65,66,67,...", at least MIN_DECIMAL_CODES of 32 to 126). Escapes of
     bytes only (\\x, octal) are read as UTF-8; mixed with \\u they are code
     points, and \\u surrogate pairs are joined. Hex pairs and quoted-printable
     are bytes, read as UTF-8, and a run counts only if what it spells is
@@ -885,6 +900,10 @@ def written_out(text: str) -> list[tuple[str, str]]:
         replaced = _replaced_runs(text, _QP_RUN, _spelled_quoted_printable)
         if replaced is not None:
             found.append(("quoted-printable", replaced))
+    if "," in text:
+        replaced = _replaced_runs(text, _DECIMAL_CODE_RUN, _spelled_decimal_codes)
+        if replaced is not None:
+            found.append(("decimal codes", replaced))
     return found
 
 

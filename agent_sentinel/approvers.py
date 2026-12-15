@@ -250,11 +250,16 @@ class Answer:
     shown, the client answered the form with an error. The audit log then
     says nobody could be asked (approval "unavailable"), not that a person
     said no or let the time run out (approval "refused").
+
+    `timed_out` is True when the time ran out with no answer (since 0.62): no
+    time to answer is recorded for it, though the approver's own clock and
+    the proxy's may run out in either order.
     """
 
     approved: bool
     detail: str
     asked: bool = True
+    timed_out: bool = False
 
 
 def _whole_seconds(timeout: float) -> int:
@@ -686,7 +691,7 @@ class DialogApprover:
         if code == _IDCANCEL:
             return Answer(False, "Cancel")
         if code == _MB_TIMEDOUT:
-            return Answer(False, f"no answer within {_seconds(timeout)}")
+            return Answer(False, f"no answer within {_seconds(timeout)}", timed_out=True)
         return Answer(False, f"the dialog could not be shown (answer code {code})", asked=False)
 
     def _ask_macos(self, request: ApprovalRequest, timeout: float) -> Answer:
@@ -701,7 +706,8 @@ class DialogApprover:
         # Exit 0 without Allow: the dialog gave up. "Refuse" is the cancel button, which ends osascript
         # with error -128 ("User canceled"). Any other error means the dialog was not shown.
         asked = code is None or code == 0 or b"(-128)" in err
-        return Answer(False, _program_detail("osascript", code, out, err, timeout), asked=asked)
+        return Answer(False, _program_detail("osascript", code, out, err, timeout), asked=asked,
+                      timed_out=code is None or code == 0)
 
     def _ask_zenity(self, request: ApprovalRequest, timeout: float) -> Answer:
         zenity, why_not = self._zenity()
@@ -721,7 +727,8 @@ class DialogApprover:
         if code == 0:
             return Answer(True, "Allow")
         # zenity exits with 1 for Refuse or a closed window and 5 when its timeout passed; other codes are errors.
-        return Answer(False, _program_detail("zenity", code, out, err, timeout), asked=code in (None, 1, 5))
+        return Answer(False, _program_detail("zenity", code, out, err, timeout), asked=code in (None, 1, 5),
+                      timed_out=code in (None, 5))
 
 
 def _program_detail(program: str, code: int | None, out: bytes, err: bytes, timeout: float) -> str:
@@ -804,7 +811,7 @@ class CommandApprover:
         # relative path would otherwise run whatever was put there under that name.
         code, out, err = self._run([self.program], data, timeout, cwd=os.path.dirname(self.program) or None)
         if code is None:
-            return Answer(False, f"no answer within {_seconds(timeout)}")
+            return Answer(False, f"no answer within {_seconds(timeout)}", timed_out=True)
         if code != 0:
             return Answer(False, _program_detail("the program", code, b"", err, timeout))
         if out not in APPROVE_OUTPUTS:

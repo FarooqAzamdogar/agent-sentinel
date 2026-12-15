@@ -2,6 +2,25 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.62.0 (2026-12-15)
+
+This release has the secret guard find a token in three more spellings and know two more formats. A call that carries one is refused, and a result that holds one is redacted or refused; everything else written by 0.61.0 keeps working.
+
+### New
+
+- **A token cut in two**: a token broken by one line break (with the indent after it), one space or one tab, as a terminal or a wrapped log line breaks it, is read joined. Each side must be a run of letters, digits, `_` and `-` (at least 12 before the cut and 8 after it) holding a letter and a digit, so prose that names a prefix ("the ghp_ prefix") is left alone.
+- **Decimal character codes**: `String.fromCharCode(103,104,112,...)` and `[103, 104, 112, ...]`, from 8 codes in a row, are read as the text they spell, by the secret guard and by the detector (an order written so is found as it would be in letters).
+- **A token written backwards** is found where the first 64 KiB of a text hold a token format's start spelled backwards. A result that holds one is refused under `secrets.in_results: redact`, since it cannot be redacted where it stands.
+- **Secret formats**: the private part of a PuTTY key file (`.ppk`, versions 2 and 3, also in JSON), and a registry password in a Docker config (`"auth": "<base64 of user:password>"`, as `docker login` writes it without a credential helper). Only the secret part is replaced.
+
+### Fixed
+
+- **An approval whose time ran out** was recorded with the time it took to answer (`answer_seconds`) when the command approver's own clock ran out a moment before the proxy's, so `report` counted it as a quick answer (seen on macOS). An answer that is a timeout now carries no time, whichever clock ran out first.
+
+### Portability
+
+- **Python 3.14** is now tested on every push on Linux and Windows, waited for by a release, and claimed in the package's classifiers. macOS stays a preview run.
+
 ## 0.61.0 (2026-12-15)
 
 This release fixes the detector's false alarm on code that names a key, reads more ways of ordering a leak or an override, refuses a secret that redaction could not reach, and knows five more secret formats. A result the detector now flags at high is refused under the default `block_severity`; everything else written by 0.60.0 keeps working.

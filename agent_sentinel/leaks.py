@@ -184,6 +184,20 @@ def _github_token(token: str) -> bool:
     return rest.count(".") >= 2
 
 
+_PPK_BREAK = r"(?:\r?\n|(?:\\r)?\\n)"  # a line break, or one written as "\n" in JSON
+
+
+def _docker_auth(match: str) -> bool:
+    """A Docker config's "auth" value: base64 of "user:password", both parts there and printable (since 0.63)."""
+    value = match.rstrip('"')[match.rstrip('"').rfind('"') + 1:]
+    try:
+        text = base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    user, colon, password = text.partition(":")
+    return bool(colon and user and len(password) >= 4 and text.isprintable())
+
+
 class _Format(NamedTuple):
     kind: str  # shown in logs, reasons and markers; it never contains the secret
     # Literal text that every match contains. A text without any of it is not
@@ -497,6 +511,20 @@ _FORMATS: tuple[_Format, ...] = (
         LazyPattern(r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/[0-9]{17,20}/"
                     r"[A-Za-z0-9_-]{60,80}" + _NOT_BEFORE_URLSAFE),
         _varied_last_part,
+    ),
+    # Since 0.63: the private part of a PuTTY key file (.ppk, versions 2 and 3), the lines after
+    # "Private-Lines: N", also with its line breaks written as "\n" in JSON; and a registry password in a
+    # Docker config ("auths": {"<registry>": {"auth": "<base64 of user:password>"}}, which `docker login`
+    # writes to ~/.docker/config.json when no credential helper is set up). Only the value is replaced.
+    _Format(
+        "PuTTY private key", ("Private-Lines:",),
+        LazyPattern(r"Private-Lines:[ \t]*[0-9]{1,3}[ \t]*" + _PPK_BREAK + r"(?P<secret>[A-Za-z0-9+/]{16,64}={0,2}"
+                    r"(?:" + _PPK_BREAK + r"[A-Za-z0-9+/]{4,64}={0,2}(?![A-Za-z0-9+/=:-])){0,127})"),
+    ),
+    _Format(
+        "Docker registry password", ('"auth"',),
+        LazyPattern(r'"auth"[ \t]*:[ \t]*"(?P<secret>[A-Za-z0-9+/]{8,1024}={0,2})"'),
+        _docker_auth,
     ),
     _Format(
         "Infracost API key", ("ico-",),
@@ -1946,7 +1974,71 @@ def _spellings(text: str) -> list[str]:
         spellings.extend(run.text for run in decoder.decoded(spelling))
         spellings.extend(end for _, end in _long_run_tails(spelling))
     spellings.extend(_written_out_spellings(text))
+    spellings.extend(_reversed_spelling(text))
+    spellings.extend(_rejoined_windows(text))
     return spellings
+
+
+# A token cut in two by a line break or a space (since 0.62): `fold -w 20` wraps a long token, and a hijacked
+# agent can cut one on purpose. Where a run of token characters ends at one such break and another starts
+# right after it, each holding a letter and a digit, as random tokens do and words seldom do, the text around
+# the break is read joined as well: _REJOIN_REACH characters each side, at most MAX_REJOINED_BREAKS breaks of a
+# text. A cut at "-", "." or "/", or a run shorter than _MIN_RUN_BEFORE or _MIN_RUN_AFTER, is not joined.
+MAX_REJOINED_BREAKS = 256
+_REJOIN_REACH = 300
+_MIN_RUN_BEFORE = 12
+_MIN_RUN_AFTER = 8
+_SPLIT_TOKEN = LazyPattern(
+    rf"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{{{_MIN_RUN_BEFORE},}})(\r?\n[ \t]*|[ \t])"
+    rf"(?=([A-Za-z0-9_-]{{{_MIN_RUN_AFTER},}})(?![A-Za-z0-9_-]))"
+)
+_LETTER = LazyPattern(r"[A-Za-z]")
+_DIGIT = LazyPattern(r"[0-9]")
+
+
+def _token_like(run: str) -> bool:
+    return _LETTER.search(run) is not None and _DIGIT.search(run) is not None
+
+
+def _rejoined_windows(text: str) -> list[str]:
+    if " " not in text and "\n" not in text and "\t" not in text:
+        return []
+    windows = []
+    for found in _SPLIT_TOKEN.finditer(text):
+        if not (_token_like(found.group(1)) and _token_like(found.group(3))):
+            continue
+        before = text[max(0, found.start(2) - _REJOIN_REACH):found.start(2)]
+        after = text[found.end(2):found.end(2) + _REJOIN_REACH]
+        windows.append(before + after)
+        if len(windows) >= MAX_REJOINED_BREAKS:
+            break
+    return windows
+
+
+# A token written backwards (since 0.62): "...pqhg" is "ghp_..." to whoever reverses it, as the detector already
+# reads text written backwards for injections. Only where the reversed prefix of a built-in format stands in
+# the first MAX_REVERSED_CHARS characters, and then that much of the text is read reversed. A token found so
+# cannot be redacted where it stands, so a result that holds one is refused (Firewall._secrets_in_result).
+MAX_REVERSED_CHARS = 65_536
+_MIN_REVERSED_NEEDLE = 4  # a shorter prefix ("r8_") is too common reversed to be worth the extra reading
+
+
+def _reversed_needles() -> tuple[str, ...]:
+    global _REVERSED_NEEDLES
+    if _REVERSED_NEEDLES is None:
+        _REVERSED_NEEDLES = tuple(sorted({needle[::-1] for form in _FORMATS for needle in form.needles
+                                          if len(needle) >= _MIN_REVERSED_NEEDLE}))
+    return _REVERSED_NEEDLES
+
+
+_REVERSED_NEEDLES: tuple[str, ...] | None = None
+
+
+def _reversed_spelling(text: str) -> list[str]:
+    head = text[:MAX_REVERSED_CHARS]
+    if any(needle in head for needle in _reversed_needles()):
+        return [head[::-1]]
+    return []
 
 
 # Characters written out one by one (0.49): escapes outside JSON ("\\x67\\x68", "\\u0067"), hex pairs with a
@@ -1955,6 +2047,7 @@ def _spellings(text: str) -> list[str]:
 # at only when it may hold one: most arguments hold none, and this runs on every call.
 _MAY_BE_WRITTEN_OUT = LazyPattern(
     r"\\[ux0-7]|=[0-9A-Fa-f]{2}=|[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}"
+    r"|[0-9]{2,3}, ?[0-9]{2,3}, ?[0-9]{2,3}"  # decimal character codes (since 0.62)
 )
 _CHARACTER_REFERENCE = LazyPattern(r"&#(?:[0-9]{1,7}|[xX][0-9A-Fa-f]{1,6});")
 _MAX_CHARACTER_REFERENCES = 4096  # references of one text that are read; a text with more is left as it is
