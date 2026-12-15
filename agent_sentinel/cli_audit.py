@@ -181,7 +181,7 @@ def _as_json(report: ChainReport, names: list[str], passed: bool, text: list[str
         "notes": [printable(note, limit=500) for note in report.notes],
         "policies": {"named": dict(sorted(report.policies.items())), "others": report.other_policies,
                      "none": report.without_policy},
-        "traced_records": report.traced, "text": text,
+        "traced_records": report.traced, "policy_switches": report.policy_switches, "text": text,
     }
 
 
