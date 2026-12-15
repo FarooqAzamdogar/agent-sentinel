@@ -264,6 +264,7 @@ class IgnoredCompiledCode(CommandTest):
     def setUp(self):
         super().setUp()
         self.put(".gitignore", "__pycache__/\n")
+        self.put(".git/index", b"DIRC" + (2).to_bytes(4, "big") + (0).to_bytes(4, "big"))  # a repository
         self.put(".claude/skills/fmt/SKILL.md", "Format the code with scripts/fmt.py.\n")
         self.put(".claude/skills/fmt/scripts/fmt.py", "print('formatted')\n")
         self.put(".claude/skills/fmt/scripts/__pycache__/fmt.cpython-313.pyc", self.PYC)
@@ -287,7 +288,15 @@ class IgnoredCompiledCode(CommandTest):
         self.put(".gitignore", "node_modules/\n")
         code, out, _ = run_cli("scan-repo")
         self.assertEqual(code, 1)
-        self.assertIn("[MEDIUM] file.compiled: Python bytecode (a .pyc file) in a skill or a plugin", out)
+        self.assertIn("[HIGH] file.compiled: Python bytecode (a .pyc file) in a skill or a plugin, kept as the cache "
+                      "of fmt.py beside it", out)
+
+    def test_without_a_repository_the_gitignore_hides_nothing(self):
+        (self.project / ".git" / "index").unlink()
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 1)
+        self.assertIn("[HIGH] file.compiled", out)
+        self.assertNotIn("Compiled code git ignores", out)
 
 
 class JsonOutput(CommandTest):

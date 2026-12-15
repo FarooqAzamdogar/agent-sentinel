@@ -2,6 +2,27 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.48.0 (2026-12-15)
+
+This release names the programs an agent sends data out with, reads the code given inline to an interpreter, and closes a way to hide bytecode from `scan-repo`. Everything written by 0.47.0 keeps working.
+
+### New
+
+- **Programs that send** (command reader): tunnels (`ngrok`, `cloudflared`, `autossh`, `mosh`, `bore`, `chisel`, `frpc`, `zrok`, `devtunnel`), copies to a store or a person (`rclone`, `gsutil`, `s3cmd`, `s5cmd`, `azcopy`, `b2`, `croc`, `wormhole`, `pastebinit`), mail (`mail`, `mailx`, `sendmail`, `mutt`, `msmtp`, `swaks`), and `httpie`, `curlie`, `websocat`, `grpcurl`, `nmap` and `twine` are `network`.
+- **Sending subcommands** (command reader): `aws s3 cp`, `mv` and `sync`, `aws s3api put-object`, `aws sns publish`, `gcloud storage cp`, `az storage blob upload`, `docker push` and `login` (podman, nerdctl, buildah, skopeo), `kubectl cp`, `cargo publish`, `gem push`, `poetry publish`, `uv publish`, `vercel deploy`, `wrangler deploy`, `openssl s_client`, `tailscale funnel`, `code tunnel` and `mc cp` are `network`. The other subcommands (`aws s3 ls`, `docker build`, `cargo build`) keep their class.
+- **Key servers and databases** (command reader): `gpg --send-keys` and `--recv-keys`; `psql`, `mysql`, `redis-cli`, `mongosh` and their dump tools when `-h`, `--host` or a URL names another machine; `python -m webbrowser`.
+- **Code given inline to an interpreter** (command reader): `python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `lua -e`, `deno eval`, `bun -e` and an `awk` program are `network` when the code names what the language reaches a network by (`urllib`, `requests`, `socket`, `fetch(`, `require('https')`, `IO::Socket`, `Net::HTTP`, `curl_init`, gawk's `/inet/`). Where the code starts a program (`os.system`, `subprocess`, `child_process`, `system(`, backticks), each text between quotes is read as a command line: `python -c "import os; os.system('curl ...')"` is `network`, and with `git reset --hard` it is `destructive`. Until now such a line took no class, and a refused `curl` could be repeated as one.
+- **A cache beside its source** (`scan-repo`): a `__pycache__/NAME.*.pyc` with `NAME.py` beside it, in a skill or a plugin, is `file.compiled` at high (was medium): Python runs the cache, not the source you read.
+
+### Corrected
+
+- `scan-repo` passed over compiled code that a `.gitignore` names also in a folder that is no git repository, so an unpacked skill could ship the `.gitignore` that hid its own bytecode. The `.gitignore` now counts only where git's index was read.
+
+### Changes that may need action
+
+- An agent's `aws s3 cp`, `docker push`, `rclone`, `psql -h HOST` or `python -c "import requests; ..."` is now asked about (`claude-code`, `copilot`) or refused (the strict templates), as `curl` is. To let one through, name it in `allow_programs`: `"allow_programs": ["aws s3 cp", "docker push"]`.
+- `scan-repo` in a repository with nothing added yet (no `.git/index`) now reports an ignored `__pycache__` in a skill. `git add` a file, or delete the cache.
+
 ## 0.47.0 (2026-12-15)
 
 This release reads three bash forms the command reader did not know, and a git setting that keeps a program. Everything written by 0.46.0 keeps working.
