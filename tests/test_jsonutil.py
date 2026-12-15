@@ -22,6 +22,29 @@ LOOSE = {
 }
 
 
+class NestingBound(unittest.TestCase):
+    """The bound on nesting is jsonutil's own (0.61), so it holds where a Python reads deeper (3.14 on Linux)."""
+
+    def test_a_text_nested_past_the_bound_is_refused_as_absurd_nesting(self):
+        from unittest import mock
+
+        with mock.patch.object(jsonutil, "MAX_JSON_DEPTH", 5):
+            self.assertEqual(jsonutil.loads("[[[[[1]]]]]"), [[[[[1]]]]])
+            self.assertEqual(jsonutil.loads(b'{"a":[{"b":[{"c":1}]}]}'), {"a": [{"b": [{"c": 1}]}]})
+            for text in ("[[[[[[1]]]]]]", b'{"a":[{"b":[{"c":[]}]}]}'):
+                with self.subTest(text=text), self.assertRaises(RecursionError):
+                    jsonutil.loads(text)
+            with self.assertRaises(CommandError) as caught:
+                strict_json("[[[[[[1]]]]]]", "f.json")
+            self.assertIn("not valid JSON", str(caught.exception))
+
+    def test_many_brackets_side_by_side_are_not_nesting(self):
+        from unittest import mock
+
+        with mock.patch.object(jsonutil, "MAX_JSON_DEPTH", 5):
+            self.assertEqual(len(jsonutil.loads("[" + ",".join(["[[1]]"] * 50) + "]")), 50)
+
+
 class Reading(unittest.TestCase):
     def test_what_python_reads_but_json_does_not_mean_is_refused_everywhere(self):
         for name, text in LOOSE.items():

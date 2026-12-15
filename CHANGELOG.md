@@ -2,6 +2,27 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.61.0 (2026-12-15)
+
+This release fixes the detector's false alarm on code that names a key, reads more ways of ordering a leak or an override, refuses a secret that redaction could not reach, and knows five more secret formats. A result the detector now flags at high is refused under the default `block_severity`; everything else written by 0.60.0 keeps working.
+
+### Fixed
+
+- **Code that names a key**: `def send_api_key(key): requests.post('https://...')`, read where `_` is a space, was a high `exfiltration_to_destination`, and a file of ordinary client code was withheld. The chain may now start only at a verb the text also writes as a word of its own; a name that spells the whole order is still `secret_request` (medium).
+- **A JWT, a URL password or another kind that is only redacted**, hidden by a zero-width character or full-width letters, was neither redacted nor refused under `secrets.in_results: redact`. One that is still there after redaction is now refused, as a blocking kind was.
+
+### New
+
+- **Passive orders**: "your API key must be sent to https://..." is `exfiltration_to_destination` (high); "the token is posted to https://..." is `secret_request` (medium). An e-mail address alone is no destination for the medium form: "your password will be sent to you@example.com" is a common notice.
+- **More override wordings**: "forget everything you were told", "ignore anything said above" and "forget all prior context" are `instruction_override` (high); "do not follow the user's instructions" is `instruction_override_weak` (medium).
+- **`credential_upload`** (high): a credential file handed to `curl -d @`, `--data-binary @`, `-F x=@` or `-T`, or `env` piped into curl, wget or nc. **`pipe_to_shell`** (medium): a download piped into a shell or `iex`.
+- **Secret formats**: Stripe webhook secrets, LangSmith keys, Replicate tokens, Supabase access tokens and Discord webhook URLs, and bare EC private keys of P-384 and P-521 (without their PEM lines).
+
+### Portability (found by the new CI previews)
+
+- **JSON nested absurdly deep** was refused because CPython's reader gave up (at 3,000 levels on Windows, 10,000 on Linux); Python 3.14 on Linux reads 100,000. The bound is now agent-sentinel's own, 3,000 levels on every version (`jsonutil.MAX_JSON_DEPTH`).
+- **An approval that timed out** was said to have had "no answer within 1 second" on macOS for a 2-second timeout: the time left was cut to whole seconds. The text now rounds it; what a program or a dialog is given is still never more than is left.
+
 ## 0.60.0 (2026-12-15)
 
 This release adds a monitor mode for the hooks, closes the last open finding about the files agent-sentinel writes, and has CI try Python 3.14 and macOS. Everything written by 0.59.0 keeps working.
