@@ -6808,7 +6808,8 @@ class DestructiveInTheTemplates(unittest.TestCase):
     def test_every_rule_has_a_safer_way_of_plain_text(self):
         for rule, text in commands.DESTRUCTIVE_RULES.items():
             with self.subTest(rule=rule):
-                self.assertTrue(rule.startswith(("destructive.git.", "destructive.gh.", "destructive.fs.")))
+                self.assertTrue(rule.startswith(("destructive.git.", "destructive.gh.", "destructive.fs.",
+                                                 "destructive.infra.", "destructive.db.")))
                 self.assertTrue(text and text == text.strip() and len(text) < 200 and "(ref" not in text)
 
 

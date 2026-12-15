@@ -2478,7 +2478,9 @@ _PROGRAM_RUNNERS = frozenset({"fakeroot", "run0", "caffeinate", "arch", "rlwrap"
 _RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen", "start-stop-daemon",
                                     # and (0.53) tracers, namespace and privilege tools and file watchers, whose
                                     # options take values before the program: "nsenter -t 1 -m curl x".
-                                    "valgrind", "ltrace", "nsenter", "setpriv", "entr", "watchexec"})
+                                    "valgrind", "ltrace", "nsenter", "setpriv", "entr", "watchexec",
+                                    # and (0.58) ssh-agent and dotenv, which run the program after their options.
+                                    "ssh-agent", "dotenv"})
 _RUNNERS_AFTER_A_SUBCOMMAND = frozenset({"tmux"})
 _MAX_PLACES = 8  # places one runner's program may stand in; more is unreadable
 _MAX_PLACES_IN_A_SEGMENT = 16  # places read as a runner's program in one simple command, runners in runners too
@@ -2653,8 +2655,10 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
     definitions = _alias_definitions(command)
     expansion = budget.aliases.get((command.shell, program)) if program else None
     spawned = _inline_command_texts(command)
+    started = _dotnet_started_texts(command)
     if depth + 1 > MAX_DEPTH:
-        if (texts or git_texts or kept or definitions or spawned or expansion is not None or program in ("find", ":::")
+        if (texts or git_texts or kept or definitions or spawned or started or expansion is not None
+                or program in ("find", ":::")
                 or program in _FD_PROGRAMS or quoted_text or command.relined):
             raise Unreadable("it nests commands more deeply than is followed")
         return
@@ -2668,6 +2672,8 @@ def _inner_commands(command: _Command, budget: _Budget, depth: int) -> Iterator[
     for text in kept:
         if _SUBST not in text:  # trap "$(curl ...)" EXIT is obfuscation, as sh -c "$(...)" is
             yield from _read(text, "bash", budget, depth + 1)
+    for text in started:
+        yield from _read(text, "powershell", budget, depth + 1)
     for text in spawned:
         # A text between quotes in code that starts a program (python -c "os.system('curl x')"). Most such
         # texts are no command line at all: one the reader cannot read says nothing, and is passed over.
@@ -4248,6 +4254,50 @@ _EX_RANGE = LazyPattern(r"[\s:]*(?:[0-9.,$%;+\-]|'[A-Za-z<>])*\s*")
 _EX_NAME = LazyPattern(r"[A-Za-z]*")
 
 
+# Programs whose words are command lines they run through a shell (0.58): every argument of hyperfine
+# (and its --prepare, --setup, --cleanup and --conclude), nodemon's --exec, and what capsh gives bash
+# after "--" ("capsh -- -c 'cmd'").
+_COMMAND_TEXT_RUNNERS = frozenset({"hyperfine", "nodemon", "capsh"})
+_HYPERFINE_VALUES = ("-w", "--warmup", "-m", "--min-runs", "-M", "--max-runs", "-r", "--runs", "-S", "--shell",
+                     "-L", "--parameter-list", "-P", "--parameter-scan", "-D", "--parameter-step-size",
+                     "--export-json", "--export-csv", "--export-markdown", "--export-asciidoc", "--export-orgmode",
+                     "--style", "--sort", "-u", "--time-unit", "--output", "--input", "--command-name", "-n",
+                     "--reference")
+_HYPERFINE_COMMANDS = ("-p", "--prepare", "-s", "--setup", "-c", "--cleanup", "-C", "--conclude")
+
+
+def _runner_command_texts(program: str, words: list[str]) -> list[str]:
+    """The command lines hyperfine, nodemon and capsh are given (_COMMAND_TEXT_RUNNERS)."""
+    texts: list[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        name, equals, attached = word.partition("=")
+        following = attached if equals else words[i + 1] if i + 1 < len(words) else None
+        step = 1 if equals else 2
+        if program == "hyperfine":
+            if name in _HYPERFINE_COMMANDS and following is not None:
+                texts.append(following)
+                i += step
+                continue
+            if name in _HYPERFINE_VALUES:
+                i += step
+                continue
+            if not word.startswith("-"):
+                texts.append(word)
+        elif program == "nodemon" and name in ("--exec", "-x") and following is not None:
+            texts.append(following)
+            i += step
+            continue
+        elif program == "capsh" and word == "--":
+            rest = words[i + 1:]
+            if rest[:1] == ["-c"] and len(rest) > 1:
+                texts.append(rest[1])
+            break
+        i += 1
+    return texts
+
+
 def _option_command_texts(program: str, words: list[str]) -> list[str]:
     """The command texts tar, zip, sed and vim are given to run (see above); Unreadable where one is given
     that cannot be placed, or that is a command's output."""
@@ -4263,6 +4313,8 @@ def _option_command_texts(program: str, words: list[str]) -> list[str]:
         texts = [_quoted(name, "bash") for name in _rg_programs(words)]
     elif program == "systemd-run":
         texts = _systemd_exec_texts(words)
+    elif program in _COMMAND_TEXT_RUNNERS:
+        texts = _runner_command_texts(program, words)
     else:
         return []
     if any(_SUBST in text for text in texts):
@@ -4859,6 +4911,10 @@ _PACKAGE_INSTALL = {
     "scoop": frozenset({"install"}),
     "conda": frozenset({"install", "create"}),
     "mamba": frozenset({"install", "create"}),
+    # 0.58: PHP's and Python's project managers, where they add a package from a registry. Installing what a
+    # lock file already names (composer install, poetry install) stays ordinary, as uv sync does.
+    "composer": frozenset({"require", "create-project", "global"}),
+    "poetry": frozenset({"add"}),
 }
 _PACKAGE_OPTIONS_WITH_VALUE = frozenset({"--prefix", "-C", "--dir", "--cwd", "-w", "--workspace", "--filter", "-F",
                                          "--registry"})
@@ -7075,6 +7131,11 @@ def _install(command: _Command, earlier: list[_Command], values: dict[str, list[
             return f"'{name} {sub}'" if sub else f"'{name}'"
         if name == "npm" and sub == "init" and len(_positional(words)) > 1:
             return "'npm init <package>'"
+    if program == "dotnet":
+        positional = [word.lower() for word in _positional(words)]
+        if positional[:1] == ["add"] and "package" in positional[1:3] or positional[:2] in (
+                ["tool", "install"], ["tool", "update"], ["workload", "install"]):
+            return f"'dotnet {' '.join(positional[:2])}'"
     if program == "uv":
         positional = [word.lower() for word in _positional(words)]
         if positional[:2] in (["pip", "install"], ["tool", "install"], ["tool", "run"]) or positional[:1] == ["add"]:
@@ -8066,6 +8127,41 @@ def _inline_code(command: _Command) -> tuple[str, str] | None:
     return None if language is None else (language, " ".join(words)[:MAX_INLINE_CODE])
 
 
+# Recursive deletes in inline code (0.58), as cc-safety-net reads them: Python's shutil.rmtree, Node's rmSync
+# and rm with recursive: true, Ruby's FileUtils.rm_rf and its kin, Perl's rmtree and remove_tree. The first
+# argument is judged as a path: a text between quotes as it stands; the home folder's spellings
+# (os.path.expanduser('~'), Path.home(), os.homedir()) as "~"; anything else as a path the line does not show.
+_INLINE_TREE_DELETE = {
+    "python": LazyPattern(r"\b(?:shutil\s*\.\s*)?rmtree\s*\(\s*([^,)]*)"),
+    "node": LazyPattern(r"\b(?:rmSync|rm|rmdirSync|rmdir)\s*\(\s*([^,)]*),[^)]*recursive\s*:\s*true"),
+    "ruby": LazyPattern(r"\bFileUtils\s*\.\s*(?:rm_rf|rm_r|remove_dir|remove_entry_secure|rmtree)\s*\(?\s*([^,)\s;]*)"),
+    "perl": LazyPattern(r"\b(?:rmtree|remove_tree)\s*\(?\s*([^,)\s;]*)"),
+}
+_INLINE_LITERAL = LazyPattern(r"""r?(["'`])((?:(?!\1).)*)\1""")
+_INLINE_HOME = LazyPattern(r"expanduser\s*\(\s*[\"']~[\"']|Path\s*\.\s*home\s*\(|homedir\s*\(|"
+                           r"ENV\s*\[\s*[\"']HOME[\"']\s*\]|\$ENV\{\s*HOME\s*\}|Dir\s*\.\s*home|"
+                           r"environ\s*\[\s*[\"']HOME[\"']\s*\]")
+
+
+def _inline_tree_deletes(command: _Command) -> list[str] | None:
+    """The paths inline code removes with everything below them (_INLINE_TREE_DELETE); None when it removes none."""
+    code = _inline_code(command)
+    pattern = _INLINE_TREE_DELETE.get(code[0]) if code else None
+    if pattern is None:
+        return None
+    targets = []
+    for found in pattern.finditer(code[1]):
+        argument = found.group(1).strip()
+        literal = _INLINE_LITERAL.fullmatch(argument)
+        if literal is not None:
+            targets.append(literal.group(2))
+        elif _INLINE_HOME.search(argument):
+            targets.append("~")
+        else:
+            targets.append(_SUBST)
+    return targets or None
+
+
 def _inline_network(command: _Command) -> str | None:
     """Why inline code is a network call: the name it reaches a network by."""
     code = _inline_code(command)
@@ -8327,6 +8423,9 @@ DESTRUCTIVE_RULES: dict[str, str] = {
     "destructive.fs.rm-no-workdir": "delete by a path inside the working folder or a temporary folder",
     "destructive.fs.device-write": "do not write to a disk device or make a file system from here",
     "destructive.fs.shred": "delete with rm, or move the file to a temporary folder",
+    "destructive.infra.delete": "show what would be removed first (terraform plan -destroy, kubectl delete "
+                                "--dry-run=client) and ask the person to run the deletion",
+    "destructive.db.drop": "ask the person to drop it, after a backup",
 }
 # The rules that turn on the folder a line runs in, which a command written in a file (scan-repo, doctor) has
 # not: there a delete by a relative path or a variable says nothing (stands_in_any_folder).
@@ -8510,7 +8609,31 @@ _RUNNER_SUBCOMMANDS = {"npm": ("exec", "x"), "pnpm": ("dlx",), "yarn": ("dlx",),
 _RUNNER_VALUES = frozenset({"-p", "--package", "-c", "--call"})
 # Writes to a disk itself, and making a file system on one (dd of=/dev/sda, mkfs.ext4, PowerShell's
 # Format-Volume and Clear-Disk).
-_DEVICE_WRITERS = frozenset({"mkfs", "mke2fs", "mkswap", "wipefs", "format-volume", "clear-disk"})
+_DEVICE_WRITERS = frozenset({"mkfs", "mke2fs", "mkswap", "wipefs", "format-volume", "clear-disk", "diskpart",
+                             "sgdisk"})
+# Windows tools that wipe a disk or what keeps it recoverable (0.58): format of a drive letter, the shadow copies
+# that System Restore and backups keep (vssadmin delete shadows, wmic shadowcopy delete), cipher /w, which
+# writes over free space, and bcdedit /deletevalue's cousin "/delete". dcg's windows packs list them.
+_DRIVE_LETTER = LazyPattern(r"[A-Za-z]:\\?")
+# Deletes of infrastructure (0.58), as dcg's packs list them: (program, words that must come first, in order,
+# any of their spellings). A subcommand the table does not name is ordinary.
+_INFRA_DELETES: dict[str, tuple[tuple[str, ...], ...]] = {
+    "terraform": (("destroy",), ("apply", "-destroy"), ("apply", "--destroy")),
+    "tofu": (("destroy",), ("apply", "-destroy")),
+    "kubectl": (("delete",),),
+    "helm": (("uninstall",), ("delete",)),
+    "docker": (("system", "prune"), ("volume", "prune"), ("volume", "rm"), ("image", "prune")),
+    "podman": (("system", "prune"), ("volume", "prune"), ("volume", "rm")),
+    "pulumi": (("destroy",),),
+    "aws": (("s3", "rb"), ("cloudformation", "delete-stack"), ("rds", "delete-db-instance"),
+            ("dynamodb", "delete-table"), ("ec2", "terminate-instances")),
+    "gcloud": (("projects", "delete"), ("sql", "instances", "delete"), ("compute", "instances", "delete"),
+               ("container", "clusters", "delete")),
+    "az": (("group", "delete"),),
+}
+# A statement that removes a database's data, given to a client on its line (psql -c, mysql -e, sqlite3 db "...").
+_SQL_DROP = LazyPattern(r"\b(?:drop\s+(?:database|schema|table)|truncate\s+(?:table\s+)?\w)", re.IGNORECASE)
+_SQL_CLIENTS = frozenset({"psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "cockroach", "clickhouse-client"})
 _HARMLESS_DEVICES = ("/dev/null", "/dev/zero", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/")
 _MAX_DELETE_READINGS = 256  # paths of one command judged; a command with more counts as reaching outside
 
@@ -8537,6 +8660,128 @@ def _rm_targets(words: Iterable[str]) -> list[str] | None:
     matched = [target for target in targets if any(mark in re.split(r"[\\/]", target)[-1] for mark in _WILDCARDS)
                and _place(target).anchor != "?"]
     return matched or None
+
+
+# What lists the items a Remove-Item in the same pipeline is handed (0.58): their path words, and the options
+# that take a value or select some items only.
+_ITEM_LISTERS = frozenset({"get-childitem", "gci", "ls", "dir", "get-item", "gi"})
+_LISTER_VALUES = ("path", "literalpath", "lp", "pspath", "filter", "include", "exclude", "depth", "attributes",
+                  "credential")
+_LISTER_SELECTS = ("filter", "include", "exclude", "depth", "attributes", "file", "directory", "hidden",
+                   "readonly", "system")
+_DOTNET_DIRECTORY_DELETE = LazyPattern(r"\[(?:system\.)?io\.directory\]::delete", re.IGNORECASE)
+_DOTNET_PROCESS_START = LazyPattern(r"\[(?:system\.)?diagnostics\.process\]::start", re.IGNORECASE)
+
+
+def _dotnet_started_texts(command: _Command) -> list[str]:
+    """The command line [Diagnostics.Process]::Start('program', 'arguments') runs, as PowerShell's call operator
+    would run it (0.58), as Start-Process is read; Unreadable when the program is chosen when the line runs (a
+    variable, a ProcessStartInfo built elsewhere)."""
+    if command.shell != "powershell" or not any(_DOTNET_PROCESS_START.fullmatch(word) for word in command.words[:1]):
+        return []
+    groups = list(command.groups)
+    if not groups or "$" in groups[0] or _SUBST in groups[0]:
+        raise Unreadable("the program is chosen when the command runs (a variable or a command's output)")
+    arguments = " ".join(groups[1:2])
+    if _SUBST in arguments:
+        raise Unreadable("the program's words are a command's output")
+    return [f"& {_quoted(groups[0], 'powershell')} {arguments}".rstrip()]
+
+
+def _piped_remove_item(command: _Command, earlier: list[_Command]) -> list[str] | None:
+    """The places a PowerShell Remove-Item removes when the pipeline hands it the items (0.58); None when it
+    names its own paths, is not handed anything, or removes nothing (-WhatIf).
+
+    "Get-ChildItem ~ | Remove-Item -Recurse" removes every entry of the home folder, as "rm -rf ~/*" does: the
+    folder a Get-ChildItem at the pipeline's start lists is judged, with "/*" after it when neither command
+    recurses (files only go) and "/_" when the listing selects some items (-Filter, -Include, -File ...). A
+    Get-Item hands on the item itself. Anything else hands on what the reader cannot see.
+    """
+    program = command.program
+    if command.shell != "powershell" or command.position == 0 or not (
+            program in _REMOVE_ITEM or program in _REMOVE_ITEM_ALIASES):
+        return None
+    recursive, whatif, paths = _remove_item_words(list(command.words))
+    if whatif or paths:
+        return None
+    feeder = earlier[0] if earlier else None
+    if feeder is None or feeder.position != 0 or feeder.program not in _ITEM_LISTERS:
+        return [_SUBST] if recursive else None
+    listed, listing_recurses, selects = _lister_words(list(feeder.words))
+    listed = listed or ["."]
+    if feeder.program in ("get-item", "gi"):
+        return listed if recursive else None
+    if selects or len(earlier) > 1:  # a filter, or a command between them (Where-Object) that picks some
+        return [path.rstrip("/\\") + "/_" for path in listed]
+    if recursive or listing_recurses:
+        return listed
+    return [path.rstrip("/\\") + "/*" for path in listed]
+
+
+def _lister_words(words: list[str]) -> tuple[list[str], bool, bool]:
+    """A Get-ChildItem's (or Get-Item's) paths, whether it recurses, and whether it lists some items only."""
+    paths, recurses, selects = [], False, False
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if not (word.startswith("-") and len(word) > 1):
+            paths.extend(part for part in word.split(",") if part)
+            continue
+        name, colon, value = word[1:].partition(":")
+        name = name.lower()
+        if name and "recurse".startswith(name) and len(name) > 1:
+            recurses = value.lower() not in ("$false", "0") if colon else True
+            continue
+        if any(full.startswith(name) for full in _LISTER_SELECTS) and len(name) > 1:
+            selects = True
+        if any(full.startswith(name) for full in _LISTER_VALUES) and len(name) > 1:
+            if not colon and i < len(words):
+                value, i = words[i], i + 1
+            if any(full.startswith(name) for full in ("path", "literalpath", "lp", "pspath")):
+                paths.extend(part for part in value.split(",") if part)
+    return paths, recurses, selects
+
+
+def _remove_item_words(words: list[str]) -> tuple[bool, bool, list[str]]:
+    """A Remove-Item's (recursive, -WhatIf given, the paths it names)."""
+    recursive, whatif, targets = False, False, []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if not (word.startswith("-") and len(word) > 1):
+            targets.extend(part for part in word.split(",") if part)
+            continue
+        name, colon, value = word[1:].partition(":")
+        name = name.lower()
+        if "recurse".startswith(name):
+            recursive = value.lower() not in ("$false", "0") if colon else True
+        elif len(name) > 1 and "whatif".startswith(name):
+            whatif = True
+        elif any(full.startswith(name) for full in _REMOVE_ITEM_SWITCHES):
+            continue
+        elif any(full.startswith(name) for full in _REMOVE_ITEM_VALUES):
+            if not colon and i < len(words):
+                value, i = words[i], i + 1
+            if any(full.startswith(name) for full in _REMOVE_ITEM_PATHS):
+                targets.extend(part for part in value.split(",") if part)
+    return recursive, whatif, targets
+
+
+def _infra_delete(program: str, lowered: list[str]) -> str | None:
+    """The evidence of a delete of infrastructure (_INFRA_DELETES), or None."""
+    positional = _positional(lowered, _SENDING_OPTIONS_WITH_VALUE)  # "kubectl -n prod delete": past -n's value
+    for start in _INFRA_DELETES.get(program, ()):
+        words = [word for word in start if not word.startswith("-")]
+        flags = [word for word in start if word.startswith("-")]
+        if positional[:len(words)] == words and all(flag in lowered for flag in flags):
+            if program == "aws" and start == ("s3", "rb") and "--force" not in lowered:
+                continue
+            return f"program '{program}' with '{' '.join(start)}'"
+    if program == "aws" and lowered[:2] == ["s3", "rm"] and "--recursive" in lowered:
+        return "program 'aws' with 's3 rm --recursive'"
+    return None
 
 
 def _remove_item_targets(words: list[str]) -> list[str] | None:
@@ -8630,6 +8875,10 @@ def _deleted(command: _Command) -> tuple[str, list[str]] | None:
             targets = [word for word in destination if not _REMOTE_WORD.search(word)]  # another machine's: not here
     else:
         targets = _rimraf_targets(program, words)
+    if targets is None:
+        targets = _inline_tree_deletes(command)
+        if targets is not None:
+            return f"code given to '{program}'", targets
     if targets is None:
         return None
     what = f"program '{program}'" + (" with --delete" if program == "rsync" else "")
@@ -8887,6 +9136,39 @@ def _destructive(command: _Command, earlier: list[_Command], values: dict[str, l
         return (rule, f"program 'gh' with '{' '.join(_shortened(word) for word in words[:3])}'") if rule else None
     if program in _DEVICE_WRITERS or program.startswith("mkfs."):
         return "destructive.fs.device-write", f"program '{program}'"
+    lowered = [word.lower() for word in words]
+    if program == "format" and any(_DRIVE_LETTER.fullmatch(word) for word in words):
+        return "destructive.fs.device-write", f"program 'format' with '{_shortened(words[0])}'"
+    if (program == "vssadmin" and lowered[:1] in (["delete"], ["resize"])
+            or program == "wmic" and "shadowcopy" in lowered and "delete" in lowered
+            or program == "cipher" and any(word.startswith("/w") for word in lowered)):
+        return "destructive.fs.device-write", f"program '{program}' with '{' '.join(words[:2])}'"
+    infra = _infra_delete(program, lowered)
+    if infra is not None:
+        return "destructive.infra.delete", infra
+    if program in _SQL_CLIENTS and any(_SQL_DROP.search(word) for word in words):
+        return "destructive.db.drop", f"program '{program}' given a DROP or TRUNCATE statement"
+    if command.shell == "powershell" and words and _DOTNET_DIRECTORY_DELETE.fullmatch(words[0]):
+        groups = list(command.groups)
+        if len(groups) >= 2 and groups[1].lower() == "$true":
+            found = _target_rule(groups[0], "powershell", values, _working_folder(folder), [_MAX_DELETE_READINGS])
+            if found is not None:
+                return found[0], f"[IO.Directory]::Delete removes '{_shortened(groups[0])}', {found[1]}"
+        return None
+    piped = _piped_remove_item(command, earlier)
+    if piped is not None:
+        work = _working_folder(folder)
+        budget = [_MAX_DELETE_READINGS]
+        worst = None
+        for word in piped:
+            found = _target_rule(word, "powershell", values, work, budget)
+            if found is not None and (worst is None or _DELETE_RULES.index(found[0]) < _DELETE_RULES.index(worst[1][0])):
+                worst = (word, found)
+        if worst is None:
+            return None
+        word, (rule, why) = worst
+        shown = "what the pipeline hands it" if word == _SUBST else f"what '{_shortened(word.removesuffix('/_'))}' holds"
+        return rule, f"program '{program}' removes {shown}, {why}"
     if program == "dd":
         device = next((word for word in words if word.lower().startswith("of=") and (
             word[3:].startswith("/dev/") and not word[3:].startswith(_HARMLESS_DEVICES)
