@@ -39,7 +39,8 @@ from . import auditlog, fix_hints
 from .approvers import MIN_SECONDS_TO_APPROVE
 from .audit_chain import ChainChecker, ChainReport
 from .auditlog import BLOCK_ACTIONS, RECORD_ACTIONS, RecordFilter, field_text, text_of
-from .cli_common import EXIT_OK, CommandError, json_document, non_negative_int, print_field, shown_args, shown_path
+from .cli_common import (EXIT_OK, CommandError, json_document, non_negative_int, positive_int, print_field, shown_args,
+                         shown_path)
 from .textutil import printable
 
 HELP = "summarize an audit log (filters, top reasons with fixes, --follow, --format json)"
@@ -94,17 +95,32 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     show.add_argument("--by", choices=("tool", "server"), default="tool", help="group the calls table (default tool)")
     show.add_argument("--show-args", action="store_true", help="also show the arguments of the blocked calls")
     show.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
+    show.add_argument("--timeline", type=positive_int, nargs="?", const=DEFAULT_TIMELINE, metavar="N",
+                      help=f"list the last N matching records in the order they were written, one line each, "
+                           f"instead of the counts (default {DEFAULT_TIMELINE}, at most {MAX_TIMELINE})")
     show.add_argument("--follow", action="store_true",
                       help="watch the log and print a line for each new block (or each new record with --action)")
 
 
+# report --timeline (since 0.65): how many records it lists by default, and at most.
+DEFAULT_TIMELINE = 100
+MAX_TIMELINE = 10_000
+
+
 def run(args: argparse.Namespace) -> int:
     chosen = record_filter(args)
+    timeline = getattr(args, "timeline", None)
+    if timeline is not None and args.follow:
+        raise CommandError("--timeline lists what the log holds and --follow watches it for more: give one of the two")
+    if timeline is not None and timeline > MAX_TIMELINE:
+        raise CommandError(f"--timeline lists at most {MAX_TIMELINE} records")
     if args.follow:
         return follow(args.audit, chosen, args.show_args, args.format, stop=lambda: False, sleep=time.sleep)
-    summary = summarize(args.audit, chosen, args.by, args.last)
+    summary = summarize(args.audit, chosen, args.by, args.last, timeline=timeline or 0)
     if args.format == "json":
         print(json_document(_as_json(summary, args.show_args)))
+    elif timeline is not None:
+        print_timeline(summary, args.show_args)
     else:
         print_summary(summary, args.show_args)
     return EXIT_OK
@@ -195,9 +211,10 @@ class Summary:
     approved: Counter[str] = field(default_factory=Counter)
     quick: Counter[str] = field(default_factory=Counter)
     integrity: ChainReport | None = None
+    timeline: deque | None = None  # the last matching records, in order, when --timeline asked for them
 
 
-def summarize(path: str, chosen: RecordFilter, by: str, last: int) -> Summary:
+def summarize(path: str, chosen: RecordFilter, by: str, last: int, timeline: int = 0) -> Summary:
     """Read the log once and count what the report shows, checking its hash chain in the same pass.
 
     Memory stays bounded whatever the log holds. Only this file is read, not
@@ -210,11 +227,12 @@ def summarize(path: str, chosen: RecordFilter, by: str, last: int) -> Summary:
     (auditlog.read_again_if_changed): half of an older file is never reported
     on. OSError (auditlog.LogChangedError) when it keeps changing.
     """
-    return auditlog.read_again_if_changed(lambda: _summarize_once(path, chosen, by, last))
+    return auditlog.read_again_if_changed(lambda: _summarize_once(path, chosen, by, last, timeline))
 
 
-def _summarize_once(path: str, chosen: RecordFilter, by: str, last: int) -> Summary:
-    summary = Summary(path, chosen, by, blocked=deque(maxlen=last))
+def _summarize_once(path: str, chosen: RecordFilter, by: str, last: int, timeline: int = 0) -> Summary:
+    summary = Summary(path, chosen, by, blocked=deque(maxlen=last),
+                      timeline=deque(maxlen=timeline) if timeline else None)
     checker = ChainChecker()
     checker.start_file()
     for record in auditlog.iter_records(path, on_line=checker.add):
@@ -244,6 +262,8 @@ def _action(record: dict[str, Any]) -> str:
 
 def _count(summary: Summary, record: dict[str, Any]) -> None:
     summary.matching += 1
+    if summary.timeline is not None:
+        summary.timeline.append(record)
     if summary.first is None:
         summary.first = record
     summary.last = record
@@ -411,6 +431,40 @@ def _block_line(record: dict[str, Any]) -> str:
     return line + (f"  [{'; '.join(details)}]" if details else "")
 
 
+def print_timeline(summary: Summary, show_args: bool) -> None:
+    """report --timeline: the last matching records, oldest first, one line each (since 0.65)."""
+    if summary.unreadable:
+        print(f"WARNING: {summary.unreadable} line(s) of the log could not be read and are not listed below.")
+    if summary.integrity is not None:
+        print(integrity_line(summary.path, summary.integrity))
+    if summary.filter.describe():
+        print(f"Filter: {summary.filter.describe()}")
+    records = list(summary.timeline or ())
+    if not records:
+        print("No record matches." if summary.total else "The audit log has no readable records.")
+        return
+    shown = f"the last {len(records)} of {summary.matching}" if len(records) < summary.matching else \
+        f"all {len(records)}"
+    print(f"Timeline: {shown} matching records, oldest first")
+    for record in records:
+        print(f"  {_timeline_line(record)}")
+        if show_args and "args" in record:
+            print(f"      args: {_args_text(record)}")
+
+
+def _timeline_line(record: dict[str, Any]) -> str:
+    """One record as `time  action  event  tool: reason  [rule; ref; server]`, every part printable."""
+    line = f"{field_text(record, 'time')}  {_action(record):<11} {field_text(record, 'event')}  " \
+           f"{field_text(record, 'tool')}"
+    if "reason" in record:
+        line += f": {field_text(record, 'reason')}"
+    details = [field_text(record, "rule", 200)] if "rule" in record else []
+    for name, word, limit in (("ref", "ref", 20), ("server", "server", 64), ("session", "session", 40)):
+        if name in record:
+            details.append(f"{word} {field_text(record, name, limit)}")
+    return line + (f"  [{'; '.join(details)}]" if details else "")
+
+
 def _args_text(record: dict[str, Any]) -> str:
     """A record's arguments, each value shortened (they can be anything an agent sent)."""
     return shown_args(record.get("args"), most=8, limit=80)
@@ -425,15 +479,18 @@ def _as_json(summary: Summary, show_args: bool) -> dict[str, Any]:
         return {name: {action: counts.counts[(name, action)] for action in columns} for name in sorted(counts.names)}
 
     chosen = summary.filter
-    blocked = []
-    for record in summary.blocked:
+
+    def entry_of(record: dict[str, Any]) -> dict[str, Any]:
         entry = {name: field_text(record, name, 500, missing="") for name in (
             "time", "server", "session", "event", "tool", "call_id", "action", "rule", "matched_arg", "ref", "reason",
             "policy", "mcp_method", "trace",
         ) if name in record}
         if show_args and "args" in record:
             entry["args"] = _args_text(record)
-        blocked.append(entry)
+        return entry
+
+    blocked = [entry_of(record) for record in summary.blocked]
+    extra = {} if summary.timeline is None else {"timeline": [entry_of(record) for record in summary.timeline]}
     return {
         "log": printable(summary.path, limit=500),
         "records": summary.total,
@@ -463,6 +520,7 @@ def _as_json(summary: Summary, show_args: bool) -> dict[str, Any]:
             for entry, reason, hint in _top_reasons(summary)
         ],
         "blocked": blocked,
+        **extra,
     }
 
 

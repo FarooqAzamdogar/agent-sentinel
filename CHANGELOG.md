@@ -2,6 +2,15 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.65.0 (2026-12-15)
+
+This release lets `report` read a session back in order. Everything written by 0.64.0 keeps working.
+
+### New
+
+- **`report --timeline [N]`**: the last N records the filters choose (default 100, at most 10,000), oldest first, one line each: time, action, event, tool, reason, and the rule, reference, server and session. With `--format json` they are under `"timeline"`. Like the rest of `report`, it reads the log once, keeps only what it shows, and prints every field as printable text.
+  The shortened `--t`, which meant `--tool` before, still does.
+
 ## 0.64.0 (2026-12-15)
 
 This release has the commands people run by hand say what to do next. Their JSON and SARIF output is unchanged, and everything written by 0.63.0 keeps working.
