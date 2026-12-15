@@ -159,7 +159,7 @@ class Unjudgeable(ValueError):
 def read_event(data: bytes) -> dict[str, Any]:
     """One Qwen Code hook event in the shared shape (hosts.py); MalformedEvent for what cannot be read with
     certainty. The tool's arguments are read when the call is judged (judged_call)."""
-    event = hosts.read_object(data)
+    event = hosts.read_object(data, events=EVENTS)
     name = event.get("hook_event_name")
     if not isinstance(name, str) or not name:
         raise MalformedEvent("the event has no hook_event_name")

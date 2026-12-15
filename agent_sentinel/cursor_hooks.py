@@ -188,7 +188,7 @@ def read_event(data: bytes) -> dict[str, Any]:
     """
     # Cursor puts the user's e-mail address in the hook's environment: out of it before anything else runs.
     os.environ.pop(EMAIL_VARIABLE, None)
-    event = hosts.read_object(data)
+    event = hosts.read_object(data, events=EVENTS)
     if "hook_event_name" not in event and any(key in event for key in TERMINAL_UI_FIELDS):
         raise MalformedEvent("the event is in the Terminal UI's form (camelCase fields), which this hook does not "
                              "read: it answers Cursor's Agents Window only", TERMINAL_UI)

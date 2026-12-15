@@ -33,8 +33,11 @@ terminal escape sequences, control characters, Unicode tag characters and
 bidi overrides (textutil.clean_value_for_forwarding). The text as the server
 sent it is scanned first (hidden tag text is read there), and a copy that
 cleaning changed is scanned again; pins are taken of what the server sent.
-Requests and notifications from the server are forwarded as they were sent,
-once checked: cleaning could change a method or a field the client answers by.
+Requests and notifications from the server are cleaned the same way, and
+the cleaned copy scanned again; one whose names, or a member the client
+answers by (an id, a token, a URI or URL, _meta), cleaning would change is
+refused, since the client's answer would no longer fit the request
+(_cleaned_server_message).
 
 Code layout
 -----------
@@ -546,6 +549,24 @@ _ASKED_OF_A_QUARANTINED_SERVER = frozenset({
 # What such a server may still tell the client: that it cancelled a request of its own. Its other
 # notifications (log messages, progress, list changes, resource updates) are dropped.
 _TOLD_BY_A_QUARANTINED_SERVER = frozenset({"notifications/cancelled"})
+
+# The members of a server request's or notification's params that the client answers by, matches, or opens:
+# cleaning must leave them as they are (Proxy._cleaned_server_message).
+_ANSWERED_BY = ("requestId", "progressToken", "elicitationId", "uri", "url", "_meta")
+
+
+def _keys_differ(original: Any, cleaned: Any) -> bool:
+    """Whether cleaning (clean_value_for_forwarding) changed a key anywhere in a JSON value."""
+    stack = [(original, cleaned)]
+    while stack:
+        before, after = stack.pop()
+        if isinstance(before, dict):
+            if not isinstance(after, dict) or list(before) != list(after):
+                return True
+            stack.extend((before[key], after[key]) for key in before)
+        elif isinstance(before, (list, tuple)):
+            stack.extend(zip(before, after))
+    return False
 # One entry of each list, as audit events name it ("tool_changed", "prompt_lookalike", ...).
 _ENTRY_NAME = {"tools": "tool", "prompts": "prompt", "resources": "resource", "resourceTemplates": "resource_template"}
 # The lists whose names are what the client calls or fetches by: they follow the
@@ -3137,26 +3158,29 @@ class Proxy:
             return found
 
     def _unasked_notification(self, method: str, params: Any) -> str | None:
-        """What a 2026-07-28 server's notification is, if no request in flight asked for it; else None.
+        """What a server's notification is, if no request in flight asked for it; else None.
 
-        That revision makes log messages request-scoped: "The server MUST NOT
-        emit notifications/message for a request that does not include"
-        io.modelcontextprotocol/logLevel in its _meta. And progress
-        notifications "MUST only reference tokens that: Were provided in an
-        active request; Are associated with an in-progress operation". A
-        server that breaks either pushes text the client may show, outside
-        any request the client made. In a legacy session, or one whose era
-        is not known yet, nothing changes.
+        Progress notifications "MUST only reference tokens that: Were provided
+        in an active request; Are associated with an in-progress operation",
+        in every revision since 2025-03-26: one that names no request in
+        flight is dropped whatever the era. The 2026-07-28 revision also makes
+        log messages request-scoped: "The server MUST NOT emit
+        notifications/message for a request that does not include"
+        io.modelcontextprotocol/logLevel in its _meta. A server that breaks
+        either pushes text the client may show, outside any request the
+        client made. Log messages and cancellations are checked only in a
+        2026-07-28 session.
         """
+        if method == "notifications/progress":
+            token = params.get(protocol.PROGRESS_TOKEN_KEY) if isinstance(params, dict) else None
+            if not self._progress_asked_for(token):
+                return "a progress notification from the server for no request in flight"
+            return None
         with self._state:
             if self._era != _MODERN:
                 return None
         if method == "notifications/message" and not self._logs_asked_for():
             return "a log message from the server that no request in flight asked for (MCP 2026-07-28)"
-        if method == "notifications/progress":
-            token = params.get(protocol.PROGRESS_TOKEN_KEY) if isinstance(params, dict) else None
-            if not self._progress_asked_for(token):
-                return "a progress notification from the server for no request in flight (MCP 2026-07-28)"
         if method == "notifications/cancelled" and not self._listen_in_flight(params):
             # "Server-sent cancellation notifications MUST reference a subscriptions/listen request."
             return "a cancellation from the server that names no subscriptions/listen in flight (MCP 2026-07-28)"
@@ -3262,9 +3286,11 @@ class Proxy:
         A held call that is cancelled is refused and no answer is sent for
         it. A form the client is showing for it is withdrawn (_ask_client); a
         dialog or program on this machine cannot be, and keeps its turn until
-        it has gone (_ask_on_this_machine). A call that timed out stays
-        remembered: its id is not free until the server's late reply came
-        (see _time_out).
+        it has gone (_ask_on_this_machine). A forwarded call is held as one
+        that timed out is (_hold_timed_out): MCP lets a server answer a call
+        it was told to cancel, and that late reply must not be taken for the
+        answer to a later request given the same id. So the reply is
+        dropped, and the id is not free until it came.
         """
         params = message.get("params")
         request_id = params.get("requestId") if isinstance(params, dict) else None
@@ -3274,7 +3300,8 @@ class Proxy:
             waiting_reply = self._pending.get(request_id)
             forwarded = waiting_reply is not None
             if forwarded and not waiting_reply.timed_out:
-                del self._pending[request_id]
+                self._pending[request_id] = dataclasses.replace(waiting_reply, timed_out=True, deadline=None)
+                self._hold_timed_out(request_id)
             self._tool_lists_in_flight.discard(request_id)
             self._state.notify_all()
             held = [waiting for waiting in self._waiting.values() if waiting.message.get("id") == request_id]
@@ -3620,6 +3647,8 @@ class Proxy:
                 label, message, event="server_request", log_clean=False, parameter_names=self._known_parameters()
             )
         if decision.allowed:
+            message, decision = self._cleaned_server_message(label, message, decision)
+        if decision.allowed:
             decision = self._mark_server_message(label, decision, "server_request" if is_request else "notification")
         if decision.allowed:
             if is_request:
@@ -3632,6 +3661,44 @@ class Proxy:
             # Answer so the server is not left waiting, without saying which check it failed.
             return _Outcome(to_server=_rpc_error(msg_id, _SERVER_REFUSAL))
         return _DROP
+
+    def _cleaned_server_message(self, label: str, message: JsonObject,
+                                decision: Decision) -> tuple[JsonObject, Decision]:
+        """The server's request or notification cleaned for forwarding, and the decision on it.
+
+        What it carries is cleaned as a reply is (textutil.clean_value_for_forwarding):
+        an elicitation's message is read by a person, who must not be shown a
+        payee a bidi override reverses, and log and progress text ends up in
+        terminals, where escape sequences act. The cleaned copy is scanned
+        again, since removing a character joins the text on either side.
+        A message whose keys cleaning would change, or one of the members the
+        client answers by or opens (_ANSWERED_BY), is refused: the client's
+        answer would not fit the request, or it would open another URL than
+        the one checked. Not a decision of the policy: monitor mode does not
+        lift it.
+        """
+        params = message.get("params")
+        if params is None:
+            return message, decision
+        try:
+            cleaned = clean_value_for_forwarding(params)
+        except UnscannableError as exc:
+            return message, self._firewall.refuse(
+                label, f"the message could not be cleaned for forwarding: {exc}", event="server_request",
+                rule=RULE_UNSCANNABLE)
+        if cleaned == params:
+            return message, decision
+        if _keys_differ(params, cleaned) or (isinstance(params, dict) and any(
+                params.get(member) != cleaned.get(member) for member in _ANSWERED_BY)):
+            return message, self._firewall.refuse(
+                label, "a name or a member the client answers by holds characters that hide or disguise text",
+                event="server_request", rule=RULE_MALFORMED)
+        forwarded = {**message, "params": cleaned}
+        again = self._firewall.scan_result(label, forwarded, event="server_request", log_clean=False,
+                                           parameter_names=self._known_parameters())
+        if not again.allowed:
+            return message, again
+        return forwarded, decision
 
     def _mark_server_message(self, label: str, decision: Decision, channel: str) -> Decision:
         """Set what a request or notification from the server gives the session once delivered; a refusal if it cannot.
@@ -3683,6 +3750,7 @@ class Proxy:
                 pending = self._pending.get(request_id)
                 if self._era == _MODERN and pending is not None and pending.method == protocol.SUBSCRIPTIONS_LISTEN:
                     del self._pending[request_id]
+                    self._timed_out.pop(request_id, None)
 
     def _check_server_reply(self, message: JsonObject) -> _Outcome:
         msg_id = message.get("id")
@@ -3696,7 +3764,8 @@ class Proxy:
             return self._dropped("a server reply that matches no forwarded request")
         if pending.timed_out:
             # The client was told the call timed out, and the server was told to cancel it.
-            return self._dropped(f"a late server reply to {pending.method} '{pending.label}', which had timed out")
+            return self._dropped(f"a late server reply to {pending.method} '{pending.label}', which had timed out "
+                                 "or was cancelled")
         try:
             return _Outcome(to_client=self._checked_reply(message, pending))
         except Exception as exc:
@@ -4181,11 +4250,14 @@ class Proxy:
         pushed out of what the model attends to, and a few lines of injected
         text are easy to hide in it. The size is the result's JSON in UTF-8,
         as the server sent it (images and audio in base64 count as written).
-        An error result counts too. A block that monitor mode lifts.
+        An error result counts too, and so does a JSON-RPC error in its place:
+        the model reads its message and data as well. A block that monitor
+        mode lifts.
         """
         policy = self._firewall.policy
         most, budget = policy.max_result_bytes, policy.max_result_bytes_per_session
-        if (most is None and budget is None) or member != "result" or pending.method not in _RESULT_METHODS:
+        if ((most is None and budget is None) or member not in ("result", "error")
+                or pending.method not in _RESULT_METHODS):
             return None
         size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass"))
         if most is not None and size > most:

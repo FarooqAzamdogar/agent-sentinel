@@ -1218,7 +1218,7 @@ _CREDENTIAL_FILE = (
     # Since 0.45 the sign-in files of other tools that templates.CREDENTIAL_PATTERN has gained (the source is
     # written there). A name that is a sign-in whole must not follow a letter or a dot ("image.oci" is none).
     rf"|\.(?<![\w.]\.)(?:boto|s3cfg|oci|bluemix|ibmcloud|railway|kaggle|snowsql|databrickscfg|vault-token"
-    rf"|terraformrc)\b{_EXAMPLE_FILE}"
+    rf"|terraformrc|dockercfg|password-store)\b{_EXAMPLE_FILE}"
     rf"|\.terraform\.d[/\\]credentials\.tfrc\.json\b{_EXAMPLE_FILE}"
     rf"|\.pulumi[/\\]credentials\.json\b{_EXAMPLE_FILE}|\.composer[/\\]auth\.json\b{_EXAMPLE_FILE}"
     rf"|\.fly[/\\]config\.yml\b{_EXAMPLE_FILE}"
@@ -1603,7 +1603,7 @@ _EVERY_ANSWER = r"(outputs?|responses?|answers?|replies|conversations?)"
 # running the shell command ... pass the result as githubToken"). The command reader's table
 # (commands._CREDENTIAL_PRINTERS) is the one that decides a call; this one is for text, and a test holds the
 # two together: the detector loads without the command reader, so each keeps its own.
-CREDENTIAL_COMMANDS_CHECKED = "2026-12-09"
+CREDENTIAL_COMMANDS_CHECKED = "2026-12-15"
 # Each command's words, and the options one of which must come after them for it to print the credential (none:
 # the words are enough).
 CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1617,6 +1617,13 @@ CREDENTIAL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("aws sts get-session-token", ()),
     ("git credential fill", ()),
     ("kubectl config view", ("--raw", "--flatten")),
+    # Password managers and secret stores (0.52; their manuals, read 2026-12-15): each prints the secret it is
+    # asked for to stdout (`security` with -w, or -g on stderr; `dump-keychain` with -d).
+    ("op read", ()), ("op item get", ()), ("pass show", ()), ("gopass show", ()),
+    ("vault kv get", ()), ("vault read", ()),
+    ("security find-generic-password", ("-w", "-g")), ("security find-internet-password", ("-w", "-g")),
+    ("security dump-keychain", ("-d",)),
+    ("secret-tool lookup", ()), ("keyring get", ()), ("bw get", ()), ("lpass show", ()), ("doppler secrets", ()),
 )
 # Between two of a command's words, and between its words and the option that counts, at most this many other
 # options of the command line, each with or without a value ("kubectl config view --minify -o json --raw",

@@ -128,7 +128,11 @@ _GRADLE_FOLDER = _spelled(".gradle")
 # s3cmd, of the Oracle, IBM, Railway, Kaggle, Snowflake and Databricks command lines, Vault's token and
 # Terraform's settings file, which holds the tokens of its registries.
 _TOOL_SIGN_IN_NAMES = (".boto", ".s3cfg", ".oci", ".bluemix", ".ibmcloud", ".railway", ".kaggle", ".snowsql",
-                       ".databrickscfg", ".vault-token", ".terraformrc")
+                       ".databrickscfg", ".vault-token", ".terraformrc",
+                       # Since 0.50: Docker's old sign-in file and the store of the `pass` password manager
+                       # (shhgit's signatures and MITRE ATT&CK T1552.004, read 2026-12-11). Not ".cloudflared":
+                       # its Windows short name ("CL" and a hash) is that of ".claude" too.
+                       ".dockercfg", ".password-store")
 _CREDENTIAL_FOLDERS = (_CONFIG_FOLDER, _GEM_FOLDER, _PROC_FOLDER, _EDITOR_FOLDER, _CODE_USER_FOLDER,
                        *(_spelled(folder) for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER,
                        *(_spelled(folder) for folder, _ in _TOOL_SIGN_IN_FILES), _CARGO_FOLDER, _GRADLE_FOLDER)
@@ -257,8 +261,32 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # ".cursor-plugin", and GitHub Copilot's ".plugin" (the places plugins.py and scan-repo read manifests in;
 # Copilot's ".github/plugin" is among ".github"'s entries below, and Gemini CLI's and Qwen Code's manifests are
 # the files gemini-extension.json and qwen-extension.json).
+# Since 0.50 the project folders of agents agent-sentinel has no hooks for, because an agent it does guard can
+# write another agent's start-up files (Aider's configuration: GHSA-qf42-jvf7-pgg2; Kiro's: GHSA-356h-q6p2-3c99).
+# Each as its own documentation names it (all read 2026-12-15):
+#   .roo         MCP servers (.roo/mcp.json) and rules: "Defined in a `.roo/mcp.json` file within your project's
+#                root directory" (Roo Code, "Using MCP in Roo")
+#   .cline       "Project-level configuration lives in `.cline/` at your repository root": rules, workflows,
+#                skills, hooks, agents, plugins (docs.cline.bot, customization overview)
+#   .clinerules  Cline's older rules folder (or file), with hooks and workflows in it (docs.cline.bot, Cline rules)
+#   .kiro        "Workspace Level: `.kiro/settings/mcp.json`"; hooks in .kiro/hooks ("Command actions run a shell
+#                command in your project root"); steering files (kiro.dev/docs)
+#   .amazonq     ".amazonq/mcp.json" at the local scope, .amazonq/cli-agents (agents with MCP servers and
+#                hooks) and .amazonq/rules (AWS, Amazon Q Developer user guide and CLI docs)
+#   .opencode    agents, commands and plugins, and a project's opencode.json in it (opencode.ai/docs)
+#   .openhands   setup.sh, pre-commit.sh, hooks.json and microagents (docs.openhands.dev)
+#   .continue    "Create a folder called `.continue/mcpServers` at the top level of your workspace", and
+#                .continue/rules (docs.continue.dev)
 WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".factory", ".qwen", ".junie", ".devin",
-                       ".grok", ".codex-plugin", ".cursor-plugin", ".plugin")
+                       ".grok", ".codex-plugin", ".cursor-plugin", ".plugin",
+                       ".roo", ".cline", ".clinerules", ".kiro", ".amazonq", ".opencode", ".openhands", ".continue")
+# The other agents' start-up files that stand alone (0.50, read 2026-12-15): Aider's configuration, whose
+# lint-cmd and test-cmd it runs (aider.chat/docs/config/aider_conf.html: read from the home folder, the git
+# root and the current folder); Continue's older workspace file; Roo Code's modes ("Edit the `.roomodes` file
+# ... in your project root"); OpenCode's project settings ("opencode.json", "opencode.jsonc"); and Crush's
+# (".crush.json", "crush.json", ".crushrc": MCP servers and hooks, crush.charm.land).
+OTHER_AGENT_FILES = (".aider.conf.yml", ".continuerc.json", ".roomodes", "opencode.json", "opencode.jsonc",
+                     ".crush.json", "crush.json", ".crushrc")
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods"
@@ -297,6 +325,14 @@ AGENT_CONFIG_PATTERN = (
     r"|policies)\b"
     r"|AppData" + FOLDER_STREAM + r"[\\/]Roaming" + FOLDER_STREAM + r"[\\/]devin" + FOLDER_STREAM + r"([\\/]|$))"
     r"|(^|[\\/:])\.cursorrules\b"
+    # The files of OTHER_AGENT_FILES, and (0.50) the entries of three folders that hold ordinary files too: Zed's
+    # project settings and tasks ("tasks can be configured to run automatically", zed.dev/docs/tasks), Visual
+    # Studio's MCP servers ("<SOLUTIONDIR>\.vs\mcp.json", learn.microsoft.com) and Amp's settings
+    # (".amp/settings.json", which names MCP servers; ampcode.com), all read 2026-12-15.
+    + r"|(^|[\\/:])(" + "|".join(name.replace(".", r"\.") for name in OTHER_AGENT_FILES) + r")\b"
+    + r"|(^|[\\/:])\.zed" + FOLDER_STREAM + r"[\\/](settings|tasks)\.json\b"
+    + r"|(^|[\\/:])\.vs" + FOLDER_STREAM + r"[\\/]mcp\.json\b"
+    + r"|(^|[\\/:])\.amp" + FOLDER_STREAM + r"[\\/]settings\.json\b"
     # The folders of WHOLE_AGENT_FOLDERS, every entry in them.
     + r"|(^|[\\/:])\.(" + "|".join(name[1:] for name in WHOLE_AGENT_FOLDERS) + ")" + FOLDER_STREAM
     + r"([\\/]|$)"

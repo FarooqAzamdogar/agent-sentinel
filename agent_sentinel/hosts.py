@@ -47,7 +47,7 @@ did, and none of its calls loads this module.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -221,22 +221,28 @@ class Installation:
 
 # ---- reading an event ------------------------------------------------------------------------------
 
-def read_object(data: bytes, limit: int = MAX_EVENT_BYTES) -> dict[str, Any]:
+def read_object(data: bytes, limit: int = MAX_EVENT_BYTES, events: Collection[str] = ()) -> dict[str, Any]:
     """The JSON object a host wrote to the hook's stdin; MalformedEvent for anything else.
 
     Strict JSON (jsonutil: no repeated keys, no NaN or Infinity), UTF-8, at
-    most `limit` bytes. The adapter checks the fields.
+    most `limit` bytes. The adapter checks the fields. An event that cannot be
+    read is named when its hook_event_name, one of `events`, comes early in it
+    (claude_hooks.event_name_of): an after-call event too large to read must
+    have its result withheld, not be answered as a call.
     """
+    def named() -> str | None:
+        return claude_hooks.event_name_of(data, events) if events else None
+
     if len(data) > limit:
-        raise MalformedEvent(f"the event is larger than {limit} bytes")
+        raise MalformedEvent(f"the event is larger than {limit} bytes", named())
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise MalformedEvent(f"the event is not UTF-8 text (at byte {exc.start})") from exc
+        raise MalformedEvent(f"the event is not UTF-8 text (at byte {exc.start})", named()) from exc
     try:
         event = strict_loads(text, "the hook event")
     except ValueError as exc:  # also NaN, Infinity and 1e999, and nesting deeper than the reader follows
-        raise MalformedEvent(str(exc).splitlines()[0]) from exc
+        raise MalformedEvent(str(exc).splitlines()[0], named()) from exc
     if not isinstance(event, dict):
         raise MalformedEvent("the event is not a JSON object")
     return event
@@ -452,7 +458,8 @@ def judge_call(firewall: Firewall, event: dict[str, Any], *, why_nobody_is_asked
         decision = claude_hooks.nobody_is_asked(firewall, decision, tool, event["tool_input"], why_nobody_is_asked,
                                                 codes=count)
     if decision.allowed or decision.pending:
-        decision = claude_hooks._marked_before_the_call(firewall, tool, decision, event["tool_input"])
+        decision = claude_hooks._marked_before_the_call(firewall, tool, decision, event["tool_input"],
+                                                        output_always_seen=False)
     return decision
 
 

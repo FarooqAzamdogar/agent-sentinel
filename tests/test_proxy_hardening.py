@@ -195,15 +195,27 @@ class RequestIdsInFlight(unittest.TestCase):
         h.from_client(call(3, "search_web", {"q": "soup"}))
         self.assertEqual(h.sent_to_server(), [])  # and quarantined
 
-    def test_an_id_can_be_used_again_once_its_reply_came_or_it_was_cancelled(self):
+    def test_an_id_can_be_used_again_once_its_reply_came(self):
         h = Harness()
         h.list_tools("read_file")  # else, under the example policy's flow rule, read_file counts as a sink too
         h.round_trip(call(1, "read_file", {"path": "a.txt"}), text_result("one"))
         self.assertEqual(h.round_trip(call(1, "read_file", {"path": "b.txt"}), text_result("two"))["id"], 1)
+
+    def test_a_cancelled_call_keeps_its_id_until_the_late_reply_came_and_that_reply_is_dropped(self):
+        # MCP lets a server answer a call it was told to cancel: that answer must not pass for a later call's.
+        h = Harness()
+        h.list_tools("read_file")
         h.from_client(call(2, "read_file", {"path": "c.txt"}))
         h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})
         h.sent_to_server()
         h.from_client(call(2, "read_file", {"path": "d.txt"}))
+        self.assertEqual(h.sent_to_server(), [])
+        (refusal,) = h.sent_to_client()
+        self.assertEqual(refusal["id"], 2)
+        self.assertIn("error", refusal)
+        h.from_server(reply(2, text_result("the answer to c.txt")))
+        self.assertEqual(h.sent_to_client(), [])  # dropped: the client cancelled it
+        h.from_client(call(2, "read_file", {"path": "d.txt"}))  # free again now
         self.assertEqual(h.sent_to_server(), [call(2, "read_file", {"path": "d.txt"})])
 
 

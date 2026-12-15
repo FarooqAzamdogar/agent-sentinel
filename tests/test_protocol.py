@@ -1004,11 +1004,19 @@ class RequestScopedNotifications(WithAnAuditLog):
             self.assertLessEqual(len(self.h.proxy._log_requests), 51)
             self.assertLessEqual(len(self.h.proxy._progress_tokens), 51)
 
-    def test_a_legacy_session_is_left_as_it_was(self):
+    def test_a_legacy_session_checks_progress_and_leaves_log_messages_as_they_were(self):
+        # "MUST only reference tokens that: Were provided in an active request" holds since 2025-03-26.
         h = self.harness(self.POLICY)
         h.round_trip(initialize(1, "2025-11-25"), {"protocolVersion": "2025-11-25", "capabilities": {"logging": {}}})
         self.assertEqual(self.delivered(log_message(), h), [log_message()])
-        self.assertEqual(self.delivered(progress("never-given"), h), [progress("never-given")])
+        self.assertEqual(self.delivered(progress("never-given"), h), [])
+        given = call(2, "read_file", {"path": "a.txt"})
+        given["params"]["_meta"] = {protocol.PROGRESS_TOKEN_KEY: "given"}
+        h.from_client(given)
+        self.assertEqual(self.delivered(progress("given"), h), [progress("given")])
+        h.from_server(reply(2, text_result("done")))
+        h.sent_to_client()
+        self.assertEqual(self.delivered(progress("given"), h), [])  # its request was answered
 
     def test_before_the_client_shows_its_era_nothing_changes(self):
         h = self.harness(self.POLICY)
@@ -1280,7 +1288,8 @@ class MethodsOutsideTheTable(WithAnAuditLog):
 
     def test_the_servers_own_notifications_still_reach_the_client(self):
         h = self.legacy()
-        for method in ("notifications/progress", "notifications/message", "notifications/tools/list_changed",
+        # notifications/progress too, for a request that gave its token (RequestScopedNotifications).
+        for method in ("notifications/message", "notifications/tools/list_changed",
                        "notifications/prompts/list_changed", "notifications/resources/list_changed",
                        "notifications/resources/updated", "notifications/elicitation/complete",
                        "notifications/cancelled"):

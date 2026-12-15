@@ -68,6 +68,12 @@ def beyond_the_templates():
             if not pattern.search("repo/" + row.where + ("x" + row.ending if row.folder else ""))]
 
 
+NEW_IN_0_50 = (".aider.conf.yml", ".amazonq/", ".amp/settings.json", ".cline/", ".clinerules/", ".continue/",
+               ".continuerc.json", ".crush.json", ".crushrc", ".kiro/", ".opencode/", ".openhands/", ".roo/",
+               ".roomodes", ".vs/mcp.json", ".zed/settings.json", ".zed/tasks.json", "crush.json", "opencode.json",
+               "opencode.jsonc")
+
+
 class TheTableOfAgentFiles(unittest.TestCase):
     def test_each_row_has_a_kind_and_no_file_is_named_twice(self):
         names = [row.where.lower() for row in repo_scan.AGENT_FILES]
@@ -104,7 +110,8 @@ class TheTableOfAgentFiles(unittest.TestCase):
             "AGENTS.override.md", ".windsurfrules", "SKILL.md",
             *(name for name in (*repo_scan.OTHER_HOSTS_HOOKS, *repo_scan.UNWRAPPED_HOOKS)
               if not name.startswith((".devin/", ".factory/", ".qwen/"))),
-            repo_scan.KIRO_HOOKS_FOLDER, repo_scan.CLINE_HOOKS_FOLDER, ".cursor/mcp.json", ".vscode/mcp.json",
+            # Kiro's and Cline's hook folders were here until 0.50, when the templates took both folders whole.
+            ".cursor/mcp.json", ".vscode/mcp.json",
             # GitHub Copilot's project file, joined in 0.14.0, until the templates protect it as well.
             *([".github/mcp.json"] if not re.search(AGENT_CONFIG_PATTERN, "repo/.github/mcp.json", re.IGNORECASE)
               else []),
@@ -205,6 +212,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
                         for name in ("settings.json", "system-defaults.json", "policies"))
         self.assertEqual(sorted(name for name, kind in kinds.items() if kind == repo_scan.OTHER), sorted([
             ".agents/", ".claude-plugin/", ".claude/dev-mods", ".claude/hooks", ".claude/plugins",
+            # 0.50: the start-up files of agents agent-sentinel has no hooks for (templates.WHOLE_AGENT_FOLDERS
+            # and OTHER_AGENT_FILES). The scan reads Kiro's and Cline's hooks, and names the rest as not read.
+            *NEW_IN_0_50,
             ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",
@@ -1875,7 +1885,8 @@ class OtherHostsHookFiles(RepositoryTest):
         scan = self.scan()
         self.assertEqual(scan.not_read, [])
         self.assertEqual([(finding.rule, finding.line) for finding in scan.findings],
-                         [("hook.runs-program", 10), ("command.install", 10), ("hook.other-handler", None)])
+                         [("hook.runs-program", 10), ("command.install", 10), ("hook.other-handler", None),
+                          ("file.not-read", None)])  # notes.md: since 0.50 all of .kiro is named
         self.assertIn("(hook PostFileSave): npx eslint --fix", scan.findings[0].message)
         self.assertIn("a hook of the type \"prompt\" (hook PreToolUse) gives a prompt to a model",
                       scan.findings[2].message)
@@ -1897,9 +1908,10 @@ class OtherHostsHookFiles(RepositoryTest):
         scan = self.scan()
         self.assertEqual(scan.not_read, [])
         self.assertEqual([(finding.rule, finding.file, finding.level) for finding in scan.findings],
-                         [("hook.runs-program", ".clinerules/hooks/PreToolUse", "medium"),
+                         [("file.not-read", ".clinerules/style.md", "low"),  # since 0.50: named, not read
+                          ("hook.runs-program", ".clinerules/hooks/PreToolUse", "medium"),
                           ("hook.runs-program", ".clinerules/hooks/TaskStart.ps1", "medium")])
-        self.assertIn("a program Cline runs when the agent starts or acts (hook TaskStart)", scan.findings[1].message)
+        self.assertIn("a program Cline runs when the agent starts or acts (hook TaskStart)", scan.findings[2].message)
 
     def test_factory_s_switch_is_reported_where_factory_reads_it(self):
         self.put(".factory/settings.local.json", json.dumps({"hooks": {"hooksDisabled": True}}, indent=1))
@@ -2841,7 +2853,7 @@ class ChatLogs(RepositoryTest):
 
     def test_files_that_only_look_like_a_chat_log_are_not_read(self):
         for name in ("notes/cline_task_list.md", "roo_task_.md", "docs/roo_tasks.md", "aider.chat.history.md",
-                     ".aider.conf.yml", ".specstory/README.md", ".specstory/history/notes.txt", "history/chat.md",
+                     ".specstory/README.md", ".specstory/history/notes.txt", "history/chat.md",
                      "docs/copilot-session-notes.md", "cline_task_dec-1-2026_10-30-5-am.md.bak", "CHAT.md",
                      "src/cline_task_dec-1-2026_10-30-5-am.py"):
             self.put(name, self.LOG + GITHUB_TOKEN)

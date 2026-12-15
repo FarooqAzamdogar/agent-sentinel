@@ -421,10 +421,12 @@ class AnEventThatCannotBeRead(CodexTest):
         self.assertRegex(answer.message, r"^Blocked by agent-sentinel: .*\(ref [0-9a-f]{8}\)$")
 
     def test_what_is_not_an_event_blocks_with_exit_code_2_and_a_reason(self):
-        for data in (b"", b"not json", b"[]", b"\xff\xfe", b'{"hook_event_name": "PreToolUse", "a": 1, "a": 2}',
+        for data in (b"", b"not json", b"[]", b"\xff\xfe",
                      b'{"hook_event_name": 7}', b"{}", json.dumps({"hook_event_name": "PreToolUse" * 2}).encode()):
             with self.subTest(data=data):
                 self.refused_without_a_name(self.answer(data))
+        # An event that cannot be read but names itself first is refused in its own form (since 0.54).
+        self.denied(self.answer(b'{"hook_event_name": "PreToolUse", "a": 1, "a": 2}'))
 
     def test_an_event_this_hook_does_not_answer_is_refused_not_passed_by_silence(self):
         for name in ("PostToolUseFailure", "SomethingNew", "stop"):
@@ -446,7 +448,9 @@ class AnEventThatCannotBeRead(CodexTest):
 
     def test_an_event_too_large_is_refused(self):
         big = pre("Bash", {"command": "x" * (hosts.MAX_EVENT_BYTES + 1)})
-        self.refused_without_a_name(self.answer(big))
+        self.denied(self.answer(big))  # its name comes first, so the call is refused in its own form
+        unnamed = {"tool_input": {"command": "x" * (hosts.MAX_EVENT_BYTES + 1)}, "hook_event_name": "PreToolUse"}
+        self.refused_without_a_name(self.answer(unnamed))
 
     def test_a_field_of_the_wrong_type_refuses_the_call_in_its_own_form(self):
         good = pre("Bash", {"command": "ls"})

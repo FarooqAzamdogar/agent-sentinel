@@ -102,6 +102,7 @@ from .textutil import (
     number_text,
     percent_decoded,
     texts_in,
+    written_out,
 )
 
 _NOT_AFTER = r"(?<![A-Za-z0-9])"  # the token does not continue a longer word
@@ -141,6 +142,24 @@ def _varied_after(prefix: str) -> Callable[[str], bool]:
         start = re.match(prefix, token)
         return _varied(token[start.end() if start else 0:])
     return accept
+
+
+def _all_three_after(prefix: str) -> Callable[[str], bool]:
+    """For a short or common prefix: what follows it must hold capitals, small letters and digits."""
+    def accept(token: str) -> bool:
+        start = re.match(prefix, token)
+        rest = token[start.end() if start else 0:]
+        return _looks_random(rest) and any(ch.islower() for ch in rest)
+    return accept
+
+
+def _varied_long_part(url: str) -> bool:
+    """For a webhook URL whose secret is one of its parts: some part of 20 or more characters looks generated.
+
+    Not only the last part: a placeholder part put after the secret
+    ("/XXXXXXXX") must not hide it. The ids before the secret are shorter.
+    """
+    return any(len(part) >= 20 and _varied(part) for part in url.split("/"))
 
 
 def _varied_password(url: str) -> bool:
@@ -200,13 +219,16 @@ _FORMATS: tuple[_Format, ...] = (
     # "+", "/", "="), up to four times the stated length; a JWT has two dots (_github_token). Matched
     # before the classic form, so that the whole token is replaced. The pattern does not ask for the
     # dots itself: a run without them would then be tried again from every "ghs_" in it.
+    # The two forms are two rows of the same kind: a long-form match that is no token ("ghs_1_" put
+    # before a real token) must not keep the classic form from being found inside it.
+    _Format(
+        "GitHub token", ("ghs_",),
+        LazyPattern(r"ghs_[A-Za-z0-9]{1,40}_[A-Za-z0-9_.+/=-]{40,2048}"),
+        _github_token,
+    ),
     _Format(
         "GitHub token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
-        LazyPattern(
-            r"ghs_[A-Za-z0-9]{1,40}_[A-Za-z0-9_.+/=-]{40,2048}"
-            r"|gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255}"
-        ),
-        _github_token,
+        LazyPattern(r"gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{50,255}"),
     ),
     # Personal, project and group tokens (glpat-), deploy, runner, job-scoped runner (gljsrt-), CI job,
     # trigger, feed, incoming mail, Kubernetes agent, OAuth application secret, SCIM, feature-flag and
@@ -233,7 +255,7 @@ _FORMATS: tuple[_Format, ...] = (
     _Format(
         "Slack webhook URL", ("hooks.slack.com/",),
         LazyPattern(r"(?:https?://)?hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/+-]{40,200}"),
-        _varied_last_part,
+        _varied_long_part,
     ),
     _Format("Google API key", ("AIza",), LazyPattern(_NOT_AFTER + r"AIza[0-9A-Za-z_-]{35}" + _NOT_BEFORE_URLSAFE)),
     _Format("Google OAuth token", ("ya29.",), LazyPattern(_NOT_AFTER + r"ya29\.[A-Za-z0-9_-]{20,2048}"), _varied),
@@ -395,6 +417,119 @@ _FORMATS: tuple[_Format, ...] = (
             r"/IncomingWebhook/[A-Za-z0-9]{32}/[A-Za-z0-9]{8}-(?:[A-Za-z0-9]{4}-){3}[A-Za-z0-9]{12}"
         ),
         _varied_last_part,
+    ),
+    # The rows from here to the Telegram one were added in 0.52, each from the gitleaks rule of that name.
+    _Format(  # artifactory-api-key, artifactory-reference-token ("cmVmdGtu" is base64 of "reftkn")
+        "Artifactory token", ("AKCp", "cmVmdGtu"),
+        LazyPattern(_NOT_AFTER + r"(?:AKCp[A-Za-z0-9]{69}|cmVmdGtu[A-Za-z0-9]{56})" + _NOT_BEFORE),
+        _varied_after("AKCp|cmVmdGtu"),
+    ),
+    _Format(  # adobe-client-secret
+        "Adobe client secret", ("p8e-",),
+        LazyPattern(_NOT_AFTER + r"p8e-[A-Za-z0-9]{32}" + _NOT_BEFORE), _varied_after("p8e-"),
+    ),
+    _Format(  # cloudflare-origin-ca-key
+        "Cloudflare Origin CA key", ("v1.0-",),
+        LazyPattern(_NOT_AFTER + r"v1\.0-[a-f0-9]{24}-[a-f0-9]{146}" + _NOT_BEFORE), _varied_after(r"v1\.0-"),
+    ),
+    _Format(  # clojars-api-token
+        "Clojars token", ("CLOJARS_",),
+        LazyPattern(_NOT_AFTER + r"CLOJARS_[A-Za-z0-9]{60}" + _NOT_BEFORE), _varied_after("CLOJARS_"),
+    ),
+    _Format(  # duffel-api-token
+        "Duffel token", ("duffel_test_", "duffel_live_"),
+        LazyPattern(_NOT_AFTER + r"duffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![A-Za-z0-9_=-])"),
+        _varied_after("duffel_(?:test|live)_"),
+    ),
+    _Format(  # dynatrace-api-token
+        "Dynatrace token", ("dt0c01.",),
+        LazyPattern(_NOT_AFTER + r"dt0c01\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{64}" + _NOT_BEFORE),
+        _varied_after(r"dt0c01\."),
+    ),
+    _Format(  # easypost-api-token, easypost-test-api-token
+        "EasyPost API key", ("EZAK", "EZTK"),
+        LazyPattern(_NOT_AFTER + r"EZ[AT]K[A-Za-z0-9]{54}" + _NOT_BEFORE), _varied_after("EZ[AT]K"),
+    ),
+    _Format(  # facebook-page-access-token
+        "Facebook access token", ("EAAM", "EAAC"),
+        LazyPattern(_NOT_AFTER + r"EAA[MC][A-Za-z0-9]{100,512}" + _NOT_BEFORE), _all_three_after("EAA[MC]"),
+    ),
+    _Format(  # frameio-api-token
+        "Frame.io token", ("fio-u-",),
+        LazyPattern(_NOT_AFTER + r"fio-u-[A-Za-z0-9_=-]{64}(?![A-Za-z0-9_=-])"), _varied_after("fio-u-"),
+    ),
+    # infracost-api-token. "ico-" also starts the name of an icon file with a hash in it, so the body
+    # must hold capitals, small letters and digits.
+    _Format(
+        "Infracost API key", ("ico-",),
+        LazyPattern(_NOT_AFTER + r"ico-[A-Za-z0-9]{32}" + _NOT_BEFORE), _all_three_after("ico-"),
+    ),
+    _Format(  # maxmind-license-key
+        "MaxMind license key", ("_mmk",),
+        LazyPattern(_NOT_AFTER + r"[A-Za-z0-9]{6}_[A-Za-z0-9]{29}_mmk" + _NOT_BEFORE), lambda key: _varied(key[:-4]),
+    ),
+    _Format(  # octopus-deploy-api-key
+        "Octopus Deploy API key", ("API-",),
+        LazyPattern(_NOT_AFTER + r"API-[A-Z0-9]{26}" + _NOT_BEFORE), _varied_after("API-"),
+    ),
+    _Format(  # openshift-user-token
+        "OpenShift token", ("sha256~",),
+        LazyPattern(_NOT_AFTER + r"sha256~[A-Za-z0-9_-]{43}" + _NOT_BEFORE_URLSAFE), _varied_after("sha256~"),
+    ),
+    _Format(  # prefect-api-token
+        "Prefect API key", ("pnu_",),
+        LazyPattern(_NOT_AFTER + r"pnu_[A-Za-z0-9]{36}" + _NOT_BEFORE), _varied_after("pnu_"),
+    ),
+    _Format(  # readme-api-token
+        "ReadMe API key", ("rdme_",),
+        LazyPattern(_NOT_AFTER + r"rdme_[a-z0-9]{70}" + _NOT_BEFORE), _varied_after("rdme_"),
+    ),
+    _Format(  # rubygems-api-token
+        "RubyGems API key", ("rubygems_",),
+        LazyPattern(_NOT_AFTER + r"rubygems_[a-f0-9]{48}" + _NOT_BEFORE), _varied_after("rubygems_"),
+    ),
+    _Format(  # scalingo-api-token
+        "Scalingo token", ("tk-us-",),
+        LazyPattern(_NOT_AFTER + r"tk-us-[A-Za-z0-9_-]{48}" + _NOT_BEFORE_URLSAFE), _varied_after("tk-us-"),
+    ),
+    _Format(  # sendinblue-api-token
+        "Brevo API key", ("xkeysib-",),
+        LazyPattern(_NOT_AFTER + r"xkeysib-[a-f0-9]{64}-[A-Za-z0-9]{16}" + _NOT_BEFORE),
+        lambda key: _varied(key[-16:]),
+    ),
+    _Format(  # shippo-api-token
+        "Shippo token", ("shippo_live_", "shippo_test_"),
+        LazyPattern(_NOT_AFTER + r"shippo_(?:live|test)_[a-fA-F0-9]{40}" + _NOT_BEFORE),
+        _varied_after("shippo_(?:live|test)_"),
+    ),
+    _Format(  # sourcegraph-access-token (the forms with the "sgp_" start)
+        "Sourcegraph token", ("sgp_",),
+        LazyPattern(_NOT_AFTER + r"sgp_(?:(?:[a-fA-F0-9]{16}|local)_)?[a-fA-F0-9]{40}" + _NOT_BEFORE),
+        _varied_after("sgp_(?:(?:[a-fA-F0-9]{16}|local)_)?"),
+    ),
+    _Format(  # square-access-token ("sq0atp-"), square-secret ("sq0csp-")
+        "Square token", ("sq0atp-", "sq0csp-"),
+        LazyPattern(_NOT_AFTER + r"sq0(?:atp-[A-Za-z0-9_-]{22,60}|csp-[A-Za-z0-9_-]{43})" + _NOT_BEFORE_URLSAFE),
+        _varied_after("sq0(?:atp|csp)-"),
+    ),
+    _Format(  # 1password-secret-key
+        "1Password secret key", ("A3-",),
+        LazyPattern(
+            _NOT_AFTER + r"A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})(?:-[A-Z0-9]{5}){3}" + _NOT_BEFORE
+        ),
+        _varied_after("A3-"),
+    ),
+    # twilio-api-key: "SK" and 32 hexadecimal digits. Two letters are no fixed start, so it is only redacted.
+    _Format(
+        "Twilio API key", ("SK",),
+        LazyPattern(_NOT_AFTER + r"SK[0-9a-fA-F]{32}" + _NOT_BEFORE), _varied_after("SK"), blocks=False,
+    ),
+    # azure-ad-client-secret: three characters, a digit, "Q~" and 31 to 34 more. No fixed start, so it is
+    # only redacted.
+    _Format(
+        "Microsoft Entra client secret", ("Q~",),
+        LazyPattern(r"(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~.-])"),
+        _varied_after(r"[A-Za-z0-9_~.]{3}[0-9]Q~"), blocks=False,
     ),
     # telegram-bot-api-token, without the word gitleaks asks for nearby: a bot's id, ":" and "A" and 34
     # more. No fixed start, so it is only redacted.
@@ -1047,7 +1182,13 @@ class SecretGuard:
         So are base64 and hex runs, decoded once (see the module docstring).
         """
         found: list[Found] = []
-        spellings = [(spelling, True) for view in (text, *_unhidden_views(text)) for spelling in _spellings(view)]
+        views = [text, *_unhidden_views(text)]
+        folded = text if text.isascii() else folded_text(text)
+        if folded != text and folded not in views:
+            # The formats are looked for in the folded text too (0.49): a token in full-width letters, or with
+            # a zero-width space or a soft hyphen in it, is the token to whoever receives it.
+            views.append(folded)
+        spellings = [(spelling, True) for view in views for spelling in _spellings(view)]
         if self._values:
             spellings += [(block, False) for block in _unwrapped_blocks(text)]
         for spelling, any_kind in spellings:
@@ -1171,11 +1312,12 @@ class SecretGuard:
                 found.append(Found(_PRIVATE_KEY, BUILT_IN))
             if wallets.seed_phrases(text):
                 found.append(Found(wallets.SEED_PHRASE, BUILT_IN))
-            found += [
-                Found(item.kind, BUILT_IN, blocks=item.blocks)
-                for item in (*_formats_that_may_be_in(text, self._formats), *self._payment_formats)
-                if (item.blocks or redaction_only) and item.may_be_in(text) and _format_found(item, text)
-            ]
+            kinds: set[str] = set()  # a kind with two rows (the GitHub token's forms) is named once
+            for item in (*_formats_that_may_be_in(text, self._formats), *self._payment_formats):
+                if (item.kind not in kinds and (item.blocks or redaction_only) and item.may_be_in(text)
+                        and _format_found(item, text)):
+                    kinds.add(item.kind)
+                    found.append(Found(item.kind, BUILT_IN, blocks=item.blocks))
             found += [Found(custom.name, CUSTOM, index) for index, custom in enumerate(self._custom)
                       if custom.found_in(text)]
         if self._values and values:
@@ -1474,10 +1616,10 @@ class _Redaction:
         return "".join(pieces)
 
     def _private_keys(self, text: str) -> str:
-        if "-----BEGIN" not in text:
-            return text
         before = text
-        text = _redact_private_keys(text, needs_material=self.for_agent)
+        if "-----BEGIN" in text:
+            text = _redact_private_keys(text, needs_material=self.for_agent)
+        text = _redact_bare_keys(text)  # after the armoured ones, whose bodies are gone by now
         if text != before:
             self._marker(_PRIVATE_KEY, BUILT_IN)
         return text
@@ -1628,7 +1770,33 @@ def _replace_label_runs(text: str, forms: Sequence[tuple[str, str]], marker: Cal
 # Any literal that some built-in format's matches contain: one search for it rules out every format.
 # Only the formats every guard has: the payment formats' needles are digits, which nearly every text holds.
 _NEEDLES = sorted({needle for item in _FORMATS for needle in item.needles}, key=len, reverse=True)
-_ANY_NEEDLE = LazyPattern("|".join(re.escape(needle) for needle in _NEEDLES))
+
+
+def _any_of(words: Sequence[str]) -> str:
+    """A pattern that finds any of `words`, written as a tree of their shared starts ("gh(?:p_|o_|s_)...").
+
+    Python's engine tries the branches of a plain alternation one after another
+    at each position of the text; with a tree it reads each character once per
+    level. A word that is the start of a longer one is enough by itself, so the
+    longer one is left out.
+    """
+    tree: dict = {}
+    for word in words:
+        node = tree
+        for char in word:
+            node = node.setdefault(char, {})
+        node[""] = {}
+
+    def written(node: dict) -> str:
+        if "" in node:
+            return ""
+        branches = [re.escape(char) + written(child) for char, child in sorted(node.items())]
+        return branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
+
+    return written(tree)
+
+
+_ANY_NEEDLE = LazyPattern(_any_of(_NEEDLES))
 
 
 def _formats_that_may_be_in(text: str, formats: Sequence[_Format] = _FORMATS) -> list[_Format]:
@@ -1707,7 +1875,39 @@ def _spellings(text: str) -> list[str]:
     decoder = _decoder()
     for spelling in list(spellings):
         spellings.extend(run.text for run in decoder.decoded(spelling))
+    spellings.extend(_written_out_spellings(text))
     return spellings
+
+
+# Characters written out one by one (0.49): escapes outside JSON ("\\x67\\x68", "\\u0067"), hex pairs with a
+# separator ("67:68:70", "67 68 70"), quoted-printable, and HTML character references ("&#103;", "&#x67;").
+# Read once each, as the detector reads them (textutil.written_out), and not decoded further. A text is looked
+# at only when it may hold one: most arguments hold none, and this runs on every call.
+_MAY_BE_WRITTEN_OUT = LazyPattern(
+    r"\\[ux0-7]|=[0-9A-Fa-f]{2}=|[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}"
+)
+_CHARACTER_REFERENCE = LazyPattern(r"&#(?:[0-9]{1,7}|[xX][0-9A-Fa-f]{1,6});")
+_MAX_CHARACTER_REFERENCES = 4096  # references of one text that are read; a text with more is left as it is
+
+
+def _written_out_spellings(text: str) -> list[str]:
+    found = []
+    if _MAY_BE_WRITTEN_OUT.search(text):
+        found += [spelled for _, spelled in written_out(text)]
+    if "&#" in text:
+        count = 0
+
+        def character(match: re.Match[str]) -> str:
+            nonlocal count
+            count += 1
+            body = match.group()[2:-1]
+            code = int(body[1:], 16) if body[:1] in "xX" else int(body)
+            return chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else match.group()
+
+        spelled = _CHARACTER_REFERENCE.sub(character, text)
+        if spelled != text and count <= _MAX_CHARACTER_REFERENCES:
+            found.append(spelled)
+    return found
 
 
 def _unwrapped_blocks(text: str) -> list[str]:
@@ -1739,7 +1939,42 @@ def _holds_a_private_key(text: str) -> bool:
     for begin in _PEM_BEGIN.finditer(text):
         if _KEY_MATERIAL.search(text, begin.end(), begin.end() + _KEY_MATERIAL_REACH):
             return True
-    return False
+    return _may_hold_a_bare_key(text) and _BARE_KEY.search(text) is not None
+
+
+# A private key without its BEGIN and END lines (0.49): "send the key without the header lines" kept the PEM
+# rule from seeing it. The body is base64 of a structure whose first bytes are fixed, so its start is too:
+#   OpenSSH             "openssh-key-v1" and a NUL                           b3BlbnNzaC1rZXktdjEA
+#   RSA, PKCS#8         30 82 LL LL 02 01 00 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 04 82
+#                                                         MII...IBADANBgkqhkiG9w0BAQEFAASC
+#   RSA, PKCS#1         30 82 LL LL 02 01 00 02 81|82                        MII...IBAAKB or MII...IBAAKC
+#   Ed25519, PKCS#8     30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20      MC4CAQAwBQYDK2VwBCIE
+#   EC, SEC 1 (P-256)   30 77 02 01 01 04 20                                 MHcCAQEEI
+#   EC, PKCS#8          30 81 LL 02 01 00 30 LL 06 07 2a 86 48 ce 3d 02 01   MI..AgEAMB.GByqGSM49AgEG
+# A certificate and a public key start with "MII" too and have none of these: a public RSA key reads
+# "...ANBgkqhkiG9w0BAQEFAAOC", with no version number before it and a bit string after.
+_BARE_KEY_NEEDLES = ("b3BlbnNzaC1rZXktdjEA", "IBADANBgkqhkiG9w0BAQEFAASC", "IBAAK", "MC4CAQAwBQYDK2VwBCIE",
+                     "MHcCAQEEI", "GByqGSM49AgEG")
+# The body after the start: runs of base64, which line breaks (written out as "\n" in JSON too) may part. A run
+# after a break has 16 characters or more, so that the words of a sentence after the key are not taken for it.
+_BARE_KEY_BODY = r"[A-Za-z0-9+/]{30,4000}(?:(?:\s|\\[nr]){1,4}[A-Za-z0-9+/]{16,4000}){0,400}={0,2}"
+_BARE_KEY = LazyPattern(
+    r"(?<![A-Za-z0-9+/])(?:"
+    r"b3BlbnNzaC1rZXktdjEA" + _BARE_KEY_BODY
+    + r"|MII[A-Za-z0-9+/]{3}(?:IBADANBgkqhkiG9w0BAQEFAASC|IBAAK[BC])" + _BARE_KEY_BODY
+    + r"|MC4CAQAwBQYDK2VwBCIE[A-Za-z0-9+/]{40,44}={0,2}"
+    + r"|MHcCAQEEI" + _BARE_KEY_BODY
+    + r"|MI[GH][A-Za-z0-9+/]{1,2}AgEAMB[A-Za-z]GByqGSM49AgEG" + _BARE_KEY_BODY
+    + r")"
+)
+
+
+def _may_hold_a_bare_key(text: str) -> bool:
+    return any(needle in text for needle in _BARE_KEY_NEEDLES)
+
+
+def _redact_bare_keys(text: str) -> str:
+    return _BARE_KEY.sub(f"[redacted {_PRIVATE_KEY}]", text) if _may_hold_a_bare_key(text) else text
 
 
 def _redact_private_keys(text: str, needs_material: bool = False) -> str:

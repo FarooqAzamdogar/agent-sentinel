@@ -745,6 +745,10 @@ class TailScan(unittest.TestCase):
     def test_notifications_have_a_tail_of_their_own(self):
         h = Harness(Firewall(policy()))
         h.round_trip(call(1, "fetch_page", {}), text_result(PARTS[0]))
+        slow = call(3, "fetch_page", {})
+        slow["params"]["_meta"] = {"progressToken": "t"}  # progress comes only for a request that gave its token
+        h.from_client(slow)
+        h.sent_to_server()
         for number in range(40):  # cannot push the result's tail out
             h.from_server({"jsonrpc": "2.0", "method": "notifications/progress",
                            "params": {"progressToken": "t", "progress": number, "message": "working " * 3}})

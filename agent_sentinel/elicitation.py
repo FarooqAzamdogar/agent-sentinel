@@ -61,6 +61,8 @@ MAX_FORM_FIELDS = 64
 # refused rather than read in part, so a phrase cannot hide past what is read.
 MAX_FIELD_NAME_CHARS = 256
 MAX_FIELD_TEXT_CHARS = 4096
+# The choices of one field (enum, enumNames, oneOf, items.enum, items.anyOf) that are read; more are refused.
+MAX_FIELD_CHOICES = 512
 # The message shown above a form. It is read whole for the phrases below, so a longer one is refused.
 MAX_MESSAGE_CHARS = 65_536
 # How much longer a label may become once normalised (NFKC). Ordinary text barely
@@ -410,17 +412,25 @@ def _review_form(schema: Any) -> Review:
     if len(fields) > MAX_FORM_FIELDS:
         raise ShapeError(f"the form has {len(fields)} fields; at most {MAX_FORM_FIELDS} are accepted")
     unclear: list[str] = []
+    # A choice is picked, not typed: one that names a secret asks for it only where the form has a box
+    # to type it in, as in "Type your account password in the next box".
+    typed = any(isinstance(field, dict) and field.get("type") == "string" and not _choice_members(field)
+                for field in fields.values())
     for name, field in fields.items():
         texts = _field_texts(name, field)
+        choices = _choice_texts(name, field)
         where = f"the form field '{printable(name, limit=80)}'"
-        refusal = next((found for found in (link_refusal(text, where) for text in texts) if found), None)
+        refusal = next((found for found in (link_refusal(text, where) for text in (*texts, *choices)) if found),
+                       None)
         if refusal:
             return Review(refusal, RULE_URL)
         words = [_as_words(text) for text in texts]
-        if any(_SECRET_PHRASE.search(text) for text in words):
+        choice_words = [_as_words(text) for text in choices]
+        if any(_SECRET_PHRASE.search(text) for text in words) or (
+                typed and any(_SECRET_PHRASE.search(text) for text in choice_words)):
             reason = f"the form asks for a secret in the field '{printable(name, limit=80)}'"
             return Review(reason, RULE_FORM)
-        if any(_UNCLEAR_WORD.search(text) for text in words):
+        if any(_UNCLEAR_WORD.search(text) or _SECRET_PHRASE.search(text) for text in (*words, *choice_words)):
             unclear.append(f"the field '{printable(name, limit=80)}'")
     return Review(unclear=tuple(unclear))
 
@@ -464,6 +474,72 @@ def _field_texts(name: str, field: Any) -> list[str]:
                 raise ShapeError(f"the {key} of the form field '{printable(name, limit=80)}' is not text "
                                  f"of at most {MAX_FIELD_TEXT_CHARS} characters")
             texts.append(field[key])
+    return texts
+
+
+def _choice_members(field: dict) -> bool:
+    """Whether a field offers choices (a text field with them is picked from, not typed in)."""
+    items = field.get("items")
+    return any(key in field for key in ("enum", "oneOf", "anyOf", "const")) or (
+        isinstance(items, dict) and any(key in items for key in ("enum", "oneOf", "anyOf")))
+
+
+def _choice_texts(name: str, field: dict) -> list[str]:
+    """The texts a form shows or fills in for a field besides its labels: its choices and its default.
+
+    The 2025-11-25 schema has enum (with the legacy enumNames), titled single
+    choices (oneOf of {const, title}), multiple choices (items.enum, or
+    items.anyOf of {const, title}), and a default the client fills in.
+    Clients show all of them to the person, so links and phrases are read in
+    them as in a label. Bounded like labels (MAX_FIELD_TEXT_CHARS each, at
+    most MAX_FIELD_CHOICES per list); a choice that is not of that shape is
+    refused (ShapeError). Numbers and yes/no values are not text and are left
+    out.
+    """
+    shown = printable(name, limit=80)
+
+    def text(value: Any, what: str) -> list[str]:
+        if isinstance(value, (int, float, bool)) or value is None:
+            return []
+        if not isinstance(value, str) or len(value) > MAX_FIELD_TEXT_CHARS:
+            raise ShapeError(f"{what} of the form field '{shown}' is not text of at most "
+                             f"{MAX_FIELD_TEXT_CHARS} characters")
+        return [value]
+
+    def listed(value: Any, what: str) -> list[Any]:
+        if not isinstance(value, list) or len(value) > MAX_FIELD_CHOICES:
+            raise ShapeError(f"{what} of the form field '{shown}' is not a list of at most {MAX_FIELD_CHOICES}")
+        return value
+
+    def titled(value: Any, what: str) -> list[str]:
+        found: list[str] = []
+        for choice in listed(value, what):
+            if not isinstance(choice, dict):
+                raise ShapeError(f"a choice in {what} of the form field '{shown}' is not an object")
+            for key in ("const", "title", "description"):
+                if key in choice:
+                    found += text(choice[key], f"a choice's {key} in {what}")
+        return found
+
+    texts: list[str] = []
+    holders = [(field, "")]
+    if isinstance(field.get("items"), dict):
+        holders.append((field["items"], "items."))
+    for holder, prefix in holders:
+        for key in ("enum", "enumNames"):
+            if key in holder:
+                for value in listed(holder[key], f"the {prefix}{key}"):
+                    texts += text(value, f"a value in the {prefix}{key}")
+        for key in ("oneOf", "anyOf"):
+            if key in holder:
+                texts += titled(holder[key], f"the {prefix}{key}")
+        if "const" in holder:
+            texts += text(holder["const"], f"the {prefix}const")
+    if "default" in field:
+        default = field["default"]
+        values = listed(default, "the default") if isinstance(default, list) else [default]
+        for value in values:
+            texts += text(value, "the default")
     return texts
 
 

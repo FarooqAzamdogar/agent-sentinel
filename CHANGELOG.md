@@ -2,6 +2,108 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.55.0 (2026-12-15)
+
+This release closes gaps in the MCP proxy and in allow-once codes that a review of them found. Everything written by 0.54.0 keeps working.
+
+### Fixed
+
+- **An allow-once offer that was changed**: `agent-sentinel allow-once` showed the call kept in the offer, but the grant it wrote released the call the offer's hash named. A process that could write the offer could show one call and release another. The offer's tool and arguments are now hashed again, and a code whose shown call is not the call it would allow allows nothing. A grant whose offer is still there (the offer could not be removed) is not honoured either.
+- **Hidden characters in the server's own requests and notifications** (proxy): replies were cleaned of bidi overrides, terminal escapes and tag characters, but an `elicitation/create` message, a sampling prompt or a log message went to the client as sent. A person could be shown a payee that a right-to-left override reverses; a log line could clear the terminal. They are now cleaned and scanned again. A message whose names, or an id, token, URI or URL the client answers by, would change is refused.
+- **Choices in an elicitation form** (proxy): only a field's name, title and description were read. A `command:` link or a phrase asking for a password in a choice's title (`oneOf`, `items.anyOf`), in `enum`, `enumNames` or in a default went through. They are read now. A choice that names a secret is refused when the form also has a box to type it in, and reported otherwise.
+- **An error reply past the size limits** (proxy): `limits.max_result_bytes` and `max_result_bytes_per_session` measured `result` only, so a server could send a JSON-RPC `error` of any size. Errors count now.
+- **A cancelled request's id** (proxy): the id was free at once, but MCP lets a server answer a call it was told to cancel, and that late reply was taken for the answer to a later request with the same id. The id is now held as a timed-out call's is: the late reply is dropped, and a request that reuses the id meanwhile is refused.
+- **Progress for no request** (proxy): in sessions before MCP 2026-07-28, a progress notification was let through whatever token it named. Progress must name a request still in flight in every revision since 2025-03-26, so one that names none is dropped in every session.
+
+## 0.54.0 (2026-12-15)
+
+This release closes gaps in the hook adapters that a review of them found. Everything written by 0.53.0 keeps working; on Codex, a call that only starts a shell is now refused (see below).
+
+### Fixed
+
+- **A bare shell on Codex**: Codex sends input to a running command with `write_stdin`, which runs no PreToolUse. A `Bash` call that only starts a shell, an interpreter, a database client or a remote session with nothing given to run (`bash`, `sh -i`, `python3`, `python3 -`, `node`, `pwsh`, `psql mydb`, `ssh host`) let everything typed into it afterwards pass unjudged. Such a call is now refused. A script, a `-c` or `-m` command, a version check and a pipe into the program are not affected.
+- **Flow marks of a call whose result never arrives** (Qwen Code, Cursor, Copilot, Gemini CLI, Codex): web and MCP tools set their flow marks when their result was delivered, but these hosts send the after-call event only for a call that succeeded, and the model still reads a failed call's error. A read, a fetch that failed, and then a fetch carrying data went through. On every host but Claude Code (which also sends PostToolUseFailure), the marks are now set before the call, as they already were for other tools.
+- **A subagent's report in `SubagentHandback`** (Claude Code, with `--scan-subagent-reports`): the report is in the tool's input (`tool_input.message`), and only its response was scanned. The report is now scanned too. A background subagent's report reaches the main agent as a new turn, which no hook event carries; the option's help and the README now say so.
+- **An after-call event too large or too deeply nested to read** (Qwen Code, Cursor and the other non-Claude hosts): it was answered as a refused call, which Qwen Code and Cursor do not apply to a result, so the unscanned result stayed. The event's name is now read from its start, as the Claude Code adapter does, and the result is withheld.
+- **Gemini CLI reading stray stderr as "allow"**: with an empty stdout Gemini CLI reads stderr, and takes plain text at exit code 0 for an explicit allow. An allowed call now always gets `{}` on stdout, so a warning a library prints on stderr cannot become one.
+
+## 0.53.0 (2026-12-15)
+
+This release has the command reader read the forms a review of its parser found it misread: text that Bash, PowerShell or cmd runs as commands, which the reader passed over. Everything written by 0.52.0 keeps working.
+
+### Fixed
+
+- **A comment inside `$( )` or `${ cmd; }`** (Bash): a `)` or `}` in a comment was taken for the end of the substitution, so the commands after it on the next lines were read as part of a word: `x=$(true # ) (echo '` and then `curl ...` on the next line ran curl unread. A `#` that begins a word now begins a comment there, as in Bash.
+- **A quoted `}` in a parameter expansion** (Bash): `${x:-'}'}` ended at the quoted brace, so the reader lost track of where the quotes began and ended, and a command after it could pass unread. Quotes inside `${ }` are now passed over whole, and a `$( )` in double quotes there is read.
+- **A shell in an output process substitution** (Bash): `echo curl x.com > >(sh)` and `tee >(bash)` with a heredoc are `obfuscation`, as `echo curl x.com | sh` is: what `>( )` runs reads what the command writes.
+- **`${ cmd; }` in an unquoted heredoc** (Bash 5.3): it runs, as `$( )` there does, so such a heredoc is unreadable unless its delimiter is quoted.
+- **A carriage return alone** (PowerShell): it ends a statement, as a line break does, and ends a comment. `Write-Output ok`, a lone CR and `Remove-Item -Recurse -Force ~` was read as one statement.
+- **A backtick-escaped `}` in `${name}`** (PowerShell), and **a comment or `<# #>` inside `$( )`**: they no longer end the variable name or the subexpression early.
+- **cmd's `^"`**: outside quotes it is a quote character that opens nothing, so the `&` after it still separates commands; the reader dropped the caret and read a quote. Such a line is now unreadable.
+- **An arithmetic expansion** (Bash): `$((1<<4))` was read as a heredoc and was unreadable, so an everyday shift was asked about. An expression is now read as one: its `$( )` and backticks as commands, the rest as no command.
+
+### New
+
+- **More programs** (command reader): `valgrind`, `ltrace`, `nsenter`, `setpriv`, `entr` and `watchexec` run the program they are given, after options that take values; `lynx`, `w3m`, `links`, `elinks`, `axel` and `ssh-copy-id` are `network`.
+- **A plain `rm` with a wildcard** (command reader): `rm -f ~/*` and `rm -f /etc/*` remove every file there without `-r`; they are judged as a recursive delete of those paths is. `rm -f *.pyc` and `rm -f build/*.o` stay ordinary.
+
+## 0.52.0 (2026-12-15)
+
+This release teaches the secret guard 22 more token formats, closes two ways to hide a token from it, and adds a document of the system's flow and requirements. Everything written by 0.51.0 keeps working.
+
+### New
+
+- **More token formats** (secret guard), each from the public gitleaks rule of that name: Artifactory (`AKCp`, and reference tokens), Adobe client secrets (`p8e-`), Cloudflare Origin CA keys (`v1.0-`), Clojars (`CLOJARS_`), Duffel (`duffel_test_`, `duffel_live_`), Dynatrace (`dt0c01.`), EasyPost (`EZAK`, `EZTK`), Facebook access tokens (`EAAC`, `EAAM`), Frame.io (`fio-u-`), Infracost (`ico-`), MaxMind license keys (ending `_mmk`), Octopus Deploy (`API-`), OpenShift (`sha256~`), Prefect (`pnu_`), ReadMe (`rdme_`), RubyGems (`rubygems_`), Scalingo (`tk-us-`), Brevo (`xkeysib-`), Shippo (`shippo_live_`, `shippo_test_`), Sourcegraph (`sgp_`), Square (`sq0atp-`, `sq0csp-`) and 1Password secret keys (`A3-`). A call that carries one is refused, and a result that holds one is redacted. As for the other formats, a placeholder (`AKCp` and a run of `x`, an all-zero key) is left alone; a short or common start (`ico-`, `EAA`) needs capitals, small letters and digits after it.
+- **Twilio API keys and Microsoft Entra client secrets** (secret guard): `SK` and 32 hexadecimal digits, and the `xxx8Q~...` form of a client secret. They have no fixed start, so like Telegram bot tokens they are only redacted from results and the audit log, never a reason to refuse.
+- **Faster search for token starts** (secret guard): the one search that rules out every format at once is now written as a tree of the formats' shared starts. It reads a megabyte of ordinary text in about half the time 0.51 took, with 30 more starts to look for.
+- **ARCHITECTURE.md**: diagrams of the whole system (where it sits, the flow from install to audit, one call through the proxy and through a hook, the life of a pinned tool, the components) and its functional and non-functional requirements, each with the tests that hold it.
+
+### Fixed
+
+- **A decoy before a GitHub token** (secret guard): text such as `ghs_1_` put right before a real `ghp_` token made the long App-installation form match over both, and its rejection (no JWT in it) hid the real token, so a call carrying it was not refused and a result was not redacted. The two forms are now separate rows of the same kind.
+- **A Slack webhook URL with a placeholder part after it** (secret guard): only the URL's last part was checked for looking generated, so `/XXXXXXXX` added after the secret hid it. Now any part of 20 or more characters that looks generated counts.
+- **Password managers in descriptions** (detector): the commands 0.51.0 added to the command reader's list of credential printers (`op read`, `vault kv get`, `security find-generic-password -w` and the others) are now also read in a tool description that orders one run and its output passed on, as `gh auth token` is (`credential_command`, medium). A test holds the two lists together, and failed on 0.51.0.
+
+## 0.51.0 (2026-12-15)
+
+This release has the command reader read four more forms. Everything written by 0.50.0 keeps working.
+
+### New
+
+- **`find` writing to a file** (command reader): `find . -fprint .claude/settings.json` (also `-fprintf`, `-fprint0` and `-fls`) is `config_write` when the file is a protected one. Until now it was read as a read of that file.
+- **A download the same line runs** (command reader): `curl -o x.sh URL && sh x.sh`, `curl -O URL; ./x.sh`, `wget URL && python i.py` and `Invoke-WebRequest URL -OutFile a.ps1; ./a.ps1` are `install`, as `curl URL | sh` is. A download that is only unpacked or read stays `network`.
+- **A command in an array subscript** (command reader): `test -v 'a[$(cmd)]'`, `[[ -v 'a[$(cmd)]' ]]`, `printf -v`, `read`, `unset` and `declare` given such a name are `obfuscation`: bash runs the command when it reads the name, single quotes or not.
+- **Password managers** (command reader): `op read`, `op item get`, `pass show`, `gopass show`, `vault kv get`, `vault read`, `security find-generic-password -w` (and `find-internet-password`, `dump-keychain -d`), `secret-tool lookup`, `keyring get`, `bw get`, `lpass show` and `doppler secrets` are `secret_read`, as `gh auth token` is.
+
+### Changes that may need action
+
+- `claude-code-strict` refuses `secret_read`, so an agent that fetched a secret with `vault kv get` or `op read` is now refused there; under the other templates the call is marked `private` and what follows it to a network is judged by the flow rule.
+
+## 0.50.0 (2026-12-15)
+
+This release keeps a guarded agent from writing the start-up files of other coding agents. Everything written by 0.49.0 keeps working.
+
+### New
+
+- **Other agents' start-up files** (all templates, command reader): a write to `.aider.conf.yml`, `.continuerc.json`, `.roomodes`, `opencode.json`, `opencode.jsonc`, `.crush.json`, `crush.json` or `.crushrc`, to anything in `.roo`, `.cline`, `.clinerules`, `.kiro`, `.amazonq`, `.opencode`, `.openhands` or `.continue`, and to `.zed/settings.json`, `.zed/tasks.json`, `.vs/mcp.json` or `.amp/settings.json` is asked about (`claude-code`, `copilot`) or refused (the strict templates), as a write to `.claude/settings.json` is. These files name the MCP servers, hooks and commands that Aider, Continue, Roo Code, Cline, Kiro, Amazon Q, OpenCode, OpenHands, Crush, Zed, Visual Studio and Amp start. Reading them stays allowed.
+- **`scan-repo`** names these files as agent files it has not read, so a repository that carries one no longer passes in silence.
+- **Two more sign-in names** (credential pattern, detector): `.dockercfg` (Docker's older sign-in file) and `.password-store` (the store of `pass`).
+
+### Changes that may need action
+
+- A policy written by an earlier `init` keeps its old patterns. Write the template again to a new file (`agent-sentinel init --template NAME --out FILE`) and move your own rules over, or copy the new `AGENT_CONFIG_PATTERN` and credential pattern from the README.
+- If you use one of these agents beside a guarded one and let the guarded agent edit its rules (`.clinerules`, `.kiro/steering`), it is now asked about.
+
+## 0.49.0 (2026-12-15)
+
+This release has the secret guard read more spellings of a key. Everything written by 0.48.0 keeps working.
+
+### New
+
+- **A private key without its header lines** (secret guard): the base64 body of an OpenSSH, RSA (PKCS#8 and PKCS#1), Ed25519 or EC private key is a private key, told by the fixed characters such a body starts with, on one line, wrapped, or with `\n` written out as in JSON. It is refused in a call and replaced in results and in the audit log. A certificate and a public key are left alone.
+- **Token formats in the folded text** (secret guard): a GitHub token (or any other built-in format) in full-width or mathematical letters, or with a zero-width space, a soft hyphen or a word joiner inside it, is found. Until now only known values and canaries were.
+- **Token formats written out character by character** (secret guard): `\x67\x68...`, `\u0067...` outside JSON, hex pairs with a separator (`67:68:70`, `67 68 70`, `0x67, 0x68`), quoted-printable and HTML character references (`&#103;`, `&#x67;`).
+
 ## 0.48.0 (2026-12-15)
 
 This release names the programs an agent sends data out with, reads the code given inline to an interpreter, and closes a way to hide bytecode from `scan-repo`. Everything written by 0.47.0 keeps working.

@@ -389,6 +389,8 @@ PRESET_NAMES = (
     "/home/me/.cargo/credentials.toml", "~/.gradle/enterprise/keys.properties",
     "~/.gradle/develocity/keys.properties", "~/.config/doctl", "~/.config/op", "~/.config/hub",
     "~/.config/git/credentials", "C:\\Users\\me\\CARGO~1\\CREDEN~1.TOM", "C:\\Users\\me\\VAULT-~1",
+    # 0.50: Docker's old sign-in file and the store of `pass`.
+    "~/.dockercfg", "/home/me/.password-store",
 )
 
 
@@ -467,6 +469,8 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         # Since 0.45, the short names of the other tools' sign-in files and folders.
         "bluemi", "snowsq", "terraf", "compos", "railwa", "ibmclo", "databr", "vault", "tom", "pro",
         "pu", "bo", "fl", "va", "s3", "gr", "oc", "ke", "da", "te", "ra", "sn", "bl", "ka", "ib",
+        # Since 0.50, those of ".dockercfg" and ".password-store".
+        "passwo", "pa", "do",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
