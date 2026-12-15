@@ -1439,7 +1439,20 @@ def weakened_problems(event: str, group: dict[str, Any], handler: dict[str, Any]
                              + ("which leaves the hook no time to answer" if no_time else
                                 "so Claude Code may not run agent-sentinel for it, or not for as long as a check "
                                 "takes")))
+    if _runs_in_monitor_mode(handler):
+        problems.append(("warn", "runs in monitor mode (--monitor): it records what the policy would block and "
+                                 "blocks nothing"))
     return problems
+
+
+def _runs_in_monitor_mode(handler: dict[str, Any]) -> bool:
+    """Whether a hook entry that runs agent-sentinel has --monitor among its words."""
+    from .cli_hook_selftest import handler_words
+
+    try:
+        return "--monitor" in handler_words(handler)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 Finding = tuple[str, str]  # ("ok" | "info" | "warn" | "fail", what doctor says)

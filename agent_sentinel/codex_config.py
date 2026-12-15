@@ -90,7 +90,7 @@ EVERY_TOOL = ("", "*")
 MAX_COMMAND_CHARS = 16 * 1024
 # The words `hook install codex` may write after "hook codex": the options that take a value, and the switches.
 WRITTEN_OPTIONS = ("--policy", "--audit", "--state-dir", "--audit-key-file", "--audit-max-bytes")
-WRITTEN_SWITCHES = ("--no-log-args", "--audit-required")
+WRITTEN_SWITCHES = ("--no-log-args", "--audit-required", "--monitor")
 # How many fields or words that the installer does not write doctor names for one entry.
 MAX_SHOWN_DIFFERENCES = 5
 AGAIN = "Install the hooks again: agent-sentinel hook install codex"
@@ -355,6 +355,8 @@ def _words_problems(words: list[str], platform: str | None) -> list[str]:
         if rest[at] not in WRITTEN_SWITCHES:
             unknown.append(printable(rest[at], limit=40))
         at += 1
+    if "--monitor" in rest:
+        problems.append("runs in monitor mode (--monitor): it records what the policy would block and blocks nothing")
     if unknown:
         problems.append("has words `hook install codex` does not write "
                         f"({', '.join(unknown[:MAX_SHOWN_DIFFERENCES])})")
@@ -389,7 +391,8 @@ def install(args: Any) -> int:
     python = cli_hook.this_python()
     words = [os.path.abspath(sys.executable), *hosts.hook_words(
         HOST, python.isolated, policy_path, audit, state, log_args=not args.no_log_args,
-        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes))]
+        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes,
+                                             monitor=getattr(args, "monitor", False)))]
     hooks = hook_groups(words, scan_all_results=args.scan_all_results)
     _print_header(policy_path, policy, audit, state, args)
     if managed_file is not None:

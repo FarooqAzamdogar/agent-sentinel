@@ -454,6 +454,9 @@ class HookSettings:
     # --only-network-output: the output of a shell call is scanned only when its command talks to another
     # machine or cannot be read (local_shell_output).
     only_network_output: bool = False
+    # --monitor: record what the policy and the detector would block, and block none of it (Firewall's
+    # monitor mode). What holds in monitor mode holds here too: the STOP file, an event that cannot be read.
+    monitor: bool = False
 
 
 # ---- reading an event ----------------------------------------------------------------------------
@@ -1036,6 +1039,7 @@ def open_firewall(settings: HookSettings, session_id: str) -> Firewall:
         session_store=FileSessionStore(settings.state_dir, session_id),
         rate_limiter=FileRateLimiter(settings.state_dir, session_id, missing=counts_began_at_a_call),
         stop_file=home.current_stop_file(),
+        monitor=settings.monitor,
         **_audit_options(settings),
     )
     return firewall

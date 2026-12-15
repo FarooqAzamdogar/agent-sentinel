@@ -72,7 +72,7 @@ HOOKS_CONFIG = "hooksConfig"
 ENABLED = "enabled"
 DISABLED = "disabled"
 WRITTEN_OPTIONS = ("--policy", "--audit", "--state-dir", "--audit-key-file", "--audit-max-bytes")
-WRITTEN_SWITCHES = ("--no-log-args", "--audit-required")
+WRITTEN_SWITCHES = ("--no-log-args", "--audit-required", "--monitor")
 AGAIN = "Install the hooks again: agent-sentinel hook install gemini"
 
 HOOKS_SINCE = "v0.26.0 (hooks on by default, Google's blog of 2026-01-28)"
@@ -229,6 +229,8 @@ def _words_problems(words: list[str], platform: str | None) -> list[str]:
         if rest[at] not in WRITTEN_SWITCHES:
             unknown.append(printable(rest[at], limit=40))
         at += 1
+    if "--monitor" in rest:
+        problems.append("runs in monitor mode (--monitor): it records what the policy would block and blocks nothing")
     if unknown:
         shown = ", ".join(unknown[:MAX_SHOWN_DIFFERENCES])
         problems.append(f"has words `hook install gemini` does not write ({shown})")
@@ -264,7 +266,8 @@ def install(args: Any) -> int:
     python = cli_hook.this_python()
     words = [os.path.abspath(sys.executable), *hosts.hook_words(
         HOST, python.isolated, policy_path, audit, state, log_args=not args.no_log_args,
-        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes))]
+        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes,
+                                             monitor=getattr(args, "monitor", False)))]
     _print_header(policy_path, policy, audit, state, args)
     files = {"policy": policy_path, "audit log": audit, "state folder": state}
     if key_file is not None:

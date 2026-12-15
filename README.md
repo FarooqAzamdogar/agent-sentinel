@@ -20,7 +20,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 
 Every tool (each command, each hook host, the library, the GitHub Action and the pre-commit hook), each run on a real-world example, with the output it printed: https://farooqazamdogar.github.io/agent-sentinel/#tools. `python tests/tool_examples.py` runs them all again in a temporary folder and says what each gave.
 
-> **Status: early version (0.59.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.60.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 Not to be confused with "AgentSentinel", a research system from a 2025 paper that monitors agents with a language model. This project uses no model: every check is a rule you can read and test.
 
@@ -739,6 +739,7 @@ It adds one handler for eight events: SessionStart, PreToolUse, PostToolUse, Pos
 | `--audit FILE` | The audit log. Default: `audit.jsonl` in the home folder. |
 | `--state-dir DIR` | Where each session's state is kept. Default: `hook-state` in the home folder. |
 | `--no-log-args` | Leave tool inputs out of the audit log. |
+| `--monitor` | Since 0.60: monitor mode. Each hook records in the audit log what the policy would block (`would_block`) and blocks none of it, so you can try a policy on your real work first. It protects nothing; `doctor` and `hook selftest` say so. The STOP file and an event the hook cannot read are still refused. The same option works for every host (`hook install codex --monitor`, ...). |
 | `--audit-key-file FILE` | Sign every audit record with the key in FILE. See [The audit log](#the-audit-log). |
 | `--audit-required` | Block every call whose audit record cannot be written. |
 | `--audit-max-bytes BYTES` | Start a new log file past about this size (65536 to 268435456). Nothing is deleted. |
@@ -748,7 +749,7 @@ It adds one handler for eight events: SessionStart, PreToolUse, PostToolUse, Pos
 | `--managed` | Write the hooks as a managed-settings file to `--out FILE`, for an administrator to put in place. Not together with `--settings` or `--apply`. See [A managed install](#a-managed-install). |
 | `--out FILE` | With `--managed`: the new file to write. Never one of the places Claude Code reads managed settings from, and never over a file that exists. |
 
-`agent-sentinel hook claude-code`, the command Claude Code runs, takes `--policy`, `--audit`, `--state-dir`, `--no-log-args`, the three `--audit-...` options and `--only-network-output` (the PostToolUse entry of `--scan-network-output`: a `Bash` or `PowerShell` output is scanned only when its command is `network`). `hook install` writes them into each handler for you.
+`agent-sentinel hook claude-code`, the command Claude Code runs, takes `--policy`, `--audit`, `--state-dir`, `--no-log-args`, `--monitor`, the three `--audit-...` options and `--only-network-output` (the PostToolUse entry of `--scan-network-output`: a `Bash` or `PowerShell` output is scanned only when its command is `network`). `hook install` writes them into each handler for you.
 
 Good to know:
 

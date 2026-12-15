@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.60.0 (2026-12-15)
+
+This release adds a monitor mode for the hooks, closes the last open finding about the files agent-sentinel writes, and has CI try Python 3.14 and macOS. Everything written by 0.59.0 keeps working.
+
+### New
+
+- **Monitor mode for the hooks** (`--monitor`, on `hook install` for every host and on the hook commands): each hook records in the audit log what the policy would block (`would_block`) and blocks none of it, as the proxy's `--monitor` does, so a policy can be tried on real work before it is enforced. It protects nothing: `doctor` warns about a hook entry that has it, and `hook selftest` says so instead of reporting a policy that lets the sample command through. The STOP file and an event the hook cannot read are still refused.
+- **CI previews**: the tests also run on Python 3.14 (Ubuntu and Windows) and on macOS (Python 3.13). These runs may fail without failing the workflow, and a release does not wait for them; each becomes a full run once it passes.
+
+### Fixed
+
+- **A client's change made while `wrap --apply` or `hook install --apply` writes its file**: the file was compared with what was read before the backup was made, and then replaced; a change the client saved in between was lost, and was in no backup. It is now compared again just before the new file is moved into place, and if it changed nothing is written ("changed while agent-sentinel was writing it").
+
 ## 0.59.0 (2026-12-15)
 
 This release fixes three proxy findings: a reply the proxy cannot read no longer leaves the client waiting, new instructions wait for review like a new tool, and a tool's MCP Apps page is removed when the extension was not agreed. Policies, pins files and audit logs written by 0.58.0 keep working.

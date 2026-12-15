@@ -169,7 +169,11 @@ def _check(path: Path, handler: dict[str, Any], timeout: float | None) -> bool:
         print(f"  [fail] {why} after {took:.2f} s" + (f": {error}" if error else ""))
         return False
     print(f"  [ok] it answered in {took:.2f} s (of {limit:g} s)")
-    if decision == "allow":
+    if decision == "allow" and "--monitor" in words:
+        print(f"  [warn] it runs in monitor mode (--monitor): it records in the audit log what it would block, "
+              f"such as the Bash command `{SAMPLE_COMMAND}`, and blocks nothing. Install it again without "
+              "--monitor to enforce the policy")
+    elif decision == "allow":
         print(f"  [warn] its policy neither refuses nor asks about the Bash command `{SAMPLE_COMMAND}`, which "
               "downloads a script and runs it: only Claude Code's own permission settings stand before it. If "
               "that is not what you meant, refuse or ask about the network and obfuscation classes")

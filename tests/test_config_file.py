@@ -349,6 +349,32 @@ class Writing(TempFolderTest):
         self.assertIn("Shift", path.read_text(encoding="utf-8"))
         self.assertEqual([entry.name for entry in self.folder.iterdir()], ["c.json"])
 
+    def test_a_change_made_while_the_backup_is_written_is_not_overwritten(self):
+        path = self.write("c.json", ORIGINAL.encode("utf-8"))
+        config = read_config(path)
+        saved = ORIGINAL.replace("Ctrl", "Shift").encode("utf-8")
+        real_backup = config_file._backup
+
+        def backup_then_the_client_saves(*args, **kwargs):
+            made = real_backup(*args, **kwargs)
+            path.write_bytes(saved)  # the client writes the file after the backup, before the move
+            return made
+
+        with mock.patch.object(config_file, "_backup", backup_then_the_client_saves):
+            with self.assertRaises(ConfigError) as caught:
+                write_config(config, edited_text(config, "mcpServers", {"files": NEW_FILES}))
+        self.assertIn("changed while agent-sentinel was writing it; nothing was written", str(caught.exception))
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual([name for name in os.listdir(self.folder) if name.endswith(filelock._TEMPORARY_SUFFIX)], [])
+
+    def test_replace_file_asks_before_each_move(self):
+        path = self.write("d.json", b"old")
+        with self.assertRaises(filelock.FileChanged):
+            filelock.replace_file(path, b"new", unchanged=lambda: False)
+        self.assertEqual(path.read_bytes(), b"old")
+        filelock.replace_file(path, b"new", unchanged=lambda: True)
+        self.assertEqual(path.read_bytes(), b"new")
+
     def test_a_failed_replace_leaves_the_file_and_no_temporary_file(self):
         path = self.write("c.json", ORIGINAL.encode("utf-8"))
         config = read_config(path)

@@ -280,6 +280,9 @@ def _add_paths(parser: argparse.ArgumentParser) -> None:
                              "session began with (default: hook-state in the agent-sentinel home folder). Keep it "
                              "out of the agent's reach")
     parser.add_argument("--no-log-args", action="store_true", help="leave tool inputs out of the audit log")
+    parser.add_argument("--monitor", action="store_true",
+                        help="monitor mode: record in the audit log what the policy would block (\"would_block\"), "
+                             "and block none of it; to try a policy out before it is enforced. Not protected")
     parser.add_argument("--audit-key-file", metavar="FILE",
                         help="sign every audit record (HMAC-SHA256) with the key in FILE; on POSIX the file must be "
                              "owner-only. Keep it where the agent's tools cannot read it")
@@ -678,6 +681,7 @@ def _hook_settings(args: argparse.Namespace) -> HookSettings:
         audit_max_bytes=args.audit_max_bytes,
         # Only `hook claude-code` has the option; the other hosts' commands share these settings.
         only_network_output=bool(getattr(args, "only_network_output", False)),
+        monitor=bool(getattr(args, "monitor", False)),
     )
 
 
@@ -731,7 +735,8 @@ def install_claude_code(args: argparse.Namespace) -> int:
     python = this_python()
     handler = hook_handler(os.path.abspath(sys.executable), python.isolated, policy_path, audit, state,
                            log_args=not args.no_log_args,
-                           audit_options=audit_options(key_file, args.audit_required, args.audit_max_bytes))
+                           audit_options=audit_options(key_file, args.audit_required, args.audit_max_bytes,
+                                                       monitor=args.monitor))
     hooks = hook_groups(handler, scan_all_results=args.scan_all_results,
                         scan_subagent_reports=args.scan_subagent_reports,
                         prompt_expansions=bool(policy.hook.mcp_prompts),
@@ -757,9 +762,10 @@ def this_python() -> PythonCheck:
     return check()
 
 
-def audit_options(key_file: str | None, required: bool, max_bytes: int | None) -> list[str]:
-    """The audit options of `hook claude-code`, as words for the hook entry (none when not used)."""
-    words = ["--audit-key-file", key_file] if key_file else []
+def audit_options(key_file: str | None, required: bool, max_bytes: int | None, monitor: bool = False) -> list[str]:
+    """The audit options of `hook claude-code`, and --monitor, as words for the hook entry (none when not used)."""
+    words = ["--monitor"] if monitor else []
+    words += ["--audit-key-file", key_file] if key_file else []
     if required:
         words.append("--audit-required")
     if max_bytes is not None:

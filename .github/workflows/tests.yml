@@ -12,6 +12,8 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # A preview run (below) may fail without failing the workflow: its failures still show as annotations.
+    continue-on-error: ${{ matrix.preview == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -20,6 +22,12 @@ jobs:
         # and task groups appear, which some code paths and tests depend on.
         # Every version that pyproject.toml lists in its classifiers is tested.
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # Previews: a Python not yet claimed in pyproject.toml, and macOS. Each becomes a full run (and a
+        # classifier) once it passes; release.yml waits only for the runs above.
+        include:
+          - {os: ubuntu-latest, python-version: "3.14", preview: true}
+          - {os: windows-latest, python-version: "3.14", preview: true}
+          - {os: macos-latest, python-version: "3.13", preview: true}
     steps:
       # Actions are pinned to exact commits so that a moved tag cannot change what runs here.
       # release.yml pins the same commit of each action it shares with this file; a test holds them equal.
