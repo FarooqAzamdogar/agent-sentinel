@@ -762,7 +762,10 @@ METHODS = (
     Method("elicitation/create", SERVER, INPUT_REQUEST, _MODERN_ERA),
     Method("roots/list", SERVER, INPUT_REQUEST, _MODERN_ERA),
     # ---- notifications from the server ----
-    Method("notifications/cancelled", SERVER, NOTIFICATION, _LEGACY_ERA),
+    # 2026-07-28: "A server MUST send notifications/cancelled referencing a subscriptions/listen request ID when
+    # it tears down that subscription stream", and for no other purpose (basic/patterns/cancellation). The
+    # proxy holds it to that (mcp_proxy._unasked_notification).
+    Method("notifications/cancelled", SERVER, NOTIFICATION, _BOTH_ERAS),
     Method("notifications/progress", SERVER, NOTIFICATION, _BOTH_ERAS),
     Method("notifications/message", SERVER, NOTIFICATION, _BOTH_ERAS),
     Method("notifications/tools/list_changed", SERVER, NOTIFICATION, _BOTH_ERAS),
@@ -1052,8 +1055,11 @@ COVERAGE = (
              "and the content's (injection.mark_at). notifications/cancelled also forgets "
              "the server request it cancels. A server quarantined by --pin-server has every notification but "
              "notifications/cancelled dropped."),
-    Coverage("notifications/cancelled", "server", LEGACY_ONLY, (CHECKED, SCANNED),
-             "As every notification from the server; it also forgets the server request it cancels."),
+    Coverage("notifications/cancelled", "server", ALL_REVISIONS, (CHECKED, SCANNED),
+             "As every notification from the server; it also forgets the server request it cancels. In a "
+             "2026-07-28 session, where a server sends it only to end a subscriptions/listen stream, dropped "
+             "unless its requestId is that of a subscriptions/listen still waiting; one that is delivered ends "
+             "that request, so its id is free again."),
     Coverage("notifications/progress", "server", ALL_REVISIONS, (CHECKED, SCANNED),
              "As every notification from the server (see that row). In a 2026-07-28 session, dropped unless its "
              "progressToken is the _meta.progressToken of a request still waiting for its reply (not one that "

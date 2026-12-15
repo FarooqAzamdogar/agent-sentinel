@@ -3157,7 +3157,19 @@ class Proxy:
             token = params.get(protocol.PROGRESS_TOKEN_KEY) if isinstance(params, dict) else None
             if not self._progress_asked_for(token):
                 return "a progress notification from the server for no request in flight (MCP 2026-07-28)"
+        if method == "notifications/cancelled" and not self._listen_in_flight(params):
+            # "Server-sent cancellation notifications MUST reference a subscriptions/listen request."
+            return "a cancellation from the server that names no subscriptions/listen in flight (MCP 2026-07-28)"
         return None
+
+    def _listen_in_flight(self, params: Any) -> bool:
+        """Whether the requestId of a server's notifications/cancelled is a subscriptions/listen that still waits."""
+        request_id = params.get("requestId") if isinstance(params, dict) else None
+        if not _valid_id(request_id):
+            return False
+        with self._state:
+            pending = self._pending.get(request_id)
+            return pending is not None and pending.method == protocol.SUBSCRIPTIONS_LISTEN
 
     def _id_in_flight(self, msg_id: Any) -> bool:
         """Whether a request of the client's with this id still waits: forwarded and unanswered, or held for approval.
@@ -3666,6 +3678,11 @@ class Proxy:
         if _valid_id(request_id):
             with self._state:
                 self._server_requests.pop(request_id, None)
+                # In a 2026-07-28 session it ends a subscriptions/listen stream (_unasked_notification let no
+                # other through): no reply will come for that request, so its id is free again.
+                pending = self._pending.get(request_id)
+                if self._era == _MODERN and pending is not None and pending.method == protocol.SUBSCRIPTIONS_LISTEN:
+                    del self._pending[request_id]
 
     def _check_server_reply(self, message: JsonObject) -> _Outcome:
         msg_id = message.get("id")

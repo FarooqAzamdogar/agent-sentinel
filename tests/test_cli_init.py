@@ -382,6 +382,13 @@ PRESET_NAMES = (
     "C:\\Users\\me\\CLAUDE~1\\CREDEN~1.JSO", "C:\\Users\\me\\CL59A6~1\\.credentials.json",
     "C:\\Users\\me\\.codex.\\AUTH~1.JSO", "C:\\Users\\me\\CLAUDE~2.JSO", "C:\\Users\\me\\COPILO~1\\MCP-SE~1",
     "C:\\Users\\me\\CURSOR~1\\MCP~1.JSO", "C:\\Users\\me\\.cache\\huggingface\\STORED~1",
+    # 0.45: the sign-in files of other tools.
+    "~/.boto", "/home/me/.s3cfg", "~/.oci", "~/.bluemix", "~/.ibmcloud", "~/.railway", "~/.kaggle", "~/.snowsql",
+    "~/.databrickscfg", "~/.vault-token", "~/.terraformrc", "~/.terraform.d/credentials.tfrc.json",
+    "~/.pulumi/credentials.json", "~/.composer/auth.json", "~/.fly/config.yml", "~/.cargo/credentials",
+    "/home/me/.cargo/credentials.toml", "~/.gradle/enterprise/keys.properties",
+    "~/.gradle/develocity/keys.properties", "~/.config/doctl", "~/.config/op", "~/.config/hub",
+    "~/.config/git/credentials", "C:\\Users\\me\\CARGO~1\\CREDEN~1.TOM", "C:\\Users\\me\\VAULT-~1",
 )
 
 
@@ -457,6 +464,9 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         # letters of the name, two before a hash, and three of what follows the last dot.
         "creden", "copilo", "mcp-oa", "a2a-oa", "mcp-se", "jso",
         "cl", "co", "cr", "au", "ge", "oa", "mc", "a2", "qw", "cu", "vs", "gi", "hu", "ca", "st",
+        # Since 0.45, the short names of the other tools' sign-in files and folders.
+        "bluemi", "snowsq", "terraf", "compos", "railwa", "ibmclo", "databr", "vault", "tom", "pro",
+        "pu", "bo", "fl", "va", "s3", "gr", "oc", "ke", "da", "te", "ra", "sn", "bl", "ka", "ib",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
@@ -483,6 +493,7 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         "C:\\Users\\me\\CLAUDE~1\\CREDEN~1.JSO", "C:\\Users\\me\\CL59A6~1\\.credentials.json",
         "C:\\Users\\me\\.codex.\\AUTH~1.JSO", "C:\\Users\\me\\CLAUDE~2.JSO", "C:\\Users\\me\\COPILO~1\\MCP-SE~1",
         "C:\\Users\\me\\CURSOR~1\\MCP~1.JSO", "C:\\Users\\me\\.cache\\huggingface\\STORED~1",
+        "C:\\Users\\me\\CARGO~1\\CREDEN~1.TOM", "C:\\Users\\me\\VAULT-~1",
     })
 
     @classmethod

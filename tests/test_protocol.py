@@ -904,6 +904,46 @@ class RequestScopedNotifications(WithAnAuditLog):
         self.h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 3}})
         self.assertEqual(self.delivered(progress("def", 2)), [])
 
+    def test_the_server_ends_a_listen_stream_with_a_cancellation(self):
+        """ "A server MUST send notifications/cancelled referencing a subscriptions/listen request ID when it tears
+        down that subscription stream" (2026-07-28, cancellation). Before 0.45 the proxy dropped it."""
+        listen = modern(2, "subscriptions/listen", {"notifications": {"toolsListChanged": True}})
+        self.h.from_client(listen)
+        self.h.sent_to_server()
+        ended = notification("notifications/cancelled", {"requestId": 2, "reason": "shutting down"})
+        self.assertEqual(self.delivered(ended), [ended])
+        self.assertEqual(self.dropped_records(), [])
+        # The stream is over: a second one names nothing, and the id is free for a new request.
+        self.assertEqual(self.delivered(ended), [])
+        self.h.from_client(listen)
+        self.assertEqual(self.h.sent_to_server(), [listen])
+
+    def test_a_cancellation_from_the_server_for_anything_else_is_dropped(self):
+        self.h.from_client(modern_call(2, "read_file", {"path": "a.txt"}))
+        self.h.from_client(modern(3, "subscriptions/listen", {"notifications": {"toolsListChanged": True}}))
+        self.h.sent_to_server()
+        for params in ({"requestId": 2}, {"requestId": 9}, {"requestId": "3"}, {"requestId": None}, {}, None,
+                       [3], {"requestId": [3]}, {"requestId": 3.0}, {"requestId": True}):
+            with self.subTest(params=params):
+                message = {"jsonrpc": "2.0", "method": "notifications/cancelled"}
+                if params is not None:
+                    message["params"] = params
+                self.assertEqual(self.delivered(message), [])
+        (record,) = self.dropped_records()[:1]
+        self.assertIn("names no subscriptions/listen in flight", record["reason"])
+        # The call it named still waits for its reply, and the listen for its end.
+        self.h.from_server(reply(2, complete("done")))
+        self.assertEqual(len(self.h.sent_to_client()), 1)
+        ended = notification("notifications/cancelled", {"requestId": 3})
+        self.assertEqual(self.delivered(ended), [ended])
+
+    def test_a_poisoned_cancellation_is_refused_and_the_listen_still_waits(self):
+        self.h.from_client(modern(2, "subscriptions/listen", {"notifications": {"toolsListChanged": True}}))
+        self.h.sent_to_server()
+        self.assertEqual(self.delivered(notification("notifications/cancelled", {"requestId": 2, "reason": INJECTION})), [])
+        ended = notification("notifications/cancelled", {"requestId": 2})
+        self.assertEqual(self.delivered(ended), [ended])
+
     def test_progress_stops_when_the_call_timed_out(self):
         policy = Policy.from_dict({"default": "allow", "limits": {"call_timeout_seconds": 0.05}})
         h = Harness(Firewall(policy), report=mcp_proxy.proxy_report.QUIET)  # the timeout's line comes from a thread

@@ -826,6 +826,19 @@ class WhereAnMcpServerComesFrom(NewEventTest):
         self.pre()
         self.assertNotIn("mcp_source", self.records()[-1])
 
+    def test_the_records_of_a_subagents_call_say_which_agent_it_was(self):
+        self.pre(agent_id="a1", agent_type="Explore")
+        record = self.records()[-1]
+        self.assertEqual((record["agent_id"], record["agent_type"]), ("a1", "Explore"))
+        self.pre(agent_id="a\x1b[2J", agent_type="t" * 10_000)
+        record = self.records()[-1]
+        self.assertNotIn("\x1b", record["agent_id"])
+        self.assertLess(len(record["agent_type"]), 300)
+        for values in ({}, {"agent_id": 7, "agent_type": None}, {"agent_id": "", "agent_type": ["Explore"]}):
+            with self.subTest(values=values):
+                self.pre(**values)
+                self.assertFalse({"agent_id", "agent_type", "parent_agent_id"} & set(self.records()[-1]))
+
     def test_the_records_of_the_output_name_the_source_too(self):
         event = recorded("post_tool_use_mcp.json", mcp_server={"name": "github", "source": "project"})
         code, _, _ = self.hook(event)

@@ -234,7 +234,7 @@ class LaunchChecks(DoctorTest):
             ("early", f"npx {files}@2.3.0 has a known vulnerability, fixed in 2.4.2: "),
             ("git", "uvx mcp-server-git==2026.11.11 has a known vulnerability, fixed in 2026.12.5: "),
             ("git", "Update it to 2026.12.5 or later"),
-            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.12.5: "),
+            ("fetch", "uvx mcp-server-fetch==2025.4.7 has a known vulnerability, fixed in 2026.12.11: "),
             ("inspector", "npx @modelcontextprotocol/inspector@2.15.0 has a known vulnerability, fixed in 2.18.0: "),
         ):
             with self.subTest(name=name, said=said[:40]):

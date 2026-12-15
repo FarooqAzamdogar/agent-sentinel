@@ -873,6 +873,8 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
                 writes = (tool in templates.FILE_WRITE_TOOLS or tool in templates.CLAUDE_CODE_WRITE_TOOLS
                           or (name == "codex" and tool == templates.CODEX_WRITE_TOOL)
                           or (name == "copilot" and tool in templates.COPILOT_WRITE_TOOLS)
+                          # A program Copilot runs may write: its text is held to the same rule.
+                          or (name == "copilot" and tool in templates.COPILOT_PROGRAM_TOOLS)
                           or (name == "cursor" and tool in templates.CURSOR_WRITE_TOOLS)
                           or (name == "gemini" and tool in templates.GEMINI_WRITE_TOOLS)
                           or (name == "qwen" and tool in templates.QWEN_WRITE_TOOLS))

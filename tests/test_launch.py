@@ -1152,25 +1152,28 @@ class TheListAsItStands(unittest.TestCase):
         (text,) = self.said("uvx", "mcp-server-git<=2026.11.27")  # the fix of the list before this one
         self.assertIn("can only fetch versions before 2026.12.5, which have a known vulnerability", text)
 
-    def test_mcp_server_fetch_is_warned_about_below_2026_12_5(self):
-        # The advisories of 2026-12-05 count every version below the fix, so those before 0.6.1 now too.
+    def test_mcp_server_fetch_is_warned_about_below_2026_12_11(self):
+        # The advisories of 2026-12-05 count every version below the fix, so those before 0.6.1 now too; the one
+        # of 2026-12-11 counts 2026.12.5 as well.
         for version in ("0.1.0", "0.6.0", "0.6.1", "0.6.2", "2025.4.7", "2026.10.19", "2026.10.24", "2026.11.4",
                         "2026.11.10", "2026.11.11rc1", "2026.11.11", "2026.11.18", "2026.11.26", "2026.11.27rc1",
-                        "2026.11.27", "2026.11.27.post1", "2026.12.1", "2026.12.5rc1"):
+                        "2026.11.27", "2026.11.27.post1", "2026.12.1", "2026.12.5rc1", "2026.12.5",
+                        "2026.12.5.post1", "2026.12.6", "2026.12.11rc1"):
             with self.subTest(version=version):
-                text = self.warned(("uvx",), f"mcp-server-fetch=={version}", "2026.12.5")
-                self.assertIn("(GHSA-ggc4-rvqq-2xjh, GHSA-m4f6-xq5r-g74q; "
+                text = self.warned(("uvx",), f"mcp-server-fetch=={version}", "2026.12.11")
+                self.assertIn("(GHSA-hv7x-73r7-c6pf, GHSA-ggc4-rvqq-2xjh, GHSA-m4f6-xq5r-g74q; "
                               "https://github.com/modelcontextprotocol/servers/security/", text)
                 self.assertIn("before 2026.11.27 (GHSA-f9hh-cmx9-2f23 before 2026.11.11, GHSA-g7v6-hfx3-8rv6 from "
                               "2026.10.10 on)", text)
-        for version in ("2026.12.5", "2026.12.5.post1", "2026.12.6"):
+        for version in ("2026.12.11", "2026.12.11.post1", "2026.12.12"):
             with self.subTest(version=version):
                 self.assertEqual(self.said("uvx", f"mcp-server-fetch=={version}"), [])
-        for spec in ("mcp-server-fetch<2026.12.5", "mcp-server-fetch<=2026.11.27", "mcp-server-fetch<0.6.1"):
+        for spec in ("mcp-server-fetch<2026.12.11", "mcp-server-fetch<=2026.12.5", "mcp-server-fetch<=2026.11.27",
+                     "mcp-server-fetch<0.6.1"):
             with self.subTest(spec=spec):
                 (text,) = self.said("uvx", spec)
-                self.assertIn("can only fetch versions before 2026.12.5, which have a known vulnerability", text)
-        self.assertEqual(self.said("uvx", "mcp-server-fetch<=2026.12.5"), [])
+                self.assertIn("can only fetch versions before 2026.12.11, which have a known vulnerability", text)
+        self.assertEqual(self.said("uvx", "mcp-server-fetch<=2026.12.11"), [])
         self.assertEqual(self.said("uvx", "mcp-server-fetch"), [])
 
     def test_server_memory_is_warned_about_below_2_2_3(self):
@@ -1900,15 +1903,15 @@ class PinsSpelledAsTheirRegistryAllows(unittest.TestCase):
             (("pipx", "run", "--spec", "mcp-server-git==V2026.1.14", "mcp-server-git"), "2026.12.5"),
             (("uvx", "mcp-server-git==0!2026.1.14"), "2026.12.5"),
             (("uvx", "mcp-server-git===V0!2026.1.14"), "2026.12.5"),
-            (("uvx", "mcp-server-fetch==V2026.10.10"), "2026.12.5"),
-            (("uvx", "mcp-server-fetch==0!2026.10.10"), "2026.12.5"),
-            (("uvx", "mcp-server-fetch==00!0.6.1"), "2026.12.5"),
+            (("uvx", "mcp-server-fetch==V2026.10.10"), "2026.12.11"),
+            (("uvx", "mcp-server-fetch==0!2026.10.10"), "2026.12.11"),
+            (("uvx", "mcp-server-fetch==00!0.6.1"), "2026.12.11"),
         ):
             with self.subTest(words=words):
                 (text,) = self.said(*words)
                 self.assertIn(f" has a known vulnerability, fixed in {fixed}: ", text)
         for spec in ("mcp-server-git==V2026.12.5", "mcp-server-git==0!2026.12.5", "mcp-server-git@V2026.12.6",
-                     "mcp-server-fetch==V2026.12.5", "mcp-server-fetch==0!2026.12.5", "mcp-server-fetch==V2027.1.1"):
+                     "mcp-server-fetch==V2026.12.11", "mcp-server-fetch==0!2026.12.11", "mcp-server-fetch==V2027.1.1"):
             with self.subTest(spec=spec):
                 self.assertEqual(self.said("uvx", spec), [])
 
