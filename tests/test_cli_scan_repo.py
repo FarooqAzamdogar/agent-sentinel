@@ -40,8 +40,9 @@ class TextOutput(CommandTest):
         code, out, err = run_cli("scan-repo")
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
-        self.assertEqual(lines[-3], "Checked 1 agent file(s) in .: 0 finding(s), 0 accepted, 0 file(s) not checked.")
-        self.assertIn("Result: passed", lines[-2])
+        self.assertEqual(lines[-4], "Checked 1 agent file(s) in .: 0 finding(s), 0 accepted, 0 file(s) not checked.")
+        self.assertIn("Result: passed", lines[-3])
+        self.assertTrue(lines[-2].startswith("Next: check every pull request the same way with the GitHub Action"))
         self.assertEqual(lines[-1], cli_scan_repo.NOTE)
         self.assertIn("not malware detection", lines[-1])
         self.assertIn("does not say that the repository is safe", lines[-1])
@@ -61,7 +62,22 @@ class TextOutput(CommandTest):
         self.assertIn("docs/AGENTS.md (instructions)\n  [HIGH] text.instruction_override line 3: ", out)
         self.assertIn(".claude/settings.json (hooks and settings)\n  [MEDIUM] hook.runs-program line ", out)
         self.assertIn("Result: FAILED (any finding fails; --fail-on LEVEL sets a level;", out)
+        # 0.64: what to do next, before the note.
+        self.assertIn("Next: read each finding in its file. One you have read and judged harmless", out.splitlines()[-2])
+        self.assertIn(".agent-sentinel-accept.json", out.splitlines()[-2])
         self.assertEqual(out.splitlines()[-1], cli_scan_repo.NOTE)
+
+    def test_a_file_it_could_not_check_says_where_to_look_next(self):
+        self.put(".mcp.json", "{ not json")
+        code, out, _ = run_cli("scan-repo")
+        self.assertEqual(code, 2)
+        self.assertTrue(out.splitlines()[-2].startswith('Next: the lines under "Not checked:" say why'), out)
+
+    def test_json_and_sarif_carry_no_next_line(self):
+        self.put("AGENTS.md", CLEAN)
+        for form in ("json", "sarif"):
+            with self.subTest(form=form):
+                self.assertNotIn("Next:", run_cli("scan-repo", "--format", form)[1])
 
     def test_a_folder_can_be_named_and_the_paths_stay_relative_to_it(self):
         self.put("sub/repo/AGENTS.md", INJECTION)

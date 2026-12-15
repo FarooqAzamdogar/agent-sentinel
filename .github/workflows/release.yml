@@ -31,8 +31,8 @@ name: release
 #   - the wheel installs into an empty environment with no index to fetch from,
 #     and the installed command starts and runs the demo.
 # The publish job also needs the test job, which runs the tests of the tagged
-# commit on every system and Python that tests.yml tries (Linux and Windows,
-# Python 3.10 to 3.14). It runs them from the checkout; the build job runs them
+# commit on every system and Python that tests.yml tries (Linux, Windows and
+# macOS, Python 3.10 to 3.14). It runs them from the checkout; the build job runs them
 # from the source archive. Neither job can write to the repository, and only
 # the publish job can ask for an identity token.
 #
@@ -83,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

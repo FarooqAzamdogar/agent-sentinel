@@ -17,15 +17,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         # 3.10 is the oldest version supported. 3.11 is where exception notes
         # and task groups appear, which some code paths and tests depend on.
         # Every version that pyproject.toml lists in its classifiers is tested.
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
-        # A preview: macOS, not yet claimed. It becomes a full run once it passes; release.yml waits only for
-        # the runs above. (3.14 was a preview from 0.60 and passed on both systems in 0.61.)
-        include:
-          - {os: macos-latest, python-version: "3.13", preview: true}
+        # A preview (a system or a Python not yet claimed) goes in an "include" with preview: true and becomes
+        # a full run once it passes: 3.14 was one from 0.60 to 0.62, macOS from 0.60 to 0.64.
     steps:
       # Actions are pinned to exact commits so that a moved tag cannot change what runs here.
       # release.yml pins the same commit of each action it shares with this file; a test holds them equal.

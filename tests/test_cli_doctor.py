@@ -192,6 +192,19 @@ class Classification(DoctorTest):
         self.assertIn("NOT protected: starts npx x@1.0.0 directly. "
                       "To fix: agent-sentinel wrap --client claude-code", out)
         self.assertIn("Exit code 1: see the [fail] lines.", out)
+        # 0.64: the last line says what to do next.
+        self.assertEqual(out.splitlines()[-1], 'Next: run the "To fix:" command of each server that is NOT protected, '
+                                               'restart its client, and run agent-sentinel doctor again')
+
+    def test_the_next_line_is_there_only_when_there_is_something_to_do(self):
+        code, out, _ = self.doctor(self.config({"good": self.wrapped("good")}))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Next:", out)
+        code, out, _ = self.doctor(self.config({}))
+        self.assertIn("Next: no MCP server is configured here. To guard an agent's own tools, install its hooks: "
+                      "agent-sentinel hook install claude-code", out)
+        code, out, _ = self.doctor(self.config({"plain": {"command": "npx", "args": ["x@1.0.0"]}}), json_output=True)
+        self.assertNotIn("Next:", out)
 
     def test_monitor_mode_is_not_protection(self):
         code, out, _ = self.doctor(self.config({"watching": self.wrapped("watching", "--monitor")}))

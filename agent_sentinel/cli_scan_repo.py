@@ -223,7 +223,21 @@ def _print_text(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str
           f"{_level_counts(opened)}, {by.count} accepted, {scan.not_read_count} file(s) not checked"
           f"{_not_entered(scan)}.")
     print(_verdict(verdict, args.fail_on, counted, scan.not_read_count, by))
+    print(_next_step(verdict))
     print(NOTE)
+
+
+def _next_step(verdict: str) -> str:
+    """What to do after this run, in one line (since 0.64): the line before the note, in text output only."""
+    if verdict == "error":
+        return ("Next: the lines under \"Not checked:\" say why each file could not be checked; mend them and run it "
+                "again (a file it cannot check never passes)")
+    if verdict == "failed":
+        return ("Next: read each finding in its file. One you have read and judged harmless (documentation that "
+                f"quotes an attack) can be accepted in {repo_scan.ACCEPT_FILE} by its rule, file and the file's sha256 "
+                "(--format json gives it): see agent-sentinel scan-repo --help")
+    return ("Next: check every pull request the same way with the GitHub Action (the README's \"In CI: SARIF and a "
+            "GitHub Action\")")
 
 
 def _not_entered(scan: repo_scan.RepoScan) -> str:
