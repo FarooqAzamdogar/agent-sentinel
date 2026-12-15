@@ -373,6 +373,9 @@ def print_summary(summary: Summary, show_args: bool) -> None:
             print(f"  {_block_line(record)}")
             if show_args and "args" in record:
                 print(f"      args: {_args_text(record)}")
+        # 0.64: what to do next. The reference is on each line above.
+        print(f"\nNext: explain one in full: agent-sentinel explain {shown_path(summary.path)} --ref REF (each block "
+              "above names its ref); with --policy POLICY --draft it prints the narrowest rule that would allow it")
 
 
 def _print_table(title: str, table: _Table, first_column: str, columns: tuple[str, ...]) -> None:

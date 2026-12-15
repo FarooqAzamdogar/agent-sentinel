@@ -141,6 +141,18 @@ class WhatIsShown(TempFolderTest):
         self.assertIn('args: path="/home/me/.ssh/id_rsa"', out)
         self.assertIn("[deny_args[0]; ref 7f3a9c21]", out)
 
+    def test_after_the_blocks_the_last_line_says_how_to_explain_one(self):
+        # 0.64: what to do next, with the log's own path; none without a block, and none in JSON.
+        audit = self.write_log("audit.jsonl", [record(rule="deny_args[0]", ref="7f3a9c21")])
+        _, out, _ = run_cli("report", audit)
+        last = out.splitlines()[-1]
+        self.assertTrue(last.startswith("Next: explain one in full: agent-sentinel explain "), last)
+        self.assertIn("--ref REF", last)
+        self.assertIn("audit.jsonl", last)
+        allowed = self.write_log("allowed.jsonl", [record(action="allow")])
+        self.assertNotIn("Next:", run_cli("report", allowed)[1])
+        self.assertNotIn("Next:", run_cli("report", audit, "--format", "json")[1])
+
     def test_a_block_shows_the_mcp_method_and_the_trace_and_json_has_the_policy_too(self):
         trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
         proxied = record(rule="deny_args[0]", ref="7f3a9c21", server="files", mcp_method="tools/call", trace=trace,

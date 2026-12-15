@@ -2631,6 +2631,20 @@ def print_report(reports: list[ConfigReport], policies: dict[str, PolicyReport],
           + ".")
     if code:
         print("Exit code 1: see the [fail] lines.")
+    step = _next_step(found, sum(len(report.servers) for report in reports))
+    if step:
+        print(step)
+
+
+def _next_step(found: dict[str, int], servers: int) -> str:
+    """What to do next, in one line, when there is something to do (since 0.64); "" when there is not."""
+    if found["unprotected"]:
+        return ("Next: run the \"To fix:\" command of each server that is NOT protected, restart its client, and run "
+                "agent-sentinel doctor again")
+    if not servers:
+        return ("Next: no MCP server is configured here. To guard an agent's own tools, install its hooks: "
+                "agent-sentinel hook install claude-code (or codex, copilot, cursor, gemini, qwen)")
+    return ""
 
 
 def _print_extras(extras: Extras) -> None:

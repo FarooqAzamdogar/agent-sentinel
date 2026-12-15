@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.64.0 (2026-12-15)
+
+This release has the commands people run by hand say what to do next. Their JSON and SARIF output is unchanged, and everything written by 0.63.0 keeps working.
+
+### New
+
+- **A "Next:" line** at the end of the text output: `scan-repo` (how to accept a finding you have read, where to look when a file could not be checked, or the GitHub Action after a pass; before the closing note, which stays last), `doctor` (run each server's "To fix:" command, or install a host's hooks when no MCP server is configured; nothing when there is nothing to do) and `report` (how to explain a block with `explain --ref`, after the last blocks).
+
+### Portability
+
+- **macOS** is now tested on every push with Python 3.10 to 3.14, and a release waits for it. It was a preview run from 0.60, and has passed since 0.62 fixed its two timing failures.
+
 ## 0.63.0 (2026-12-15)
 
 This release adds policies for runs where nobody can answer a question, and a summary page for the GitHub Action. Everything written by 0.62.0 keeps working.
