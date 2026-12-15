@@ -1150,6 +1150,54 @@ _NEXT_WRAP_AND_ASK = (
     "Protect a client, with a window that asks you before a write: "
     "agent-sentinel wrap --client claude-desktop --policy {policy} --approve-with dialog"
 )
+# The same step for a policy that asks nothing (init --no-ask): there is nobody to ask.
+NEXT_WRAP_WITHOUT_ASKING = "Protect a client: agent-sentinel wrap --client claude-desktop --policy {policy}"
+
+def without_asking(policy: dict[str, Any]) -> dict[str, Any]:
+    """The policy with every question turned into a refusal, for runs where nobody can answer (since 0.63).
+
+    A Claude Code session started by a CI job (`claude -p`), a scheduled agent, a proxy with no approver:
+    an "ask" there is refused anyway, depending on the mode the host runs in. Written as "block", the
+    policy says so itself, the refusal carries the rule that made it, and `validate` and a review read what
+    happens. Every value "ask" of a key (a tool's action, a deny_args entry's, a flow's, a server request's,
+    the default) becomes "block"; a command section's ask_classes join its deny_classes, and a command it
+    cannot read is refused ("unreadable": "block", where the section would ask). Changed in place and
+    returned.
+    """
+    def visit(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if not isinstance(value, dict):
+            return
+        for key, item in value.items():
+            if item == "ask":
+                value[key] = "block"
+            else:
+                visit(item)
+        section = value.get("command")
+        if isinstance(section, dict):
+            asked = section.pop("ask_classes", None) or []
+            if asked:
+                denied = section.setdefault("deny_classes", [])
+                denied.extend(name for name in asked if name not in denied)
+            if section.get("unreadable", "ask") == "ask":
+                section["unreadable"] = "block"
+
+    visit(policy)
+    return policy
+
+
+def _claude_code_ci() -> dict[str, Any]:
+    """claude-code-strict asking nothing (since 0.63). Its flow that asks before anything goes out after untrusted
+    content is left out rather than made a refusal: WebFetch, WebSearch and MCP tools are both untrusted and a
+    sink, so a refusal would lock each of them after its own first result (the warning `validate` gives). The
+    flow that refuses a send once untrusted content and private files were both read stays, as in claude-code."""
+    policy = _claude_code(strict=True)
+    policy["flows"] = [flow for flow in policy["flows"] if flow.get("action") != "ask"]
+    return without_asking(policy)
+
 
 TEMPLATES: dict[str, Template] = {
     template.name: template
@@ -1213,6 +1261,18 @@ TEMPLATES: dict[str, Template] = {
             (
                 "Validate it: agent-sentinel validate {policy}",
                 "Install the hooks: agent-sentinel hook install claude-code --policy {policy}",
+            ),
+        ),
+        Template(
+            "claude-code-ci",
+            "For Claude Code where nobody can answer a question (a CI job running claude -p, a scheduled agent): "
+            "claude-code-strict with every question a refusal, by a rule the record names: a command it cannot "
+            "read, Monitor and MCP tools are refused. Its flow that asks before a send after untrusted content is "
+            "left out; once web content and private files have both been read, nothing more is sent out.",
+            _claude_code_ci(),
+            (
+                "Validate it: agent-sentinel validate {policy}",
+                "Install the hooks where the job runs: agent-sentinel hook install claude-code --policy {policy}",
             ),
         ),
         Template(

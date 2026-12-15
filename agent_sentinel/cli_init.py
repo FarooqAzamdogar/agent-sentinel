@@ -81,9 +81,10 @@ examples:
   agent-sentinel init --template starter
   agent-sentinel init --template starter --pack github --pack playwright
   agent-sentinel init --template strict --root C:/work/app --out C:/policies/app.json
+  agent-sentinel init --template codex --no-ask --out ci-policy.json
   agent-sentinel init -- npx -y @modelcontextprotocol/server-filesystem C:/work
 """
-USAGE = """agent-sentinel init --template NAME [--pack NAME ...] [--out FILE] [--root DIR ...]
+USAGE = """agent-sentinel init --template NAME [--pack NAME ...] [--out FILE] [--root DIR ...] [--no-ask]
        agent-sentinel init [--out FILE] [--trust-annotations] [--timeout SECONDS] -- SERVER_COMMAND ..."""
 TAKES_SERVER_COMMAND = True
 
@@ -112,6 +113,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="where to write the policy (default: policy.json in the agent-sentinel home folder)")
     parser.add_argument("--root", action="append", default=[], metavar="DIR",
                         help="strict template: a folder the agent may use (repeat for more)")
+    parser.add_argument("--no-ask", action="store_true",
+                        help="with a template: turn every question into a refusal, for runs where nobody can answer "
+                             "(a CI job, a scheduled agent)")
     parser.add_argument("--trust-annotations", action="store_true",
                         help="with a server: allow, without asking, the tools the server says are read-only")
     parser.add_argument("--timeout", type=timeout_seconds, default=server_probe.DEFAULT_TIMEOUT_SECONDS,
@@ -130,11 +134,14 @@ def run(args: argparse.Namespace) -> int:
         raise CommandError("--root sets the folders of the strict template; use it with --template strict")
     if args.pack and args.template is None:
         raise CommandError("--pack adds to a template; use it with --template starter, strict or readonly")
+    if getattr(args, "no_ask", False) and args.template is None:
+        raise CommandError("--no-ask changes a template; use it with --template NAME")
     if args.trust_annotations and not command:
         raise CommandError("--trust-annotations is for a policy drafted from a server (init -- <server command>)")
     target = _target(args.out, notes=bool(command))
     if args.template is not None:
-        return _from_template(args.template, _roots(args.root), target, args.pack)
+        return _from_template(args.template, _roots(args.root), target, args.pack,
+                              no_ask=getattr(args, "no_ask", False))
     return _from_server(command, target, args.trust_annotations, args.timeout)
 
 
@@ -213,22 +220,29 @@ def _roots(roots: list[str]) -> tuple[str, ...]:
     return tuple(root if root.startswith("~") else os.path.abspath(root) for root in roots)
 
 
-def _from_template(name: str, roots: tuple[str, ...], target: _Target, pack_names: list[str]) -> int:
+def _from_template(name: str, roots: tuple[str, ...], target: _Target, pack_names: list[str],
+                   no_ask: bool = False) -> int:
     policy = templates.template(name, roots)
     try:
         added = packs.add_to(policy, name, pack_names)
     except packs.PackError as exc:
         raise CommandError(f"--pack: {exc}; nothing was written") from exc
+    if no_ask:
+        templates.without_asking(policy)  # after the packs, whose rules may ask too
     loaded = _checked(policy, "--root" if roots else f"the {name} template")
     _prepare(target)
     _write_new(target.policy, _layout(policy))
     print(f"Wrote the '{name}' template to {shown_path(target.policy)}")
     print(f"  {templates.TEMPLATES[name].summary}")
+    if no_ask:
+        print("  With --no-ask: every question in it is a refusal (\"ask\" written as \"block\").")
     for pack in added:
         print(f"Added the '{pack.name}' pack: " + packs.described(pack, name).replace("\n", "\n  "))
     for warning in _grouped(loaded.warnings()):
         print(f"  Warning: {printable(warning)}")
     steps = list(templates.TEMPLATES[name].next_steps)
+    if no_ask:  # nobody will be asked, so the step that wraps with a way to ask does not either
+        steps = [templates.NEXT_WRAP_WITHOUT_ASKING if "--approve-with" in step else step for step in steps]
     if name == "strict" and not roots:
         steps.insert(0, f"Change the folder {templates.STRICT_ROOT} in each \"roots\" to the folders the agent may "
                         "use (or write the policy again with --root).")

@@ -20,7 +20,7 @@ Framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 
 
 Every tool (each command, each hook host, the library, the GitHub Action and the pre-commit hook), each run on a real-world example, with the output it printed: https://farooqazamdogar.github.io/agent-sentinel/#tools. `python tests/tool_examples.py` runs them all again in a temporary folder and says what each gave.
 
-> **Status: early version (0.62.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
+> **Status: early version (0.63.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
 
 Not to be confused with "AgentSentinel", a research system from a 2025 paper that monitors agents with a language model. This project uses no model: every check is a rule you can read and test.
 
@@ -165,12 +165,13 @@ There are six templates. Pick one with `--template NAME`. Four are for the proxy
 | `readonly` | Reading files, git history and the memory graph only. Everything else is blocked and hidden from the agent. |
 | `monitor` | No tool is allowed yet. Use it with `wrap --monitor`: the proxy logs what it would block and blocks nothing. Then let `suggest` draft the rules. |
 
-Two are for the [Claude Code hooks](#claude-code-hooks) and use Claude Code's tool names:
+Three are for the [Claude Code hooks](#claude-code-hooks) and use Claude Code's tool names:
 
 | Template | What it allows |
 |---|---|
 | `claude-code` | Claude Code's own tools. Credential folders stay out of reach. A write to an agent's settings or instruction files is asked about. So is a Bash or PowerShell command that reaches the network, installs packages, writes agent settings, hides what it runs, may destroy work that cannot be got back (`git reset --hard`, `git clean -f`, a force push, a recursive delete outside the working folder: see [Destructive commands](#destructive-commands)), or leaves something that runs later (a cron job, a scheduled task, a service: see [Persistence](#persistence)). MCP tools are asked about. Once the agent has read both web content and private files, nothing more may be sent out. |
 | `claude-code-strict` | Like `claude-code`, but it refuses what that template asks about, and also any command that names a credential file or a host that looks like it carries data. WebFetch URLs must be short. After untrusted content, a person is asked before anything is sent out. Medium injection findings are blocked, and results that hold a secret are withheld. |
+| `claude-code-ci` | Since 0.63, for Claude Code where nobody can answer a question (a CI job running `claude -p`, a scheduled agent): `claude-code-strict` with every question written as a refusal: a command it cannot read, `Monitor` and MCP tools are refused. Its flow that asks before a send after untrusted content is left out, because as a refusal it would lock `WebFetch`, `WebSearch` and each MCP tool after its own first result; as in `claude-code`, once web content and private files have both been read, nothing more is sent out. `init --template claude-code-strict --no-ask` keeps that flow as a refusal, and `validate` says what it locks. |
 
 Three more are for the hooks of other hosts and use those hosts' tool names. Their adapters were written from documentation and have not been run against their host:
 
@@ -181,6 +182,8 @@ Three more are for the hooks of other hosts and use those hosts' tool names. The
 | `cursor` | For the [Cursor](#cursor-experimental) hooks (experimental): Cursor's own tools. `Shell` commands are judged as in `codex`. The argument names of its other tools are not documented, so a write or delete is refused when any argument names agent settings, hooks or instruction files, and reads are kept from credential files by text alone. Cursor cannot ask in preToolUse, so what `claude-code` asks about is refused here. MCP tools get the default until you add `mcp__*__<tool>` rules. |
 
 Every template with tools that write (`starter`, `strict`, `claude-code`, `claude-code-strict`) refuses, without asking, a write to the code agent-sentinel itself runs from: the `agent_sentinel` package in a `site-packages` or `dist-packages` folder, and the `.pth`, `.start`, `sitecustomize` and `usercustomize` files there, which Python runs at every start. A Bash or PowerShell command that writes there is asked about (`claude-code`) or refused (`claude-code-strict`). Reading them stays allowed, and so do model files called `*.pth` anywhere else. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) says what this does not cover, and [A hardened install](#a-hardened-install) how to cover it.
+
+**Where nobody can answer** (since 0.63): `init --template NAME --no-ask` writes any template with every question turned into a refusal: each `"ask"` becomes `"block"`, a command section's `ask_classes` join its `deny_classes`, and a command it cannot read is refused (`"unreadable": "block"`). An "ask" is refused anyway where nobody sees it (a proxy without `--approve-with`, Claude Code in `bypassPermissions` or `dontAsk` mode, the hosts that cannot ask), but written as a refusal the policy says so itself, a review reads what happens, and each refusal carries the rule that made it. Packs given with `--pack` are turned too.
 
 The proxy templates use the tool names of the official reference servers (filesystem, git, fetch, memory). Your servers may use other names. To see them, run `inspect` (it starts the server, lists its tools and stops it; no tool is called):
 
@@ -2727,6 +2730,7 @@ jobs:
 | `accept-file` | none | `scan-repo` only: the file that names accepted findings. Empty: none is read, and the repository's own `.agent-sentinel-accept.json` is ignored (`--no-accept`). See "Accepted findings" below. |
 | `fail-on-findings` | `true` | Whether the job fails when something is found (exit code 1). An error (exit code 2) always fails it. |
 | `upload` | `true` | Whether the log is uploaded to code scanning. |
+| `summary` | `true` | Whether the run's counts go to the job's summary page (since 0.63): results by level and by rule, and, without the upload, the findings themselves (at most 50, with what a file wrote escaped). With the upload they are in code scanning, and a public summary does not repeat them. |
 | `token` | the job's token | The token for the upload. |
 | `python-version` | `3.13` | The Python that `actions/setup-python` installs. Empty: the `python` on `PATH` is used (3.10 or newer). |
 

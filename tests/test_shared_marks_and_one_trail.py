@@ -578,8 +578,9 @@ class TheTemplatesOfAllEightLanes(unittest.TestCase):
         for name, template in templates.TEMPLATES.items():
             with self.subTest(template=name):
                 document = template.policy
-                # The strict templates lock a session after a refused exfiltration (since 0.37).
-                locks = {"lock_session_after"} if "strict" in name else set()
+                # The strict templates lock a session after a refused exfiltration (since 0.37), and so does
+                # claude-code-ci, which is claude-code-strict asking nothing (since 0.63).
+                locks = {"lock_session_after"} if "strict" in name or name == "claude-code-ci" else set()
                 self.assertEqual(set(document.get("limits", {})), {"max_calls_per_minute"} | locks)
                 for key in ("server_labels", "approvals", "hook", "require_labels"):
                     self.assertNotIn(key, document)

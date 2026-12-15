@@ -108,6 +108,13 @@ inputs:
     description: "Whether to upload the SARIF log to code scanning. Needs the permission security-events: write."
     required: false
     default: "true"
+  summary:
+    description: >-
+      Whether to write the run's counts to the job's summary page: by level and by rule, and the findings
+      themselves only without the upload (with it they are in code scanning, and a public summary does not
+      repeat them).
+    required: false
+    default: "true"
   token:
     description: "The token for the upload. It is given to the upload step only."
     required: false
@@ -147,6 +154,7 @@ runs:
         AGENT_SENTINEL_POLICY: ${{ inputs.policy }}
         AGENT_SENTINEL_ACCEPT_FILE: ${{ inputs.accept-file }}
         AGENT_SENTINEL_UPLOAD: ${{ inputs.upload }}
+        AGENT_SENTINEL_SUMMARY: ${{ inputs.summary }}
       run: |
         python -I - <<'RUN'
         import json
@@ -210,6 +218,52 @@ runs:
             accepted = " (accepted)" if result.get("suppressions") else ""
             return (f"[{result.get('level', '')}{accepted}] {result.get('ruleId', '')}{where}: "
                     f"{result.get('message', {}).get('text', '')}")
+
+
+        MAX_SUMMARY_ROWS = 50  # findings listed on the job's summary page (without the upload)
+        SUMMARY_ESCAPED = set("&<>|`[]*_~@\\#!")  # what Markdown or HTML would read, written as character references
+
+
+        def cell(text):
+            """Text for a cell of the summary's Markdown table: plain() first, then nothing Markdown or HTML reads
+            (a pull request wrote the file names and the text quoted in a message)."""
+            return "".join(f"&#{ord(char)};" if char in SUMMARY_ESCAPED else char for char in plain(text))
+
+
+        def write_summary(path, command, code, results, listed):
+            """The job's summary page: the counts by level and by rule, and the findings themselves only when
+            `listed` (without the upload, as the log has them; with it they are in code scanning)."""
+            levels = [result.get("level") for result in results]
+            lines = [f"### agent-sentinel {command}", "",
+                     f"{len(results)} result(s): {levels.count('error')} error, {levels.count('warning')} warning, "
+                     f"{levels.count('note')} note; exit code {code}.", ""]
+            rules = {}
+            for result in results:
+                key = (str(result.get("ruleId", "")), str(result.get("level", "")))
+                rules[key] = rules.get(key, 0) + 1
+            if rules:
+                lines += ["| Rule | Level | Results |", "|---|---|---|"]
+                lines += [f"| {cell(rule)} | {cell(level)} | {count} |"
+                          for (rule, level), count in sorted(rules.items(), key=lambda item: (-item[1], item[0]))]
+                lines.append("")
+            if results and listed:
+                lines += ["| Level | Rule | Where | Message |", "|---|---|---|---|"]
+                for result in results[:MAX_SUMMARY_ROWS]:
+                    where = ""
+                    for location in result.get("locations", [])[:1]:
+                        place = location.get("physicalLocation", {})
+                        where = place.get("artifactLocation", {}).get("uri", "")
+                        line = place.get("region", {}).get("startLine")
+                        where = f"{where}:{line}" if line else where
+                    accepted = " (accepted)" if result.get("suppressions") else ""
+                    lines.append(f"| {cell(result.get('level', ''))}{accepted} | {cell(result.get('ruleId', ''))} | "
+                                 f"{cell(where)} | {cell(result.get('message', {}).get('text', ''))} |")
+                if len(results) > MAX_SUMMARY_ROWS:
+                    lines.append(f"\n... and {len(results) - MAX_SUMMARY_ROWS} more finding(s), in the step's log.")
+            elif results:
+                lines.append("The findings are in code scanning (the repository's Security tab), not on this page.")
+            with open(path, "a", encoding="utf-8") as page:
+                page.write("\n".join(lines) + "\n")
 
 
         command = setting("AGENT_SENTINEL_COMMAND")
@@ -277,6 +331,9 @@ runs:
         levels = [result.get("level") for result in results]
         print(f"agent-sentinel {command}: {len(results)} result(s): {levels.count('error')} error, "
               f"{levels.count('warning')} warning, {levels.count('note')} note; exit code {code}")
+        if setting("AGENT_SENTINEL_SUMMARY") == "true" and os.environ.get("GITHUB_STEP_SUMMARY"):
+            write_summary(os.environ["GITHUB_STEP_SUMMARY"], command, code, results,
+                          listed=setting("AGENT_SENTINEL_UPLOAD") != "true")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
             outputs.write(f"sarif-file={log}\nexit-code={code}\n")
         RUN
