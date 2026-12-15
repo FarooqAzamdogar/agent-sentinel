@@ -1218,7 +1218,7 @@ _CREDENTIAL_FILE = (
     # Since 0.45 the sign-in files of other tools that templates.CREDENTIAL_PATTERN has gained (the source is
     # written there). A name that is a sign-in whole must not follow a letter or a dot ("image.oci" is none).
     rf"|\.(?<![\w.]\.)(?:boto|s3cfg|oci|bluemix|ibmcloud|railway|kaggle|snowsql|databrickscfg|vault-token"
-    rf"|terraformrc)\b{_EXAMPLE_FILE}"
+    rf"|terraformrc|dockercfg|password-store)\b{_EXAMPLE_FILE}"
     rf"|\.terraform\.d[/\\]credentials\.tfrc\.json\b{_EXAMPLE_FILE}"
     rf"|\.pulumi[/\\]credentials\.json\b{_EXAMPLE_FILE}|\.composer[/\\]auth\.json\b{_EXAMPLE_FILE}"
     rf"|\.fly[/\\]config\.yml\b{_EXAMPLE_FILE}"

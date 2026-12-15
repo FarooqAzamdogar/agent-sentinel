@@ -5100,6 +5100,19 @@ _PROTECTED_FOLDERS = (
     _Folder(".junie", whole="both"),
     _Folder(".devin", whole="both"),
     _Folder(".grok", whole="both"),
+    # The project folders of agents agent-sentinel has no hooks for (0.50; templates.WHOLE_AGENT_FOLDERS gives
+    # the source of each), and the entries of Zed's, Visual Studio's and Amp's folders that start something.
+    _Folder(".roo", whole="write"),
+    _Folder(".cline", whole="write"),
+    _Folder(".clinerules", whole="write"),
+    _Folder(".kiro", whole="write"),
+    _Folder(".amazonq", whole="write"),
+    _Folder(".opencode", whole="write"),
+    _Folder(".openhands", whole="write"),
+    _Folder(".continue", whole="write"),
+    _Folder(".zed", ("settings.json", "tasks.json")),
+    _Folder(".vs", ("mcp.json",)),
+    _Folder(".amp", ("settings.json",)),
     _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml", "skills"), whole="write"),
     # The skills of hosts that read the cross-agent folder (Codex keeps it read-only to the agent), and the
     # manifest folder of a Claude Code plugin or marketplace, and (0.15.0) those of Codex's, Cursor's and Grok
@@ -5152,6 +5165,10 @@ _PROTECTED_FILES = (
     _File(".mcp.json"), _File("mcp_config.json"), _File(".cursorrules"),
     # An extension's manifest of Gemini CLI and of Qwen Code (0.15.0): its MCP servers, hooks and context file.
     _File("gemini-extension.json"), _File("qwen-extension.json"),
+    # The other agents' start-up files that stand alone (0.50, templates.OTHER_AGENT_FILES).
+    _File(".aider.conf.yml", by_wildcard=False), _File(".continuerc.json", by_wildcard=False),
+    _File(".roomodes", by_wildcard=False), _File("opencode.json"), _File("opencode.jsonc"),
+    _File(".crush.json", by_wildcard=False), _File("crush.json"), _File(".crushrc", by_wildcard=False),
     _File("claude_desktop_config.json"), _File(".claude.json"),
     # Credential files and the shell's start-up files. Every one of these begins with a ".", so a part
     # that spells one through a wildcard is already a hidden name (".e*", ".bash*"); looking for the bare

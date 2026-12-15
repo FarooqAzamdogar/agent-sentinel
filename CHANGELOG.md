@@ -2,6 +2,21 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.50.0 (2026-12-15)
+
+This release keeps a guarded agent from writing the start-up files of other coding agents. Everything written by 0.49.0 keeps working.
+
+### New
+
+- **Other agents' start-up files** (all templates, command reader): a write to `.aider.conf.yml`, `.continuerc.json`, `.roomodes`, `opencode.json`, `opencode.jsonc`, `.crush.json`, `crush.json` or `.crushrc`, to anything in `.roo`, `.cline`, `.clinerules`, `.kiro`, `.amazonq`, `.opencode`, `.openhands` or `.continue`, and to `.zed/settings.json`, `.zed/tasks.json`, `.vs/mcp.json` or `.amp/settings.json` is asked about (`claude-code`, `copilot`) or refused (the strict templates), as a write to `.claude/settings.json` is. These files name the MCP servers, hooks and commands that Aider, Continue, Roo Code, Cline, Kiro, Amazon Q, OpenCode, OpenHands, Crush, Zed, Visual Studio and Amp start. Reading them stays allowed.
+- **`scan-repo`** names these files as agent files it has not read, so a repository that carries one no longer passes in silence.
+- **Two more sign-in names** (credential pattern, detector): `.dockercfg` (Docker's older sign-in file) and `.password-store` (the store of `pass`).
+
+### Changes that may need action
+
+- A policy written by an earlier `init` keeps its old patterns. Write the template again to a new file (`agent-sentinel init --template NAME --out FILE`) and move your own rules over, or copy the new `AGENT_CONFIG_PATTERN` and credential pattern from the README.
+- If you use one of these agents beside a guarded one and let the guarded agent edit its rules (`.clinerules`, `.kiro/steering`), it is now asked about.
+
 ## 0.49.0 (2026-12-15)
 
 This release has the secret guard read more spellings of a key. Everything written by 0.48.0 keeps working.
