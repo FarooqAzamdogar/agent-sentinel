@@ -94,7 +94,7 @@ INSTALLED_EVENTS = (cursor_hooks.SESSION_START, cursor_hooks.PRE_TOOL_USE, curso
 POWERSHELL_EXIT = "; exit $LASTEXITCODE"
 MAX_COMMAND_CHARS = 16 * 1024
 WRITTEN_OPTIONS = ("--policy", "--audit", "--state-dir", "--audit-key-file", "--audit-max-bytes")
-WRITTEN_SWITCHES = ("--no-log-args", "--audit-required")
+WRITTEN_SWITCHES = ("--no-log-args", "--audit-required", "--monitor")
 MAX_SHOWN_DIFFERENCES = 5
 AGAIN = "Install the hooks again: agent-sentinel hook install cursor"
 
@@ -277,6 +277,8 @@ def _words_problems(words: list[str], platform: str | None) -> list[str]:
         if rest[at] not in WRITTEN_SWITCHES:
             unknown.append(printable(rest[at], limit=40))
         at += 1
+    if "--monitor" in rest:
+        problems.append("runs in monitor mode (--monitor): it records what the policy would block and blocks nothing")
     if unknown:
         problems.append("has words `hook install cursor` does not write "
                         f"({', '.join(unknown[:MAX_SHOWN_DIFFERENCES])})")
@@ -310,7 +312,8 @@ def install(args: Any) -> int:
     python = cli_hook.this_python()
     words = [os.path.abspath(sys.executable), *hosts.hook_words(
         HOST, python.isolated, policy_path, audit, state, log_args=not args.no_log_args,
-        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes))]
+        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes,
+                                             monitor=getattr(args, "monitor", False)))]
     hooks = hook_entries(words)
     _print_header(policy_path, policy, audit, state, args)
     if managed_file is not None:

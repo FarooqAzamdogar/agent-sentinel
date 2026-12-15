@@ -76,7 +76,7 @@ DISABLE_ALL = "disableAllHooks"
 # The switches of Qwen Code's own environment that turn every hook off (hooks.md).
 SWITCH_VARIABLES = ("QWEN_CODE_SAFE_MODE", "QWEN_CODE_SIMPLE")
 WRITTEN_OPTIONS = ("--policy", "--audit", "--state-dir", "--audit-key-file", "--audit-max-bytes")
-WRITTEN_SWITCHES = ("--no-log-args", "--audit-required")
+WRITTEN_SWITCHES = ("--no-log-args", "--audit-required", "--monitor")
 AGAIN = "Install the hooks again: agent-sentinel hook install qwen"
 
 ON_FAILURE_SINCE = "v0.29.4"
@@ -247,6 +247,8 @@ def _words_problems(words: list[str], platform: str | None) -> list[str]:
         if rest[at] not in WRITTEN_SWITCHES:
             unknown.append(printable(rest[at], limit=40))
         at += 1
+    if "--monitor" in rest:
+        problems.append("runs in monitor mode (--monitor): it records what the policy would block and blocks nothing")
     if unknown:
         shown = ", ".join(unknown[:MAX_SHOWN_DIFFERENCES])
         problems.append(f"has words `hook install qwen` does not write ({shown})")
@@ -284,7 +286,8 @@ def install(args: Any) -> int:
     check = cli_hook.this_python()
     words = [python, *hosts.hook_words(
         HOST, check.isolated, policy_path, audit, state, log_args=not args.no_log_args,
-        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes))]
+        audit_options=cli_hook.audit_options(key_file, args.audit_required, args.audit_max_bytes,
+                                             monitor=getattr(args, "monitor", False)))]
     _print_header(policy_path, policy, audit, state, args)
     files = {"policy": policy_path, "audit log": audit, "state folder": state}
     if key_file is not None:

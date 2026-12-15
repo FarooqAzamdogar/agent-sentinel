@@ -34,10 +34,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from json.decoder import scanstring
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import home, jsonutil
-from .filelock import replace_file
+from .filelock import FileChanged, replace_file
 from .cli_common import CommandError, strict_json
 from .textutil import printable
 
@@ -392,8 +392,17 @@ def write_config(config: ConfigFile, text: str, now: datetime | None = None) -> 
                           "Run the command again")
     data = (b"\xef\xbb\xbf" if config.bom else b"") + text.encode("utf-8")
     backup = _backup(config, now or datetime.now())
-    _replace(config.path, data)
+    _replace(config.path, data, unchanged=lambda: _reads_as(config.path, config.raw))
     return backup
+
+
+def _reads_as(path: Path, raw: bytes) -> bool:
+    """Whether the file still holds exactly these bytes (those read, and kept in the backup)."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(MAX_CONFIG_BYTES + 1) == raw
+    except OSError:
+        return False
 
 
 def in_work_tree(path: Path) -> bool:
@@ -477,9 +486,17 @@ def _backup(config: ConfigFile, now: datetime) -> Path:
     raise ConfigError(f"too many backups of {config.path} with the same time; nothing was changed")
 
 
-def _replace(path: Path, data: bytes) -> None:
-    """Replace the file in one step (filelock.replace_file), keeping its permissions."""
+def _replace(path: Path, data: bytes, unchanged: Callable[[], bool] | None = None) -> None:
+    """Replace the file in one step (filelock.replace_file), keeping its permissions.
+
+    With `unchanged`: refused, and nothing written, when the file changed
+    after it was read (a client that saved it meanwhile): the change would
+    be lost, and the backup, made from what was read, would not hold it.
+    """
     try:
-        replace_file(path, data, keep_mode=True)
+        replace_file(path, data, keep_mode=True, unchanged=unchanged)
+    except FileChanged as exc:
+        raise ConfigError(f"{path} changed while agent-sentinel was writing it; nothing was written. Close the "
+                          "program that uses it and run the command again") from exc
     except OSError as exc:
         raise ConfigError(f"cannot write {path}: {exc.strerror or exc}; the file was not changed") from exc

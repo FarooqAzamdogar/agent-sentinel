@@ -28,7 +28,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO, Iterator
+from typing import BinaryIO, Callable, Iterator
 
 # How long to wait for a lock on Windows before giving up with OSError.
 LOCK_TIMEOUT_SECONDS = 10.0
@@ -224,7 +224,12 @@ def locked(path: str | Path, timeout: float | None = None) -> Iterator[None]:
             unlock_file(handle)
 
 
-def replace_file(path: str | Path, data: bytes, keep_mode: bool = False) -> None:
+class FileChanged(OSError):
+    """replace_file did not replace the file: `unchanged` said it changed after it was read."""
+
+
+def replace_file(path: str | Path, data: bytes, keep_mode: bool = False,
+                 unchanged: Callable[[], bool] | None = None) -> None:
     """Replace the file at `path` with `data` in one step. Raises OSError.
 
     The data goes to a new temporary file beside it, with a name of its own
@@ -234,6 +239,12 @@ def replace_file(path: str | Path, data: bytes, keep_mode: bool = False) -> None
     (PermissionError). If anything fails, the temporary file is removed.
     The new file can be read by its owner only (0600 on POSIX), unless
     keep_mode copies the permissions of the file it replaces.
+
+    unchanged, if given, is asked just before each move whether the file is
+    still as the caller read it; when it is not, nothing is replaced and
+    FileChanged is raised. Another program can still write the file between
+    that look and the move, but the window is the move's own, not the time
+    taken to write and flush the new data.
     """
     path = Path(path)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=_TEMPORARY_SUFFIX)
@@ -248,6 +259,8 @@ def replace_file(path: str | Path, data: bytes, keep_mode: bool = False) -> None
             except OSError:  # no file to copy them from yet
                 pass
         for attempt in range(REPLACE_ATTEMPTS):
+            if unchanged is not None and not unchanged():
+                raise FileChanged(f"{path} changed after it was read")
             try:
                 os.replace(temporary, path)
                 return
