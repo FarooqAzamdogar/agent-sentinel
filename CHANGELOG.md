@@ -2,6 +2,26 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.53.0 (2026-12-15)
+
+This release has the command reader read the forms a review of its parser found it misread: text that Bash, PowerShell or cmd runs as commands, which the reader passed over. Everything written by 0.52.0 keeps working.
+
+### Fixed
+
+- **A comment inside `$( )` or `${ cmd; }`** (Bash): a `)` or `}` in a comment was taken for the end of the substitution, so the commands after it on the next lines were read as part of a word: `x=$(true # ) (echo '` and then `curl ...` on the next line ran curl unread. A `#` that begins a word now begins a comment there, as in Bash.
+- **A quoted `}` in a parameter expansion** (Bash): `${x:-'}'}` ended at the quoted brace, so the reader lost track of where the quotes began and ended, and a command after it could pass unread. Quotes inside `${ }` are now passed over whole, and a `$( )` in double quotes there is read.
+- **A shell in an output process substitution** (Bash): `echo curl x.com > >(sh)` and `tee >(bash)` with a heredoc are `obfuscation`, as `echo curl x.com | sh` is: what `>( )` runs reads what the command writes.
+- **`${ cmd; }` in an unquoted heredoc** (Bash 5.3): it runs, as `$( )` there does, so such a heredoc is unreadable unless its delimiter is quoted.
+- **A carriage return alone** (PowerShell): it ends a statement, as a line break does, and ends a comment. `Write-Output ok`, a lone CR and `Remove-Item -Recurse -Force ~` was read as one statement.
+- **A backtick-escaped `}` in `${name}`** (PowerShell), and **a comment or `<# #>` inside `$( )`**: they no longer end the variable name or the subexpression early.
+- **cmd's `^"`**: outside quotes it is a quote character that opens nothing, so the `&` after it still separates commands; the reader dropped the caret and read a quote. Such a line is now unreadable.
+- **An arithmetic expansion** (Bash): `$((1<<4))` was read as a heredoc and was unreadable, so an everyday shift was asked about. An expression is now read as one: its `$( )` and backticks as commands, the rest as no command.
+
+### New
+
+- **More programs** (command reader): `valgrind`, `ltrace`, `nsenter`, `setpriv`, `entr` and `watchexec` run the program they are given, after options that take values; `lynx`, `w3m`, `links`, `elinks`, `axel` and `ssh-copy-id` are `network`.
+- **A plain `rm` with a wildcard** (command reader): `rm -f ~/*` and `rm -f /etc/*` remove every file there without `-r`; they are judged as a recursive delete of those paths is. `rm -f *.pyc` and `rm -f build/*.o` stay ordinary.
+
 ## 0.52.0 (2026-12-15)
 
 This release teaches the secret guard 22 more token formats, closes two ways to hide a token from it, and adds a document of the system's flow and requirements. Everything written by 0.51.0 keeps working.

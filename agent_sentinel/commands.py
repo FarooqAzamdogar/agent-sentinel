@@ -489,6 +489,10 @@ def _as_cmd_reads(line: str) -> str:
     that the path stays the share cmd opens and is not read as a Bash "//" path,
     which names a share only where the program is known to take one (_network).
     """
+    if _CMD_ESCAPED_QUOTE.search(line):
+        # Outside quotes cmd reads ^" as a quote character that opens nothing, so what follows stays outside
+        # quotes ("echo ^"a & curl x ^"" runs curl). Reading it as a quote would hide the commands after it.
+        raise Unreadable("cmd's ^\" is a quote character that does not quote")
     line = line.replace("^", "")
     pieces, at = [], 0
     for found in _CMD_SHARE_START.finditer(line):
@@ -498,6 +502,8 @@ def _as_cmd_reads(line: str) -> str:
     return "".join(pieces).strip()
 
 
+# A ^" outside cmd's quotes: text in quotes holds no quote, so a ^" after an even number of quotes.
+_CMD_ESCAPED_QUOTE = LazyPattern(r'\A[^"]*(?:"[^"]*"[^"]*)*?\^"')
 # Two backslashes at the start of a word of cmd's text, before a host's name: a path to another machine's share.
 _CMD_SHARE_START = LazyPattern(r'(?<![^\s"=<>(,;&|])\\\\(?=[^\\/\s])')
 
@@ -752,6 +758,8 @@ class _BashSplitter(_Splitter):
                 i = end + 1
             elif c == '"':
                 i = self.double_quoted(i)
+            elif c == "$" and nxt == "(" and (arithmetic := _bash_arithmetic(text, i + 3, self.depth)):
+                i = self.arithmetic_read(*arithmetic)
             elif c == "$" and nxt == "(":
                 body, i = _bash_closing_paren(text, i + 2, self.depth)
                 self.nested(body, "bash")
@@ -764,7 +772,9 @@ class _BashSplitter(_Splitter):
                 self.nested(body, "bash")
             elif c in "<>" and nxt == "(":
                 body, i = _bash_closing_paren(text, i + 2, self.depth)
-                self.nested(body, "bash")
+                # What >( ) runs reads what the command writes to it, as the next command of a pipe would:
+                # "echo curl x.com > >(sh)" runs curl as "echo curl x.com | sh" does.
+                self.nested(("true | " + body) if c == ">" else body, "bash")
             elif c == "<" and nxt == "<":
                 heredoc = _heredoc(text, i)
                 self.heredoc_read(heredoc)
@@ -811,6 +821,14 @@ class _BashSplitter(_Splitter):
                 i += 1
         return self.finish()
 
+    def arithmetic_read(self, bodies: list[str], end: int) -> int:
+        """Read the commands of an arithmetic expansion ($( ) and backticks in it) and keep the whole as one
+        substituted word. The index after its "))"."""
+        for body in bodies:
+            self.pipelines.extend(_BashSplitter(body, self.budget, self.depth + 1).split())
+        self.push(_SUBST)
+        return end
+
     def heredoc_read(self, heredoc: _Heredoc) -> None:
         """Take a heredoc's text as data, or read it as commands, by the command it is given to (_heredoc).
 
@@ -830,7 +848,8 @@ class _BashSplitter(_Splitter):
                 or (program == "gh" and any(word in ("--body-file", "-F") for word in words)))
         if not data:
             raise Unreadable("a heredoc gives its text to a program that may run it")
-        if not heredoc.quoted and ("$(" in heredoc.body or "`" in heredoc.body):
+        if not heredoc.quoted and ("$(" in heredoc.body or "`" in heredoc.body
+                                   or _BRACE_COMMAND_START.search(heredoc.body)):
             raise Unreadable("a heredoc with an unquoted delimiter runs the commands in its text")
 
     def double_quoted(self, start: int) -> int:
@@ -846,6 +865,9 @@ class _BashSplitter(_Splitter):
                 parts.append('"')
                 self.push("".join(parts))
                 return i + 1
+            elif c == "$" and text[i + 1:i + 2] == "(" and (arithmetic := _bash_arithmetic(text, i + 3, self.depth)):
+                i = self.arithmetic_read(*arithmetic)
+                parts.append(self.current.pop())
             elif c == "$" and text[i + 1:i + 2] == "(":
                 body, i = _bash_closing_paren(text, i + 2, self.depth)
                 self.nested(body, "bash")
@@ -896,6 +918,18 @@ class _BashSplitter(_Splitter):
             if c == "`":
                 body, i = _bash_backticks(text, i + 1)
                 self.nested(body, "bash")
+                parts.append(self.current.pop())
+                continue
+            # A quoted "}" does not end the expansion ("${x:-'}'}"): the quotes are passed over whole.
+            if c == "'":
+                end = text.find("'", i + 1)
+                if end < 0:
+                    raise Unreadable("a quote is not closed")
+                parts.append(text[i:end + 1])
+                i = end + 1
+                continue
+            if c == '"':
+                i = self.double_quoted(i)
                 parts.append(self.current.pop())
                 continue
             if c == "{":
@@ -987,8 +1021,12 @@ def _bash_closing_paren(text: str, start: int, depth: int) -> tuple[str, int]:
             i = _bash_skip_double_quoted(text, i + 1, depth + 1)
         elif c == "`":
             i = _bash_backticks(text, i + 1)[1]
+        elif c == "$" and text.startswith("((", i + 1) and (arithmetic := _bash_arithmetic(text, i + 3, depth + 1)):
+            i = arithmetic[1]  # its "<<" is a shift; the body is read again, with its commands, when it is split
         elif c == "<" and text[i + 1:i + 2] == "<" and text[i + 2:i + 3] != "<":
             i = _heredoc(text, i).after  # its text may hold quotes and brackets; its line holds none
+        elif c == "#" and _bash_word_starts(text, i, start):
+            i = _line_end(text, i)  # a comment: a ")" in it closes nothing
         else:
             if c == "(":
                 open_parens += 1
@@ -998,6 +1036,65 @@ def _bash_closing_paren(text: str, start: int, depth: int) -> tuple[str, int]:
                     return text[start:i], i + 1
             i += 1
     raise Unreadable("a '$(' is not closed")
+
+
+def _bash_word_starts(text: str, at: int, start: int) -> bool:
+    """Whether a word begins at `at` in the text of a $( ) or ${ cmd; } that began at `start`, so that a "#" there
+    begins a comment, as Bash reads it ("$#", "${#x}" and "a#b" are no comments)."""
+    return at == start or text[at - 1] in " \t\n;|&()"
+
+
+def _line_end(text: str, at: int) -> int:
+    """The index of the line break that ends the line `at` is on (the end of the text if none)."""
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
+
+
+def _bash_arithmetic(text: str, start: int, depth: int) -> tuple[list[str], int] | None:
+    """The command texts in an arithmetic expansion whose expression starts at `start` (after "$(("), and the
+    index after its "))"; None when the text is not plainly one (it holds quotes or "${", or its first ")" at
+    the top is not followed by another), and is then read as a $( ) holding a group, as before.
+
+    In an expression "<<" is a shift, not a heredoc ("$((1<<4))"), and the expression's words are no
+    commands; what it runs is only in $( ) and backticks.
+    """
+    if depth > MAX_DEPTH:
+        raise Unreadable("it nests commands more deeply than is followed")
+    bodies: list[str] = []
+    i, n, open_parens = start, len(text), 0
+    while i < n:
+        c = text[i]
+        if c in "'\"\\" or text.startswith("${", i):
+            return None
+        if c == "$" and text[i + 1:i + 2] == "(":
+            inner = _bash_arithmetic(text, i + 3, depth + 1) if text[i + 2:i + 3] == "(" else None
+            if inner is not None:
+                bodies += inner[0]
+                i = inner[1]
+            else:
+                body, i = _bash_closing_paren(text, i + 2, depth + 1)
+                bodies.append(body)
+        elif c == "`":
+            body, i = _bash_backticks(text, i + 1)
+            bodies.append(body)
+        elif c == "(":
+            open_parens += 1
+            i += 1
+        elif c == ")":
+            if open_parens:
+                open_parens -= 1
+                i += 1
+            elif text[i + 1:i + 2] == ")":
+                return bodies, i + 2
+            else:
+                return None
+        else:
+            i += 1
+    return None
+
+
+# "${" and a blank, a line break or a "|": a "${ command; }" (_starts_a_brace_command), anywhere in a text.
+_BRACE_COMMAND_START = LazyPattern(r"\$\{[ \t\n\r|]")
 
 
 def _starts_a_brace_command(text: str, at: int) -> bool:
@@ -1030,6 +1127,8 @@ def _bash_closing_brace(text: str, start: int, depth: int) -> tuple[str, int]:
             i = _bash_closing_paren(text, i + 2, depth + 1)[1]
         elif c == "`":
             i = _bash_backticks(text, i + 1)[1]
+        elif c == "#" and _bash_word_starts(text, i, start):
+            i = _line_end(text, i)  # a comment: a "}" in it closes nothing
         elif c == "{":
             open_braces += 1
             i += 1
@@ -1132,19 +1231,16 @@ class _PowerShellSplitter(_Splitter):
                 self.groups.append(body)
             elif c == "$" and nxt == "{":
                 # ${name} and ${env:NAME} spell a variable's name: part of the word, not a script block.
-                closing = text.find("}", i + 2)
-                if closing < 0:
-                    raise Unreadable("a ${ } variable name is not closed")
-                self.push(text[i:closing + 1])
-                i = closing + 1
+                closing = _powershell_brace_name_end(text, i + 2)
+                self.push(text[i:closing])
+                i = closing
             elif c == "<" and nxt == "#":
                 end = text.find("#>", i + 2)
                 if end < 0:
                     raise Unreadable("a <# comment is not closed")
                 i = end + 2
             elif c == "#" and self.at_word_start():
-                end = text.find("\n", i)
-                i = n if end < 0 else end
+                i = _powershell_line_end(text, i)
             elif c == "-" and self.at_word_start() and text.startswith("--%", i) and (
                     i + 3 == n or text[i + 3].isspace()):
                 # The stop-parsing token: PowerShell passes the rest of the line to the program as it is, up
@@ -1152,7 +1248,8 @@ class _PowerShellSplitter(_Splitter):
                 # that went on reading it as PowerShell would see other commands than the ones that run
                 # (GHSA-2frj-4qr5-m2rf, 2026-09-01).
                 raise Unreadable("PowerShell's stop-parsing token --% passes the rest of the line unread")
-            elif c in ";\n":
+            elif c in ";\n\r":
+                # A carriage return alone ends a statement as a line break does (PowerShell's tokenizer).
                 self.end_pipeline()
                 i += 1
             elif c == "|" and self.ends_with_redirection():
@@ -1253,6 +1350,15 @@ def _powershell_closing(text: str, start: int, depth: int) -> tuple[str, int]:
             i = _powershell_single_quote_end(text, i)
         elif c == '"':
             i = _powershell_skip_double_quoted(text, i + 1, depth + 1)
+        elif c == "$" and text[i + 1:i + 2] == "{":
+            i = _powershell_brace_name_end(text, i + 2)
+        elif c == "<" and text[i + 1:i + 2] == "#":
+            end = text.find("#>", i + 2)
+            if end < 0:
+                raise Unreadable("a <# comment is not closed")
+            i = end + 2
+        elif c == "#" and (i == start or text[i - 1] in " \t\r\n;|&({"):
+            i = _powershell_line_end(text, i)  # a comment: a ")" in it closes nothing
         else:
             if c == "(":
                 open_parens += 1
@@ -1262,6 +1368,26 @@ def _powershell_closing(text: str, start: int, depth: int) -> tuple[str, int]:
                     return text[start:i], i + 1
             i += 1
     raise Unreadable("a '$(' is not closed")
+
+
+def _powershell_brace_name_end(text: str, start: int) -> int:
+    """The index after the "}" that ends a ${name} whose name starts at `start`. A backtick escapes the character
+    after it, a "}" too ("${a`}b}" is the variable "a}b")."""
+    i, n = start, len(text)
+    while i < n:
+        if text[i] == "`":
+            i += 2
+        elif text[i] == "}":
+            return i + 1
+        else:
+            i += 1
+    raise Unreadable("a ${ } variable name is not closed")
+
+
+def _powershell_line_end(text: str, at: int) -> int:
+    """The index of the line break (a line feed, or a carriage return alone) that ends the line `at` is on."""
+    ends = [found for found in (text.find("\n", at), text.find("\r", at)) if found >= 0]
+    return min(ends) if ends else len(text)
 
 
 def _powershell_skip_double_quoted(text: str, start: int, depth: int) -> int:
@@ -2349,7 +2475,10 @@ _PROGRAM_RUNNERS = frozenset({"fakeroot", "run0", "caffeinate", "arch", "rlwrap"
 #     new-session, new-window, send-keys and the rest take a command (or keys typed into a shell) after
 #     its own first word; start-stop-daemon (Debian's and busybox') runs the program of -x/--exec or
 #     -a/--startas. Every word of theirs that is not an option is read as a possible program.
-_RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen", "start-stop-daemon"})
+_RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen", "start-stop-daemon",
+                                    # and (0.53) tracers, namespace and privilege tools and file watchers, whose
+                                    # options take values before the program: "nsenter -t 1 -m curl x".
+                                    "valgrind", "ltrace", "nsenter", "setpriv", "entr", "watchexec"})
 _RUNNERS_AFTER_A_SUBCOMMAND = frozenset({"tmux"})
 _MAX_PLACES = 8  # places one runner's program may stand in; more is unreadable
 _MAX_PLACES_IN_A_SEGMENT = 16  # places read as a runner's program in one simple command, runners in runners too
@@ -4485,6 +4614,8 @@ def _ex_command_texts(text: str) -> list[str]:
 # ---- classes --------------------------------------------------------------------------------
 
 _NETWORK_PROGRAMS = frozenset({
+    # Text-mode browsers and download accelerators (0.53): "lynx -dump URL" fetches as curl does.
+    "lynx", "w3m", "links", "elinks", "axel", "ssh-copy-id",
     "curl", "wget", "wget2", "aria2c", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp", "sftp", "rsync",
     "ftp", "tftp", "lftp", "ping", "ping6", "nslookup", "dig", "host", "drill", "whois", "traceroute", "tracert",
     "resolve-dnsname", "test-netconnection", "tnc", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
@@ -8386,7 +8517,8 @@ _MAX_DELETE_READINGS = 256  # paths of one command judged; a command with more c
 
 def _rm_targets(words: Iterable[str]) -> list[str] | None:
     """The paths a Bash rm removes recursively (-r, -R, --recursive or a start of it, anywhere among its words, as
-    GNU getopt reads them); None when it is not recursive."""
+    GNU getopt reads them). Without -r, only the paths whose last part has a wildcard ("rm -f ~/*" removes every
+    file of the home folder); None when there is none."""
     recursive, targets, options = False, [], True
     for word in words:
         if options and word == "--":
@@ -8398,7 +8530,13 @@ def _rm_targets(words: Iterable[str]) -> list[str] | None:
             recursive = recursive or "r" in word[1:] or "R" in word[1:]
         else:
             targets.append(word)
-    return targets if recursive else None
+    if recursive:
+        return targets
+    # A wildcard after a variable the reader cannot place ("rm $build*", "rm $*") is an everyday cleanup: only a
+    # path that lands somewhere known counts.
+    matched = [target for target in targets if any(mark in re.split(r"[\\/]", target)[-1] for mark in _WILDCARDS)
+               and _place(target).anchor != "?"]
+    return matched or None
 
 
 def _remove_item_targets(words: list[str]) -> list[str] | None:
