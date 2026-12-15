@@ -306,7 +306,7 @@ class TheSourceArchive(unittest.TestCase):
         named = taken_in(rules_of(self.text), tracked)
         needed = [path for path in tracked
                   if path.startswith(("tests/", "examples/", "benchmarks/", "docs/", ".github/"))]
-        needed += ["CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "policy.example.json"]
+        needed += ["ARCHITECTURE.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "policy.example.json"]
         self.assertGreater(len(needed), 200)
         self.assertEqual(sorted(set(needed) - named), [])
 

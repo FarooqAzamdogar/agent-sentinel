@@ -14,7 +14,7 @@
 
 include .gitattributes .gitignore
 include .pre-commit-hooks.yaml
-include CHANGELOG.md CONTRIBUTING.md SECURITY.md policy.example.json
+include ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md SECURITY.md policy.example.json
 include action.yml
 include agent_sentinel/py.typed agent_sentinel/policy.schema.json
 recursive-include .github *.md *.yml

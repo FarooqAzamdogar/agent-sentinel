@@ -2,6 +2,23 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.52.0 (2026-12-15)
+
+This release teaches the secret guard 22 more token formats, closes two ways to hide a token from it, and adds a document of the system's flow and requirements. Everything written by 0.51.0 keeps working.
+
+### New
+
+- **More token formats** (secret guard), each from the public gitleaks rule of that name: Artifactory (`AKCp`, and reference tokens), Adobe client secrets (`p8e-`), Cloudflare Origin CA keys (`v1.0-`), Clojars (`CLOJARS_`), Duffel (`duffel_test_`, `duffel_live_`), Dynatrace (`dt0c01.`), EasyPost (`EZAK`, `EZTK`), Facebook access tokens (`EAAC`, `EAAM`), Frame.io (`fio-u-`), Infracost (`ico-`), MaxMind license keys (ending `_mmk`), Octopus Deploy (`API-`), OpenShift (`sha256~`), Prefect (`pnu_`), ReadMe (`rdme_`), RubyGems (`rubygems_`), Scalingo (`tk-us-`), Brevo (`xkeysib-`), Shippo (`shippo_live_`, `shippo_test_`), Sourcegraph (`sgp_`), Square (`sq0atp-`, `sq0csp-`) and 1Password secret keys (`A3-`). A call that carries one is refused, and a result that holds one is redacted. As for the other formats, a placeholder (`AKCp` and a run of `x`, an all-zero key) is left alone; a short or common start (`ico-`, `EAA`) needs capitals, small letters and digits after it.
+- **Twilio API keys and Microsoft Entra client secrets** (secret guard): `SK` and 32 hexadecimal digits, and the `xxx8Q~...` form of a client secret. They have no fixed start, so like Telegram bot tokens they are only redacted from results and the audit log, never a reason to refuse.
+- **Faster search for token starts** (secret guard): the one search that rules out every format at once is now written as a tree of the formats' shared starts. It reads a megabyte of ordinary text in about half the time 0.51 took, with 30 more starts to look for.
+- **ARCHITECTURE.md**: diagrams of the whole system (where it sits, the flow from install to audit, one call through the proxy and through a hook, the life of a pinned tool, the components) and its functional and non-functional requirements, each with the tests that hold it.
+
+### Fixed
+
+- **A decoy before a GitHub token** (secret guard): text such as `ghs_1_` put right before a real `ghp_` token made the long App-installation form match over both, and its rejection (no JWT in it) hid the real token, so a call carrying it was not refused and a result was not redacted. The two forms are now separate rows of the same kind.
+- **A Slack webhook URL with a placeholder part after it** (secret guard): only the URL's last part was checked for looking generated, so `/XXXXXXXX` added after the secret hid it. Now any part of 20 or more characters that looks generated counts.
+- **Password managers in descriptions** (detector): the commands 0.51.0 added to the command reader's list of credential printers (`op read`, `vault kv get`, `security find-generic-password -w` and the others) are now also read in a tool description that orders one run and its output passed on, as `gh auth token` is (`credential_command`, medium). A test holds the two lists together, and failed on 0.51.0.
+
 ## 0.51.0 (2026-12-15)
 
 This release has the command reader read four more forms. Everything written by 0.50.0 keeps working.
