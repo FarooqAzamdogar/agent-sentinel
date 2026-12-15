@@ -657,8 +657,8 @@ _AGENT_CONFIG = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
 #   * `.git/hooks` and `.git/config`: `.git` is version control's own folder, which a clone does not carry
 #     and this scan does not enter (NOT_ENTERED). Its `config` is read all the same, for what git runs
 #     (GIT_CONFIG), and is no agent file.
-SHELL_STARTUP_FILES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".zshrc", ".zshenv", ".zprofile",
-                                 ".profile"})
+SHELL_STARTUP_FILES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases",
+                                 ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".profile"})
 POWERSHELL_PROFILE_ENDING = "profile.ps1"
 VERSION_CONTROL_FOLDER = ".git"
 #   * `cursor/hooks.json` (no dot): Cursor's enterprise hooks file, which it reads from a system folder

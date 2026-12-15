@@ -81,7 +81,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-11"
+LAST_UPDATED = "2026-12-15"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -226,7 +226,13 @@ VULNERABLE: tuple[Advisory, ...] = (
              "a command the repository's configuration names), those before 2026.11.11 GHSA-6hqx-gqrx-c5r2, and "
              "older ones CVE-2026-134465, CVE-2026-27735, CVE-2025-68143, CVE-2025-68144 and CVE-2025-68145",
              _SERVERS),
-    Advisory(PYPI, "mcp-server-fetch", None, "2026.12.5", "GHSA-ggc4-rvqq-2xjh, GHSA-m4f6-xq5r-g74q",
+    # GHSA-hv7x-73r7-c6pf (published 2026-12-11, "<= 2026.12.5", patched 2026.12.11) is in the list of the
+    # repository's own advisories (api.github.com/repos/modelcontextprotocol/servers/security-advisories, read
+    # 2026-12-15), not yet in GitHub's database.
+    Advisory(PYPI, "mcp-server-fetch", None, "2026.12.11",
+             "GHSA-hv7x-73r7-c6pf, GHSA-ggc4-rvqq-2xjh, GHSA-m4f6-xq5r-g74q",
+             "up to 2026.12.5 its 5 MiB limit on a reply counts only the bytes that come out of decompression, so "
+             "a compressed reply that expands to nothing is read without end; before 2026.12.5 "
              "it ignores a robots.txt that starts with a UTF-8 BOM, a punycode charset in a reply's Content-Type "
              "hangs it for 16 minutes, and a small page can exhaust its memory; before 2026.11.27 "
              "(GHSA-f9hh-cmx9-2f23 before 2026.11.11, GHSA-g7v6-hfx3-8rv6 from 2026.10.10 on) it fetches a page that "
@@ -390,18 +396,33 @@ VULNERABLE: tuple[Advisory, ...] = (
              "pipelines were not marked destructive. The package is deprecated: CircleCI points to its hosted MCP "
              "server or the CircleCI CLI MCP",
              "https://github.com/CircleCI-Public/mcp-server-circleci/security/advisories"),
-    # Both advisories are unreviewed in GitHub's database (2026-12-09), name no package and give "Unknown" versions;
-    # their text says "before 2.0.0" and both name the v2.0.0 release of github.com/mksglu/context-mode, the
-    # repository of the npm package of that name (its newest release 2.2.11 on 2026-12-10).
+    # The advisories are unreviewed in GitHub's database (2026-12-09, and 2026-12-15 for the two published on
+    # 2026-12-10), name no package and give "Unknown" versions; their text says "before 2.0.0" and they name the
+    # v2.0.0 release of github.com/mksglu/context-mode, the repository of the npm package of that name (its
+    # newest release 2.2.11 on 2026-12-10).
     Advisory(NPM, "context-mode", None, "2.0.0",
-             "CVE-2026-147799 (GHSA-pwgv-w335-7m86), CVE-2026-147795 (GHSA-h64w-fwc4-h8x6)",
+             "CVE-2026-147799 (GHSA-pwgv-w335-7m86), CVE-2026-147795 (GHSA-h64w-fwc4-h8x6), "
+             "CVE-2026-147796 (GHSA-jr4q-h3cm-2mm5), CVE-2026-147800 (GHSA-jch3-mpjv-c276)",
              "its ctx_execute tool skips the deny rules of the project's .claude/settings.json and "
              "settings.local.json when CLAUDE_PROJECT_DIR is unset (under another host, or run directly), so "
-             "commands those rules deny run; and its PreToolUse hook imports, unchecked, the module that "
+             "commands those rules deny run; its PreToolUse hook imports, unchecked, the module that "
              "CONTEXT_MODE_SECURITY_BUNDLE_PATH names, so whoever sets that variable runs code and switches its "
-             "deny rules off",
+             "deny rules off; from 1.0.164 on a file tool can be led outside the project it is held to; and text "
+             "it takes from a session's events is given to the model again as if it were instructions",
              "https://www.vulncheck.com/advisories/"
              "context-mode-before-2.0.0-command-deny-policy-bypass-via-unset-claude-project-dir"),
+    # Reviewed in GitHub's database ("< 0.22.6", patched 0.22.6; read 2026-12-15).
+    Advisory(NPM, "@bytebase/dbhub", None, "0.22.6", "GHSA-j656-3hf2-fvjc",
+             "its read-only check reads '--' as the start of a comment where MySQL and MariaDB do not, so a "
+             "statement that changes data runs after it under a read-only setting",
+             "https://github.com/advisories/GHSA-j656-3hf2-fvjc"),
+    # Unreviewed in GitHub's database, which names no package (2026-12-15); the text says "before 0.6.2", the
+    # repository is GreptimeTeam/greptimedb-mcp-server, and PyPI has a package of that name whose newest
+    # release is 0.6.2.
+    Advisory(PYPI, "greptimedb-mcp-server", None, "0.6.2", "CVE-2026-144452 (GHSA-f634-6rhm-8j48)",
+             "its read-only mode can be passed by hiding statements behind comment markers inside SQL string "
+             "literals, so execute_sql runs INSERT, DELETE or DROP statements stacked after a query",
+             "https://github.com/advisories/GHSA-f634-6rhm-8j48"),
 )
 
 # Well-known MCP server packages (and the tools people run beside them), by registry.

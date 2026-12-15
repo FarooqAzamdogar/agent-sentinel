@@ -5091,9 +5091,9 @@ class ProtectedFilesAgreeWithTheSandboxes(unittest.TestCase):
 
         pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
         not_in_the_templates = {
-            # macOS's login items and the start-up files of shells an agent's Bash tool does not run: the
+            # macOS's login items and the start-up files of a shell an agent's Bash tool does not run: the
             # sandbox keeps a server from them, and the templates' pattern names files an agent's tools write.
-            "Library/LaunchAgents", ".zlogin", ".zlogout", ".config/fish",
+            "Library/LaunchAgents", ".config/fish",
         }
         for path in containment.PERSISTENCE_PATHS:
             with self.subTest(path=path):

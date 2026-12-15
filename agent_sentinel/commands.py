@@ -4929,7 +4929,8 @@ _PROTECTED_FILES = (
     _File(".git-credentials", by_wildcard=False), _File(".bashrc", by_wildcard=False),
     _File(".bash_profile", by_wildcard=False), _File(".bash_login", by_wildcard=False),
     _File(".zshrc", by_wildcard=False), _File(".zshenv", by_wildcard=False), _File(".zprofile", by_wildcard=False),
-    _File(".profile", by_wildcard=False),
+    _File(".profile", by_wildcard=False), _File(".bash_logout", by_wildcard=False),
+    _File(".bash_aliases", by_wildcard=False), _File(".zlogin", by_wildcard=False), _File(".zlogout", by_wildcard=False),
     # git's configuration: what programs it runs (core.hooksPath, core.sshCommand ...) and, for .gitmodules,
     # where a submodule is fetched from. sandbox-runtime and Claude Code's sandbox keep both from a write.
     _File(".gitconfig", by_wildcard=False), _File(".gitmodules", by_wildcard=False),

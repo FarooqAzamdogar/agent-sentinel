@@ -10,10 +10,17 @@ This release keeps an agent from taking agent-sentinel away, and knows more sign
 
 - **agent-sentinel's own commands** (command reader): `agent-sentinel hook uninstall`, `hook install`, `wrap`, `unwrap`, `pins accept`, `pins forget` and `pins renew` are `config_write`, as `allow-once` and `resume` already were, and so is `python -m agent_sentinel` with one of them. `pip uninstall agent-sentinel-mcp` is too (pip, pipx, uv, conda, mamba, poetry and pdm; the old name `agent-sentinel` as well). The hook templates ask a person about `config_write`; the strict ones refuse it. `check`, `stop`, `doctor`, `scan-repo`, `audit`, `pins list` and the hook's own run stay ordinary.
 - **More sign-in files** (credential pattern, detector): `.boto`, `.s3cfg`, `.oci`, `.bluemix`, `.ibmcloud`, `.railway`, `.kaggle`, `.snowsql`, `.databrickscfg`, `.vault-token`, `.terraformrc`, `.terraform.d/credentials.tfrc.json`, `.pulumi/credentials.json`, `.composer/auth.json`, `.fly/config.yml`, `.cargo/credentials` and `.cargo/credentials.toml`, Gradle's `keys.properties` under `.gradle/enterprise` and `.gradle/develocity`, `.config/doctl`, `.config/op`, `.config/hub` and `.config/git/credentials`. Each also by its Windows short name, and not in its `.example`, `.sample`, `.template` or `.dist` spelling.
+- **More shell start-up files** (templates, command reader, `scan-repo`, the macOS sandbox): `.bash_logout`, `.bash_aliases`, `.zlogin` and `.zlogout` are protected from a write as `.bashrc` and `.zshrc` are: asked about under `claude-code`, refused under the strict templates. Reading them stays allowed.
+- **Advisories** (`doctor`, the proxy's launch check): `mcp-server-fetch` is now fixed in 2026.12.11 (GHSA-hv7x-73r7-c6pf, an unbounded read of a compressed reply up to 2026.12.5); `context-mode` gains CVE-2026-147796 and CVE-2026-147800; new rows for `@bytebase/dbhub` before 0.22.6 (GHSA-j656-3hf2-fvjc) and `greptimedb-mcp-server` before 0.6.2 (CVE-2026-144452), both a read-only SQL check that can be passed. The list is dated 2026-12-15.
+
+### Fixed
+
+- **A server's end of a subscription** (proxy, MCP 2026-07-28): `notifications/cancelled` from the server, which that revision has a server send to end a `subscriptions/listen` stream, was dropped, so the client never learned the stream was over and the request's id stayed taken. It is now delivered when its `requestId` names a `subscriptions/listen` still waiting, checked and scanned as every notification from the server, and it frees the id. One that names anything else is dropped, as the specification allows a server no other cancellation.
 
 ### Changes that may need action
 
 - A call that names one of the new sign-in files is refused by every template and by `policy.example.json`, in any argument. A policy written from a template before 0.45 keeps the pattern it was written with: run `agent-sentinel init` again, or copy the pattern, to take the new names.
+- An agent that edits `.bash_aliases`, `.bash_logout`, `.zlogin` or `.zlogout` is now asked about, or refused under a strict template.
 - An agent that installed or updated its own hooks with `agent-sentinel hook install` is now asked about (`claude-code`, `copilot`) or refused (the strict templates). Run the command yourself in a terminal.
 
 ## 0.44.0 (2026-12-11)

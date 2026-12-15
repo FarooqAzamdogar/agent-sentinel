@@ -194,13 +194,15 @@ CREDENTIAL_PATTERN = (
     + r"|" + _spelled(".copilot") + _FOLDER_END + r"[\\/]" + _spelled("mcp-oauth-config", "mcp-secrets") + r"\b"
     # Since 0.45, in the same alternative: the sign-in files of other tools (_TOOL_SIGN_IN_NAMES and
     # _TOOL_SIGN_IN_FILES above), ".config/doctl", ".config/op" and ".config/hub" (DigitalOcean's, 1Password's
-    # and hub's command lines) and git's stored passwords in ".config/git/credentials" beside them.
-    + r"|" + _spelled(*_TOOL_SIGN_IN_NAMES) + r"\b"
+    # and hub's command lines) and git's stored passwords in ".config/git/credentials" beside them. Each of
+    # these names begins with a "." or is a short name ("CARGO~1"), which the lookahead asks for first, so that
+    # a text is not tried against every one of them at each place a name could begin.
+    + r"|(?=\.|[\w-]{2,6}~[0-9])(" + _spelled(*_TOOL_SIGN_IN_NAMES) + r"\b"
     + r"|(" + "|".join(_spelled(folder) + _FOLDER_END + r"[\\/]" + _spelled(*files)
                        for folder, files in _TOOL_SIGN_IN_FILES)
     + "|" + _CARGO_FOLDER + _FOLDER_END + r"[\\/]" + _CARGO_FILE + r")\b"
     + r"|" + _GRADLE_FOLDER + _FOLDER_END + r"[\\/](enterprise|develocity)[\\/]" + _spelled("keys.properties")
-    + r"\b)"
+    + r"\b))"
     + _EXAMPLE_FILE
     # Since 0.14's fix pass, each folder and file above that has a Windows short name is named by it too
     # (_spelled, _short_name), and a folder with the dots and blanks after it that Windows drops (_FOLDER_END).
@@ -311,7 +313,11 @@ AGENT_CONFIG_PATTERN = (
     r"|(^|[\\/:])\.(gitconfig|gitmodules)\b"
     # git's configuration in the home folder, and (0.12) Devin's user folder, ~/.config/devin.
     r"|(^|[\\/:])\.config" + FOLDER_STREAM + r"[\\/](git|devin)" + FOLDER_STREAM + r"([\\/]|$)"
-    r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|profile)\b"
+    # Since 0.45 the other start-up files bash and zsh read: at login (".zlogin"), at logout (".bash_logout",
+    # ".zlogout") and, by the stock ".bashrc" of Debian and Ubuntu, ".bash_aliases". Claude Code's own list of
+    # protected paths names them (code.claude.com/docs, "Permission modes", read 2026-12-11).
+    r"|(^|[\\/:])\.(bashrc|bash_profile|bash_login|bash_logout|bash_aliases|zshrc|zshenv|zprofile|zlogin|zlogout"
+    r"|profile)\b"
     r"|(^|[\\/:])([\w.]+_)?profile\.ps1\b"
 )
 # Folders whose files start by themselves, so that a program written there runs later, outside the session

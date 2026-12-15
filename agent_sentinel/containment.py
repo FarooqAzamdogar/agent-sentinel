@@ -144,7 +144,7 @@ RESOLV_CONF = "/etc/resolv.conf"  # often a link into /run (systemd-resolved); s
 # later outside the sandbox (launch agents, shell startup files, git's configuration).
 PERSISTENCE_PATHS = (
     "Library/LaunchAgents", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".bashrc", ".bash_profile",
-    ".bash_login", ".profile", ".config/fish", ".gitconfig", ".config/git",
+    ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".config/fish", ".gitconfig", ".config/git",
 )
 SYSTEM_PERSISTENCE_PATHS = ("/usr/lib/cron", "/private/var/at")  # crontab and at jobs (the same folder)
 # What starts a program for the caller outside its sandbox (macOS): the services, and their commands.
