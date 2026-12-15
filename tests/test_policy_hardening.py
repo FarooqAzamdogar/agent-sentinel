@@ -30,7 +30,7 @@ def rules(tools, **more):
 
 def readme_json_blocks():
     """The ```json blocks of the README, with the heading each one is under."""
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    text = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
     blocks, heading = [], ""
     lines = iter(text.splitlines())
     for line in lines:

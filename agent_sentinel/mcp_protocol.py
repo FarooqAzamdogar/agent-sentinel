@@ -922,7 +922,7 @@ class Coverage(NamedTuple):
 
 # Every method and notification the proxy treats in a way of its own, both eras, written by hand.
 # tests/test_protocol_coverage.py checks that every method the proxy's code names is a row here, and
-# that every row of METHODS has one, so the table cannot fall behind the code. The README and the
+# that every row of METHODS has one, so the table cannot fall behind the code. GUIDE.md and the
 # website show it.
 COVERAGE = (
     # ---- from the client ----

@@ -593,7 +593,7 @@ class WhatDoctorSaysOfALaunch(DoctorTest):
 
     def test_the_readme_gives_the_date_the_size_and_the_packages_of_the_list(self):
         from agent_sentinel import advisories, cli_doctor, launch
-        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        readme = (Path(__file__).resolve().parent.parent / "GUIDE.md").read_text(encoding="utf-8")
         entries = advisories.MALICIOUS + advisories.VULNERABLE
         packages = {(entry.ecosystem, entry.name) for entry in entries}
         # the sample of doctor's own line, and the paragraph under "Known bad packages"
@@ -1490,9 +1490,9 @@ class WhatAPolicyLetsAWriteToolDoToTheInstallation(TempFolderTest):
                                         "runs from, in places your account can change (the virtual environment's "
                                         "pyvenv.cfg "), line)
         self.assertIn("(the running installation): Write, Edit, MultiEdit, NotebookEdit", line)
-        self.assertIn("see \"A hardened install\" in the README", line)
+        self.assertIn("see \"A hardened install\" in GUIDE.md", line)
         from support import ROOT
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
         self.assertIn("\n### A hardened install\n", readme)  # the section the line sends the operator to
         self.assertIn("[a hardened install](#a-hardened-install)", readme)  # and the Install section points there
         self.assertNotIn("agent-sentinel package folder", line)

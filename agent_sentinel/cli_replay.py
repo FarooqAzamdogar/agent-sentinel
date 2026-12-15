@@ -25,7 +25,7 @@ redacted) or were too long to log, and calls refused by a check that the
 log holds too little to repeat (a quarantined tool, a tool's schema, a hook
 that failed). Results are taken as the log has them: their text is not in
 the log, so a result is never decided again. What the replay cannot know is
-listed under "Limits" in the README and in SECURITY.md.
+listed under "Limits" in GUIDE.md and in SECURITY.md.
 
 A line says how many calls were decided then under the policy file being
 replayed, under another, or naming none, by the "policy" each record names
@@ -165,7 +165,7 @@ _POLICY_HASH = re.compile(r"[0-9a-f]{12}")
 LIMITS_NOTE = (
     "Replayed from the log alone: the agent might have gone on differently after a changed verdict, and what the "
     "log does not hold (a hook's folder, MCP annotations, the marks a session group shares) is not replayed. "
-    "See \"Limits\" under replay in the README."
+    "See \"Limits\" under replay in GUIDE.md."
 )
 
 

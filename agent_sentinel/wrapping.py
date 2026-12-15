@@ -155,8 +155,8 @@ _HARMLESS_X_VALUES = frozenset({"utf8", "utf8=0", "utf8=1"})
 # name is not the project's either: whoever registers it decides what a package runner (uvx, uv tool run, pipx
 # run) fetches and runs under it, at any version. While this is False, an entry that starts the proxy with a
 # runner is broken for doctor and clients (runner_problem). Set it to True in the release AFTER the first upload
-# to PyPI, never before, and change the README's Install section and cli_common.INSTALL_COMMAND with it: a test
-# holds the three together. The name "agent-sentinel" on PyPI is another project's and stays so: a runner that
+# to PyPI, never before, and change the Install sections of README.md and GUIDE.md and cli_common.INSTALL_COMMAND
+# with it: a test holds them together. The name "agent-sentinel" on PyPI is another project's and stays so: a runner that
 # fetches it is broken whatever this says.
 PUBLISHED_ON_PYPI = False
 _RUNNERS = (["uvx"], ["uv", "tool", "run"], ["pipx", "run"])

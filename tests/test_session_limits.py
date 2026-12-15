@@ -894,7 +894,7 @@ class TheQuestion(unittest.TestCase):
 
     def test_the_readme_works_the_digest_out_as_the_code_does(self):
         # Its example, and the line of Python it gives for working a digest out again from a call.
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
         tool, arguments = "send_email", {"to": "bob@example.com"}
         digest = approval_digest(tool, arguments)
         self.assertIn('that text is `["send_email",{"to":"bob@example.com"}]`', readme)

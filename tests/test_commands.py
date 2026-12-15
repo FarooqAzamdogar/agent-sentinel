@@ -1917,13 +1917,13 @@ class NamesTheShellExpands(unittest.TestCase):
 
     def test_the_documented_longest_protected_name_is_the_real_one(self):
         """The 128 characters the reader keeps of a long text are justified in the module docstring, in
-        README.md and in SECURITY.md by the longest name the reader checks a path part against. That
+        GUIDE.md and in SECURITY.md by the longest name the reader checks a path part against. That
         figure drifted: the documents said 15 while the list the code checks held one of 26."""
         longest = max(len(name) for name in commands._EVERY_PROTECTED_NAME)
         self.assertEqual(longest, commands._LONGEST_PROTECTED_NAME)
         said = f"longest protected name is {longest} characters"
         self.assertIn(said, commands.__doc__)
-        for path in (ROOT / "README.md", ROOT / "SECURITY.md"):
+        for path in (ROOT / "GUIDE.md", ROOT / "SECURITY.md"):
             with self.subTest(document=path.name):
                 self.assertIn(said, path.read_text(encoding="utf-8"))
 
@@ -2122,7 +2122,7 @@ class NamesTheShellExpands(unittest.TestCase):
 
     def test_a_read_of_a_protected_entry_named_through_a_wildcard_counts_too(self):
         """A write to .git/hoo*/pre-commit, .vscode/sett*.json or CLAUDE.m? is config_write, and reading
-        one is secret_read and obfuscation, as README.md and SECURITY.md both say: which file such a word
+        one is secret_read and obfuscation, as GUIDE.md and SECURITY.md both say: which file such a word
         names is known only once the shell has run. A search by extension still does not count."""
         for text, shell in (("cat .git/hoo*/pre-commit", "bash"), ("cat .git/conf?g", "bash"),
                             ("cat .vscode/sett*.json", "bash"), ("cat .vscode/*.json", "bash"),
@@ -2373,7 +2373,7 @@ class ReviewRoundSix(unittest.TestCase):
         self.assertIn("config_write", kinds(past_it))
         said = "written backwards is followed 15 steps"
         self.assertIn(said, commands.__doc__)
-        for document in (ROOT / "README.md", ROOT / "SECURITY.md"):
+        for document in (ROOT / "GUIDE.md", ROOT / "SECURITY.md"):
             with self.subTest(document=document.name):
                 self.assertIn(said, document.read_text(encoding="utf-8"))
 
@@ -2391,7 +2391,7 @@ class ReviewRoundSix(unittest.TestCase):
             with self.subTest(text=text[:40]):
                 self.assertEqual(kinds(text), set())
         self.assertIn("not read as an expansion at all", commands.__doc__)
-        for document in (ROOT / "README.md", ROOT / "SECURITY.md"):
+        for document in (ROOT / "GUIDE.md", ROOT / "SECURITY.md"):
             with self.subTest(document=document.name):
                 self.assertIn("an over-long `%name%`", document.read_text(encoding="utf-8"))
 
@@ -2432,7 +2432,7 @@ class ReviewRoundSix(unittest.TestCase):
             with self.subTest(value=value[-20:]):
                 self.assertIn("secret_read", kinds(text))
         note = "or a `..` standing on its own in a message is the plain text it is"
-        for document in (ROOT / "README.md", ROOT / "SECURITY.md"):
+        for document in (ROOT / "GUIDE.md", ROOT / "SECURITY.md"):
             with self.subTest(document=document.name):
                 self.assertIn(note, document.read_text(encoding="utf-8"))
 

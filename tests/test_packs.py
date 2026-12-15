@@ -510,7 +510,7 @@ class InitWithPacks(IsolatedHomeTest):
 
 class TheReadme(unittest.TestCase):
     def test_it_lists_every_pack_with_its_version_date_and_source(self):
-        text = (TESTS.parent / "README.md").read_text(encoding="utf-8")
+        text = (TESTS.parent / "GUIDE.md").read_text(encoding="utf-8")
         section = text[text.index("### Packs for common MCP servers"):]
         section = section[:section.index("\n## ")]
         for pack in packs.PACKS.values():

@@ -236,7 +236,7 @@ def _next_step(verdict: str) -> str:
         return ("Next: read each finding in its file. One you have read and judged harmless (documentation that "
                 f"quotes an attack) can be accepted in {repo_scan.ACCEPT_FILE} by its rule, file and the file's sha256 "
                 "(--format json gives it): see agent-sentinel scan-repo --help")
-    return ("Next: check every pull request the same way with the GitHub Action (the README's \"In CI: SARIF and a "
+    return ("Next: check every pull request the same way with the GitHub Action (GUIDE.md's \"In CI: SARIF and a "
             "GitHub Action\")")
 
 

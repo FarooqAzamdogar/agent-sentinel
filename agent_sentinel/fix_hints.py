@@ -693,7 +693,7 @@ _FIXED_HINTS = {
     ),
     "method_table": (
         "The proxy passes on only the methods and notifications of the MCP revisions it knows (the protocol coverage "
-        "table in the README), and this one is not among those of the session's revision: an extension's method, "
+        "table in GUIDE.md), and this one is not among those of the session's revision: an extension's method, "
         "which the proxy does not check, a method that revision removed, or an invented one. No policy setting "
         "changes this. If the server needs the method and you accept that it gets only the checks every message "
         "gets, start that server's proxy with --allow-method NAME (and --allow-extension ID for its extension)."

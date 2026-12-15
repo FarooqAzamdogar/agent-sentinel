@@ -954,7 +954,7 @@ class TheAction(unittest.TestCase):
         inputs = re.findall(r"^  ([a-z-]+):\n    description:", text.split("\noutputs:")[0], re.MULTILINE)
         self.assertEqual(inputs, ["command", "files", "fail-on", "policy", "accept-file", "fail-on-findings", "upload",
                                   "summary", "token", "python-version"])
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
         for name in inputs:
             self.assertIn(f"`{name}`", readme, f"the README does not name the input {name}")
 
@@ -1029,7 +1029,7 @@ class TheAction(unittest.TestCase):
         self.assertIn("# It runs on every push in .github/workflows/action-runs.yml", action_text())
         workflow = (ROOT / ".github" / "workflows" / "action-runs.yml").read_text(encoding="utf-8")
         self.assertIn("      - uses: ./\n", workflow)
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
         section = readme.split("## In CI: SARIF and a GitHub Action")[1].split("\n## ")[0]
         self.assertNotIn("has not run on GitHub yet", section)
         self.assertIn("runs on every push in `.github/workflows/action-runs.yml`", section)
@@ -1256,7 +1256,7 @@ class TheActionRuns(IsolatedHomeTest):
         self.assertIn("accepted by the repository's own", out)
 
     def test_the_readme_says_why_a_pull_request_s_own_accept_file_is_not_used_and_shows_another(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
         section = readme.split("### The GitHub Action")[1].split("\n## ")[0]
         self.assertIn("| `accept-file` | none |", section)
         self.assertIn("a change could accept its own findings with it", section)

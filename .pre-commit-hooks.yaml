@@ -1,6 +1,6 @@
 # The hook this repository offers to pre-commit (https://pre-commit.com): check a repository's agent files
 # before a commit. A hygiene check with pattern rules, not malware detection. It reads the whole repository,
-# so it takes no file names. tests/test_cli_scan_repo.py holds these fields; the README shows how to use it.
+# so it takes no file names. tests/test_cli_scan_repo.py holds these fields; GUIDE.md shows how to use it.
 - id: agent-sentinel-scan-repo
   name: agent-sentinel scan-repo (agent files)
   description: Check the agent files of the repository (instructions, skills, hooks, MCP configurations).

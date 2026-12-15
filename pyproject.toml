@@ -38,7 +38,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://farooqazamdogar.github.io/agent-sentinel/"
-Documentation = "https://github.com/FarooqAzamdogar/agent-sentinel#readme"
+Documentation = "https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md"
 Source = "https://github.com/FarooqAzamdogar/agent-sentinel"
 Changelog = "https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md"
 Issues = "https://github.com/FarooqAzamdogar/agent-sentinel/issues"

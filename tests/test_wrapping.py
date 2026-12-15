@@ -730,20 +730,22 @@ class TheProjectIsNotOnPyPI(unittest.TestCase):
     def test_nothing_is_published_yet_and_the_readme_and_the_install_command_say_so(self):
         # The three change together, in the release after the first upload to PyPI.
         self.assertIs(wrapping.PUBLISHED_ON_PYPI, False)
-        readme = (support.ROOT / "README.md").read_text(encoding="utf-8")
-        install = readme.split("\n## Install\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("pip install git+https://", install)  # the section was found
-        self.assertIn("**not on PyPI yet**", install)
-        self.assertIn("git+https://github.com/", INSTALL_COMMAND)
-        # No command that would fetch either name from PyPI, as an offer or as a promise. The other project's
-        # name is spelled out only in the sentence that says never to install it.
-        for name in ("agent-sentinel", "agent-sentinel-mcp"):
-            for fetched in ("pip install", "pipx install", "uv tool install", "uv pip install", "uvx",
-                            "uvx --from", "pipx run", "pipx run --spec", "uv tool run", "uv tool run --from"):
-                with self.subTest(command=f"{fetched} {name}"):
-                    self.assertNotRegex(install, re.escape(f"{fetched} {name}") + r"(?![-\w])")
-        self.assertIn("will be `agent-sentinel-mcp`", install)
-        self.assertIn("belongs to another project", install)
+        # The guide's Install section, and the README's quick start (the page PyPI will show).
+        for document, heading in (("GUIDE.md", "\n## Install\n"), ("README.md", "\n## Quick start\n")):
+            text = (support.ROOT / document).read_text(encoding="utf-8")
+            install = text.split(heading, 1)[1].split("\n## ", 1)[0]
+            self.assertIn("pip install git+https://", install)  # the section was found
+            self.assertIn("**not on PyPI yet**", install)
+            self.assertIn("git+https://github.com/", INSTALL_COMMAND)
+            # No command that would fetch either name from PyPI, as an offer or as a promise. The other project's
+            # name is spelled out only in the sentence that says never to install it.
+            for name in ("agent-sentinel", "agent-sentinel-mcp"):
+                for fetched in ("pip install", "pipx install", "uv tool install", "uv pip install", "uvx",
+                                "uvx --from", "pipx run", "pipx run --spec", "uv tool run", "uv tool run --from"):
+                    with self.subTest(document=document, command=f"{fetched} {name}"):
+                        self.assertNotRegex(install, re.escape(f"{fetched} {name}") + r"(?![-\w])")
+            self.assertIn("will be `agent-sentinel-mcp`", install)
+            self.assertIn("belongs to another project", install)
 
     def test_the_distribution_is_named_once_and_the_command_keeps_its_name(self):
         project = (support.ROOT / "pyproject.toml").read_text(encoding="utf-8")

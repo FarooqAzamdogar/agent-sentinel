@@ -744,7 +744,7 @@ def installation_write_lines(label: str, policy: Policy, files: Iterable[Control
             "installed package and to the start-up files beside it (agent-sentinel init --template NAME writes a "
             "policy with that rule); no rule of theirs names the rest of a Python installation, or a development "
             f"install. Deny these places in the deny_args of each tool that writes: {rule}. Or install "
-            "agent-sentinel where your account cannot write (see \"A hardened install\" in the README)"]
+            "agent-sentinel where your account cannot write (see \"A hardened install\" in GUIDE.md)"]
 
 
 def development_install_lines(found: Installation) -> list[str]:
@@ -764,7 +764,7 @@ def development_install_lines(found: Installation) -> list[str]:
             "writes there in the same way, so neither covers this folder. Add a deny rule for it to the "
             f"deny_args of each tool that writes: {rule}. A shell command that writes there is still not "
             "recognised, so to rely on agent-sentinel, run it from an installation the agent's tools cannot reach "
-            "(see \"A hardened install\" in the README)"]
+            "(see \"A hardened install\" in GUIDE.md)"]
 
 
 def _others_can_change(found: Any, uid: int, gid: int) -> str | None:

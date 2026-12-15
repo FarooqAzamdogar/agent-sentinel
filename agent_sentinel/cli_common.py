@@ -12,7 +12,7 @@ same parts, which __main__.py puts together:
 
 Exit codes are shared too: 0 for "allowed / nothing found / all passed", 1 for
 "blocked / found / a test failed", 2 for an error in the input, and, for
-`check`, 3 for "a person would be asked". The README's table "Exit codes"
+`check`, 3 for "a person would be asked". GUIDE.md's table "Exit codes"
 gives every command's.
 
 A command with `--format json` prints one JSON document (json_document),
@@ -69,7 +69,7 @@ _BYTE_ORDER_MARKS = (
 # The end of the text an agent is shown for a block: " (ref 7f3a9c21)".
 _REF_SUFFIX = re.compile(r" \(ref [0-9a-f]{8}\)\Z")
 
-# How to install agent-sentinel, as the README's Install section says (it is not on PyPI yet).
+# How to install agent-sentinel, as the Install sections of README.md and GUIDE.md say (not on PyPI yet).
 INSTALL_COMMAND = "python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git"
 
 

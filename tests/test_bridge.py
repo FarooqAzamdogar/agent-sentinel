@@ -74,7 +74,7 @@ class ThePin(unittest.TestCase):
         self.assertRegex(bridge.VERSION, r"[0-9]+\.[0-9]+\.[0-9]+")
 
     def test_the_readme_and_security_name_the_pinned_version_and_no_other(self):
-        for name in ("README.md", "SECURITY.md"):
+        for name in ("GUIDE.md", "SECURITY.md"):
             text = (ROOT / name).read_text(encoding="utf-8")
             with self.subTest(file=name):
                 named = set(re.findall(r"mcp-remote[@ ]v?(\d+\.\d+\.\d+)", text)) | set(
