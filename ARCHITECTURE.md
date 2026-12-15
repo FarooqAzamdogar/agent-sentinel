@@ -310,7 +310,7 @@ Each requirement names where it is tested. "Shall" is a requirement; the README 
 | NFR-5 Speed | A hook decision on ordinary input takes milliseconds. Hostile input (megabytes of repeated starts) is bounded by tests to seconds, never more. |
 | NFR-6 Few false alarms | Everyday developer commands (`git status`, `npm test`, `pytest`, builds) are allowed by the templates; each new rule comes with tests of ordinary look-alikes that must pass. |
 | NFR-7 Tamper evidence | The agent cannot weaken its own guard: policy, pins, grants and the stop switch live in files the hooks protect; the audit log is hash-chained. |
-| NFR-8 Platforms | Windows and POSIX systems. CI runs the full suite on Linux and Windows with Python 3.10 to 3.13. |
+| NFR-8 Platforms | Windows and POSIX systems. CI runs the full suite on Linux and Windows with Python 3.10 to 3.14 (macOS as a preview). |
 | NFR-9 Explainable | Every block has a reference, a rule id and a fix hint (`explain`); the agent is told only a neutral sentence. |
 | NFR-10 Safe writes | Changes to client configuration are shown as a diff first, written atomically after a backup, and can be undone (`unwrap`, `hook uninstall`). |
 

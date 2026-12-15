@@ -2919,7 +2919,7 @@ class Proxy:
         out, it failed), so that no time is recorded that nobody took.
         """
         with self._state:
-            if not answer.asked or waiting.answer is not answer:
+            if not answer.asked or answer.timed_out or waiting.answer is not answer:
                 return None
             if waiting.shown_at is None or waiting.answered_at is None:
                 return None
@@ -3070,7 +3070,7 @@ class Proxy:
             if waiting.cancelled:
                 return _CANCELLED
             if waiting.answer is None:  # from now on a late answer changes nothing
-                waiting.answer = Answer(False, f"no answer within {self._approval_timeout:g} seconds")
+                waiting.answer = Answer(False, f"no answer within {self._approval_timeout:g} seconds", timed_out=True)
             return waiting.answer
 
     def _released(self, waiting: _WaitingCall, final: Decision) -> _Outcome:

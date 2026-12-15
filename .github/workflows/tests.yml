@@ -21,12 +21,10 @@ jobs:
         # 3.10 is the oldest version supported. 3.11 is where exception notes
         # and task groups appear, which some code paths and tests depend on.
         # Every version that pyproject.toml lists in its classifiers is tested.
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
-        # Previews: a Python not yet claimed in pyproject.toml, and macOS. Each becomes a full run (and a
-        # classifier) once it passes; release.yml waits only for the runs above.
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # A preview: macOS, not yet claimed. It becomes a full run once it passes; release.yml waits only for
+        # the runs above. (3.14 was a preview from 0.60 and passed on both systems in 0.61.)
         include:
-          - {os: ubuntu-latest, python-version: "3.14", preview: true}
-          - {os: windows-latest, python-version: "3.14", preview: true}
           - {os: macos-latest, python-version: "3.13", preview: true}
     steps:
       # Actions are pinned to exact commits so that a moved tag cannot change what runs here.
