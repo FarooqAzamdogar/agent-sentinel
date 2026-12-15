@@ -73,10 +73,35 @@ def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+# The deepest nesting of arrays and objects a JSON text may have. CPython 3.12 and 3.13 stop their C reader at a
+# count of their own (3,000 on Windows, 10,000 elsewhere) and an older one at the recursion limit; 3.14 bounds it
+# by the room left on the stack, which on Linux reads 100,000 levels. Every caller counts on absurd nesting being
+# refused when it is read, so the bound is this module's own, the same on every version (that of Windows).
+MAX_JSON_DEPTH = 3_000
+
+
 def loads(text: str | bytes) -> Any:
     """Parse strict JSON with every hook above. Raises ValueError (or RecursionError for absurd nesting)."""
-    return json.loads(text, object_pairs_hook=unique_keys, parse_int=bounded_int, parse_float=finite_float,
-                      parse_constant=no_constant)
+    value = json.loads(text, object_pairs_hook=unique_keys, parse_int=bounded_int, parse_float=finite_float,
+                       parse_constant=no_constant)
+    opening = (b"[", b"{") if isinstance(text, (bytes, bytearray)) else ("[", "{")
+    # Nesting deeper than the bound needs more opening brackets than that: most texts are not looked at again.
+    if text.count(opening[0]) + text.count(opening[1]) > MAX_JSON_DEPTH and _deeper_than(value, MAX_JSON_DEPTH):
+        raise RecursionError(f"arrays and objects nested more than {MAX_JSON_DEPTH} deep")
+    return value
+
+
+def _deeper_than(value: Any, limit: int) -> bool:
+    """Whether arrays and objects nest more than `limit` deep in a parsed value (without recursion)."""
+    stack = [(value, 1)] if isinstance(value, (dict, list)) else []
+    while stack:
+        item, depth = stack.pop()
+        if depth > limit:
+            return True
+        for child in item.values() if isinstance(item, dict) else item:
+            if isinstance(child, (dict, list)):
+                stack.append((child, depth + 1))
+    return False
 
 
 # Characters that some programs read as the end of a line and others do not: the line and paragraph

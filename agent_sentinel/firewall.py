@@ -1995,8 +1995,10 @@ class Firewall:
         and what is passed on if nothing refuses it: the redacted copy, or the
         content as given. The guard reads the media data too. Canaries are not
         looked for: a canary must stay in the private text it marks, so that it
-        is caught if that text is sent out in a call. A JWT is redacted but
-        never a reason to refuse.
+        is caught if that text is sent out in a call. A JWT (and every kind
+        that is only redacted) is no reason to refuse while it can be
+        redacted; since 0.61 one that is still there after redaction (hidden
+        by a zero-width character, full-width letters) is.
         """
         guard = self._secret_guard()
         if self.policy.secrets_in_results == "block":
@@ -2018,7 +2020,7 @@ class Firewall:
         # Redaction works string by string. What it could not replace (a secret
         # split over several strings, or one past the decoding limits of a
         # single string) is still there, and the result is refused.
-        left = guard.find_in_texts([*copy_views, *copy_media], canaries=False)
+        left = guard.find_in_texts([*copy_views, *copy_media], canaries=False, redaction_only=True)
         if not can_replace and (kinds or left):
             # scan_result: its caller passes on the content it holds, which cannot be changed from here.
             every_kind = ", ".join(dict.fromkeys([*kinds, *(item.kind for item in left)]))

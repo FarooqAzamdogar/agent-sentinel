@@ -2111,7 +2111,12 @@ def _ignore_pattern(line: str) -> tuple[bool, bool, bool, re.Pattern[str]] | Non
 def _scanned(data: bytes) -> dict[str, Any]:
     """The detector's findings in a file's bytes, by rule: every way the bytes may be read as text is scanned."""
     texts = [without_field_breaks(text) for text in readings(data)]  # a file is untrusted text, read on its own
-    return {finding.rule: finding for finding in scan_views(texts)}
+    # A download piped into a shell is judged by the code-block rules (DOWNLOAD_RUN), which know an installer
+    # line from a script of the repository's own, and can be accepted by their content.
+    return {finding.rule: finding for finding in scan_views(texts) if finding.rule not in _JUDGED_AS_CODE}
+
+
+_JUDGED_AS_CODE = frozenset({"pipe_to_shell"})
 
 
 def _check_text(run: _Run, parts: tuple[str, ...], data: bytes) -> None:

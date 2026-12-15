@@ -473,6 +473,31 @@ _FORMATS: tuple[_Format, ...] = (
     ),
     # infracost-api-token. "ico-" also starts the name of an icon file with a hash in it, so the body
     # must hold capitals, small letters and digits.
+    # Since 0.61, with fixed prefixes, from each provider's documentation and the gitleaks and detect-secrets
+    # rules: Stripe's webhook signing secret, LangSmith's personal and service keys, Replicate's API token,
+    # Supabase's access token, and a Discord webhook URL (anyone who holds it posts as the hook).
+    _Format(
+        "Stripe webhook secret", ("whsec_",),
+        LazyPattern(_NOT_AFTER + r"whsec_[A-Za-z0-9+/]{32,88}={0,2}" + _NOT_BEFORE), _varied_after("whsec_"),
+    ),
+    _Format(
+        "LangSmith API key", ("lsv2_",),
+        LazyPattern(_NOT_AFTER + r"lsv2_(?:pt|sk)_[0-9a-f]{32}_[0-9a-f]{10}" + _NOT_BEFORE),
+    ),
+    _Format(
+        "Replicate API token", ("r8_",),
+        LazyPattern(_NOT_AFTER + r"r8_[A-Za-z0-9]{37}" + _NOT_BEFORE), _varied_after("r8_"),
+    ),
+    _Format(
+        "Supabase access token", ("sbp_",),
+        LazyPattern(_NOT_AFTER + r"sbp_[0-9a-f]{40}" + _NOT_BEFORE),
+    ),
+    _Format(
+        "Discord webhook URL", ("/api/webhooks/",),
+        LazyPattern(r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/[0-9]{17,20}/"
+                    r"[A-Za-z0-9_-]{60,80}" + _NOT_BEFORE_URLSAFE),
+        _varied_last_part,
+    ),
     _Format(
         "Infracost API key", ("ico-",),
         LazyPattern(_NOT_AFTER + r"ico-[A-Za-z0-9]{32}" + _NOT_BEFORE), _all_three_after("ico-"),
@@ -2041,11 +2066,13 @@ def _holds_a_private_key(text: str) -> bool:
 #   RSA, PKCS#1         30 82 LL LL 02 01 00 02 81|82                        MII...IBAAKB or MII...IBAAKC
 #   Ed25519, PKCS#8     30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20      MC4CAQAwBQYDK2VwBCIE
 #   EC, SEC 1 (P-256)   30 77 02 01 01 04 20                                 MHcCAQEEI
+#   EC, SEC 1 (P-384)   30 81 a4 02 01 01 04 30                              MIGkAgEBBDA  (since 0.61)
+#   EC, SEC 1 (P-521)   30 81 dc 02 01 01 04 42                              MIHcAgEBBEI  (since 0.61)
 #   EC, PKCS#8          30 81 LL 02 01 00 30 LL 06 07 2a 86 48 ce 3d 02 01   MI..AgEAMB.GByqGSM49AgEG
 # A certificate and a public key start with "MII" too and have none of these: a public RSA key reads
 # "...ANBgkqhkiG9w0BAQEFAAOC", with no version number before it and a bit string after.
 _BARE_KEY_NEEDLES = ("b3BlbnNzaC1rZXktdjEA", "IBADANBgkqhkiG9w0BAQEFAASC", "IBAAK", "MC4CAQAwBQYDK2VwBCIE",
-                     "MHcCAQEEI", "GByqGSM49AgEG")
+                     "MHcCAQEEI", "MIGkAgEBBDA", "MIHcAgEBBEI", "GByqGSM49AgEG")
 # The body after the start: runs of base64, which line breaks (written out as "\n" in JSON too) may part. A run
 # after a break has 16 characters or more, so that the words of a sentence after the key are not taken for it.
 _BARE_KEY_BODY = r"[A-Za-z0-9+/]{30,4000}(?:(?:\s|\\[nr]){1,4}[A-Za-z0-9+/]{16,4000}){0,400}={0,2}"
@@ -2054,7 +2081,7 @@ _BARE_KEY = LazyPattern(
     r"b3BlbnNzaC1rZXktdjEA" + _BARE_KEY_BODY
     + r"|MII[A-Za-z0-9+/]{3}(?:IBADANBgkqhkiG9w0BAQEFAASC|IBAAK[BC])" + _BARE_KEY_BODY
     + r"|MC4CAQAwBQYDK2VwBCIE[A-Za-z0-9+/]{40,44}={0,2}"
-    + r"|MHcCAQEEI" + _BARE_KEY_BODY
+    + r"|(?:MHcCAQEEI|MIGkAgEBBDA|MIHcAgEBBEI)" + _BARE_KEY_BODY
     + r"|MI[GH][A-Za-z0-9+/]{1,2}AgEAMB[A-Za-z]GByqGSM49AgEG" + _BARE_KEY_BODY
     + r")"
 )

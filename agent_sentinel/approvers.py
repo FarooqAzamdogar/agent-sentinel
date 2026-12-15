@@ -258,12 +258,14 @@ class Answer:
 
 
 def _whole_seconds(timeout: float) -> int:
+    """The time a program or a dialog is given, in whole seconds: never more than is left."""
     return max(1, int(timeout))
 
 
 def _seconds(timeout: float) -> str:
-    """A timeout as a person reads it: "1 second", "120 seconds"."""
-    count = _whole_seconds(timeout)
+    """A timeout as a person reads it: "1 second", "120 seconds". Rounded: the proxy passes the time left
+    (1.998 of a 2-second timeout), which a floor would show as 1 where the clock reads finer than Windows'."""
+    count = max(1, round(timeout))
     return "1 second" if count == 1 else f"{count} seconds"
 
 
