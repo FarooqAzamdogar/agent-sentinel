@@ -2,6 +2,17 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.68.0 (2026-12-16)
+
+This release fixes what a review measured on the website: contrast in the day theme, where the keyboard focus could hide, and what the page loads. The tool itself is unchanged, and everything written by 0.67.0 keeps working.
+
+### Website
+
+- **Day theme contrast** (WCAG 2.2 AA): the green of "Allowed", "Scanned" and "Approved" is darker (5.3:1 on its tint; it was 4.4:1). The main button is a deep violet-to-teal with white text, 5.6:1 or more on every part of it; the pale gradient it shared with the night theme stood out from the page by 1.6:1 only. Its hover darkens instead of lightening. The secondary button has a white face and an outline (3.5:1): it showed only by a faint shadow before.
+- **Keyboard**: on wide screens, a link, a "Show the real output" or a code block in a tool card that takes the focus stops below the sticky filter bar instead of under it (WCAG 2.4.11). A focused element keeps its own corners.
+- **Smaller labels made larger**: the OWASP and MITRE ids in the mapping table and the checkpoint's tags are 13px (12 before), its lane labels 12px (11).
+- **Loading**: the 46 tool cards are laid out and painted only near the screen (`content-visibility`), and the two requests to GitHub's API for the live strip are made once the strip comes near the screen, not as the page loads, so a visitor who never scrolls there sends none.
+
 ## 0.67.0 (2026-12-16)
 
 This release closes ways past the secret spellings of 0.62 and 0.63, and fixes what the "Next:" lines, `init --no-ask` and `report --timeline` got wrong. Everything written by 0.66.0 keeps working.

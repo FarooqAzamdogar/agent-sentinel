@@ -195,9 +195,9 @@
     --accent-line: rgba(106, 82, 230, 0.4);
     --focus: #5539cf;
     --grad-text: linear-gradient(100deg, #6d4ff2 0%, #5539cf 42%, #0a8a80 100%);
-    --ok: #06744f;
-    --ok-bg: rgba(6, 116, 79, 0.09);
-    --ok-line: rgba(6, 116, 79, 0.32);
+    --ok: #056645; /* 5.3:1 on the tint over --bg-2 (#06744f was 4.43:1) */
+    --ok-bg: rgba(5, 102, 69, 0.09);
+    --ok-line: rgba(5, 102, 69, 0.32);
     --ask: #8f4c06;
     --ask-bg: rgba(180, 100, 10, 0.1);
     --ask-line: rgba(143, 76, 6, 0.34);
@@ -211,6 +211,10 @@
     --shadow-2: 0 2px 4px rgba(27, 22, 50, 0.05), 0 34px 70px -34px rgba(27, 22, 50, 0.45);
     --glow: 0 10px 30px -10px rgba(106, 82, 230, 0.6), 0 2px 10px -2px rgba(12, 144, 134, 0.3);
     --glow-2: 0 16px 40px -10px rgba(106, 82, 230, 0.75), 0 4px 16px -2px rgba(12, 144, 134, 0.4);
+    /* Day's main action: a deep accent with white ink. Night's pale gradient was 1.6:1 against the page here. */
+    --grad: linear-gradient(120deg, #5b45d6 0%, #4b3bc4 44%, #0b746c 100%);
+    --accent-ink: #ffffff;
+    --veil: linear-gradient(180deg, rgba(10, 8, 30, 0.18), rgba(10, 8, 30, 0.06));
   }
 }
 
@@ -234,9 +238,9 @@
   --accent-line: rgba(106, 82, 230, 0.4);
   --focus: #5539cf;
   --grad-text: linear-gradient(100deg, #6d4ff2 0%, #5539cf 42%, #0a8a80 100%);
-  --ok: #06744f;
-  --ok-bg: rgba(6, 116, 79, 0.09);
-  --ok-line: rgba(6, 116, 79, 0.32);
+  --ok: #056645; /* 5.3:1 on the tint over --bg-2 (#06744f was 4.43:1) */
+  --ok-bg: rgba(5, 102, 69, 0.09);
+  --ok-line: rgba(5, 102, 69, 0.32);
   --ask: #8f4c06;
   --ask-bg: rgba(180, 100, 10, 0.1);
   --ask-line: rgba(143, 76, 6, 0.34);
@@ -250,6 +254,10 @@
   --shadow-2: 0 2px 4px rgba(27, 22, 50, 0.05), 0 34px 70px -34px rgba(27, 22, 50, 0.45);
   --glow: 0 10px 30px -10px rgba(106, 82, 230, 0.6), 0 2px 10px -2px rgba(12, 144, 134, 0.3);
   --glow-2: 0 16px 40px -10px rgba(106, 82, 230, 0.75), 0 4px 16px -2px rgba(12, 144, 134, 0.4);
+  /* Day's main action: a deep accent with white ink. Night's pale gradient was 1.6:1 against the page here. */
+  --grad: linear-gradient(120deg, #5b45d6 0%, #4b3bc4 44%, #0b746c 100%);
+  --accent-ink: #ffffff;
+  --veil: linear-gradient(180deg, rgba(10, 8, 30, 0.18), rgba(10, 8, 30, 0.06));
 }
 
 /* A screen keeps night's decision colors, whatever the theme around it. */
@@ -393,7 +401,6 @@ svg {
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
-  border-radius: 6px;
 }
 
 ::selection {
@@ -568,7 +575,8 @@ pre {
   inset: -1px;
   z-index: -1;
   border-radius: inherit;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.08));
+  /* Night lightens it; day darkens it (--veil), so that the white ink keeps its contrast. */
+  background: var(--veil, linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.08)));
   opacity: 0;
   transition: opacity var(--t2) var(--ease);
   pointer-events: none;
@@ -591,6 +599,20 @@ pre {
   border-color: var(--line-2);
   background: var(--surface-2);
   box-shadow: var(--shadow-1);
+}
+
+/* Day: on the page's own color the button showed only by a faint shadow (1.01:1); a white face and the
+   --edge outline (3.5:1) mark it as a button. */
+:root[data-theme="light"] .btn--secondary {
+  border-color: var(--edge);
+  background: var(--surface);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .btn--secondary {
+    border-color: var(--edge);
+    background: var(--surface);
+  }
 }
 
 .btn--secondary:hover {
@@ -2138,7 +2160,7 @@ html:not(.js) .hero {
 
 .cp__tag {
   color: var(--faint);
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -2202,7 +2224,7 @@ html:not(.js) .hero {
   position: absolute;
   left: 50%;
   color: var(--faint);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -3584,6 +3606,9 @@ html:not(.js) .tools__controls {
   box-shadow: var(--shadow-1);
   scroll-margin-top: calc(var(--header-h) + 5.5rem);
   transition: border-color var(--t2) var(--ease);
+  /* 46 cards, 41% of the page: the browser lays out and paints only those near the screen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 15rem;
 }
 
 .tool:hover,
@@ -3724,6 +3749,14 @@ html:not(.js) .tools__controls {
     position: sticky;
     top: calc(var(--header-h) + 0.5rem);
     z-index: 5;
+  }
+
+  /* What takes the focus in a card stops below the sticky filter, not under it (WCAG 2.4.11). */
+  .tool summary,
+  .tool pre,
+  .tool a,
+  .tools__none button {
+    scroll-margin-top: calc(var(--header-h) + 5.5rem);
   }
 
   .tools__list {
@@ -3903,7 +3936,7 @@ html:not(.js) .tools__controls {
   margin-top: 0.5rem;
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 0.8125rem; /* the OWASP and MITRE ids carry content: 13px, not 12 */
   font-weight: 400;
   line-height: 1.7;
   overflow-wrap: anywhere;
