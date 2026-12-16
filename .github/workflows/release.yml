@@ -222,7 +222,9 @@ jobs:
       - name: run the tests from the unpacked source archive
         run: |
           cd "$RUNNER_TEMP/sdist"
-          python -m unittest discover tests
+          python -m unittest discover tests 2> "$RUNNER_TEMP/archive-tests.txt" && status=0 || status=$?
+          cat "$RUNNER_TEMP/archive-tests.txt" >&2
+          exit "$status"
       # No index: a wheel that needs anything but itself does not install. The commands are run from an
       # empty folder, so what starts is the installed package and not the checkout.
       - name: install the wheel in an empty environment and start it
