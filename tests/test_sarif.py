@@ -1179,7 +1179,7 @@ class TheActionRuns(IsolatedHomeTest):
         self.assertIn("### agent-sentinel scan-repo\n", page)
         self.assertRegex(page, r"\d+ result\(s\): \d+ error, \d+ warning, 0 note; exit code 1\.")
         self.assertIn("| Rule | Level | Results |", page)
-        self.assertIn("| text.instruction&#95;override | error | 1 |", page)
+        self.assertIn("| text&#46;instruction&#95;override | error | 1 |", page)  # "." escaped since 0.67
         self.assertNotIn("docs/AGENTS.md", page)
         self.assertNotIn("the text reads as", page)
         self.assertIn("The findings are in code scanning", page)
@@ -1196,9 +1196,14 @@ class TheActionRuns(IsolatedHomeTest):
         self.assertGreaterEqual(len(rows), 1, page)
         for row in rows:
             self.assertEqual(row.count("|"), 5, row)  # four cells: a "|" in the text is no new cell
-        self.assertIn("docs/AGENTS.md:1", page)
+        self.assertIn("docs/AGENTS&#46;md&#58;1", page)
         for written in ("<img", "[x](y)", "`", "@all"):
             self.assertNotIn(written, page)
+        # 0.67: no bare address GitHub would turn into a link ("https://...", "www...."), and no "$" for math.
+        for row in rows:
+            self.assertNotIn("://", row)
+            self.assertNotIn("evil.example", row)
+        self.assertIn("http&#58;//evil&#46;example&#46;", page)
         self.assertIn("&#124; &#60;img src=x&#62; &#91;x&#93;(y) &#96;&#64;all&#96;", page)
 
     def test_no_summary_is_written_when_the_input_says_so_or_github_gives_no_page(self):

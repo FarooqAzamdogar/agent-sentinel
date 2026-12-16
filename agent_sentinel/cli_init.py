@@ -227,9 +227,13 @@ def _from_template(name: str, roots: tuple[str, ...], target: _Target, pack_name
         added = packs.add_to(policy, name, pack_names)
     except packs.PackError as exc:
         raise CommandError(f"--pack: {exc}; nothing was written") from exc
+    what = "--root" if roots else f"the {name} template"
     if no_ask:
+        before = set(_checked(policy, what).warnings())
         templates.without_asking(policy)  # after the packs, whose rules may ask too
-    loaded = _checked(policy, "--root" if roots else f"the {name} template")
+    loaded = _checked(policy, what)
+    if no_ask:
+        _refuse_new_locks([warning for warning in loaded.warnings() if warning not in before], name)
     _prepare(target)
     _write_new(target.policy, _layout(policy))
     print(f"Wrote the '{name}' template to {shown_path(target.policy)}")
@@ -248,6 +252,20 @@ def _from_template(name: str, roots: tuple[str, ...], target: _Target, pack_name
                         "use (or write the policy again with --root).")
     _print_steps(steps, target.policy)
     return EXIT_OK
+
+
+def _refuse_new_locks(added: list[str], name: str) -> None:
+    """--no-ask must not write a policy that refuses itself into a corner (since 0.67).
+
+    A question that becomes a refusal can lock a tool for good: a flow that asks before a send after
+    untrusted content, turned into a refusal, refuses every call to a tool that is both untrusted and a
+    sink after its own first result. Where that happens, nothing is written."""
+    if not added:
+        return
+    instead = ("--template claude-code-ci (claude-code-strict asking nothing, without that flow)"
+               if name == "claude-code-strict" else "the template without --no-ask, and change what it asks by hand")
+    raise CommandError(f"--no-ask would turn a question of the {name} template into a refusal that locks tools: "
+                       f"{printable(_grouped(added)[0])}; nothing was written. Use {instead}")
 
 
 def _grouped(warnings: list[str]) -> list[str]:

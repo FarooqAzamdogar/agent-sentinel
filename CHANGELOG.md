@@ -2,6 +2,26 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.67.0 (2026-12-16)
+
+This release closes ways past the secret spellings of 0.62 and 0.63, and fixes what the "Next:" lines, `init --no-ask` and `report --timeline` got wrong. Everything written by 0.66.0 keeps working.
+
+### Security
+
+- **A PuTTY key as a tool shows it**: in a diff (`+`, `-`, a context line), from `cat -n` or `grep -n`, quoted, indented or with blanks at the ends of its lines, every private line is now redacted. Until now only the first was in a diff or with trailing blanks, and none in the others. Up to 512 lines are read (128 before).
+- **Decimal character codes** are read between `,` or `;` with blanks and line breaks around them (a list `json.dumps(indent=2)` wrote), or with blanks or line breaks alone, quoted or with leading zeros; a full stop after the run or before it no longer hides it. Rows of ordinary numbers before the token no longer use up the reading (65,536 runs a notation are read, 256 before).
+- **A token cut into pieces**: a chain of breaks is joined, up to 6 pieces (a token that `fold -w 14` wrapped passed), and a break may now also be two blanks, one blank line, a carriage return, a backslash at the end of a line, `>` quote marks, or `" + "` between two strings. The pieces before and after a break may be shorter (8 and 4 characters). The joined texts are bounded by characters rather than by 256 breaks, which ordinary breaks before a token used up.
+- **A token written backwards** is found anywhere in a text (only the first 64 KiB were read), also for formats with a start shorter than 4 characters (Slack, Hugging Face), and a hex digest followed by "ipad" is no longer read as a reversed Databricks token, which refused a result for nothing.
+- **Docker configs**: an `"auth"` value of up to 8,192 characters (an Amazon ECR login is about 2,100; 1,024 were read), one on the next line, and the tokens in `"identitytoken"` and `"registrytoken"`.
+- **The Action's summary page** writes `:`, `.` and `$` as character references too, so text from a pull request cannot put a link (`https://...`, `www....`) or math on it.
+
+### Fixed
+
+- **`init --template claude-code-strict --no-ask`** wrote a policy that locked `WebFetch`, `WebSearch` and each MCP tool after its first result. `--no-ask` now writes nothing where turning a question into a refusal would add such a lock, and says to use `claude-code-ci`. It also leaves a value an argument is compared with (`"pattern": "^ask$"`) as it is, treats a `"command"` section as one only in a tool rule, and gives an `annotations_action` without `"other"` the refusal it would otherwise ask for.
+- **`report --timeline audit.jsonl`** took the log's name for N and failed; it now reads that log. In text, `--last` and `--by` together with `--timeline` are refused, since it prints neither.
+- **report's "Next:" line** is printed only when a listed block has a reference to explain.
+- **doctor's "Next:" line** no longer says that no MCP server is configured when a configuration could not be read or plugins start servers.
+
 ## 0.66.0 (2026-12-16)
 
 This release splits the documentation into a short page and a full guide. No code behaves differently, and everything written by 0.65.0 keeps working.

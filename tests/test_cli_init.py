@@ -575,6 +575,8 @@ class InitFromATemplate(IsolatedHomeTest):
     def test_no_ask_turns_every_question_of_every_template_into_a_refusal(self):
         # 0.63: for runs where nobody can answer (a CI job, a scheduled agent).
         for name in templates.TEMPLATES:
+            if name == "claude-code-strict":  # refused since 0.67: see the next test
+                continue
             with self.subTest(template=name):
                 policy_path = self.folder / f"{name}-no-ask.json"
                 code, out, err = run_cli("init", "--template", name, "--no-ask", "--out", policy_path)
@@ -586,6 +588,44 @@ class InitFromATemplate(IsolatedHomeTest):
                 self.assertIn("With --no-ask: every question in it is a refusal", out)
                 self.assertNotIn("--approve-with", out)
                 self.assertNotIn('"ask"', policy_path.read_text(encoding="utf-8"))
+
+    def test_no_ask_writes_nothing_where_a_question_would_become_a_lock(self):
+        # 0.67: claude-code-strict's flow that asks before a send after untrusted content, as a refusal, locks
+        # WebFetch, WebSearch and each MCP tool after its own first result. claude-code-ci is that template without it.
+        policy_path = self.folder / "strict-no-ask.json"
+        code, out, err = run_cli("init", "--template", "claude-code-strict", "--no-ask", "--out", policy_path)
+        self.assertEqual(code, 2, out)
+        self.assertIn("--no-ask would turn a question of the claude-code-strict template into a refusal that locks tools",
+                      err)
+        self.assertIn("Use --template claude-code-ci", err)
+        self.assertIn("nothing was written", err)
+        self.assertFalse(policy_path.exists())
+
+    def test_no_ask_turns_actions_only(self):
+        # 0.67: a value an argument is compared with stays; a "command" section counts only in a tool rule; an
+        # annotations_action without "other" (which asks) gets a refusal.
+        policy = templates.without_asking({
+            "default": "ask",
+            "tools": {"AskUserQuestion": {"action": "allow", "deny_args": [
+                {"arg": "mode", "pattern": "^ask$", "action": "ask"}, {"arg": "mode", "one_of": ["ask", "tell"]}]},
+                "run": {"action": "allow", "deny_args": [{"arg": "command", "contains": "ask", "action": "block"}]},
+                "Bash": {"action": "allow", "command": {"ask_classes": ["network"], "deny_classes": ["install"]}}},
+            "annotations_action": {"read_only": "allow"}, "classify_by_annotations": True})
+        self.assertEqual(policy["default"], "block")
+        entries = policy["tools"]["AskUserQuestion"]["deny_args"]
+        self.assertEqual(entries, [{"arg": "mode", "pattern": "^ask$", "action": "block"},
+                                   {"arg": "mode", "one_of": ["ask", "tell"]}])
+        self.assertEqual(policy["tools"]["run"], {"action": "allow", "deny_args": [
+            {"arg": "command", "contains": "ask", "action": "block"}]})
+        self.assertEqual(policy["tools"]["Bash"]["command"],
+                         {"deny_classes": ["install", "network"], "unreadable": "block"})
+        self.assertEqual(policy["annotations_action"], {"read_only": "allow", "other": "block"})
+        self.assertFalse(Policy.from_dict(policy).may_ask())
+
+    def test_the_compared_keys_are_matcher_keys(self):
+        from agent_sentinel import matchers
+        self.assertLessEqual(set(templates.COMPARED_KEYS), set(matchers.MATCHER_KEYS))
+        self.assertEqual(set(matchers.MATCHER_KEYS) - set(templates.COMPARED_KEYS), {"no_options", "type"})
 
     def test_no_ask_keeps_what_was_allowed_and_refuses_what_was_asked_about(self):
         asked = Policy.from_dict(templates.template("claude-code"))

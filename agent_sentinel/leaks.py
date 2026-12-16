@@ -185,6 +185,12 @@ def _github_token(token: str) -> bool:
 
 
 _PPK_BREAK = r"(?:\r?\n|(?:\\r)?\\n)"  # a line break, or one written as "\n" in JSON
+# Since 0.67 each line of a PuTTY key's private part may also carry what a tool puts around a line it shows: blanks
+# at its end, and before it a line number ("cat -n", "grep -n": digits and a tab or ":"), a diff's "+", "-" or " ",
+# a quote's ">" and indentation. Each line must still be whole: base64 up to its end.
+_PPK_LINE_START = r"(?:[ \t]*[0-9]{1,7}[:\t])?[ \t]*(?:[+> -][ \t]*)?"
+_PPK_LINE_END = r"[ \t]*(?![A-Za-z0-9+/=:-])"
+MAX_PPK_LINES = 512  # Private-Lines of an RSA key of 16384 bits is 30-odd; more is not a key
 
 
 def _docker_auth(match: str) -> bool:
@@ -518,13 +524,22 @@ _FORMATS: tuple[_Format, ...] = (
     # writes to ~/.docker/config.json when no credential helper is set up). Only the value is replaced.
     _Format(
         "PuTTY private key", ("Private-Lines:",),
-        LazyPattern(r"Private-Lines:[ \t]*[0-9]{1,3}[ \t]*" + _PPK_BREAK + r"(?P<secret>[A-Za-z0-9+/]{16,64}={0,2}"
-                    r"(?:" + _PPK_BREAK + r"[A-Za-z0-9+/]{4,64}={0,2}(?![A-Za-z0-9+/=:-])){0,127})"),
+        LazyPattern(r"Private-Lines:[ \t]*[0-9]{1,3}[ \t]*" + _PPK_BREAK + _PPK_LINE_START
+                    + r"(?P<secret>[A-Za-z0-9+/]{16,64}={0,2}" + _PPK_LINE_END
+                    + r"(?:" + _PPK_BREAK + _PPK_LINE_START + r"[A-Za-z0-9+/]{4,64}={0,2}" + _PPK_LINE_END
+                    + rf"){{0,{MAX_PPK_LINES - 1}}})"),
     ),
     _Format(
         "Docker registry password", ('"auth"',),
-        LazyPattern(r'"auth"[ \t]*:[ \t]*"(?P<secret>[A-Za-z0-9+/]{8,1024}={0,2})"'),
+        LazyPattern(r'"auth"\s*:\s*"(?P<secret>[A-Za-z0-9+/]{8,8192}={0,2})"'),
         _docker_auth,
+    ),
+    # Since 0.67: the token a registry gave `docker login` in place of a password ("identitytoken", which Docker
+    # sends as a refresh token) and one for the registry itself ("registrytoken"), in a Docker config.
+    _Format(
+        "Docker registry token", ('"identitytoken"', '"registrytoken"'),
+        LazyPattern(r'"(?:identitytoken|registrytoken)"\s*:\s*"(?P<secret>[A-Za-z0-9._~+/=-]{16,8192})"'),
+        lambda match: _varied(match.rstrip('"').rpartition('"')[2]),
     ),
     _Format(
         "Infracost API key", ("ico-",),
@@ -1979,21 +1994,53 @@ def _spellings(text: str) -> list[str]:
     return spellings
 
 
-# A token cut in two by a line break or a space (since 0.62): `fold -w 20` wraps a long token, and a hijacked
-# agent can cut one on purpose. Where a run of token characters ends at one such break and another starts
-# right after it, each holding a letter and a digit, as random tokens do and words seldom do, the text around
-# the break is read joined as well: _REJOIN_REACH characters each side, at most MAX_REJOINED_BREAKS breaks of a
-# text. A cut at "-", "." or "/", or a run shorter than _MIN_RUN_BEFORE or _MIN_RUN_AFTER, is not joined.
-MAX_REJOINED_BREAKS = 256
-_REJOIN_REACH = 300
-_MIN_RUN_BEFORE = 12
-_MIN_RUN_AFTER = 8
+# A token cut by line breaks or spaces (since 0.62): `fold -w 20` wraps a long token, and a hijacked agent can cut
+# one on purpose. Where a run of token characters ends at such a break and another starts right after it, one of
+# them holding a digit, the runs are read joined as well: every run of a chain of such breaks with the next ones,
+# up to MAX_JOINED_PIECES runs and MAX_JOINED_CHARS characters, where the joined text holds a letter and a digit
+# (as random tokens do and words seldom do), each joined text on a line of its own so that its neighbours do not
+# run into it. A break is one line break (with the blanks and quote marks ">" around it, and one blank line), a
+# carriage return, one or two blanks or a tab, a backslash at the end of a line, or a quote, "+" and a quote
+# between two strings ('"abc" + "def"'). The first run must have _MIN_RUN_BEFORE characters and the next
+# _MIN_RUN_AFTER. Since 0.67 a chain of breaks is joined, not only one break (until then a token wrapped in five
+# pieces passed), and the joined texts are bounded by MAX_REJOINED_CHARS characters in all (until then
+# MAX_REJOINED_BREAKS breaks, which as many ordinary breaks before a token used up). A cut at "-", "." or "/" is not
+# joined.
+MAX_JOINED_PIECES = 6
+MAX_JOINED_CHARS = 256  # no token format the guard knows is longer
+MAX_REJOINED_CHARS = 4 * 1024 * 1024
+# Past this many characters of joined text (a long list of hashes or ids makes that much), a joined text is kept
+# only where it starts like a token format the guard knows: such a list then costs little, and cannot use up
+# MAX_REJOINED_CHARS before a token cut at its end. A value of the environment has no such start, so one cut
+# after that point is not found joined.
+_REJOINED_UNSORTED_CHARS = 256 * 1024
+_MIN_RUN_BEFORE = 8
+_MIN_RUN_AFTER = 4
+_RUN = "[A-Za-z0-9_-]"
+_BREAK = (r"(?:[ \t]*\r?\n(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)*|\r(?!\n)[ \t]*|[ \t]{1,2}|\\\r?\n[ \t]*"
+          r"|[\"'][ \t]*\+[ \t]*(?:\r?\n[ \t]*)?[\"'])")
 _SPLIT_TOKEN = LazyPattern(
-    rf"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{{{_MIN_RUN_BEFORE},}})(\r?\n[ \t]*|[ \t])"
-    rf"(?=([A-Za-z0-9_-]{{{_MIN_RUN_AFTER},}})(?![A-Za-z0-9_-]))"
+    # "(?=(X))\1" matches X whole and never a shorter part of it (Python's re has no atomic group before 3.11), so a
+    # long run that is followed by no break is given up at once, not tried at every shorter length.
+    rf"(?<!{_RUN})(?=({_RUN}{{{_MIN_RUN_BEFORE},}}))\1({_BREAK})"
+    rf"(?=({_RUN}{{{_MIN_RUN_AFTER},}})(?!{_RUN}))"
 )
+_MAY_BE_CUT = LazyPattern(r"[ \t\r\n]|[\"'][ \t]*\+")
 _LETTER = LazyPattern(r"[A-Za-z]")
 _DIGIT = LazyPattern(r"[0-9]")
+
+
+def _token_start() -> re.Pattern[str]:
+    """The starts of the token formats (their needles made of token characters), to match at a text's start."""
+    global _TOKEN_START
+    if _TOKEN_START is None:
+        needles = sorted({needle for form in _FORMATS for needle in form.needles
+                          if re.fullmatch(r"[A-Za-z0-9_-]+", needle)}, key=len, reverse=True)
+        _TOKEN_START = re.compile("|".join(map(re.escape, needles)))
+    return _TOKEN_START
+
+
+_TOKEN_START: re.Pattern[str] | None = None
 
 
 def _token_like(run: str) -> bool:
@@ -2001,44 +2048,120 @@ def _token_like(run: str) -> bool:
 
 
 def _rejoined_windows(text: str) -> list[str]:
-    if " " not in text and "\n" not in text and "\t" not in text:
+    if not _MAY_BE_CUT.search(text):
         return []
-    windows = []
+    joined: list[str] = []
+    size = 0
+
+    def add(pieces: list[str]) -> bool:
+        """Join the runs of one chain; False once MAX_REJOINED_CHARS is reached."""
+        nonlocal size
+        letters = [_LETTER.search(piece) is not None for piece in pieces]
+        digits = [_DIGIT.search(piece) is not None for piece in pieces]
+        for first in range(len(pieces) - 1):
+            if size >= _REJOINED_UNSORTED_CHARS and _token_start().match(pieces[first] + pieces[first + 1][:32]) is None:
+                continue
+            text_joined, letter, digit = pieces[first], letters[first], digits[first]
+            for last in range(first + 1, min(len(pieces), first + MAX_JOINED_PIECES)):
+                text_joined += pieces[last]
+                if len(text_joined) > MAX_JOINED_CHARS:
+                    break
+                letter, digit = letter or letters[last], digit or digits[last]
+                if letter and digit:
+                    joined.append(text_joined)
+                    size += len(text_joined) + 1
+                    if size > MAX_REJOINED_CHARS:
+                        return False
+        return True
+
+    chain: list[str] = []
+    next_start = -1
     for found in _SPLIT_TOKEN.finditer(text):
-        if not (_token_like(found.group(1)) and _token_like(found.group(3))):
+        if _DIGIT.search(found.group(1)) is None and _DIGIT.search(found.group(3)) is None:
+            next_start = -1  # no digit on either side: words, not a cut token; a chain ends here
             continue
-        before = text[max(0, found.start(2) - _REJOIN_REACH):found.start(2)]
-        after = text[found.end(2):found.end(2) + _REJOIN_REACH]
-        windows.append(before + after)
-        if len(windows) >= MAX_REJOINED_BREAKS:
-            break
-    return windows
+        if found.start(1) != next_start:  # not the run the last break ended at: a new chain
+            if len(chain) > 1 and not add(chain):
+                chain = []
+                break
+            chain = [found.group(1)]
+        elif len(chain) >= 4096:  # a long chain is joined in parts that overlap by MAX_JOINED_PIECES runs
+            if not add(chain):
+                chain = []
+                break
+            chain = chain[-MAX_JOINED_PIECES:]
+        chain.append(found.group(3))
+        next_start = found.start(3)
+    if len(chain) > 1:
+        add(chain)
+    return ["\n".join(joined)] if joined else []
 
 
 # A token written backwards (since 0.62): "...pqhg" is "ghp_..." to whoever reverses it, as the detector already
-# reads text written backwards for injections. Only where the reversed prefix of a built-in format stands in
-# the first MAX_REVERSED_CHARS characters, and then that much of the text is read reversed. A token found so
-# cannot be redacted where it stands, so a result that holds one is refused (Firewall._secrets_in_result).
-MAX_REVERSED_CHARS = 65_536
-_MIN_REVERSED_NEEDLE = 4  # a shorter prefix ("r8_") is too common reversed to be worth the extra reading
+# reads text written backwards for injections. Where the reversed start of a built-in format stands in the text,
+# the text around it is read reversed: _REVERSED_REACH characters before it (where the token's body stands) and a
+# few after, each such part on a line of its own, at most MAX_REVERSED_CHARS characters in all. A token found so
+# cannot be redacted where it stands, so a result that holds one is refused (Firewall._secrets_in_result). Until
+# 0.67 only the first 64 KiB of a text were read, and starts shorter than 4 characters were not looked for; now a
+# short start ("hf_", "xox") counts where _MIN_REVERSED_BODY token characters stand before it. "ipad" (Databricks'
+# "dapi" reversed) is left out: a hex digest followed by "ipad" ("thumbnails/<md5>ipad.png") reads just like one,
+# and a result holding it would be refused for nothing.
+MAX_REVERSED_CHARS = 4 * 1024 * 1024
+_REVERSED_REACH = 300
+_MIN_REVERSED_NEEDLE = 4
+_MIN_REVERSED_BODY = 16
+_REVERSED_LEFT_OUT = frozenset({"ipad"})
 
 
-def _reversed_needles() -> tuple[str, ...]:
+def _reversed_needles() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The reversed starts of the formats: those of 4 characters or more, and the shorter ones."""
     global _REVERSED_NEEDLES
     if _REVERSED_NEEDLES is None:
-        _REVERSED_NEEDLES = tuple(sorted({needle[::-1] for form in _FORMATS for needle in form.needles
-                                          if len(needle) >= _MIN_REVERSED_NEEDLE}))
+        needles = {needle[::-1] for form in _FORMATS for needle in form.needles}
+        _REVERSED_NEEDLES = (
+            tuple(sorted((needle for needle in needles
+                          if len(needle) >= _MIN_REVERSED_NEEDLE and needle not in _REVERSED_LEFT_OUT),
+                         key=len, reverse=True)),
+            tuple(sorted(needle for needle in needles
+                         if len(needle) < _MIN_REVERSED_NEEDLE and re.fullmatch(r"[A-Za-z0-9_-]+", needle))))
     return _REVERSED_NEEDLES
 
 
-_REVERSED_NEEDLES: tuple[str, ...] | None = None
+_REVERSED_NEEDLES: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+
+
+def _reversed_starts(text: str) -> re.Pattern[str] | None:
+    """A pattern for the reversed starts that `text` holds, or None if it holds none. Each start is looked for
+    with `in` first: one pattern of all of them would try each at every character of the text."""
+    long_ones, short_ones = _reversed_needles()
+    present_long = [needle for needle in long_ones if needle in text]
+    present_short = [needle for needle in short_ones if needle in text]
+    if not present_long and not present_short:
+        return None
+    alternatives = list(map(re.escape, present_long))
+    if present_short:
+        alternatives.append(rf"(?<=[A-Za-z0-9_-]{{{_MIN_REVERSED_BODY}}})(?:{'|'.join(map(re.escape, present_short))})"
+                            r"(?![A-Za-z0-9_-])")
+    return re.compile("|".join(alternatives))
 
 
 def _reversed_spelling(text: str) -> list[str]:
-    head = text[:MAX_REVERSED_CHARS]
-    if any(needle in head for needle in _reversed_needles()):
-        return [head[::-1]]
-    return []
+    starts = _reversed_starts(text)
+    if starts is None:
+        return []
+    regions: list[list[int]] = []  # [begin, end] of each part, merged where they overlap or touch
+    size = 0
+    for found in starts.finditer(text):
+        begin, end = max(0, found.start() - _REVERSED_REACH), found.end() + 8
+        if regions and begin <= regions[-1][1]:
+            size += end - regions[-1][1]
+            regions[-1][1] = max(regions[-1][1], end)
+        else:
+            regions.append([begin, end])
+            size += end - begin + 1
+        if size >= MAX_REVERSED_CHARS:
+            break
+    return ["\n".join(text[begin:end][::-1] for begin, end in regions)] if regions else []
 
 
 # Characters written out one by one (0.49): escapes outside JSON ("\\x67\\x68", "\\u0067"), hex pairs with a
@@ -2047,7 +2170,7 @@ def _reversed_spelling(text: str) -> list[str]:
 # at only when it may hold one: most arguments hold none, and this runs on every call.
 _MAY_BE_WRITTEN_OUT = LazyPattern(
     r"\\[ux0-7]|=[0-9A-Fa-f]{2}=|[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}(?:, ?|[ :-])(?:0[xX])?[0-9A-Fa-f]{2}"
-    r"|[0-9]{2,3}, ?[0-9]{2,3}, ?[0-9]{2,3}"  # decimal character codes (since 0.62)
+    r"|[0-9]{2,3}[\"']?[,; \t\r\n]+[\"']?[0-9]{2,3}[\"']?[,; \t\r\n]+[\"']?[0-9]{2,3}"  # decimal codes (0.62, 0.67)
 )
 _CHARACTER_REFERENCE = LazyPattern(r"&#(?:[0-9]{1,7}|[xX][0-9A-Fa-f]{1,6});")
 _MAX_CHARACTER_REFERENCES = 4096  # references of one text that are read; a text with more is left as it is

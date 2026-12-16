@@ -842,8 +842,9 @@ def percent_decoded(text: str) -> str:
 # ("49 67 6e", "49:67:6e", "0x49,0x67"), quoted-printable ("=49=67=6E"). A run of them is read only from
 # MIN_WRITTEN_OUT in a row on: fewer are the odd accent in JSON, a byte in a log, a MAC address.
 MIN_WRITTEN_OUT = 8
-# Runs read per notation and text; the ones after are left as they stand.
-MAX_WRITTEN_OUT_RUNS = 256
+# Runs read per notation and text; the ones after are left as they stand. Until 0.67 it was 256, so that as many
+# ordinary rows of numbers before a token kept it from being read; the runs are found in one pass either way.
+MAX_WRITTEN_OUT_RUNS = 65_536
 _ESCAPE = r"\\(?:u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|x[0-9A-Fa-f]{2}|[0-7]{3})"
 _ONE_ESCAPE = LazyPattern(_ESCAPE)
 # Escapes in a row, a space, "," or ";" allowed after each but the last. Each repetition starts with "\", so
@@ -863,12 +864,20 @@ _QP_SOFT_BREAK = LazyPattern(r"=\r?\n")
 
 # Decimal character codes (since 0.62): "103,104,112,95" as String.fromCharCode or a list of codes writes "ghp_".
 # Printable ASCII only (32 to 126), at least MIN_DECIMAL_CODES in a row: a shorter list of such numbers is common.
+# Since 0.67 the codes may stand between any of "," and ";" with blanks and line breaks around them (a list that
+# json.dumps(indent=2) wrote), or blanks or line breaks alone; each may be quoted and have leading zeros; and only
+# a decimal point ("1.5"), not a full stop after the run or before it, keeps a number out.
 MIN_DECIMAL_CODES = 8
-_DECIMAL_CODE = r"(?:3[2-9]|[4-9][0-9]|1[01][0-9]|12[0-6])"
+_DECIMAL_CODE = r"""["']?0{0,3}(?:3[2-9]|[4-9][0-9]|1[01][0-9]|12[0-6])["']?"""
+_DECIMAL_SEPARATOR = r"(?:[ \t]*[,;][ \t]*(?:\r?\n[ \t]*)?|[ \t]*\r?\n[ \t]*|[ \t]{1,4})"
 _DECIMAL_CODE_RUN = LazyPattern(
-    rf"(?<![0-9.]){_DECIMAL_CODE}(?:, ?{_DECIMAL_CODE}){{{MIN_DECIMAL_CODES - 1},}}(?![0-9.])"
+    rf"(?<![0-9])(?<![0-9]\.){_DECIMAL_CODE}(?:{_DECIMAL_SEPARATOR}{_DECIMAL_CODE}){{{MIN_DECIMAL_CODES - 1},}}"
+    r"(?![0-9])(?!\.[0-9])"
 )
 _DIGITS = LazyPattern(r"[0-9]+")
+# Three codes with separators: a quick test before the pattern above is run over a text (since 0.67, when the codes
+# no longer need a ",").
+_MAY_HOLD_DECIMAL_CODES = LazyPattern(r"[0-9]{2,3}[\"']?[,; \t\r\n]+[\"']?[0-9]{2,3}[\"']?[,; \t\r\n]+[\"']?[0-9]{2,3}")
 
 
 def _spelled_decimal_codes(run: str) -> str:
@@ -900,7 +909,7 @@ def written_out(text: str) -> list[tuple[str, str]]:
         replaced = _replaced_runs(text, _QP_RUN, _spelled_quoted_printable)
         if replaced is not None:
             found.append(("quoted-printable", replaced))
-    if "," in text:
+    if _MAY_HOLD_DECIMAL_CODES.search(text):
         replaced = _replaced_runs(text, _DECIMAL_CODE_RUN, _spelled_decimal_codes)
         if replaced is not None:
             found.append(("decimal codes", replaced))
