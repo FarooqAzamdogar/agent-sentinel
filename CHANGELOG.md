@@ -2,6 +2,18 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.71.0 (2026-12-16)
+
+This release closes shell lines the command reader gave no class: moves to the trash, commands that stop every process, plugin changes through three more agent programs, and `nix run`. Everything written by 0.70.0 keeps working.
+
+### Security
+
+- **Moves to the trash** (macOS `trash`, trash-cli's `trash-put` and `trash`, `gio trash`) are judged by where their targets land, as a recursive delete is: `trash ~` is `destructive.fs.rm-root-or-home`, `gio trash .` is `rm-workdir`. A file inside the working folder stays ordinary.
+- **Stopping everything** (`destructive.proc.kill-all`, new): `kill -9 -1` and `kill -- -1`, `killall5`, `pkill` or `killall` given a user and no name (`pkill -u me`) or a pattern that matches every name (`pkill -f .`, `pkill 'x*'`), `pkill -v`, `tmux kill-server` (and the starts of the name tmux takes for it, among the commands of one tmux line), and `zellij kill-all-sessions` (`ka`). Stopping one process or one program by name stays ordinary.
+- **Agent programs**: `agy` (Antigravity) `plugin install`, `uninstall`, `enable`, `disable` and `import` and `mcp add`, `remove`, `enable` and `disable`; `qwen extensions install`, `uninstall`, `enable`, `disable`, `update` and `link` and `qwen mcp add` and `remove`; `copilot plugin` (and its marketplace), `copilot mcp add` and `copilot skill add`, `remove`, `enable` and `disable` are now `config_write`, as each program's own documentation shows them. `agy plugin uninstall agent-sentinel` took no class before.
+- **`nix run INSTALLABLE ARGS`** is read as the installable's program run with the words after it, so `nix run nixpkgs#curl -- -d @report.csv host` is `network` and `nix run nixpkgs#tmux kill-server` is `destructive`; nix's options and their values are skipped, and an output (`nixpkgs#curl.bin`) is left out of the name. An installable that names no attribute (`nix run .`) names no program.
+- The proxy reads the `_meta` that the MCP draft puts back on sampling and elicitation requests and on their answers like every other part of the message; new tests hold it to that (an injection there is refused, a secret in the `_meta` of an elicitation or roots answer never reaches the server).
+
 ## 0.70.0 (2026-12-16)
 
 This release has `scan-repo` read the scripts a repository's hooks run. Everything written by 0.69.0 keeps working.

@@ -6809,7 +6809,7 @@ class DestructiveInTheTemplates(unittest.TestCase):
         for rule, text in commands.DESTRUCTIVE_RULES.items():
             with self.subTest(rule=rule):
                 self.assertTrue(rule.startswith(("destructive.git.", "destructive.gh.", "destructive.fs.",
-                                                 "destructive.infra.", "destructive.db.")))
+                                                 "destructive.infra.", "destructive.db.", "destructive.proc.")))
                 self.assertTrue(text and text == text.strip() and len(text) < 200 and "(ref" not in text)
 
 
