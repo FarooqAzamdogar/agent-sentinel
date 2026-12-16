@@ -1914,7 +1914,22 @@ def _simple_commands(words: list[str], targets: list[str], shell: str, pipeline:
         name = _program_name(word)
         if shell == "powershell" and name == "start":
             name = "start-process"  # in PowerShell, start is Start-Process
+        ran = _nix_run(rest[1:]) if name == "nix" else None
         places = _places_of_the_program(name, rest[1:])
+        if ran is not None:
+            # Read besides the places a nix shell or develop runs its program in, never in their stead.
+            if peeled >= _MAX_WRAPPERS:
+                raise Unreadable(f"it stacks more than {_MAX_WRAPPERS} wrappers before the program")
+            context = _Peeled(peeled + 1, tuple(chdir), fed, feeder, relined, peeled_off.places)
+            found = [command(name, rest[1:], word),
+                     *_simple_commands(ran, targets, shell, pipeline, position, groups, context)]
+            for place in places:
+                context.places[0] += 1
+                if context.places[0] > _MAX_PLACES_IN_A_SEGMENT:
+                    raise Unreadable(f"the programs its runners run may stand in more than "
+                                     f"{_MAX_PLACES_IN_A_SEGMENT} places of its words")
+                found.extend(_simple_commands(rest[1 + place:], targets, shell, pipeline, position, groups, context))
+            return [*kept, *found]
         if places:
             if peeled >= _MAX_WRAPPERS:
                 raise Unreadable(f"it stacks more than {_MAX_WRAPPERS} wrappers before the program")
@@ -2520,6 +2535,50 @@ def _named_subcommand(words: list[str], names: tuple[str, ...]) -> int | None:
             return None
         values += 1
     return None
+
+
+_NIX_ATTRIBUTE = LazyPattern(r"#((?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]+)(?:\^[A-Za-z0-9_,*-]+)?")
+# nix's options that take two values, and those that take one (nix(1), the common options and nix run's).
+_NIX_TWO_VALUES = frozenset({"--arg", "--argstr", "--option", "--override-input", "--override-flake",
+                             "--arg-from-file", "--arg-from-stdin"})
+_NIX_ONE_VALUE = frozenset({"-I", "--include", "--expr", "-f", "--file", "--store", "--eval-store", "--profile",
+                            "--inputs-from", "--reference-lock-file", "--output-lock-file", "--update-input",
+                            "--log-format", "--max-jobs", "-j", "--cores", "--builders", "--commit-lock-file-summary"})
+# The outputs of a package, which an attribute path may end with (nixpkgs#curl.bin): the program is the part before.
+_NIX_OUTPUTS = frozenset({"out", "bin", "dev", "lib", "man", "doc", "info"})
+
+
+def _nix_run(words: list[str]) -> list[str] | None:
+    """What "nix run INSTALLABLE ARGS" runs, as words: the program the installable names after its "#" (the
+    last part of its attribute path, an output such as .bin left out: nixpkgs#curl and
+    nixpkgs#python3Packages.httpie run curl and httpie, as a package's main program is commonly named), then
+    every word after the installable but a "--" right after it (nix hands the program the words after the
+    installable; "--" is needed only before one that starts with "-"). The installable is the first word
+    that is no option nor an option's value, or, when "--" comes first, the word after it. None when the line
+    is no nix run, or when its installable names no attribute (".", a path: the program is not in the line)."""
+    first = _named_subcommand(words, ("run",))
+    if first is None:
+        return None
+    rest = words[first + 1:]
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if word == "--":
+            i += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        i += 1 + (2 if word in _NIX_TWO_VALUES else 1 if word in _NIX_ONE_VALUE else 0)
+    if i >= len(rest):
+        return None
+    found = _NIX_ATTRIBUTE.search(rest[i])
+    if found is None or found.end() != len(rest[i]):
+        return None
+    path = found.group(1).split(".")
+    while len(path) > 1 and path[-1] in _NIX_OUTPUTS:
+        path.pop()
+    args = rest[i + 1:]
+    return [path[-1], *(args[1:] if args[:1] == ["--"] else args)]
 
 
 def _places_of_the_program(name: str, words: list[str]) -> list[int]:
@@ -5182,7 +5241,10 @@ _AGENT_PROGRAMS = {
         _GEMINI_SWITCHES,
     ),
     "qwen": _AgentProgram(
-        frozenset(), (), _QWEN_SWITCHES,
+        _subcommands(("extensions",), "install uninstall update enable disable link")
+        | _subcommands(("mcp",), "add remove"),
+        (), "https://qwenlm.github.io/qwen-code-docs/en/users/extension/introduction/ (extensions install, link, "
+        "uninstall, enable, disable, update) and users/features/mcp/ there (mcp add and remove) (read 2026-12-16)",
         (_Switch(("--yolo",)), _Switch(("--approval-mode",), ("yolo",)), _Switch(("--bare",)),
          _Switch(("--safe-mode",))),
         (_AgentVariable("QWEN_CODE_SIMPLE"), _AgentVariable("QWEN_CODE_SAFE_MODE"),
@@ -5190,13 +5252,26 @@ _AGENT_PROGRAMS = {
         _QWEN_SWITCHES,
     ),
     "copilot": _AgentProgram(
-        frozenset(), (), _COPILOT_SWITCHES,
+        _subcommands(("plugin", "plugins"), "install add uninstall remove rm update enable disable")
+        | _subcommands(("plugin marketplace", "plugins marketplace"), "add update refresh remove")
+        | _subcommands(("mcp",), "add") | _subcommands(("skill",), "add remove enable disable"),
+        (), "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference (the plugin "
+        "and marketplace subcommands, copilot mcp add, copilot skill add) and cli-command-reference (\"copilot "
+        "skill\": list, add, remove, enable, and disable) (read 2026-12-16)",
         (_Switch(("--allow-all-tools",)), _Switch(("--allow-all-paths",)), _Switch(("--allow-all-urls",)),
          _Switch(("--allow-all",)), _Switch(("--yolo",)), _Switch(("--trust-folder",))),
         (_AgentVariable("COPILOT_ALLOW_ALL"), _AgentVariable("COPILOT_HOME", ".copilot")),
         _COPILOT_SWITCHES,
     ),
     "grok": _AgentProgram(frozenset(), (), _GROK_SWITCHES, (_Switch(("--always-approve",)),), (), _GROK_SWITCHES),
+    # Antigravity's command-line program. Its skills are files (.agents/skills, read by the folder rules).
+    "agy": _AgentProgram(
+        _subcommands(("plugin", "plugins"), "install uninstall enable disable import")
+        | _subcommands(("mcp",), "add remove enable disable"),
+        (),
+        "https://antigravity.google/docs/cli/reference/ https://antigravity.google/docs/plugins/ "
+        "https://antigravity.google/docs/mcp/ (read 2026-12-16)",
+    ),
     # agent-sentinel's own commands that only a person may give: allow-once (0.15.0) lets a call it refused run
     # once, resume (0.17.0) lifts agent-sentinel stop. stop itself only tightens, and stays ordinary. Since 0.45
     # the commands that take the guard out or put another policy in its place count too: hook install and
@@ -8513,6 +8588,7 @@ DESTRUCTIVE_RULES: dict[str, str] = {
     "destructive.fs.rm-no-workdir": "delete by a path inside the working folder or a temporary folder",
     "destructive.fs.device-write": "do not write to a disk device or make a file system from here",
     "destructive.fs.shred": "delete with rm, or move the file to a temporary folder",
+    "destructive.proc.kill-all": "stop only the processes the task started, by their id or their name",
     "destructive.infra.delete": "show what would be removed first (terraform plan -destroy, kubectl delete "
                                 "--dry-run=client) and ask the person to run the deletion",
     "destructive.db.drop": "ask the person to drop it, after a backup",
@@ -8946,6 +9022,118 @@ def _rimraf_targets(program: str, words: list[str]) -> list[str] | None:
     return [word for word in words if not word.startswith("-")]
 
 
+# The options that take a value: procps-ng pkill(1) (-r is --runstates there) and psmisc killall(1) (-r is
+# --regexp there, with no value).
+_KILL_VALUES = {
+    "pkill": frozenset({"-u", "-U", "-g", "-G", "-P", "-s", "-t", "-F", "-q", "-r", "--euid", "--uid", "--group",
+                        "--pgroup", "--parent", "--session", "--terminal", "--pidfile", "--signal", "--queue",
+                        "--runstates", "--cgroup", "--env", "--older", "--ns", "--nslist"}),
+    "killall": frozenset({"-u", "-s", "-o", "-y", "-Z", "-n", "--user", "--signal", "--older-than",
+                          "--younger-than", "--context", "--ns"}),
+}
+_KILL_USERS = frozenset({"-u", "-U", "--user", "--euid", "--uid"})
+_KILL_INVERSE = frozenset({"-v", "--inverse"})
+_EVERY_NAME_SAMPLES = ("a", "sshd", "Xorg", "node", "x1")
+_TMUX_VALUES = frozenset({"-L", "-S", "-f", "-c", "-T"})
+_ZELLIJ_VALUES = frozenset({"-s", "--session", "-c", "--config", "--config-dir", "-l", "--layout", "--data-dir",
+                            "--max-panes"})
+_ZELLIJ_EVERY_SESSION = frozenset({"kill-all-sessions", "ka", "delete-all-sessions", "da"})
+
+
+def _matches_every_name(pattern: str) -> bool:
+    """Whether a pkill or killall pattern (an extended regular expression) matches every process name: it
+    matches the empty text, or every one of a few unrelated names. Read as Python reads it; a pattern Python
+    cannot compile, or a long one, counts as matching only what it names."""
+    if len(pattern) > 100:
+        return False
+    try:
+        compiled = re.compile(pattern)
+    except (re.error, RecursionError, OverflowError):
+        return False
+    return compiled.search("") is not None or all(compiled.search(name) for name in _EVERY_NAME_SAMPLES)
+
+
+def _tmux_commands(words: list[str]) -> list[list[str]]:
+    """The commands of one tmux invocation, past its own options: tmux runs several, separated by ";"."""
+    rest = _positional(words, _TMUX_VALUES) if words else []
+    start = words.index(rest[0]) if rest else len(words)
+    found: list[list[str]] = [[]]
+    for word in words[start:]:
+        if word in (";", "\\;"):
+            found.append([])
+        elif word.endswith(("\\;", ";")) and len(word) > 1:
+            found[-1].append(word[:-2] if word.endswith("\\;") else word[:-1])
+            found.append([])
+        else:
+            found[-1].append(word)
+    return [command for command in found if command]
+
+
+def _kills_everything(command: _Command, lowered: list[str]) -> str | None:
+    """The evidence of a command that stops every process it can reach, or every session of a terminal
+    multiplexer, losing what was not saved in them; None otherwise.
+
+    kill given the process id -1 ("every process the user may signal", kill(2)), after its one signal option
+    (kill -9 -1, kill -s KILL -1, kill -- -1); killall5; pkill or killall with a user and no name, with a
+    pattern that matches every name (pkill -u me, pkill -f ., pkill 'x*'), or pkill -v (every process that does
+    not match); tmux kill-server, by any start of its name tmux takes for it (kill-ser), among the commands of
+    one tmux line; zellij kill-all-sessions and delete-all-sessions (ka, da). A pkill or killall of one program
+    by name (pkill -f node) is ordinary.
+    """
+    program, words = command.program, list(command.words)
+    if command.shell != "bash":
+        return None
+    if program == "killall5":
+        return "program 'killall5'"
+    if program == "kill":
+        i = 0
+        if words and words[0] in ("-s", "-n"):
+            i = 2
+        elif words and words[0] in ("-l", "-L", "--list", "--table"):
+            return None
+        elif words and words[0].startswith("-") and words[0] != "--":
+            i = 1
+        if any(re.fullmatch(r"-0*1", word) for word in words[i:]):
+            return "program 'kill' given the process id -1 (every process)"
+        return None
+    if program in ("pkill", "killall"):
+        names = _positional(words, _KILL_VALUES[program])
+        user = any(word in _KILL_USERS or word.split("=", 1)[0] in _KILL_USERS
+                   or word[:2] in ("-u", "-U") and len(word) > 2 and not word.startswith("--") for word in words)
+        if not names and user:
+            return f"program '{program}' given a user and no name (every process of the user)"
+        if program == "pkill" and names and any(word in _KILL_INVERSE for word in words):
+            return "program 'pkill' given -v (every process that does not match)"
+        pattern = program == "pkill" or "-r" in words or "--regexp" in words
+        if names and pattern and all(_matches_every_name(name) for name in names):
+            return f"program '{program}' given a pattern that matches every process"
+        return None
+    if program == "tmux":
+        for tmux_command in _tmux_commands(words):
+            name = tmux_command[0].lower()
+            if len(name) >= len("kill-ser") and "kill-server".startswith(name):
+                return "program 'tmux' with 'kill-server'"
+        return None
+    if program == "zellij":
+        rest = _positional(words, _ZELLIJ_VALUES)
+        if rest[:1] and rest[0] in _ZELLIJ_EVERY_SESSION:
+            return f"program 'zellij' with '{_shortened(rest[0])}'"
+    return None
+
+
+def _trash_targets(program: str, words: list[str]) -> list[str] | None:
+    """The paths a trash command moves to the trash (macOS trash, trash-cli's trash-put and trash, gio trash);
+    None for another program, or for gio trash --list, --restore or --empty, which move nothing there."""
+    if program in ("trash", "trash-put"):
+        return [word for word in _positional(words, frozenset({"--trash-dir"})) if word != "--"]
+    if program == "gio":
+        rest = _positional(words)
+        if rest[:1] != ["trash"] or any(word in ("--list", "--restore", "--empty") for word in words):
+            return None
+        return rest[1:]
+    return None
+
+
 def _deleted(command: _Command) -> tuple[str, list[str]] | None:
     """What a command removes recursively, as (what removes it, its paths); None when it removes nothing so."""
     program, words, shell = command.program, list(command.words), command.shell
@@ -8963,6 +9151,8 @@ def _deleted(command: _Command) -> tuple[str, list[str]] | None:
         if any(word in ("--del", "--delete") or word.startswith("--delete-") for word in words):
             destination = _positional(words, _RSYNC_VALUES)[-1:]
             targets = [word for word in destination if not _REMOTE_WORD.search(word)]  # another machine's: not here
+    elif program in ("trash", "trash-put", "gio") and shell == "bash":
+        targets = _trash_targets(program, words)  # recoverable from the trash, but gone from where it was used
     else:
         targets = _rimraf_targets(program, words)
     if targets is None:
@@ -9266,6 +9456,9 @@ def _destructive(command: _Command, earlier: list[_Command], values: dict[str, l
         return ("destructive.fs.device-write", f"program 'dd' with '{_shortened(device)}'") if device else None
     if program == "shred" and not all(word in ("--help", "--version") for word in words):
         return "destructive.fs.shred", "program 'shred'"
+    killed = _kills_everything(command, lowered)
+    if killed is not None:
+        return "destructive.proc.kill-all", killed
     deleted = _deleted(command)
     if deleted is None:
         return None
