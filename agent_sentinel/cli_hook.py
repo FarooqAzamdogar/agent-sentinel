@@ -1215,7 +1215,7 @@ def _write_managed(path: Path, hooks: dict[str, Any], python_path: str, python: 
         print("\nWarning: this account can change the installation the hooks run "
               f"({printable(python_path, limit=200)}), so an agent with a write tool could rewrite what the managed "
               "hooks start. Install agent-sentinel where this account cannot write (see \"A hardened install\" in "
-              "the README), and write this file again with that Python.")
+              "GUIDE.md), and write this file again with that Python.")
     _warn_about_python(python_path, python)
     print("\nNext: once the file is in place, take agent-sentinel's entries out of your own settings file (with "
           "both, each call may be checked twice), start a new Claude Code session, and run agent-sentinel doctor: "
@@ -1260,7 +1260,7 @@ def _warn_about_python(python: str, check: PythonCheck) -> None:
     if check.version is None:
         print(f"\nWarning: {shown} cannot import agent_sentinel when started from another folder, so the hooks would "
               'fail, and with "onFailure": "block" Claude Code would block every tool call. Install the package for '
-              f"that Python first ({INSTALL_COMMAND}, run with that Python; see Install in the README).")
+              f"that Python first ({INSTALL_COMMAND}, run with that Python; see Install in GUIDE.md).")
         return
     if not check.isolated:
         print(f"\nWarning: {shown} finds agent_sentinel only in your own site-packages (pip install --user), which "

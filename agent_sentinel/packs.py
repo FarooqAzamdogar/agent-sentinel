@@ -31,7 +31,7 @@ To update a pack: read the server's page for the new version, write the new
 list into tests/pack_tool_lists/NAME.json with its address, version and day,
 give the pack the same three, and let the test say which tools need a
 decision. Decide each from what the page says the tool does, never from its
-name alone. Then update the pack's row in the README.
+name alone. Then update the pack's row in GUIDE.md.
 
 A rule names a tool, not a server. Two packs never name the same tool (a
 test checks it), but a policy with a pack allows a tool of that name from

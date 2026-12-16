@@ -437,7 +437,7 @@ class TheProjectPage(unittest.TestCase):
 
     def test_every_link_is_within_the_page_or_a_full_https_address(self):
         self.assertGreater(len(self.links), 20)  # the search works
-        self.assertIn("#install", self.links)
+        self.assertIn(self.files + "GUIDE.md", self.links)
         self.assertEqual([link for link in self.links if not link.startswith(("#", "https://"))], [])
 
     def test_every_link_to_a_file_of_the_repository_names_a_file_that_is_there(self):
@@ -445,9 +445,63 @@ class TheProjectPage(unittest.TestCase):
         self.assertIn(self.files + "SECURITY.md", to_files)
         for link in to_files:
             with self.subTest(link=link):
-                path = link[len(self.files):]
+                path = link[len(self.files):].split("#", 1)[0]  # the guide's sections: TheShortReadme
                 self.assertNotIn("..", path.split("/"))
                 self.assertTrue((ROOT / path).is_file(), "no such file in the project")
+
+
+def heading_anchors(markdown):
+    """The anchors GitHub gives the headings of a Markdown file: lower case, spaces as "-", other punctuation gone."""
+    text = re.sub(r"(?ms)^ *```.*?^ *```$", "", markdown)
+    anchors, seen = set(), {}
+    for heading in re.findall(r"^#{1,6} +(.+?) *$", text, re.MULTILINE):
+        slug = re.sub(r"[^\w\- ]", "", heading.replace("`", "").strip().lower()).replace(" ", "-")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
+    return anchors
+
+
+class TheShortReadme(unittest.TestCase):
+    """Since 0.66 the README is the short page (what it is, install, a quick start) and GUIDE.md the full one."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        cls.guide = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
+
+    def test_it_stays_short(self):
+        self.assertLess(len(self.readme.split()), 1200)
+        self.assertGreater(len(self.guide.split()), 20 * len(self.readme.split()))
+
+    def test_every_link_into_the_guide_names_one_of_its_headings(self):
+        anchors = heading_anchors(self.guide)
+        self.assertIn("what-the-proxy-does-with-each-mcp-message", anchors)  # the reading works
+        self.assertIn("cursor-experimental", anchors)
+        linked = re.findall(r"/blob/main/GUIDE\.md#([^()\s]+)\)", self.readme)
+        self.assertGreater(len(linked), 10)
+        for anchor in linked:
+            with self.subTest(anchor=anchor):
+                self.assertIn(anchor, anchors)
+
+    def test_every_link_into_the_guide_from_the_other_documents_names_one_of_its_headings(self):
+        anchors = heading_anchors(self.guide)
+        for name in ("ARCHITECTURE.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"):
+            for anchor in re.findall(r"GUIDE\.md#([^()\s]+)\)", (ROOT / name).read_text(encoding="utf-8")):
+                with self.subTest(file=name, anchor=anchor):
+                    self.assertIn(anchor, anchors)
+
+    def test_each_command_it_shows_is_one_the_guide_shows(self):
+        blocks = re.findall(r"(?ms)^```bash\n(.*?)^```$", self.readme)
+        lines = [line for block in blocks for line in block.splitlines() if line.strip()]
+        self.assertGreaterEqual(len(lines), 6)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIn(line, self.guide)
+
+    def test_the_guide_says_where_the_short_page_is(self):
+        self.assertIn("The [README](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/README.md) is the short "
+                      "version", self.guide)
 
 
 if __name__ == "__main__":

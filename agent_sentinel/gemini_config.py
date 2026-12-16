@@ -249,7 +249,7 @@ def install(args: Any) -> int:
                            "returns")
     if args.managed or args.out is not None:
         raise CommandError("--managed and --out are for Claude Code and Cursor; for Gemini CLI an administrator "
-                           "puts the hooks into the system's settings.json by hand (see the README)")
+                           "puts the hooks into the system's settings.json by hand (see GUIDE.md)")
     policy_path = full_path(args.policy)
     policy = load_policy(policy_path)
     if policy is None:

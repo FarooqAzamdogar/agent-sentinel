@@ -564,7 +564,7 @@ class ThePreCommitEntry(CommandTest):
         self.assertEqual(run_cli(*words)[0], 1)  # "the hook must exit nonzero on failure"
 
     def test_the_readme_shows_the_hook_pinned_to_a_commit_and_says_it_has_not_been_run(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "GUIDE.md").read_text(encoding="utf-8")
         hook_id = self.hooks()[0]["id"]
         shown = re.search(r"```yaml\nrepos:\n(?:.+\n)+?```", readme)
         self.assertIsNotNone(shown)

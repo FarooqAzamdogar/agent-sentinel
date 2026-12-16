@@ -206,7 +206,7 @@ class ShowingAndApplying(WrapTest):
                 code, out, err = run_cli("wrap", "--policy", self.policy, *args)
                 self.assertEqual(code, 0, err)
                 self.assertIn("python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git", out)
-                self.assertIn("see Install in the README", out)
+                self.assertIn("see Install in GUIDE.md", out)
                 self.assertNotIn("pip install agent-sentinel", out)
 
     def test_a_leading_tilde_is_the_home_folder(self):

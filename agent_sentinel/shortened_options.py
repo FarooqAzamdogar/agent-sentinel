@@ -29,6 +29,8 @@ KEPT: dict[str, dict[str, str]] = {
     # doctor's --claude-code-version, added in 0.7, made "--c" ambiguous with --config.
     # doctor's --codex-version, added in 0.8, made "--co" ambiguous with --config too.
     "doctor": {"--c": "--config", "--co": "--config"},
+    # report's --timeline, added in 0.65, made "--t" ambiguous with --tool.
+    "report": {"--t": "--tool"},
     "hook claude-code": {"--a": "--audit", "--au": "--audit", "--aud": "--audit", "--audi": "--audit"},
     "hook install": {
         "--au": "--audit", "--aud": "--audit", "--audi": "--audit",

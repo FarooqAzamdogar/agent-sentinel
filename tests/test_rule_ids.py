@@ -431,7 +431,7 @@ class EveryRuleIdIsInTheReadme(unittest.TestCase):
     of a log with nothing to look up, as `hook_failed` did until 0.6.0.
     """
 
-    README = Path(__file__).resolve().parent.parent / "README.md"
+    README = Path(__file__).resolve().parent.parent / "GUIDE.md"
     PACKAGE = Path(__file__).resolve().parent.parent / "agent_sentinel"
     # A rule id written as a constant: RULE_X = "an.id". RULE_INDEX and anything else
     # that is a pattern, not an id, is no word to look up and is left out.
@@ -449,7 +449,7 @@ class EveryRuleIdIsInTheReadme(unittest.TestCase):
                 continue
             checked += 1
             with self.subTest(rule=name):
-                self.assertIn(value, text, f"policy.{name} ({value!r}) is in no line of README.md")
+                self.assertIn(value, text, f"policy.{name} ({value!r}) is in no line of GUIDE.md")
         self.assertGreater(checked, 15)
 
     def test_a_rule_id_any_module_defines_is_named_in_the_readme(self):
@@ -466,7 +466,7 @@ class EveryRuleIdIsInTheReadme(unittest.TestCase):
             self.assertIn(value, found)  # the ones the check was written for
         for value, where in sorted(found.items()):
             with self.subTest(rule=where):
-                self.assertIn(value, text, f"{where} ({value!r}) is in no line of README.md")
+                self.assertIn(value, text, f"{where} ({value!r}) is in no line of GUIDE.md")
 
 
 if __name__ == "__main__":

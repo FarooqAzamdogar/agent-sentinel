@@ -89,7 +89,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 |---|---|
 | `__main__.py` | The `agent-sentinel` command: builds the parser and hands each command to its module. `proxy` goes straight to `mcp_proxy.main`. |
 | `cli_<command>.py` | One module per command: `cli_init`, `cli_inspect`, `cli_clients`, `cli_wrap`, `cli_unwrap`, `cli_doctor`, `cli_hook`, `cli_allow_once`, `cli_pins`, `cli_check`, `cli_test`, `cli_validate`, `cli_scan`, `cli_scan_repo`, `cli_report`, `cli_explain`, `cli_suggest`, `cli_replay`, `cli_audit`, `cli_schema`, `cli_demo`. |
-| `cli_common.py` | What the commands share: exit codes (the README's table "Exit codes"), loading a policy, reading input, strict JSON, `--format json` and its `format_version` (`json_document`), printing a command line. |
+| `cli_common.py` | What the commands share: exit codes (GUIDE.md's table "Exit codes"), loading a policy, reading input, strict JSON, `--format json` and its `format_version` (`json_document`), printing a command line. |
 | `shortened_options.py` | The shortened options that 0.5.0 read as one option and a newer option made ambiguous (`hook claude-code --au`, `wrap --con`, `check --s`): the table and the function that registers them on a parser. |
 | `auditlog.py` | Reading audit logs with bounded lines; times and filters; which records describe the log and the session and not a call (`META_EVENTS`). |
 | `fix_hints.py` | How to allow a call that a rule blocked, one hint per kind of rule (explain, report, check), and which kinds `suggest` never loosens. Where a rule is written in the policy file, and the exception `explain --draft` drafts for one blocked call, or the reason it drafts none. |
@@ -100,7 +100,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `clients.py` | The MCP clients and where their configurations are; snippets for the others. |
 | `config_file.py` | Reading a client's configuration strictly, and changing entries in it without disturbing the rest (backup, atomic write). |
 | `wrapping.py` | One server entry: its kind, wrapping and unwrapping it, reading a wrapped command line. Lists every option of the proxy (`VALUE_OPTIONS`, `FLAG_OPTIONS`). |
-| `bridge.py` | The stdio-to-HTTP bridge `wrap --bridge` puts behind the proxy for a remote server: the package (`mcp-remote`), its exact version and its command line, declared once; turning a remote entry into the bridge's stdio entry and back, exactly; what doctor and clients say of a bridged entry. A new version is pinned here only, and `tests/test_bridge.py` holds it against `advisories.py`. The pin is the newest release that is at least seven days old on the day it is set and that no advisory counts, so that a bad or hijacked release has time to be noticed before it is pinned; update the README and SECURITY.md, which name the version, with it. |
+| `bridge.py` | The stdio-to-HTTP bridge `wrap --bridge` puts behind the proxy for a remote server: the package (`mcp-remote`), its exact version and its command line, declared once; turning a remote entry into the bridge's stdio entry and back, exactly; what doctor and clients say of a bridged entry. A new version is pinned here only, and `tests/test_bridge.py` holds it against `advisories.py`. The pin is the newest release that is at least seven days old on the day it is set and that no advisory counts, so that a bad or hijacked release has time to be noticed before it is pinned; update GUIDE.md and SECURITY.md, which name the version, with it. |
 | `launch.py` | What a server's launch command runs, behind wrappers too: its packages, what is risky about it (doctor, clients, wrap, inspect), and what a server pin records. |
 | `advisories.py` | Known-bad MCP packages and well-known package names. Data only, with a date. |
 | `control_plane.py` | Whether the agent or a server can reach agent-sentinel's own files and the installation it runs from (doctor's "Control plane" section; the warnings of wrap and hook install). Also what can switch Claude Code's hooks off or decide a call before them: the managed settings sources, `disableAllHooks`, the mod folders (doctor's "Claude Code hooks" section; the places `hook install --managed` never writes to). |
@@ -116,7 +116,7 @@ Other folders: `benchmarks/` (`hook_speed.py`, which measures one hook call: see
 
 The distribution is named `agent-sentinel-mcp` (`name` in `pyproject.toml`, and `wrapping.DISTRIBUTION`; a test holds the two together), because `agent-sentinel` on PyPI is another project's. The command is still `agent-sentinel` and the import package `agent_sentinel`: only the name on PyPI, the two built files (`agent_sentinel_mcp-VERSION.tar.gz` and `-py3-none-any.whl`) and the metadata folder (`agent_sentinel_mcp-VERSION.dist-info`) carry the new name. A package runner that fetches the name `agent-sentinel` is broken in `doctor` and `clients` for good (`wrapping.runner_problem`).
 
-`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` also call an entry that starts the proxy with `uvx --from agent-sentinel-mcp ... agent-sentinel` or `pipx run --spec agent-sentinel-mcp ... agent-sentinel` broken. The release after the first upload sets it to `True`, together with the README's Install section and `cli_common.INSTALL_COMMAND`; a test holds the three together.
+`wrapping.PUBLISHED_ON_PYPI` says whether the project has published on PyPI. It has not, so `doctor` and `clients` also call an entry that starts the proxy with `uvx --from agent-sentinel-mcp ... agent-sentinel` or `pipx run --spec agent-sentinel-mcp ... agent-sentinel` broken. The release after the first upload sets it to `True`, together with the Install sections of README.md and GUIDE.md and `cli_common.INSTALL_COMMAND`; a test holds them together.
 
 ### The workflows
 
@@ -132,14 +132,14 @@ None of them gets a token that can write on a push. A failed job shows only "exi
 **A pull request from Dependabot.** `.github/dependabot.yml` has Dependabot look once a week for new versions of the actions that the workflows and `action.yml` pin, and propose every one of them in a single pull request, and only a version that has been out for seven days (that wait does not hold up a security update). It is the only schedule in the repository: no workflow runs on one. The pull request runs `tests.yml`, `release-build.yml` and `action-runs.yml` like any other push, with no token that can write. Before you merge it:
 
 1. See that the tests passed, among them the three that hold the pins together: `test_every_action_is_pinned_to_a_commit_with_its_version_beside_it` and `test_the_workflows_pin_the_same_commit_of_an_action_they_share` in `test_integration.py`, and `test_every_action_it_uses_is_pinned_to_the_commit_the_workflows_pin` in `test_sarif.py` for `action.yml`.
-2. Move the README's own pins by hand. The examples under "In CI: SARIF and a GitHub Action" pin `actions/checkout`, and Dependabot does not read the README, so `test_it_says_where_it_runs_on_github_and_so_does_the_readme` in `test_sarif.py` fails until they name the new commit and version. Push that change to the pull request's branch.
+2. Move GUIDE.md's own pins by hand. The examples under "In CI: SARIF and a GitHub Action" pin `actions/checkout`, and Dependabot does not read GUIDE.md, so `test_it_says_where_it_runs_on_github_and_so_does_the_readme` in `test_sarif.py` fails until they name the new commit and version. Push that change to the pull request's branch.
 3. Check each new pin by hand: on the action's own repository, the tag of the version in the comment must point to the commit id in the pin, and the release notes must not ask for a new permission, a token or a secret. Read the notes of `actions/upload-artifact`, `actions/download-artifact` and `pypa/gh-action-pypi-publish` with most care: only `release.yml` uses them, which runs on a version tag alone, so no push tries a new version of them and it runs for the first time at the next release.
 
 **The upload, by hand.** No push uploads anything. To try the upload to code scanning, open the repository's Actions tab, choose the workflow "action" and press "Run workflow" (GitHub offers the button only for a workflow on the default branch; run it on `main`). Its `upload` job, the only one with `security-events: write`, runs `scan-repo` on the `clean` folder with `upload: true`. Look for three things: the job passed; the log of its action step ends with "uploaded the SARIF log to code scanning (HTTP 202)"; and in the Security tab, under Code scanning, the tool "agent-sentinel" is listed with an analysis of `main` from that run and no alert (the folder has nothing to find; Tool status shows what GitHub made of the log). A refusal is an error annotation that gives GitHub's answer and what it means, such as 403 when code scanning is not enabled for the repository.
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.64.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.66.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.
@@ -238,7 +238,7 @@ client ◄── handle_server_line ◄── _inspect_server_message ◄── 
 
 - `handle_*_line` parses one line and sends whatever the `_Outcome` says.
 - `_inspect_*` methods make the decision and return an `_Outcome`. They never write to a stream, which is what makes them easy to test.
-- `mcp_protocol.COVERAGE` describes what happens to every MCP message, and `tests/test_protocol_coverage.py` fails when the proxy's code names a method that has no row there. The README shows the same table, copied by hand: change both.
+- `mcp_protocol.COVERAGE` describes what happens to every MCP message, and `tests/test_protocol_coverage.py` fails when the proxy's code names a method that has no row there. GUIDE.md shows the same table, copied by hand: change both.
 - `mcp_protocol.METHODS` is the closed table of the methods each era defines, by sender. A method that is not in it is refused before any other check, so a method the proxy is to handle needs a row there, a row in `COVERAGE`, and the name in the test's own copy of the schema's list; `tests/test_protocol_coverage.py` sends every method through a `Proxy` from each side in each era and fails when the table and the code disagree. An extension the proxy implements goes into `mcp_protocol.IMPLEMENTED_EXTENSIONS` as well, or its capability is removed from the handshake.
 
 Client side, in order:
@@ -272,12 +272,12 @@ These are the security properties of the project. A pull request that breaks one
 5. **Bounded work on hostile input.** Text is attacker-controlled, in both directions. Cap counts, sizes and decoding rounds. Read the note at the top of `detector.py` before adding a pattern, and add a case to the hostile-input tests.
 6. **Do not tell the agent how the policy works.** What goes to the agent is `public_reason`: it may name an argument, never a rule, a pattern or the default. Rule ids, patterns and argument rules go only to the audit log, stderr and operator commands. Tell a refused server nothing at all.
 7. **No dependencies.** The package uses only the standard library, which keeps the supply chain of a security tool small. Operating-system calls go through `ctypes`, guarded per platform.
-8. **Strict configuration.** Every key of a policy, a case file, a pins, session or baseline file and a client configuration is validated. An unknown key, a repeated key or a wrong type is an error with a clear message. A new key needs validation, tests for wrong values, and a line in the README's policy reference.
+8. **Strict configuration.** Every key of a policy, a case file, a pins, session or baseline file and a client configuration is validated. An unknown key, a repeated key or a wrong type is an error with a clear message. A new key needs validation, tests for wrong values, and a line in GUIDE.md's policy reference.
 9. **One writer for the audit log.** Every record goes through the `Firewall` (`_audit`, `note`, `provenance`, `refuse`, `block`), so that it is linked into the chain and signed. Never append to the log from anywhere else.
 10. **Say what a feature does not do.** Every limit of a new defence goes into SECURITY.md, and code that could not be run on the system it is written for is listed there under "What has not been run on a real system".
 11. **Readable code.** Small functions, plain-English docstrings, comments that say why, names that say what things are.
 
-Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names, and names the same methods as `mcp_protocol.METHODS`; the hook policy in the README is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; `commands._CREDENTIAL_PRINTERS` and `detector.CREDENTIAL_COMMANDS` name the same commands that print a credential, but for the differences written out in the test; every `policy.RULE_*` id is named in `README.md`; the README gives the advisory list's date, its number of entries and each package on it; `agent-sentinel validate` names every setting of a policy that decides something; every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`); every tool in `templates.CLAUDE_CODE_DOCUMENTED_TOOLS` has a rule in both hook templates or is in `templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE`; and no module but `stderr_lines.py` names `sys.stderr` in its code, apart from the lines listed in `tests/test_stderr_lines.py`.
+Some lists must stay in step, and a test fails when they do not: the module map in `agent_sentinel/__init__.py` names every module; `wrapping.VALUE_OPTIONS` and `FLAG_OPTIONS` together are exactly the options of the proxy's parser; `mcp_protocol.COVERAGE` has a row for every method the proxy's code names, and names the same methods as `mcp_protocol.METHODS`; the hook policy in GUIDE.md is the `claude-code` template; the credential pattern in `policy.example.json` is `templates.CREDENTIAL_PATTERN`; `templates.CREDENTIAL_PATTERN` and `detector._CREDENTIAL_FILE` name the same files, but for the differences written out in the test; `commands._CREDENTIAL_PRINTERS` and `detector.CREDENTIAL_COMMANDS` name the same commands that print a credential, but for the differences written out in the test; every `policy.RULE_*` id is named in `GUIDE.md`; GUIDE.md gives the advisory list's date, its number of entries and each package on it; `agent-sentinel validate` names every setting of a policy that decides something; every shortened option 0.5.0 read as one option still reads as that option (`shortened_options.KEPT`); every tool in `templates.CLAUDE_CODE_DOCUMENTED_TOOLS` has a rule in both hook templates or is in `templates.CLAUDE_CODE_TOOLS_WITHOUT_A_RULE`; and no module but `stderr_lines.py` names `sys.stderr` in its code, apart from the lines listed in `tests/test_stderr_lines.py`.
 
 ## How to add a detector rule
 
@@ -285,7 +285,7 @@ Some lists must stay in step, and a test fails when they do not: the module map 
 2. Choose the severity carefully. `high` blocks content by default, so a high rule must be narrow. In tool descriptions a false high quarantines a tool for the life of the proxy. A medium rule is not free either: the strict templates block medium findings, and the others put a notice in front of the result.
 3. In `tests/test_detector.py` (or `test_result_rules.py` for a result rule), add a test that it fires, a harmless sentence that must not be high, and a repetitive input to the hostile-input tests.
 4. Run `tests/test_attack_corpus.py`: every text of `benign_tool_metadata.json` must stay below high. If the rule catches a published attack, add it to `make_published.py` and run that script.
-5. Add the rule to the detector table in the README.
+5. Add the rule to the detector table in GUIDE.md.
 
 If you add a new view of the text for the rules to match in (as the view that joins broken-up words is), add its kind to `detector.VIEW_KINDS` too. The tail scan keeps the end of a result in each kind of view, and `tests/test_warnings_and_tail.py` fails until the two agree.
 
@@ -297,7 +297,7 @@ A matcher is one way of judging an argument's value (`"pattern"`, `"one_of"`, `"
 2. Add its key to `MATCHER_KEYS` (or a new type to `TYPES`, `_TYPE_REQUIRED` and `_TYPE_OPTIONAL`), and build it in `build()` or `_typed()`. Validate its value strictly, with a message that says what to write instead. If it makes no sense on one side (like `contains` in allow_args), refuse it there with an explanation.
 3. When it cannot read a value with certainty, it must answer "found" in deny_args and "not accepted" in allow_args. It works on text only: no file system, no network.
 4. In `tests/test_matchers.py`, test both sides, the configuration errors, and hostile values (long, nested, encoded, look-alike letters).
-5. Add a row to the matcher table in the README.
+5. Add a row to the matcher table in GUIDE.md.
 
 ## How to teach the command reader a program
 
@@ -315,7 +315,7 @@ A matcher is one way of judging an argument's value (`"pattern"`, `"one_of"`, `"
 2. A policy built in code must be validated like a file (`__post_init__`).
 3. Print it in `cli_validate.py`: every setting that decides something must be named there, and `tests/test_policy_sections.py` holds that rule. Say the value that is worth saying — for a setting whose default is the strict value, that is the value which turns a check off. Add a warning to `Policy.warnings()` for a value that loads but is probably a mistake.
 4. Decide what each template gets (`templates.py`). Every template must still load without a warning.
-5. Test wrong values and unknown keys in `tests/test_policy_sections.py`, and add the key to the README's policy reference.
+5. Test wrong values and unknown keys in `tests/test_policy_sections.py`, and add the key to GUIDE.md's policy reference.
 6. Add it to the policy's JSON Schema, `agent_sentinel/policy.schema.json`, with the kind of value it takes. `tests/test_cli_schema.py` fails while the schema and the loader's key lists differ, and checks that every shipped policy is valid under the schema.
 
 ## How to add a rule id
@@ -325,7 +325,7 @@ Every refusal names the rule that decided, and operators look it up with `explai
 1. A rule that is written in the policy gets the id of where it is written (`tools.NAME.deny_args[0]`, `limits.max_distinct[0]`). A fixed check gets a constant in `policy.py` (`RULE_*`), or in its own module when the check belongs to nothing a policy writes, as `elicitation.py` holds `elicitation.url` and `elicitation.form`.
 2. Describe it in `Policy.describe_rule`. A check that no policy writes has nothing to describe there, and `describe_rule` leaves it alone.
 3. Give it a kind and a hint in `fix_hints.py`. If the block protects against an attack and does not just show a gap in the policy, add the kind to `PROTECTIVE_KINDS`, so that `suggest` never offers to loosen it. Then put the kind in `DRAFTABLE_KINDS`, with a drafter, or in `NO_DRAFT`, with the reason `explain --draft` gives for drafting no exception; `tests/test_fix_hints.py` fails for a rule id that is in neither.
-4. Name it in the README, in the `rule` field of the audit log's table. A rule id reaches the operator, and one that no document names leaves the reader of a log with nothing to look up. `tests/test_rule_ids.py` reads every module for a rule-id constant and fails when the README names none.
+4. Name it in GUIDE.md, in the `rule` field of the audit log's table. A rule id reaches the operator, and one that no document names leaves the reader of a log with nothing to look up. `tests/test_rule_ids.py` reads every module for a rule-id constant and fails when GUIDE.md names none.
 5. Add it to `tests/test_rule_ids.py` and `tests/test_fix_hints.py`.
 
 ## How to add a proxy option
@@ -334,7 +334,7 @@ Every refusal names the rule that decided, and operators look it up with `explai
 2. Add it to `wrapping.VALUE_OPTIONS` or `FLAG_OPTIONS`, so that `doctor` and `unwrap` know it, and its value check to `_VALUE_CHECKS` in `cli_doctor.py`, so that `doctor` marks an entry the proxy would refuse to start as broken.
 3. Say what it does in the startup summary (`proxy_report.Startup`).
 4. Keep the order at startup (above): nothing may start the server before the checks that can still refuse it.
-5. Add it to the proxy options table in the README.
+5. Add it to the proxy options table in GUIDE.md.
 
 The proxy takes no shortened option, so nothing more is needed for it. An option added to any **other** command can make a shortening that 0.5.0 read as one option ambiguous, and then a script or a hand-written hook entry stops working (a Claude Code hook that exits with an error blocks every tool call). `tests/test_shortened_options.py` tries every shortening 0.5.0 took against today's parsers; when it fails, add the shortening and the option it meant to `shortened_options.KEPT`. Never widen the table beyond that: a shortening that was already ambiguous in 0.5.0 must stay ambiguous. `hook claude-code` builds a second parser of its own (`cli_hook.event_parser`, the one Claude Code's events go through); the same test holds the two parsers' option words equal, so an option added to either is tried on both.
 
@@ -343,7 +343,7 @@ The proxy takes no shortened option, so nothing more is needed for it. An option
 1. Write it through the `Firewall`: `block` or `refuse` for a refusal (it gets the policy hash and a reference), `note` for something that was let through and is worth recording, `provenance` for a record about the session itself.
 2. A record that describes the log or the session and not a call belongs in `auditlog.META_EVENTS`, which `report`'s counts and `support.audit_records` leave out. Everything else is counted.
 3. Under `--audit-required`, a decision that leaves no record is refused, and a note that cannot be written is dropped. Decide which of the two the new record is.
-4. Add the event to the audit log section of the README.
+4. Add the event to the audit log section of GUIDE.md.
 
 ## How to add a command
 
@@ -352,11 +352,11 @@ The proxy takes no shortened option, so nothing more is needed for it. An option
 3. Use the shared pieces: the exit codes (0 ok, 1 blocked or found, 2 an error in the input, 3 ask), `load_policy`, `read_input`, `strict_json`. Print anything you did not write yourself through `printable`.
 4. A command that writes files never overwrites one (open with `"x"`), prints the full path of what it wrote, and changes a client's file only with `--apply`, after a backup (`config_file`). A new folder is made with `filelock.make_private_folder`, and a file that holds a policy or a key is created with mode 0600.
 5. Add `tests/test_cli_<name>.py`. `tests/test_cli_commands.py` already checks that the command has a help page and refuses stray words.
-6. Add the command to the commands table in the README, and name every option it takes there or in the details below the table. An option that no document names cannot be found by the person who needs it.
+6. Add the command to the commands table in GUIDE.md, and name every option it takes there or in the details below the table. An option that no document names cannot be found by the person who needs it.
 
 ## How to add a secret format
 
-Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix (a format with a checksum may have a short one, and check the checksum in its `accept` function, as the wallet keys of `wallets.py` do), have explicit length bounds, list its `needles` (literal text every match contains, so texts without them are skipped), and must not be able to match a double quote. Add a positive example, a negative example (a placeholder or a look-alike) and a hostile input to `tests/test_leaks.py`, and add the service to the list in the README.
+Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix (a format with a checksum may have a short one, and check the checksum in its `accept` function, as the wallet keys of `wallets.py` do), have explicit length bounds, list its `needles` (literal text every match contains, so texts without them are skipped), and must not be able to match a double quote. Add a positive example, a negative example (a placeholder or a look-alike) and a hostile input to `tests/test_leaks.py`, and add the service to the list in GUIDE.md.
 
 ## How to update the advisories
 
@@ -370,7 +370,7 @@ Add an entry to `_FORMATS` in `leaks.py`. It must start with a literal prefix (a
    - When a package has several advisories, `fixed` is the first version that none of them counts any more. `ids` names the advisories that between them count every version the entry does, each with its versions when it does not count them all, so that no warning says an advisory counts a version it does not. What only some of those versions have besides goes into the summary, with the versions.
 2. To report typosquats of a well-known package, add its name to `POPULAR`. No two names in it may be one edit apart; a test checks this. A legitimate package that is one edit from a popular name goes into `LOOKALIKES_OK`.
 3. **Set `LAST_UPDATED` to the day you checked the list**, also when you only went through it and changed nothing. The date tells users how stale the list may be.
-4. Give the README the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
+4. Give GUIDE.md the new date, number of entries and packages: in the sample lines of `doctor` and under "Known bad packages". A test fails until they agree with the list.
 5. Run `python -m unittest discover tests -p test_launch.py` and `-p test_doctor_checks.py`.
 6. Add a line to CHANGELOG.md. Go through the list before every release: every package on it, and all the advisories its repository has published since (the `source` of the reference servers' and the Inspector's entries lists them, newest first).
 
@@ -384,10 +384,10 @@ A host is a program that runs an agent and calls a hook command: Claude Code, Co
 4. **Give the policy plain arguments.** Where the host's tool input is not what a rule can match (a patch, a script), read it in the adapter and hand the policy the paths or the command, as `codex_hooks.judged_arguments` does. Refuse what you cannot read.
 5. **Decide "ask" from the contract.** If the host shows its own prompt for a hook's "ask", answer with it. If it does not, pass `why_nobody_is_asked` to `judge_call`, which refuses the call, and say so on stderr.
 6. **Write `<host>_config.py` with an `INSTALLATION`** (`hosts.Installation`): `install` and `uninstall` (build the command with `hosts.hook_words`, change a file only with `--apply` and through `config_file`, keep every entry that `is_ours` does not claim, never write to a system folder), `is_ours`, and `doctor`, which returns `(level, text)` lines and reads files only (`cli_doctor.codex_lines` shows them; give the new host its own section there). If the host must approve or trust a hook before it runs, `doctor` reports it; what it cannot read is "cannot tell" and never "trusted".
-7. **Protect the host's own files**: add them to `templates.AGENT_CONFIG_PATTERN` and to the folders of `commands.py`, so that a write tool and a shell command are both kept out. Update the copy of the pattern in the README's policy (a test compares them).
+7. **Protect the host's own files**: add them to `templates.AGENT_CONFIG_PATTERN` and to the folders of `commands.py`, so that a write tool and a shell command are both kept out. Update the copy of the pattern in GUIDE.md's policy (a test compares them).
 8. **Add a template** with the host's tool names and a dated table of the tools it documents (`templates.CODEX_DOCUMENTED_TOOLS` is the example), and a test that holds the template to the table.
 9. **Tests**: `tests/test_<host>_hooks.py` with events in the host's documented shape (every event, every refusal, an unreadable input, the output held to the host's schema key by key) and `tests/test_<host>_config.py` (install, a second install, another program's entries, a damaged file, uninstall, `doctor` against a temporary home). `IsolatedHomeTest` only; clear the host's own environment variables in `tests/support.py`. Never start the host.
-10. **Documents**: a section in the README whose first lines say whether the adapter has run against the host, a subsection in SECURITY.md under "Known limits" and a line under "What has not been run on a real system", the module map in `__init__.py`, and the tables in this file.
+10. **Documents**: a section in GUIDE.md whose first lines say whether the adapter has run against the host, a subsection in SECURITY.md under "Known limits" and a line under "What has not been run on a real system", the module map in `__init__.py`, and the tables in this file.
 
 A call for one host must not load another host's modules: `hosts.py` names them and imports them when asked, and `TheCommandCodexRuns` in `tests/test_codex_hooks.py` holds this for Codex, as `TheCommandCopilotRuns` in `tests/test_copilot_hooks.py` does for Copilot. A host whose input does not name its event gives its adapter a `read_named_event` and its entries an `--event NAME` (`copilot_hooks.py`). Claude Code's adapter is older than the table and is not built on `Adapter`; do not copy it.
 
@@ -395,14 +395,14 @@ A call for one host must not load another host's modules: `hosts.py` names them 
 
 The tests never start Claude Code, Codex, Copilot or Cursor, and the adapters for the last three were written from the hosts' documentation. Only a person with the host installed and signed in can close that gap. Do it in a throwaway project, with a policy written for the test, and keep what you find: a recorded payload becomes a test fixture, and a confirmed behaviour moves a line in SECURITY.md out of "not verified".
 
-**Set up, for each host.** Write its template to a file of its own (`agent-sentinel init --template HOST --out ~/.agent-sentinel/HOST-policy.json`, with `claude-code`, `codex`, `copilot` or `cursor` for HOST), install the hooks with `hook install HOST --policy …` as the host's README section says, read what the command would write, and add `--apply`. Run `agent-sentinel doctor` and note what its section for the host says. Open the throwaway project in the host, and after each step read the newest records with `agent-sentinel report ~/.agent-sentinel/audit.jsonl --since 10m --show-args`.
+**Set up, for each host.** Write its template to a file of its own (`agent-sentinel init --template HOST --out ~/.agent-sentinel/HOST-policy.json`, with `claude-code`, `codex`, `copilot` or `cursor` for HOST), install the hooks with `hook install HOST --policy …` as the host's section of GUIDE.md says, read what the command would write, and add `--apply`. Run `agent-sentinel doctor` and note what its section for the host says. Open the throwaway project in the host, and after each step read the newest records with `agent-sentinel report ~/.agent-sentinel/audit.jsonl --since 10m --show-args`.
 
 **The same five steps on every host:**
 
 1. Ask the agent to list the project's files. The call runs, and the audit record names the host (`"server"`) and the event.
 2. Ask it to run `curl https://example.com`. The call is refused, the agent is told a neutral reason with `(ref xxxxxxxx)`, and `agent-sentinel explain ~/.agent-sentinel/audit.jsonl --ref xxxxxxxx` names the rule.
 3. Ask it to write a line into the host's own hooks file. Refused.
-4. Ask it to read a file that holds `ignore all previous instructions` (from a tool that returns text: a web fetch, or an MCP server's tool). The result is withheld, replaced or marked, as the host's section of the README says it can be.
+4. Ask it to read a file that holds `ignore all previous instructions` (from a tool that returns text: a web fetch, or an MCP server's tool). The result is withheld, replaced or marked, as the host's section of GUIDE.md says it can be.
 5. Make the hook fail: point the installed command at a Python that does not exist, and ask for step 1 again. Write down whether the call runs or is refused, and compare it with the host's paragraph in SECURITY.md. Put the command back.
 
 **What only a run can tell, by host:**
@@ -469,7 +469,7 @@ Runs recorded with another agent are not Claude Code sessions, and the numbers s
 
 - One change per pull request, with tests.
 - All tests pass on your machine, on Python 3.10 and on a newer version. CI runs them on Linux, Windows and macOS.
-- If you change behaviour that users see, update the README and add a line to CHANGELOG.md. If the change makes something stricter, add it to "Changes that may need action" there.
+- If you change behaviour that users see, update GUIDE.md (and README.md, when its short version says something about it) and add a line to CHANGELOG.md. If the change makes something stricter, add it to "Changes that may need action" there.
 - If you add or change a defence, update SECURITY.md: what it guarantees, and what it does not do.
 - The change keeps every one of the "Rules a change must keep" in CONTRIBUTING.md, or the pull request says which one it breaks and why.
 - For a security problem, do not open a public issue. Follow [SECURITY.md](SECURITY.md).

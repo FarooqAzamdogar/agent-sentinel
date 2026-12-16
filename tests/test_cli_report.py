@@ -153,6 +153,39 @@ class WhatIsShown(TempFolderTest):
         self.assertNotIn("Next:", run_cli("report", allowed)[1])
         self.assertNotIn("Next:", run_cli("report", audit, "--format", "json")[1])
 
+    def test_the_timeline_lists_the_last_records_in_order_one_line_each(self):
+        # 0.65: what happened, in the order it happened, for a person reading a session back.
+        records = [record("read_file", "allow", time=f"2026-11-18T10:00:0{n}+00:00") for n in range(3)]
+        records.append(record("send_email", "block", time="2026-11-18T10:00:05+00:00", rule="flows[0]",
+                              ref="7f3a9c21", reason="r\x1b[31m", session="s1"))
+        audit = self.write_log("audit.jsonl", records)
+        code, out, err = run_cli("report", audit, "--timeline")
+        self.assertEqual(code, 0, err)
+        lines = [line for line in out.splitlines() if line.startswith("  2026-")]
+        self.assertEqual(len(lines), 4, out)
+        self.assertIn("Timeline: all 4 matching records, oldest first", out)
+        self.assertTrue(lines[0].startswith("  2026-11-18T10:00:00+00:00  allow"))
+        self.assertIn("block       call  send_email: r", lines[-1])
+        self.assertIn("[flows[0]; ref 7f3a9c21; session s1]", lines[-1])
+        self.assertTrue(out.isascii() and "\x1b" not in out)
+        code, out, _ = run_cli("report", audit, "--timeline", "2", "--tool", "read_*")
+        self.assertIn("Timeline: the last 2 of 3 matching records, oldest first", out)
+        self.assertIn("Filter: tool read_*", out)
+        self.assertNotIn("send_email", out)
+
+    def test_the_timeline_in_json_and_its_limits(self):
+        audit = self.write_log("audit.jsonl", [record("read_file", "allow"), record("send_email", "block")])
+        document = json.loads(run_cli("report", audit, "--timeline", "--format", "json")[1])
+        self.assertEqual([entry["tool"] for entry in document["timeline"]], ["read_file", "send_email"])
+        self.assertNotIn("timeline", json.loads(run_cli("report", audit, "--format", "json")[1]))
+        for options, said in ((["--timeline", "--follow"], "give one of the two"),
+                              (["--timeline", "10001"], "at most 10000")):
+            with self.subTest(options=options):
+                code, _, err = run_cli("report", audit, *options)
+                self.assertEqual(code, 2)
+                self.assertIn(said, err)
+        self.assertEqual(run_cli("report", audit, "--timeline", "0")[0], 2)
+
     def test_a_block_shows_the_mcp_method_and_the_trace_and_json_has_the_policy_too(self):
         trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
         proxied = record(rule="deny_args[0]", ref="7f3a9c21", server="files", mcp_method="tools/call", trace=trace,

@@ -267,7 +267,7 @@ def install(args: Any) -> int:
                            "returns")
     if args.managed or args.out is not None:
         raise CommandError("--managed and --out are for Claude Code and Cursor; for Qwen Code an administrator puts "
-                           "the hooks into the system's settings.json by hand (see the README)")
+                           "the hooks into the system's settings.json by hand (see GUIDE.md)")
     python = os.path.abspath(sys.executable)
     check_python(python)
     policy_path = full_path(args.policy)
@@ -451,7 +451,7 @@ def _warn_about_python(python: str, check: Any) -> None:
     if check.version is None:
         print(f"\nWarning: {shown} cannot import agent_sentinel when started from another folder, so the hooks would "
               f"fail, and with \"{ON_FAILURE}\": \"{BLOCK}\" Qwen Code then denies every tool call. Install the "
-              f"package for that Python first ({INSTALL_COMMAND}, run with that Python; see Install in the README).")
+              f"package for that Python first ({INSTALL_COMMAND}, run with that Python; see Install in GUIDE.md).")
         return
     if not check.isolated:
         print(f"\nWarning: {shown} finds agent_sentinel only in your own site-packages (pip install --user), which "

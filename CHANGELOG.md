@@ -2,6 +2,25 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.66.0 (2026-12-16)
+
+This release splits the documentation into a short page and a full guide. No code behaves differently, and everything written by 0.65.0 keeps working.
+
+### Documentation
+
+- **The README is now the short version**: what agent-sentinel does, how to install it (with the warning about the PyPI names), a quick start for the Claude Code hooks and for an MCP client, the main features with a link to each one's section, and the status. It is also the page PyPI will show.
+- **GUIDE.md is the full reference** that the README was until 0.65: every host's setup, the policy reference, the commands, the exit codes and the limits of each check. The text is unchanged apart from its title and a first line that points back to the README. ARCHITECTURE.md, CONTRIBUTING.md, SECURITY.md, the website's footer and every message of a command that named the README (`scan-repo`'s "Next:" line, `replay`'s limits, the hints to a hardened install and to Install) now name GUIDE.md.
+- Tests check that the README stays short, that every link from it into the guide names one of the guide's headings, and that each command it shows is one the guide shows.
+
+## 0.65.0 (2026-12-15)
+
+This release lets `report` read a session back in order. Everything written by 0.64.0 keeps working.
+
+### New
+
+- **`report --timeline [N]`**: the last N records the filters choose (default 100, at most 10,000), oldest first, one line each: time, action, event, tool, reason, and the rule, reference, server and session. With `--format json` they are under `"timeline"`. Like the rest of `report`, it reads the log once, keeps only what it shows, and prints every field as printable text.
+  The shortened `--t`, which meant `--tool` before, still does.
+
 ## 0.64.0 (2026-12-15)
 
 This release has the commands people run by hand say what to do next. Their JSON and SARIF output is unchanged, and everything written by 0.63.0 keeps working.
@@ -100,7 +119,7 @@ This release has the command reader see the deletes and programs a review of it 
 
 ### New
 
-- **`destructive.infra.delete`**: `terraform destroy`, `kubectl delete`, `helm uninstall`, `docker system prune`, `aws s3 rm --recursive`, `pulumi destroy`, `gcloud projects delete`, `az group delete` and the like (README, [Destructive commands](README.md#destructive-commands)).
+- **`destructive.infra.delete`**: `terraform destroy`, `kubectl delete`, `helm uninstall`, `docker system prune`, `aws s3 rm --recursive`, `pulumi destroy`, `gcloud projects delete`, `az group delete` and the like (README, [Destructive commands](GUIDE.md#destructive-commands)).
 - **`destructive.db.drop`**: a `DROP DATABASE`, `DROP SCHEMA`, `DROP TABLE` or `TRUNCATE` given to `psql`, `mysql`, `sqlite3` and other clients on the line.
 - **More programs**: `composer require`, `poetry add`, `dotnet add package` and `dotnet tool install` are `install`; `hyperfine`, `nodemon --exec` and `capsh -- -c` run the command text they are given, and `ssh-agent` and `dotenv` run the program after their options.
 

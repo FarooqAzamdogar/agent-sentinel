@@ -713,7 +713,7 @@ def _warn_about_python(python: str, check: PythonCheck) -> None:
     if check.version is None:
         print(f"\nWarning: {shown} cannot import agent_sentinel when started from another folder, so the wrapped "
               f"servers would not start. Install the package for that Python ({INSTALL_COMMAND}, run with that "
-              "Python; see Install in the README) before you restart the client.")
+              "Python; see Install in GUIDE.md) before you restart the client.")
         return
     if not check.isolated:
         print(f"\nWarning: {shown} finds agent_sentinel only in your own site-packages (pip install --user), which "

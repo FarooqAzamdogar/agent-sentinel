@@ -605,7 +605,7 @@ def _warn_about_python(python: str, check: Any) -> None:
         print(f"\nWarning: {shown} cannot import agent_sentinel when started from another folder, so the hooks would "
               f"fail, and with \"{ON_FAILURE}\": \"{BLOCK}\" Codex {version_text(ON_FAILURE_SINCE)} and later block "
               f"every tool call. Install the package for that Python first ({INSTALL_COMMAND}, run with that "
-              "Python; see Install in the README).")
+              "Python; see Install in GUIDE.md).")
         return
     if not check.isolated:
         print(f"\nWarning: {shown} finds agent_sentinel only in your own site-packages (pip install --user), which "

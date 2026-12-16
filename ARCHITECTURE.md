@@ -2,7 +2,7 @@
 
 This document shows how agent-sentinel works from end to end, and states what it must do (a software
 requirements specification, SRS). The diagrams are written in Mermaid, which GitHub draws in place.
-The README is the reference for every option; this document is the map.
+[GUIDE.md](GUIDE.md) is the reference for every option, and GUIDE.md the short version; this document is the map.
 
 Contents
 
@@ -145,8 +145,8 @@ sequenceDiagram
     P-->>C: checked result (or withheld, with the reason)
 ```
 
-Every other MCP message has a row in the README's table
-([What the proxy does with each MCP message](README.md#what-the-proxy-does-with-each-mcp-message)):
+Every other MCP message has a row in GUIDE.md's table
+([What the proxy does with each MCP message](GUIDE.md#what-the-proxy-does-with-each-mcp-message)):
 tool, prompt and resource lists are scanned and pinned; requests from the server (sampling, elicitation,
 roots) are checked against `server_requests`; methods outside the known protocol revisions are refused.
 
@@ -172,7 +172,7 @@ sequenceDiagram
     Note over A,K: After the call, PostToolUse sends the result: it is scanned for injection and secrets, and the session is marked (for example "has read untrusted text"), so a later call that sends data out can be asked about.
 ```
 
-If the hook cannot run or cannot read the event, it fails closed where the host allows it; the README
+If the hook cannot run or cannot read the event, it fails closed where the host allows it; GUIDE.md
 section of each host says how that host behaves.
 
 ## 6. The life of a tool definition (pins and rug pulls)
@@ -255,7 +255,7 @@ flowchart LR
 
 ## 9. Functional requirements
 
-Each requirement names where it is tested. "Shall" is a requirement; the README gives the details.
+Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gives the details.
 
 ### 9.1 Deciding tool calls
 
@@ -330,9 +330,9 @@ Each requirement names where it is tested. "Shall" is a requirement; the README 
 - **Not a sandbox.** It decides what the agent asks to do; it does not isolate a process. Use it with a
   container or VM when the agent runs untrusted code (`proxy --contain` and `--sandbox` add some
   isolation for MCP servers).
-- **Only what it is shown.** A hook sees what the host sends at the events it supports (see the README's
+- **Only what it is shown.** A hook sees what the host sends at the events it supports (see GUIDE.md's
   table of events per host). An action the host does not report is not seen.
 - **Rules, not a model.** Detection is by rules and parsing, chosen so that verdicts are repeatable and
   the tool can run offline. A rule can miss a new trick; report one through SECURITY.md.
-- **No compliance claims.** The README maps checks to OWASP and MITRE ATLAS entries for orientation only.
+- **No compliance claims.** GUIDE.md maps checks to OWASP and MITRE ATLAS entries for orientation only.
 - **No hosted service.** There is no dashboard or web server; reports are files and command output.

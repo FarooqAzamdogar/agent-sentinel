@@ -455,7 +455,7 @@ class ThePackage(unittest.TestCase):
     def test_the_documented_imports_work(self):
         """Every import line the README and the examples show."""
         lines = set()
-        for path in (ROOT / "README.md", *sorted((ROOT / "examples").glob("*.py"))):
+        for path in (ROOT / "README.md", ROOT / "GUIDE.md", *sorted((ROOT / "examples").glob("*.py"))):
             lines.update(re.findall(r"^\s*(from agent_sentinel[\w.]* import [\w, ]+)", path.read_text(encoding="utf-8"),
                                     re.MULTILINE))
         self.assertGreaterEqual(len(lines), 5)
