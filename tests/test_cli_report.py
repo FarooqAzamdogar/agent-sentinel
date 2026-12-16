@@ -186,6 +186,33 @@ class WhatIsShown(TempFolderTest):
                 self.assertIn(said, err)
         self.assertEqual(run_cli("report", audit, "--timeline", "0")[0], 2)
 
+    def test_the_timeline_reads_the_log_named_after_it_and_refuses_options_it_does_not_print(self):
+        # 0.67: "report --timeline LOG" took the log for N.
+        audit = self.write_log("audit.jsonl", [record(tool="read_file"), record(tool="send_email", action="allow")])
+        code, out, err = run_cli("report", "--timeline", audit)
+        self.assertEqual(code, 0, err)
+        self.assertIn("send_email", out)
+        self.assertEqual(run_cli("report", "--timeline", "1", audit)[0], 0)
+        code, _, err = run_cli("report", audit, "--timeline", "x.jsonl")
+        self.assertEqual(code, 2)
+        self.assertIn("must be a whole number", err)
+        code, _, err = run_cli("report")
+        self.assertEqual(code, 2)
+        self.assertIn("report needs the audit log", err)
+        for options in (["--last", "5"], ["--by", "server"]):
+            with self.subTest(options=options):
+                code, _, err = run_cli("report", audit, "--timeline", *options)
+                self.assertEqual(code, 2)
+                self.assertIn("which --timeline does not print", err)
+                self.assertEqual(run_cli("report", audit, "--timeline", *options, "--format", "json")[0], 0)
+
+    def test_the_next_line_needs_a_block_with_a_reference(self):
+        # 0.67: a block written without "ref" (an older version, another program) has none to explain.
+        audit = self.write_log("noref.jsonl", [record(tool="read_file")])
+        self.assertNotIn("Next: explain one", run_cli("report", audit)[1])
+        audit = self.write_log("ref.jsonl", [record(tool="read_file", ref="7f3a9c21")])
+        self.assertIn("Next: explain one", run_cli("report", audit)[1])
+
     def test_a_block_shows_the_mcp_method_and_the_trace_and_json_has_the_policy_too(self):
         trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
         proxied = record(rule="deny_args[0]", ref="7f3a9c21", server="files", mcp_method="tools/call", trace=trace,

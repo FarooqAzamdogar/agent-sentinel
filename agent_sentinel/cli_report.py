@@ -77,8 +77,8 @@ MAX_APPROVER_NAMES = 16
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("audit", help="the audit log (JSON lines)")
-    parser.add_argument("--last", type=non_negative_int, default=10,
+    parser.add_argument("audit", nargs="?", help="the audit log (JSON lines)")
+    parser.add_argument("--last", type=non_negative_int, default=None,
                         help="how many recent blocks to list (default 10); 0 shows the counts only, "
                              "without blocks or reasons")
     choose = parser.add_argument_group("which records count")
@@ -92,10 +92,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     choose.add_argument("--since", metavar="WHEN", help="only records from this time on")
     choose.add_argument("--until", metavar="WHEN", help="only records up to this time")
     show = parser.add_argument_group("what is shown")
-    show.add_argument("--by", choices=("tool", "server"), default="tool", help="group the calls table (default tool)")
+    show.add_argument("--by", choices=("tool", "server"), default=None, help="group the calls table (default tool)")
     show.add_argument("--show-args", action="store_true", help="also show the arguments of the blocked calls")
     show.add_argument("--format", choices=("text", "json"), default="text", help="output format (default text)")
-    show.add_argument("--timeline", type=positive_int, nargs="?", const=DEFAULT_TIMELINE, metavar="N",
+    show.add_argument("--timeline", type=_timeline_count, nargs="?", const=DEFAULT_TIMELINE, metavar="N",
                       help=f"list the last N matching records in the order they were written, one line each, "
                            f"instead of the counts (default {DEFAULT_TIMELINE}, at most {MAX_TIMELINE})")
     show.add_argument("--follow", action="store_true",
@@ -105,18 +105,35 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 # report --timeline (since 0.65): how many records it lists by default, and at most.
 DEFAULT_TIMELINE = 100
 MAX_TIMELINE = 10_000
+DEFAULT_LAST = 10
+
+
+def _timeline_count(text: str) -> int | str:
+    """--timeline's N; a value that is not a number is kept as text: `report --timeline audit.jsonl` names the log
+    there (since 0.67), and run() reads it so."""
+    return positive_int(text) if text.strip().isdigit() else text
 
 
 def run(args: argparse.Namespace) -> int:
     chosen = record_filter(args)
     timeline = getattr(args, "timeline", None)
+    if isinstance(timeline, str):  # "report --timeline audit.jsonl": the log, after an --timeline without N
+        if args.audit is not None:
+            raise CommandError(f"--timeline: must be a whole number, got {printable(timeline, limit=80)!r}")
+        args.audit, timeline = timeline, DEFAULT_TIMELINE
+    if args.audit is None:
+        raise CommandError("report needs the audit log: agent-sentinel report AUDIT_LOG")
+    if timeline is not None and args.format == "text" and (args.last is not None or args.by is not None):
+        raise CommandError("--last and --by shape the counts and the blocks, which --timeline does not print: leave "
+                           "them out, or add --format json")
     if timeline is not None and args.follow:
         raise CommandError("--timeline lists what the log holds and --follow watches it for more: give one of the two")
     if timeline is not None and timeline > MAX_TIMELINE:
         raise CommandError(f"--timeline lists at most {MAX_TIMELINE} records")
     if args.follow:
         return follow(args.audit, chosen, args.show_args, args.format, stop=lambda: False, sleep=time.sleep)
-    summary = summarize(args.audit, chosen, args.by, args.last, timeline=timeline or 0)
+    summary = summarize(args.audit, chosen, args.by or "tool", DEFAULT_LAST if args.last is None else args.last,
+                        timeline=timeline or 0)
     if args.format == "json":
         print(json_document(_as_json(summary, args.show_args)))
     elif timeline is not None:
@@ -393,9 +410,12 @@ def print_summary(summary: Summary, show_args: bool) -> None:
             print(f"  {_block_line(record)}")
             if show_args and "args" in record:
                 print(f"      args: {_args_text(record)}")
-        # 0.64: what to do next. The reference is on each line above.
-        print(f"\nNext: explain one in full: agent-sentinel explain {shown_path(summary.path)} --ref REF (each block "
-              "above names its ref); with --policy POLICY --draft it prints the narrowest rule that would allow it")
+        # 0.64: what to do next. The reference is on each line above (since 0.67, only when a line names one: a
+        # record of an older version, or of another program, may have none).
+        if any(record.get("ref") for record in summary.blocked):
+            print(f"\nNext: explain one in full: agent-sentinel explain {shown_path(summary.path)} --ref REF (each "
+                  "block above names its ref); with --policy POLICY --draft it prints the narrowest rule that would allow "
+                  "it")
 
 
 def _print_table(title: str, table: _Table, first_column: str, columns: tuple[str, ...]) -> None:

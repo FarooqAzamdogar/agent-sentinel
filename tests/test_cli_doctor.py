@@ -206,6 +206,15 @@ class Classification(DoctorTest):
         code, out, _ = self.doctor(self.config({"plain": {"command": "npx", "args": ["x@1.0.0"]}}), json_output=True)
         self.assertNotIn("Next:", out)
 
+    def test_a_configuration_it_cannot_read_is_not_called_empty(self):
+        # 0.67: an unreadable file may hold servers, so "no MCP server is configured" is not said after a [fail].
+        broken = self.folder / "broken.json"
+        broken.write_text("{ this is not json", encoding="utf-8")
+        code, out, _ = self.doctor(broken)
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot be read", out)
+        self.assertNotIn("no MCP server is configured", out)
+
     def test_monitor_mode_is_not_protection(self):
         code, out, _ = self.doctor(self.config({"watching": self.wrapped("watching", "--monitor")}))
         self.assertEqual(code, 1)

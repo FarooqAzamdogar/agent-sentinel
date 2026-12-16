@@ -1153,6 +1153,11 @@ _NEXT_WRAP_AND_ASK = (
 # The same step for a policy that asks nothing (init --no-ask): there is nobody to ask.
 NEXT_WRAP_WITHOUT_ASKING = "Protect a client: agent-sentinel wrap --client claude-desktop --policy {policy}"
 
+# The keys of an argument entry whose values are compared with an argument, never actions: without_asking leaves an
+# "ask" there as it is (tests/test_cli_init.py holds it to matchers.MATCHER_KEYS).
+COMPARED_KEYS = ("pattern", "contains", "one_of", "starts_with", "ends_with")
+
+
 def without_asking(policy: dict[str, Any]) -> dict[str, Any]:
     """The policy with every question turned into a refusal, for runs where nobody can answer (since 0.63).
 
@@ -1160,9 +1165,10 @@ def without_asking(policy: dict[str, Any]) -> dict[str, Any]:
     an "ask" there is refused anyway, depending on the mode the host runs in. Written as "block", the
     policy says so itself, the refusal carries the rule that made it, and `validate` and a review read what
     happens. Every value "ask" of a key (a tool's action, a deny_args entry's, a flow's, a server request's,
-    the default) becomes "block"; a command section's ask_classes join its deny_classes, and a command it
-    cannot read is refused ("unreadable": "block", where the section would ask). Changed in place and
-    returned.
+    the default) becomes "block", but not a value an argument is compared with (COMPARED_KEYS, since 0.67);
+    a tool rule's command section has its ask_classes join its deny_classes, and a command it cannot read is
+    refused ("unreadable": "block", where the section would ask); an annotations_action without "other",
+    which would ask, gets "other": "block" (since 0.67). Changed in place and returned.
     """
     def visit(value: Any) -> None:
         if isinstance(value, list):
@@ -1172,11 +1178,17 @@ def without_asking(policy: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(value, dict):
             return
         for key, item in value.items():
+            if key in COMPARED_KEYS:
+                continue
             if item == "ask":
                 value[key] = "block"
             else:
                 visit(item)
-        section = value.get("command")
+
+    visit(policy)
+    tools = policy.get("tools")
+    for rule in tools.values() if isinstance(tools, dict) else ():
+        section = rule.get("command") if isinstance(rule, dict) else None
         if isinstance(section, dict):
             asked = section.pop("ask_classes", None) or []
             if asked:
@@ -1184,8 +1196,9 @@ def without_asking(policy: dict[str, Any]) -> dict[str, Any]:
                 denied.extend(name for name in asked if name not in denied)
             if section.get("unreadable", "ask") == "ask":
                 section["unreadable"] = "block"
-
-    visit(policy)
+    annotations = policy.get("annotations_action")
+    if isinstance(annotations, dict):
+        annotations.setdefault("other", "block")
     return policy
 
 

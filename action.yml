@@ -221,7 +221,9 @@ runs:
 
 
         MAX_SUMMARY_ROWS = 50  # findings listed on the job's summary page (without the upload)
-        SUMMARY_ESCAPED = set("&<>|`[]*_~@\\#!")  # what Markdown or HTML would read, written as character references
+        # What Markdown or HTML would read, written as character references; since 0.67 also ":" and "." (GitHub
+        # turns a bare "https://..." or "www...." into a link) and "$" (math).
+        SUMMARY_ESCAPED = set("&<>|`[]*_~@\\#!:.$")
 
 
         def cell(text):
