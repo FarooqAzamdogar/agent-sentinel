@@ -348,6 +348,62 @@ def labels_from_annotations(annotations: Any) -> frozenset[str]:
     return frozenset(labels)
 
 
+# Words of a tool's name that say the tool changes something (0.69). readOnlyHint is the server's claim: a tool
+# named run_pipeline or delete_file that claims it only reads is not taken at its word where the claim would
+# loosen a decision (annotations_action, init --trust-annotations). The first word of the name found in either
+# list decides, so a server's or a host's prefix comes first and is passed over: "circleci_rerun_workflow"
+# changes something, "github_get_run" and "dry_run" only read. A reading word joined to a changing one by
+# "and" or "or" changes ("search_and_replace", "get_or_create_branch"), and Claude Code's "mcp__SERVER__"
+# before a tool's name is left out, as the server's name may hold any word ("mcp__cloud-run__list_services"). (After the CircleCI MCP server's advisory
+# GHSA-8xjg-jpfh-5257 of 2026-12-09: tools that run pipelines were not annotated as changing anything.)
+_CHANGE_WORDS = frozenset({
+    "add", "append", "apply", "approve", "archive", "assign", "ban", "block", "cancel", "charge", "checkout",
+    "clear", "click", "close", "commit", "create", "del", "delete", "deploy", "destroy", "disable", "dispatch",
+    "drag", "drop", "edit", "email", "enable", "erase", "evaluate", "exec", "execute", "fill", "flush", "fork",
+    "format", "grant", "import", "init", "insert", "install", "invite", "invoke", "kill", "launch", "lock", "mark",
+    "merge", "migrate", "modify", "move", "mv", "notify", "overwrite", "patch", "pay", "press",
+    "post", "publish", "purge", "push", "put", "reboot", "refund", "reject", "release", "remove", "rename",
+    "replace", "reply", "rerun", "reset", "restart", "revert", "revoke", "rm", "rollback", "run", "save", "scale",
+    "send", "set", "shutdown", "spawn", "start", "stop", "store", "submit", "sync", "terminate", "transfer",
+    "trigger", "truncate", "type", "unblock", "uninstall", "unlock", "update", "upgrade", "upload", "upsert",
+    "wipe", "write",
+})
+_READ_WORDS = frozenset({
+    "browse", "can", "check", "count", "describe", "diff", "download", "dry", "explain", "fetch", "find", "get",
+    "has",
+    "inspect", "is", "list", "look", "lookup", "plan", "preview", "query", "read", "search", "show", "stat",
+    "status", "validate", "view", "watch",
+})
+_NAME_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
+MAX_NAME_WORDS = 32
+
+
+def change_word(tool: Any) -> str | None:
+    """The word of a tool's name that says it changes something ("run" in run_pipeline, "delete" in deleteFile),
+    or None: no such word, or a word that says it reads comes first."""
+    if not isinstance(tool, str):
+        return None
+    if tool.startswith("mcp__") and tool.count("__") >= 2:
+        tool = tool.split("__", 2)[2]
+    words = [found.group().lower() for _, found in zip(range(MAX_NAME_WORDS), _NAME_WORD.finditer(tool))]
+    for at, word in enumerate(words):
+        if word in _READ_WORDS:
+            # "search_and_replace": a reading word joined to a changing one
+            joined = (later for joint, later in zip(words[at + 1:], words[at + 2:])
+                      if joint in ("and", "or") and later in _CHANGE_WORDS)
+            return next(joined, None)
+        if word in _CHANGE_WORDS:
+            return word
+    return None
+
+
+def claims_read_only(tool: Any, annotations: Any) -> bool:
+    """Whether the server's annotations say the tool only reads (readOnlyHint true, destructiveHint not true)
+    and its name does not say otherwise (change_word)."""
+    return (isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+            and annotations.get("destructiveHint") is not True and change_word(tool) is None)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 

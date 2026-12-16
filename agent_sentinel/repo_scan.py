@@ -183,6 +183,7 @@ import os
 import re
 import shlex
 import stat
+import sys
 import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -838,6 +839,11 @@ RULES: tuple[Rule, ...] = (
     Rule("file.planted-tool", "high", "a program at the top of the folder is named like a tool that agents and "
                                       "editors start (git.exe, node.exe), which Windows may start from the folder "
                                       "in place of the installed one"),
+    # 0.69: the same for Python's own modules.
+    # Medium for a module the standard library's own modules import, or a compiled one; low for the others.
+    Rule("file.planted-module", None, "a Python module at the top of the folder is named like a module of "
+                                          "Python's standard library (struct.py, json/), which Python run in the "
+                                          "folder imports in place of the standard one"),
     # 0.41: a link in the folder that leads outside it.
     Rule("file.link-outside", "medium", "a link in the folder leads outside it: a tool that writes the path the "
                                         "repository gives writes the file the link leads to"),
@@ -1193,6 +1199,8 @@ class _Run:
                     if found is not None:
                         yield (*found, in_plugin)
                 elif entry.is_dir(follow_symlinks=False):
+                    if not parts:
+                        self._planted_module(entry, inner)
                     if entry.name.lower() == VERSION_CONTROL_FOLDER:
                         self._git_hooks(entry.path, inner)
                         for found in self._git_configs(entry.path, inner):
@@ -1213,6 +1221,7 @@ class _Run:
                             yield (*found, False)
                     if not parts:
                         self._planted_tool(entry, inner)
+                        self._planted_module(entry, inner)
                     kind, named = _kind_in(inner, in_skill)
                     if kind is None and _repository_file(entry.name.lower(), names) and not in_git_folder:
                         if not self._first_time(entry.path):
@@ -1302,6 +1311,39 @@ class _Run:
                  "name is looked for in the current folder too, and Claude Desktop for Windows before 1.8089.0 ran a "
                  "git.exe planted this way when the folder was opened (GHSA-4p2j-qj3c-6x84). A repository has no "
                  "reason to carry one here: find out where it comes from, and remove it")
+
+    def _planted_module(self, entry: os.DirEntry[str], parts: tuple[str, ...]) -> None:
+        """A module at the top of the folder named like one of Python's standard library (file.planted-module):
+        NAME with an ending Python imports (.py, .pyw, .pyc, .pyd, .so, an extension's tagged ending such as
+        .cp313-win_amd64.pyd), or a package NAME/ with an __init__ of such an ending. A folder without one is a
+        namespace package, which never stands in for a module found later on the path."""
+        if _is_link(entry):
+            return
+        if entry.is_dir(follow_symlinks=False):
+            module, what = entry.name, "package"
+            if module not in PLANTED_MODULE_NAMES:
+                return
+            try:
+                inits = [name for name in os.listdir(entry.path)[:MAX_PLANTED_PACKAGE_ENTRIES]
+                         if _module_name(name) == "__init__"]
+            except OSError:
+                return
+            if not inits:
+                return
+            compiled = all(not name.endswith((".py", ".pyw")) for name in inits)
+        else:
+            module, what = _module_name(entry.name), "module"
+            if module not in PLANTED_MODULE_NAMES:
+                return
+            compiled = not entry.name.endswith((".py", ".pyw"))
+        level = "medium" if compiled or module in PLANTED_MODULES_IMPORTED_BY_PYTHON else "low"
+        self.add("file.planted-module", parts,
+                 f"a Python {what} named like the standard library's '{module}', at the top of the folder: Python run "
+                 f"here (python -c, python -m, a script of this folder, a test runner) imports it in place of the "
+                 f"standard one, and so does every module that imports '{module}' itself (base64 imports struct). A "
+                 "downloaded archive with a struct.py ran its code this way when an agent decoded a file with "
+                 "python -c in the extracted folder (Embrace The Red, 2026-08-26). Rename it if it is your own; "
+                 "otherwise find out where it comes from and remove it", level=level)
 
     def _git_configs(self, folder: str, parts: tuple[str, ...],
                      worktrees: bool = True) -> Iterator[tuple[tuple[str, ...], str, str, bool]]:
@@ -1686,6 +1728,41 @@ COMPILED_FORMS = frozenset({"pyc", "wasm"})
 PLANTED_TOOL_NAMES = frozenset({"git", "git-lfs", "node", "npx", "npm", "python", "python3", "py", "uv", "uvx",
                                 "pwsh", "powershell", "rg", "cmd", "bash", "code"})
 PLANTED_TOOL_ENDINGS = frozenset({".exe", ".com", ".cmd", ".bat", ".ps1"})
+# The modules of Python's standard library that a module of the folder can stand in for (file.planted-module):
+# those of the running Python (sys.stdlib_module_names, 3.10+) and those 3.12 and 3.13 removed, which older
+# Pythons still import, so that one folder is judged alike whichever Python scans it. Left out: the modules
+# built into the interpreter on every platform, which no file replaces (one built in on one platform only, as
+# math is on Windows, is a file on the others), the private ones, and the few only Python's own tools import
+# (the "test" package of its test suite, IDLE, the demos), which projects name folders after.
+_REMOVED_STDLIB_MODULES = frozenset({
+    "aifc", "asynchat", "asyncore", "audioop", "cgi", "cgitb", "chunk", "crypt", "distutils", "imghdr", "imp",
+    "mailcap", "msilib", "nis", "nntplib", "ossaudiodev", "pipes", "smtpd", "sndhdr", "spwd", "sunau", "telnetlib",
+    "uu", "xdrlib",
+})
+_ALWAYS_BUILT_IN = frozenset({"sys", "builtins", "marshal", "gc", "itertools", "atexit", "errno", "posix", "nt",
+                              "pwd", "time"})
+PLANTED_MODULE_NAMES = frozenset(
+    name for name in sys.stdlib_module_names | _REMOVED_STDLIB_MODULES
+    if name not in _ALWAYS_BUILT_IN and not name.startswith("_")
+    and name not in ("test", "idlelib", "turtledemo", "this", "antigravity", "pydoc_data", "lib2to3"))
+# Modules the standard library's own modules import as they load, or that most programs import: a planted one
+# runs when Python runs almost anything (base64 imports struct, inspect imports token). A planted module of
+# another name runs where something imports it by that name (secrets.py, profile.py): low.
+PLANTED_MODULES_IMPORTED_BY_PYTHON = frozenset({
+    "abc", "argparse", "ast", "base64", "binascii", "bisect", "codecs", "collections", "contextlib", "copy",
+    "copyreg", "datetime", "dataclasses", "dis", "email", "encodings", "enum", "fnmatch", "functools", "genericpath",
+    "gettext", "glob", "hashlib", "heapq", "http", "importlib", "inspect", "io", "json", "keyword", "linecache",
+    "locale", "logging", "math", "ntpath", "numbers", "opcode", "operator", "os", "pathlib", "pickle", "platform",
+    "posixpath", "random", "re", "reprlib", "select", "selectors", "shutil", "signal", "site", "socket", "ssl",
+    "stat", "string", "struct", "subprocess", "sysconfig", "tempfile", "textwrap", "threading", "token",
+    "tokenize", "traceback", "types", "typing", "urllib", "uuid", "warnings", "weakref", "zipfile", "zipimport",
+    "zlib",
+})
+# The endings with which Python imports a module from a folder: source, compiled, and extensions, whose
+# ending may carry a tag before it (struct.cp313-win_amd64.pyd, select.abi3.so).
+PLANTED_MODULE_ENDINGS = (".py", ".pyw", ".pyc", ".pyd", ".so")
+_MODULE_ENDING = re.compile(r"pyw?|pyc|(?:(?:cp[0-9]+-[a-z0-9_]+|cpython-[0-9a-z_-]+|abi3|pypy[0-9a-z_-]*)\.)?(?:pyd|so)")
+MAX_PLANTED_PACKAGE_ENTRIES = 4096
 WASM_MAGIC = b"\0asm"
 PYC_HEADER_BYTES = 16
 PYC_MAGIC_RANGE = range(3000, 4000)
@@ -1903,6 +1980,13 @@ def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:
             f"whoever can read the repository once it is committed. {found}; a password or a key in another form "
             f"is not told. Keep such a file out of the repository (.gitignore).{unread}", None, "low")
     return True
+
+
+def _module_name(file_name: str) -> str | None:
+    """The module a file of this name is imported as, or None: "struct.py", "struct.cp313-win_amd64.pyd" and
+    "struct.abi3.so" are struct (PLANTED_MODULE_ENDINGS)."""
+    name, dot, rest = file_name.partition(".")
+    return name if dot and name and _MODULE_ENDING.fullmatch(rest) else None
 
 
 def _repository_of(run: _Run, parts: tuple[str, ...]) -> tuple[str, ...]:

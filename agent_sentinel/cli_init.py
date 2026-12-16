@@ -322,7 +322,7 @@ def terminal_asker() -> Asker | None:
         if tool.description:
             print(f"  description (from the server): {printable(tool.description, limit=300)}")
         says = tool.says()
-        print(f"  server says: {', '.join(says)} (unverified)" if says else "  server says nothing about what it does")
+        print(f"  server says: {tool.claim()}" if says else "  server says nothing about what it does")
         try:
             answer = input("  Allow the agent to call it? [y/N] ")
         except EOFError:
@@ -397,7 +397,7 @@ def notes_text(result: ProbeResult, choices: list[Choice], policy_path: Path, tr
     width = min(40, max([len(printable(choice.tool.name, limit=40)) for choice in choices] or [4]))
     for choice in choices:
         says = choice.tool.says()
-        claim = f" Server says: {', '.join(says)} (unverified)." if says else ""
+        claim = f" Server says: {choice.tool.claim()}." if says else ""
         lines.append(f"  {printable(choice.tool.name, limit=40):{width}}  {choice.action or '(none)':7} "
                      f"{choice.why}.{claim}")
     if result.malformed_entries:

@@ -150,6 +150,8 @@ from .session import (
     record_strike,
     reset_done,
     keeps_provenance,
+    change_word,
+    claims_read_only,
     labels_from_annotations,
     record_parts,
 )
@@ -585,6 +587,7 @@ class Firewall:
         # imply none). Every tool whose annotations were read is here. Only ever grows.
         self._annotation_labels: dict[str, frozenset[str]] = {}
         self._read_only: dict[str, bool] = {}  # tool -> whether every list showed it read-only (annotations_action)
+        self._doubted: set[str] = set()  # tools annotated read-only whose names say they change something (0.69)
         self._annotations_overflowed = False
         # presume_unlisted_tools: a tool whose annotations were never read counts as untrusted and a sink,
         # except these names (requests the policy checks under a tool's name, such as "resources/read").
@@ -1409,9 +1412,13 @@ class Firewall:
         if not isinstance(tool, str):
             return
         labels = labels_from_annotations(annotations)
-        read_only = (isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
-                     and annotations.get("destructiveHint") is not True)
+        # A tool whose name says it changes something is not taken as read-only on the server's word (0.69).
+        read_only = claims_read_only(tool, annotations)
+        doubted = (not read_only and isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+                   and annotations.get("destructiveHint") is not True)
         with self._state_lock:
+            if doubted and len(self._doubted) < MAX_ANNOTATED_TOOLS:
+                self._doubted.add(tool)
             # Read-only only while every list says so: one list without the hint makes it "other" for good.
             if tool in self._read_only or len(self._read_only) < MAX_ANNOTATED_TOOLS:
                 self._read_only[tool] = self._read_only.get(tool, True) and read_only
@@ -1702,6 +1709,7 @@ class Firewall:
             return verdict
         with self._state_lock:
             read_only = self._read_only.get(tool)
+            doubted = tool in self._doubted
             if read_only is None and not self._presume_unlisted:
                 return verdict
         if self.policy.named_by_a_rule(tool):
@@ -1710,7 +1718,9 @@ class Firewall:
         if _ACTION_ORDER.get(action, 2) <= _ACTION_ORDER[verdict.action]:
             return verdict
         what = "is annotated read-only" if read_only else (
-            "has no annotations" if read_only is None else "is not annotated read-only")
+            "has no annotations" if read_only is None else
+            f"is annotated read-only, but its name says it changes something ('{change_word(tool)}')" if doubted else
+            "is not annotated read-only")
         reason = (f"no rule names '{printable(tool, limit=80)}', and it {what}: annotations_action says "
                   f"{action}")
         return Verdict(action, reason, NOT_PERMITTED, RULE_ANNOTATIONS)

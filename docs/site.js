@@ -3,8 +3,8 @@
    the tools filter, the live strip, and the motion: what rises in as it is
    scrolled to and the checkpoint in the hero, with their pause control. No
    dependencies. The page works without it, and is then complete and still.
-   What it requests, and when: on the home page, as it loads, two GET
-   requests to api.github.com, one for the repository's stars, forks and last
+   What it requests, and when: on the home page, once the live strip comes
+   near the screen (600 pixels away), two GET requests to api.github.com, one for the repository's stars, forks and last
    push and one for the latest run of the tests on main, and none while this
    tab holds answers less than ten minutes old (in sessionStorage). Only after
    the visitor clicks "Show my weather" does it ask the browser for their
@@ -845,7 +845,7 @@
   }
 
   // Stars, forks, the last push and the latest test run on main, from
-  // GitHub's API when the page loads. Whatever cannot be checked is not
+  // GitHub's API once the live strip is near. Whatever cannot be checked is not
   // shown; if nothing can be, a plain "unavailable" takes its place.
   function initStats() {
     var part = document.querySelector('[data-stats]');
@@ -1141,11 +1141,32 @@
     });
   }
 
-  function initLive() {
-    if (!document.querySelector('.live')) {
+  // Run start() once the element comes within 600 pixels of the screen; at
+  // once where the browser cannot tell. The live strip is near the end of a
+  // long page: a visitor who never scrolls there costs GitHub no request.
+  function whenNear(element, start) {
+    if (!('IntersectionObserver' in window)) {
+      start();
       return;
     }
-    initStats();
+    var observer = new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i += 1) {
+        if (entries[i].isIntersecting) {
+          observer.disconnect();
+          start();
+          return;
+        }
+      }
+    }, { rootMargin: '600px 0px' });
+    observer.observe(element);
+  }
+
+  function initLive() {
+    var live = document.querySelector('.live');
+    if (!live) {
+      return;
+    }
+    whenNear(live, initStats);
     initClock();
     initWeather();
   }
