@@ -53,6 +53,7 @@ from .cli_common import CommandError
 from .firewall import BLOCKED_PREFIX, Firewall
 from .pins import definition_of
 from .policy import Policy
+from .session import change_word, claims_read_only
 from .textutil import printable
 
 DEFAULT_TIMEOUT_SECONDS = 15.0
@@ -101,8 +102,25 @@ class ListedTool:
 
     @property
     def claims_read_only(self) -> bool:
-        """The server says the tool only reads (and does not also call it destructive)."""
-        return self.hints.get("readOnlyHint") is True and self.hints.get("destructiveHint") is not True
+        """The server says the tool only reads (and does not also call it destructive), and the tool's name
+        does not say it changes something (session.change_word, since 0.69)."""
+        return claims_read_only(self.name, self.hints)
+
+    @property
+    def doubted(self) -> str | None:
+        """The word of the name that contradicts a readOnlyHint, when the server gives one: "run", "delete"."""
+        if self.hints.get("readOnlyHint") is True and self.hints.get("destructiveHint") is not True:
+            return change_word(self.name)
+        return None
+
+    def claim(self) -> str:
+        """What the server says about the tool, in words, for a table or a note; "" when it says nothing."""
+        says = self.says()
+        if not says:
+            return ""
+        doubted = self.doubted
+        return f"{', '.join(says)} (unverified" + (
+            f"; its name says it changes something: '{doubted}')" if doubted else ")")
 
 
 @dataclass

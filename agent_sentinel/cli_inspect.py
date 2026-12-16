@@ -342,8 +342,7 @@ def _print_table(tools: list[ListedTool], policy: Policy | None) -> None:
             status = _describe_view(policy_view(policy, tool))
         else:
             status = "reaches the agent"
-        says = tool.says()
-        claim = f"  [server says: {', '.join(says)} (unverified)]" if says else ""
+        claim = f"  [server says: {tool.claim()}]" if tool.says() else ""
         print(f"  {name:{width}}  {status}{claim}")
 
 
@@ -385,6 +384,8 @@ def as_json(result: ProbeResult, policy: Policy | None) -> dict[str, Any]:
             "removed_because": printable(tool.removed_because, limit=300) if tool.removed_because else None,
             "server_says": dict(tool.hints),
         }
+        if tool.doubted:  # since 0.69: a read-only claim the tool's name contradicts
+            entry["name_says_it_changes"] = tool.doubted
         if policy is not None and tool.reaches_agent:
             view = policy_view(policy, tool)
             entry["policy"] = {

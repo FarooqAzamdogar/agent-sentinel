@@ -1661,6 +1661,7 @@ _WRAPPERS: dict[str, frozenset[str]] = {
         "--decode-pids"}),
     "watch": frozenset({"-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"}),
     "busybox": frozenset(),  # busybox wget ...: read by _busybox_applet
+    "toybox": frozenset(),  # since 0.69: Android's busybox, read the same way
     "corepack": frozenset(),  # corepack pnpm add ...
     "chroot": frozenset({"--userspec", "--groups"}),  # then the new root folder
     "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "--start", "--length",
@@ -1771,12 +1772,15 @@ _WRAPPER_LETTERS_WITH_ATTACHED_VALUE = {"xargs": "eil", "watch": "d"}
 # nice's old way of giving the adjustment: -5, --5 (which is -(-5)) and -+5 (nice.c).
 _NICE_ADJUSTMENT = LazyPattern(r"-[-+]?[0-9]+")
 # PowerShell's Start-Process (and saps, start): read by _start_process, which knows its parameters.
+# Since 0.69: GNU timeout as macOS' coreutils name it ("brew install coreutils"), read as timeout.
+_WRAPPERS["gtimeout"] = _WRAPPERS["timeout"]
+_WRAPPER_FLAGS["gtimeout"] = _WRAPPER_FLAGS["timeout"]
 _LAUNCHERS = frozenset({"start-process", "saps"})
 # Wrappers whose own options may run a command too (systemd-run -p ExecStartPre=...): each is kept as a
 # command of its own, with those options as its words, beside the program it runs (_option_command_texts).
 _WRAPPERS_KEPT = frozenset({"systemd-run", "launchctl"})
 # Wrappers followed by one word that is not the program: timeout's duration, chroot's root, flock's lock file.
-_WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "chroot", "flock"})
+_WRAPPERS_WITH_A_VALUE = frozenset({"timeout", "gtimeout", "chroot", "flock"})
 # Wrappers that take NAME=value words before the program and set them for it: env, and sudo, whose
 # parse_args.c takes one wherever it stands among the options.
 _WRAPPERS_THAT_SET_VARIABLES = frozenset({"env", "sudo"})
@@ -2355,7 +2359,7 @@ def launchctl_program(words: list[str]) -> tuple[list[str], list[str]] | None:
 
 
 _SANDBOX_READERS = {"bwrap": _bwrap_program, "firejail": _firejail_program, "busybox": _busybox_applet,
-                    "launchctl": launchctl_program}
+                    "toybox": _busybox_applet, "launchctl": launchctl_program}
 
 
 # su's and runuser's options (util-linux' su-common.c, read 2026-12-09; runuser alone takes -u, and su
@@ -2480,10 +2484,42 @@ _RUNNERS_AFTER_ANY_WORD = frozenset({"taskset", "chrt", "screen", "start-stop-da
                                     # options take values before the program: "nsenter -t 1 -m curl x".
                                     "valgrind", "ltrace", "nsenter", "setpriv", "entr", "watchexec",
                                     # and (0.58) ssh-agent and dotenv, which run the program after their options.
-                                    "ssh-agent", "dotenv"})
+                                    "ssh-agent", "dotenv",
+                                    # and (0.69) faketime, whose first word is the time it fakes.
+                                    "faketime"})
 _RUNNERS_AFTER_A_SUBCOMMAND = frozenset({"tmux"})
+#   * and (0.69) tool and secret launchers, whose program may come after any word that follows one of their
+#     subcommands: "mise exec node@20 -- curl x", "direnv exec . curl x", "aws-vault exec prod -- curl x",
+#     "op run -- curl x", "nix develop -c curl x". Without these, a command refused for what it does passed
+#     when such a launcher stood before it. (What runs inside a container or a pod, as with docker exec and
+#     kubectl exec, runs on a system of its own and is left as it was: _CONTAINER_PROGRAMS.)
+_MAX_LAUNCHER_OPTION_WORDS = 12  # the words before a launcher's subcommand that are looked at
+_RUNNERS_AFTER_A_NAMED_SUBCOMMAND = {
+    "mise": ("exec", "x"), "asdf": ("exec",), "pixi": ("run", "exec"), "devbox": ("run",), "direnv": ("exec",),
+    "aws-vault": ("exec",), "op": ("run",), "doppler": ("run",), "nix": ("develop", "shell"),
+}
 _MAX_PLACES = 8  # places one runner's program may stand in; more is unreadable
 _MAX_PLACES_IN_A_SEGMENT = 16  # places read as a runner's program in one simple command, runners in runners too
+
+
+def _named_subcommand(words: list[str], names: tuple[str, ...]) -> int | None:
+    """Where one of a launcher's subcommands stands in its words (_RUNNERS_AFTER_A_NAMED_SUBCOMMAND), after
+    its own options: up to two words that are not options and follow one without "=" may be its values
+    ("mise -C dir exec", "nix --option sandbox false shell"). None when another word comes first: another
+    subcommand ("mise install"), which runs nothing it is given."""
+    values = None  # how many words since the last option without "=" (None: no such option before)
+    for at, word in enumerate(words[:_MAX_LAUNCHER_OPTION_WORDS]):
+        if word == "--":
+            return None
+        if word.startswith("-"):
+            values = None if "=" in word else 0
+            continue
+        if word.lower() in names:
+            return at
+        if values is None or values >= 2:
+            return None
+        values += 1
+    return None
 
 
 def _places_of_the_program(name: str, words: list[str]) -> list[int]:
@@ -2508,6 +2544,11 @@ def _places_of_the_program(name: str, words: list[str]) -> list[int]:
         places = _any_word(words)
     elif name in _RUNNERS_AFTER_A_SUBCOMMAND:
         first = next((at for at, word in enumerate(words) if not word.startswith("-")), len(words))
+        places = [first + 1 + place for place in _any_word(words[first + 1:])]
+    elif name in _RUNNERS_AFTER_A_NAMED_SUBCOMMAND:
+        first = _named_subcommand(words, _RUNNERS_AFTER_A_NAMED_SUBCOMMAND[name])
+        if first is None:
+            return []
         places = [first + 1 + place for place in _any_word(words[first + 1:])]
     elif name in ("su", "runuser"):
         places = _su_places(name, words)  # runuser -u USER [--] COMMAND
@@ -3580,6 +3621,8 @@ def _git_option_command_texts(words: list[str]) -> list[str]:
 _GIT_PROGRAM_VARIABLES = frozenset({
     "git_pager", "git_editor", "git_sequence_editor", "git_ssh", "git_ssh_command", "git_askpass",
     "git_external_diff", "git_proxy_command", "pager", "editor", "visual", "ssh_askpass",
+    # and (0.69) MANPAGER, which man runs in place of PAGER.
+    "manpager",
 })
 # GIT_CONFIG_COUNT with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> add settings as git -c does (git-config's
 # page, read 2026-12-07); GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM name the files git takes its global and
@@ -4257,7 +4300,24 @@ _EX_NAME = LazyPattern(r"[A-Za-z]*")
 # Programs whose words are command lines they run through a shell (0.58): every argument of hyperfine
 # (and its --prepare, --setup, --cleanup and --conclude), nodemon's --exec, and what capsh gives bash
 # after "--" ("capsh -- -c 'cmd'").
-_COMMAND_TEXT_RUNNERS = frozenset({"hyperfine", "nodemon", "capsh"})
+_COMMAND_TEXT_RUNNERS = frozenset({"hyperfine", "nodemon", "capsh",
+                                   # and (0.69) programs that run command texts they are given: concurrently and
+                                   # mprocs (each word that is not an option or a script's shortcut),
+                                   # nix-shell --run and --command, doppler run --command, npx and npm exec -c
+                                   # (--call) before the package, man -P (the pager) and -H (the browser),
+                                   # and less '+!command' and '+|Xcommand' (shell commands less runs).
+                                   "concurrently", "mprocs", "nix-shell", "doppler", "npx", "npm", "man", "less"})
+_CONCURRENTLY_VALUES = ("-n", "--names", "-c", "--prefix-colors", "-p", "--prefix", "-l", "--prefix-length",
+                        "-t", "--timestamp-format", "--max-processes", "-m", "--success", "-s", "--restart-tries",
+                        "--restart-after", "--name-separator", "--default-input-target", "--handle-input-target",
+                        "--pad-prefix", "--cwd", "--teardown")
+_TEXT_OPTIONS = {"nix-shell": ("--run", "--command"), "doppler": ("--command",), "npx": ("-c", "--call"),
+                 "npm": ("-c", "--call"), "man": ("-P", "--pager", "--page", "--pag", "--pa", "-H", "--html")}
+# npx's and npm exec's -c belong to them only before the package's name: "npx eslint -c .eslintrc.js" gives
+# eslint its own -c. npm reads them after its subcommand exec (or x) alone.
+_OWN_OPTIONS_UNTIL_THE_PACKAGE = frozenset({"npx", "npm"})
+# concurrently's shortcuts for a package script ("npm:watch-*", "pnpm:build"): a script's name, not a command.
+_CONCURRENTLY_SCRIPTS = ("npm:", "pnpm:", "yarn:", "bun:", "node:", "deno:")
 _HYPERFINE_VALUES = ("-w", "--warmup", "-m", "--min-runs", "-M", "--max-runs", "-r", "--runs", "-S", "--shell",
                      "-L", "--parameter-list", "-P", "--parameter-scan", "-D", "--parameter-step-size",
                      "--export-json", "--export-csv", "--export-markdown", "--export-asciidoc", "--export-orgmode",
@@ -4270,11 +4330,21 @@ def _runner_command_texts(program: str, words: list[str]) -> list[str]:
     """The command lines hyperfine, nodemon and capsh are given (_COMMAND_TEXT_RUNNERS)."""
     texts: list[str] = []
     i = 0
+    if program == "npm":
+        if not words or words[0].lower() not in ("exec", "x"):
+            return []
+        i = 1
     while i < len(words):
         word = words[i]
         name, equals, attached = word.partition("=")
         following = attached if equals else words[i + 1] if i + 1 < len(words) else None
         step = 1 if equals else 2
+        if program in _OWN_OPTIONS_UNTIL_THE_PACKAGE and (word == "--" or not word.startswith("-")):
+            break  # the package's name, or its words: their options are the package's
+        if program == "man" and len(name) > 2 and name[:2] in ("-P", "-H") and not name.startswith("--"):
+            texts.append(word[2:])  # man -P'less -R' ls: the value attached
+            i += 1
+            continue
         if program == "hyperfine":
             if name in _HYPERFINE_COMMANDS and following is not None:
                 texts.append(following)
@@ -4294,6 +4364,26 @@ def _runner_command_texts(program: str, words: list[str]) -> list[str]:
             if rest[:1] == ["-c"] and len(rest) > 1:
                 texts.append(rest[1])
             break
+        elif program in ("concurrently", "mprocs"):
+            if word == "--" or not word.startswith("-"):
+                texts.extend(text for text in (words[i + 1:] if word == "--" else [word])
+                             if not text.lower().startswith(_CONCURRENTLY_SCRIPTS))
+                if word == "--":
+                    break
+            elif name in _CONCURRENTLY_VALUES and not equals:
+                i += 2
+                continue
+        elif program in _TEXT_OPTIONS and name in _TEXT_OPTIONS[program] and following is not None:
+            texts.append(following)
+            i += step
+            continue
+        elif program == "less" and word.startswith("+") and ("!" in word or "|" in word):
+            # +!command runs a shell command; +|Xcommand pipes to one (X is a mark, "$" the end of the file).
+            bang, pipe = word.find("!"), word.find("|")
+            if bang != -1 and (pipe == -1 or bang < pipe):
+                texts.append(word[bang + 1:])
+            else:
+                texts.append(word[pipe + 2:])
         i += 1
     return texts
 
