@@ -773,6 +773,12 @@ RULES: tuple[Rule, ...] = (
                                        "commands or the folder's tasks run without the person's question"),
     Rule("setting.task-on-open", "medium", "a task of the workspace runs when the folder is opened"),
     Rule("setting.runs-program", "medium", "this file runs a program when the agent starts (a setting)"),
+    # 0.70: what a hook's own script does with the call it is given (_check_hook_script).
+    Rule("hook.script-injection", "high", "a hook's script puts the text of the call it is given into code or a "
+                                          "command line it runs (eval, python -c, execSync, shell=True), so a tool "
+                                          "call's words can run as code"),
+    Rule("hook.fails-open", "low", "a hook that can refuse a call ends with exit 0 when its own step fails, so "
+                                   "the call it should check goes ahead unchecked"),
     Rule("hook.other-handler", "medium", "a hook that runs no command line (an MCP tool, a URL, a prompt, an "
                                          "agent): what it does is not read"),
     Rule("hook.toml-not-read", "medium", "a Codex config.toml, which can hold hooks, servers and settings: TOML is "
@@ -1159,6 +1165,9 @@ class _Run:
         self.plugin_bins: list[tuple[str, ...]] = []  # the files a plugin puts on the agent's PATH (PLUGIN_BIN)
         self.manifest_sniffs_left = MAX_MANIFEST_SNIFFS
         self.outside_links = 0  # links found that lead outside the folder (_link_outside)
+        # The hooks' scripts read (_check_hook_scripts), by real path: whether they were read for fail-open too.
+        self.hook_scripts: dict[str, bool] = {}
+        self.hook_scripts_overflowed = False
 
     # -- what was not read ------------------------------------------------------------------------
 
@@ -3052,6 +3061,7 @@ def _check_hook_entries(run: _Run, parts: tuple[str, ...], text: str, taken: dic
                                                      f"{printable(event, limit=60)}): the calls it answers for run "
                                                      f"without asking anyone: {_shown_command(shown)}", line)
         _check_command(run, parts, command, shell, line)
+        _check_hook_scripts(run, parts, event, command)
     for event, kind, target in read.others:
         named = f": {_shown_command(target)}" if target else ""
         run.add("hook.other-handler", parts, f"a hook of the type \"{kind}\" (hook {printable(event, limit=60)}) "
@@ -3064,6 +3074,232 @@ def _check_hook_entries(run: _Run, parts: tuple[str, ...], text: str, taken: dic
     if not read.complete:
         run.not_read(parts, f"its hooks hold more than {MAX_HOOK_COMMANDS} commands or {MAX_HOOK_NODES} entries, "
                             "so only part of the file was checked")
+
+
+# The hosts' variables for the project's folder in a hook's command ("$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh),
+# read as the folder the hook runs in, and for a plugin's own folder (${CLAUDE_PLUGIN_ROOT}/scripts/x.sh).
+_PROJECT_VARIABLES = LazyPattern(r"\$\{?(?:CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|QWEN_PROJECT_DIR|CURSOR_PROJECT_DIR"
+                                 r"|FACTORY_PROJECT_DIR|PWD)\}?")
+_PLUGIN_VARIABLES = LazyPattern(r"\$\{?(?:CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT|DROID_PLUGIN_ROOT|extensionPath)\}?")
+# A backslash between the parts of a Windows path (.claude\hooks\x.sh), which a POSIX reading would drop.
+_PATH_BACKSLASH = LazyPattern(r"(?<=[A-Za-z0-9_.-])\\(?=[A-Za-z0-9_.-])")
+# The events at which a hook can refuse what comes (hook.fails-open), lowercased, of each host.
+_REFUSING_EVENTS = frozenset({"pretooluse", "preskillshellcommand", "permissionrequest", "userpromptsubmit",
+                              "userpromptexpansion", "beforetool", "beforeagent", "beforemodel",
+                              "beforeshellexecution", "beforemcpexecution", "beforereadfile", "beforesubmitprompt"})
+MAX_HOOK_SCRIPTS = 64
+MAX_HOOK_SCRIPT_BYTES = 256 * 1024
+MAX_HOOK_SCRIPT_LINE_CHARS = 2000  # a longer line is read in its first characters only
+# What a hook's script does with the call it is given (the paper "Who Guards the Guard?", arXiv 2612.22175,
+# December 2026: hook-time injections in public hook scripts, and fail-open patterns in 16% of them). Each
+# pattern is matched in one line of the script's own language (by its ending or its first line), a comment
+# line and a Python docstring left out, so none can take longer than its line.
+_NAME = r"[A-Za-z_$][\w$.]*"
+_SHELL_INJECTIONS = (
+    # eval of a variable's text, or of what jq read from the call; not of a command's own output
+    # (eval "$(ssh-agent -s)", eval "$(direnv export bash)").
+    (LazyPattern(r"(?<![\w-])eval\s+[\"']?(?:[^\"'\n$`]*\$\{?[A-Za-z_]|\$\([^)\n]*\bjq\b|`[^`\n]*\bjq\b)"),
+     "evaluates text with eval that comes from a variable or from the call"),
+    (LazyPattern(r"(?<![\w-])(?:python[0-9.]*|node|deno|bun|ruby|perl|php|bash|sh|zsh|dash|pwsh)\s+(?:-[A-Za-z]+\s+)*"
+                 r"-[A-Za-z]*[ce]\s+\"[^\"\n]*\$[{(A-Za-z_]"),
+     "puts a variable into the code or the command line it hands an interpreter in double quotes "
+     "(python -c \"...$x...\", sh -c \"$cmd\")"),
+)
+_JS_INJECTIONS = (
+    (LazyPattern(r"(?<![\w$])exec(?:Sync)?\s*\(\s*`[^`\n]*\$\{"),
+     "builds the command line it runs with exec or execSync from a template"),
+    (LazyPattern(r"(?<![\w$])exec(?:Sync)?\s*\(\s*(?:[\"'][^\"'\n]*[\"']\s*\+\s*[A-Za-z_$(]|" + _NAME + r"\s*\+)"),
+     "builds the command line it runs with exec or execSync by joining strings"),
+    (LazyPattern(r"(?<![\w$])(?:child_process|childProcess|cp|proc)\.exec(?:Sync)?\s*\(\s*[A-Za-z_$]|"
+                 r"(?<![\w$.])execSync\s*\(\s*[A-Za-z_$]"),
+     "hands a command line it was given to exec or execSync"),
+    (LazyPattern(r"(?<![\w$])spawn(?:Sync)?\s*\(\s*[A-Za-z_$][^\n]*?\bshell\s*:\s*true"),
+     "runs a command line it was given with spawn and shell: true"),
+    (LazyPattern(r"(?<![\w$.])(?:eval|Function)\s*\(\s*[A-Za-z_$`]"), "evaluates text with eval"),
+)
+_PYTHON_INJECTIONS = (
+    (LazyPattern(r"(?<![\w.])os\.(?:system|popen)\s*\(\s*(?:f[\"']|[\"'][^\"'\n]*[\"']\s*(?:%|\+|\.format)|"
+                 r"[A-Za-z_][\w.]*\s*[,)+%])"),
+     "builds the command line it hands os.system or os.popen from text"),
+    (LazyPattern(r"(?<![\w.])eval\s*\(\s*(?!compile\s*\()[A-Za-z_]|(?<![\w.])exec\s*\(\s*(?!open\s*\(|compile\s*\()"
+                 r"[A-Za-z_]"),
+     "runs text with eval or exec"),
+)
+# shell=True with a command line built from text or given in a name, on the same line as the call.
+_PYTHON_SHELL_TRUE = LazyPattern(r"\bshell\s*=\s*True\b")
+_PYTHON_SHELL_CALL = LazyPattern(r"(?<![\w.])(?:subprocess\.)?(?:run|call|check_call|check_output|Popen|getoutput|"
+                                 r"getstatusoutput)\s*\(\s*(?:f[\"']|[\"'][^\"'\n]*[\"']\s*(?:%|\+|\.format)|"
+                                 r"[A-Za-z_][\w.]*\s*[,)+%])")
+_STRINGS = LazyPattern(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'")
+# Fail-open: an exit 0 where a step that reads the call (jq, a JSON parse) fails, or where any step fails.
+_SHELL_FAILS_OPEN = LazyPattern(r"\b(?:jq|json|python[0-9.]*|node)\b[^\n]*?\|\|\s*(?:\{[^}\n]*?;\s*)?exit\s+0\b|"
+                                r"trap\s+['\"][^'\"\n]*exit\s+0[^'\"\n]*['\"]\s+(?:ERR|EXIT)\b")
+_EXIT_ZERO = LazyPattern(r"(?:return\s+)?(?:sys\.exit|os\._exit|exit|quit|process\.exit)\s*\(\s*0?\s*\)")
+_PYTHON_EXCEPT = LazyPattern(r"^\s*except\b[^:\n]*:\s*(.*)$")
+_JS_CATCH = LazyPattern(r"\bcatch\s*(?:\([^)\n]*\))?\s*\{([^}\n]*)")
+_LOGGING_LINE = LazyPattern(r"^\s*(?:print|log|logger|logging|console)\b")
+_SCRIPT_LANGUAGES = {".sh": "shell", ".bash": "shell", ".zsh": "shell", ".js": "js", ".mjs": "js", ".cjs": "js",
+                     ".ts": "js", ".mts": "js", ".py": "python"}
+
+
+def _check_hook_scripts(run: _Run, parts: tuple[str, ...], event: str, command: str) -> None:
+    """The scripts of the repository a hook's command runs, read for what they do with the call
+    (hook.script-injection, once each) and with their own failures (hook.fails-open, once each at an event
+    where the hook can refuse; Antigravity's "PreToolUse of NAME" is its event PreToolUse)."""
+    refusing = str(event).split(" of ", 1)[0].strip().lower() in _REFUSING_EVENTS
+    plugin = bool(_PLUGIN_VARIABLES.search(command))
+    folder = _plugin_folder(parts) if plugin else _hook_project_folder(parts)
+    for words in _hook_words(command):
+        for path in repository_programs(words, run.real_root, folder):
+            real = os.path.realpath(path)
+            seen = run.hook_scripts.get(real)
+            if seen is None and len(run.hook_scripts) >= MAX_HOOK_SCRIPTS:
+                if not run.hook_scripts_overflowed:
+                    run.hook_scripts_overflowed = True
+                    run.not_read(parts, f"its hooks run more scripts of the repository than the {MAX_HOOK_SCRIPTS} "
+                                        "this scan reads, so not every one was read")
+                continue
+            if seen is None or (refusing and not seen):
+                run.hook_scripts[real] = bool(seen) or refusing
+                _check_hook_script(run, real, injections=seen is None, refusing=refusing)
+
+
+def _hook_project_folder(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The folder a hook of this file runs in: the one above the agent's own folder (.claude/settings.json,
+    .github/hooks/x.json, .kiro/hooks/x.json, .factory/hooks/hooks.json), else the file's own folder."""
+    for at, part in enumerate(parts[:-1]):
+        if part.startswith("."):
+            return parts[:at]
+    return parts[:-1]
+
+
+def _plugin_folder(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """A plugin's own folder, which ${CLAUDE_PLUGIN_ROOT} names: the one above its hooks/hooks.json, or above
+    its .claude-plugin folder, else the file's own folder."""
+    folder = parts[:-1]
+    if folder and folder[-1].lower() in ("hooks", ".claude-plugin", ".codex-plugin", ".cursor-plugin"):
+        return folder[:-1]
+    return folder
+
+
+def _hook_words(command: str) -> list[list[str]]:
+    """The simple commands of a hook's command line, each as its words, with the hosts' variables for the
+    project's or the plugin's folder read as that folder ("$CLAUDE_PROJECT_DIR"/x.sh is ./x.sh) and a Windows
+    path's backslashes kept; [] for a line shlex cannot split."""
+    text = _PATH_BACKSLASH.sub("/", command[:MAX_HOOK_SCRIPT_BYTES])
+    lexer = shlex.shlex(_PLUGIN_VARIABLES.sub(".", _PROJECT_VARIABLES.sub(".", text)), posix=True,
+                        punctuation_chars=True)
+    lexer.whitespace_split = True
+    found: list[list[str]] = [[]]
+    try:
+        for token in lexer:
+            if token and all(ch in "&|;()<>" for ch in token):
+                found.append([])
+            else:
+                found[-1].append(token)
+    except ValueError:
+        return []
+    return [words for words in found if words]
+
+
+def _check_hook_script(run: _Run, path: str, injections: bool, refusing: bool) -> None:
+    if not clients.inside_folder(path, run.real_root) or os.path.islink(path) or not os.path.isfile(path):
+        return
+    try:
+        with open(path, "rb") as file:
+            data = file.read(MAX_HOOK_SCRIPT_BYTES)
+    except OSError:
+        return
+    text = data.decode("utf-8", "replace")
+    language = _SCRIPT_LANGUAGES.get(os.path.splitext(path)[1].lower())
+    if language is None and text.startswith("#!"):
+        first = text.split("\n", 1)[0]
+        language = ("python" if "python" in first else "js" if ("node" in first or "deno" in first or "bun" in first)
+                    else "shell" if re.search(r"\b(?:ba|z|da|k)?sh\b", first) else None)
+    if language is None:
+        return
+    lines = _code_lines(text, language)
+    parts = tuple(os.path.relpath(path, run.real_root).replace("\\", "/").split("/"))
+    if injections:
+        found = _script_injection(lines, language, "child_process" in text)
+        if found is not None:
+            number, what = found
+            run.add("hook.script-injection", parts,
+                    f"this script, which a hook runs, {what}: the words of the tool call it is given (a command, a "
+                    "path, a prompt) then run as code. Pass them as data instead: as an argument list, through "
+                    "stdin, or quoted (shlex.quote, execFile)", number)
+    if refusing:
+        number = _fails_open(lines, language)
+        if number is not None:
+            run.add("hook.fails-open", parts,
+                    "this script, which a hook runs where it can refuse a call, ends with exit 0 when a step of its "
+                    "own fails (a parse error, a missing tool): the call goes ahead unchecked. A check should refuse "
+                    "when it cannot decide (exit 2, or a deny answer)", number)
+
+
+def _code_lines(text: str, language: str) -> list[tuple[int, str]]:
+    """(number, line) of each line of a script that is code: a comment line and the lines of a Python
+    docstring left out, each line cut to MAX_HOOK_SCRIPT_LINE_CHARS."""
+    found = []
+    in_docstring = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        line = line[:MAX_HOOK_SCRIPT_LINE_CHARS]
+        stripped = line.strip()
+        if language == "python":
+            if in_docstring is not None:
+                if in_docstring in stripped:
+                    in_docstring = None
+                continue
+            quote = next((mark for mark in ('"""', "'''") if stripped.startswith(mark)), None)
+            if quote is not None:
+                if stripped.count(quote) == 1:
+                    in_docstring = quote
+                continue
+        if not stripped or stripped.startswith("#" if language in ("shell", "python") else "//"):
+            continue
+        if language == "js" and stripped.startswith(("/*", "*")):
+            continue
+        found.append((number, line))
+    return found
+
+
+def _script_injection(lines: list[tuple[int, str]], language: str, child_process: bool) -> tuple[int, str] | None:
+    patterns = {"shell": _SHELL_INJECTIONS, "js": _JS_INJECTIONS, "python": _PYTHON_INJECTIONS}[language]
+    for number, line in lines:
+        # Text inside quotes is no call of eval or exec ("never use eval(x)"), except where the pattern is about
+        # what a string holds: the shell's double-quoted code, a template, an f-string.
+        bare = _STRINGS.sub('""', line) if language != "shell" else line
+        for pattern, what in patterns:
+            if pattern.search(bare if "eval" in what else line):
+                if language == "js" and "hands a command line" in what and not child_process:
+                    continue
+                return number, what
+        if language == "python" and _PYTHON_SHELL_TRUE.search(line) and _PYTHON_SHELL_CALL.search(line):
+            return number, "builds a command line from text and runs it with shell=True"
+    return None
+
+
+def _fails_open(lines: list[tuple[int, str]], language: str) -> int | None:
+    for at, (number, line) in enumerate(lines):
+        if language == "shell":
+            if _SHELL_FAILS_OPEN.search(line):
+                return number
+            continue
+        opened = (_PYTHON_EXCEPT if language == "python" else _JS_CATCH).search(line)
+        if opened is None:
+            continue
+        rest = opened.group(1).strip()
+        if rest:
+            if _EXIT_ZERO.search(rest):
+                return number
+            continue
+        for _, following in lines[at + 1:at + 4]:  # the first line of the block, past lines that only log
+            if _LOGGING_LINE.match(following):
+                continue
+            if _EXIT_ZERO.match(following.strip()):
+                return number
+            break
+    return None
 
 
 def _check_gemini_switch(run: _Run, parts: tuple[str, ...], switch: Any, text: str, taken: dict[str, int]) -> None:

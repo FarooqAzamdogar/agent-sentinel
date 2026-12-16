@@ -648,7 +648,7 @@ class TheWorkflows(unittest.TestCase):
         steps = ("python -m build --no-isolation",
                  "entry.mtime = epoch",  # the source archive as it is published
                  'diff "$RUNNER_TEMP/tracked.txt" "$RUNNER_TEMP/packed.txt"',  # it holds the tracked files, no other
-                 'cd "$RUNNER_TEMP/sdist"\n          python -m unittest discover tests\n',  # the tests, run from it
+                 'cd "$RUNNER_TEMP/sdist"\n          python -m unittest discover tests 2> "$RUNNER_TEMP/archive-tests.txt"',  # the tests, run from it
                  '-m pip install --no-index dist/*.whl',  # the wheel, with nothing else to install
                  '"$RUNNER_TEMP/smoke/bin/agent-sentinel" --version',
                  '"$RUNNER_TEMP/smoke/bin/agent-sentinel" demo\n',
@@ -751,7 +751,7 @@ class TheWorkflows(unittest.TestCase):
         self.assertEqual(sorted(set(release) - {name for name, _ in steps}), sorted(self.RELEASE_ONLY))
         self.assertEqual(len(release), 10)  # the search works
         for needed in ("python -m build --no-isolation", 'diff "$RUNNER_TEMP/tracked.txt" "$RUNNER_TEMP/packed.txt"',
-                       'cd "$RUNNER_TEMP/sdist"\n          python -m unittest discover tests\n',
+                       'cd "$RUNNER_TEMP/sdist"\n          python -m unittest discover tests 2> "$RUNNER_TEMP/archive-tests.txt"',
                        '-m pip install --no-index dist/*.whl', '"$RUNNER_TEMP/smoke/bin/agent-sentinel" demo\n',
                        'echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"', "      shell: bash\n"):
             with self.subTest(needed=needed):

@@ -2,6 +2,19 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.70.0 (2026-12-16)
+
+This release has `scan-repo` read the scripts a repository's hooks run. Everything written by 0.69.0 keeps working.
+
+### Security
+
+- **Hook scripts that run the call as code** (`hook.script-injection`, high): a script of the repository that a hook runs and that puts the call's text into code or a command line, as `eval "$cmd"`, a variable inside `python3 -c "..."`, `execSync` with a template string or `os.system(f"...")` do. A prompt injection that writes a tool call then runs its own code in the hook, with the user's rights. After the paper "Who Guards the Guard?" (arXiv 2612.22175), which found such hooks in public repositories.
+- **Guarding hooks that fail open** (`hook.fails-open`, low): a script that can refuse a call but ends with exit 0 when its own step fails (`jq ... || exit 0`, `except: sys.exit(0)`), so a malformed call goes ahead unchecked. agent-sentinel's own hooks refuse in that case, as they did before.
+
+### Fixed
+
+- **The release build names a test that fails only now and then**: the annotation of a failed run of the tests from the source archive now comes from that run's own output. Before, the tests were run again for it, and a test that passed the second time was never named.
+
 ## 0.69.0 (2026-12-16)
 
 This release reads commands that launchers ran past the checks, stops taking a server's read-only hint at its word where the tool's name says otherwise, and has `scan-repo` find modules named like Python's own. Everything written by 0.68.0 keeps working.
