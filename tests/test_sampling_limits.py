@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_proxy import Harness, call, initialize, reply, request
+from test_proxy import Harness, call, initialize, reply
 from agent_sentinel import Firewall, Policy, PolicyError
 from agent_sentinel.fix_hints import classify, fix_hint
 from agent_sentinel.policy import RULE_UNDECLARED_CAPABILITY, SAMPLING_REQUESTS_LIMIT, SAMPLING_TOKENS_LIMIT

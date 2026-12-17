@@ -21,6 +21,7 @@ Module map:
     firewall.py       combines the three and writes the audit log   (the public core)
     tool_guard.py     guard(): the firewall around a tool function
     textutil.py       helpers shared by the above
+    errors.py         CommandError, the error a command's input raises (no imports of its own)
     jsonutil.py       strict JSON reading (no repeated keys, NaN or Infinity), for every file and event
     stderr_lines.py   writes a line to stderr: never to stdout instead, never failing, never waiting (proxy)
 
@@ -83,7 +84,7 @@ Module map:
 """
 
 # Set before the imports below, so that a module can read it while the package is being imported.
-__version__ = "0.71.0"
+__version__ = "0.72.0"
 
 # The public names and the module each lives in. None of them is loaded until it is asked for (PEP 562,
 # __getattr__ below): `agent-sentinel hook claude-code` starts anew for every event, and a start that

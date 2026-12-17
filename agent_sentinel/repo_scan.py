@@ -1769,7 +1769,6 @@ PLANTED_MODULES_IMPORTED_BY_PYTHON = frozenset({
 })
 # The endings with which Python imports a module from a folder: source, compiled, and extensions, whose
 # ending may carry a tag before it (struct.cp313-win_amd64.pyd, select.abi3.so).
-PLANTED_MODULE_ENDINGS = (".py", ".pyw", ".pyc", ".pyd", ".so")
 _MODULE_ENDING = re.compile(r"pyw?|pyc|(?:(?:cp[0-9]+-[a-z0-9_]+|cpython-[0-9a-z_-]+|abi3|pypy[0-9a-z_-]*)\.)?(?:pyd|so)")
 MAX_PLANTED_PACKAGE_ENTRIES = 4096
 WASM_MAGIC = b"\0asm"
@@ -1993,7 +1992,7 @@ def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:
 
 def _module_name(file_name: str) -> str | None:
     """The module a file of this name is imported as, or None: "struct.py", "struct.cp313-win_amd64.pyd" and
-    "struct.abi3.so" are struct (PLANTED_MODULE_ENDINGS)."""
+    "struct.abi3.so" are struct (_MODULE_ENDING)."""
     name, dot, rest = file_name.partition(".")
     return name if dot and name and _MODULE_ENDING.fullmatch(rest) else None
 

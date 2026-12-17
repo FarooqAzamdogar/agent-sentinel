@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any
 
 from . import jsonutil
-from .cli_common import CommandError
+from .errors import CommandError
 from .filelock import replace_file
 from .textutil import printable
 

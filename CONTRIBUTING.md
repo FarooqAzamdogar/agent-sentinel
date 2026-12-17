@@ -1,5 +1,7 @@
 # Contributing to agent-sentinel
 
+The rules every change must keep, for people and coding agents alike, are in [ENGINEERING.md](ENGINEERING.md); this file is the how-to.
+
 Thanks for helping. This page explains how the code is organized, how a message flows through it, how to add the most common things, and the rules a change must keep.
 
 ## Set up
@@ -40,7 +42,8 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `firewall.py` | Combines policy, secret guard, rate limits, session budgets, approval memory, flow marks and detector, and writes the audit log. The public core: `Firewall`, `Decision`, `BlockedError`. | audit_chain, detector, leaks, policy, server_env, session, session_limits, stderr_lines, tail_scan, textutil |
 | `tool_guard.py` | `guard()`: the firewall around a tool function. | firewall |
 | `textutil.py` | Collecting text from nested data (`texts_in`, `text_views`), the JSON copy of a call's arguments (`normalised_arguments`), `printable` (and `printable_ends`, which keeps the end of long text in sight), the forwarding cleaner, the base64/hex decoder, hidden text in invisible characters. | nothing |
-| `jsonutil.py` | Strict JSON reading (no repeated keys, NaN or Infinity), used by every reader of a file or event. | policy_errors, textutil |
+| `errors.py` | `CommandError`, the error a command's input raises; kept apart so that the modules raising it need not load the command line's helpers. | nothing |
+| `jsonutil.py` | Strict JSON reading (no repeated keys, NaN or Infinity), used by every reader of a file or event; `strict_json` turns its errors into a `CommandError`. | errors, policy_errors, textutil |
 | `stderr_lines.py` | Writing a line to stderr: never to stdout instead when there is no stderr, never raising when it cannot be written, and in the proxy from a thread of its own with a bounded queue, so that a stderr nobody reads holds up nothing. Every line the package says on stderr goes through it. | nothing |
 
 ### The MCP proxy
@@ -139,7 +142,7 @@ None of them gets a token that can write on a push. A failed job shows only "exi
 
 ### Releasing to PyPI
 
-A release that is not uploaded (0.71.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
+A release that is not uploaded (0.72.0 ships through GitHub) needs none of this. The header of `.github/workflows/release.yml` says what the workflow checks. Two things it cannot check are done by hand, by the required reviewer of the `pypi` environment, before approving a run:
 
 1. The run's commit is on `main`. A pushed tag runs the `release.yml` of the tagged commit, so a tag on a commit that is not on `main` can carry a workflow without the checks. `git branch -r --contains COMMIT` must name `origin/main`.
 2. The tests passed for that very commit, on every system and Python. Since 0.8.0 the release runs them itself: its `test` job has the matrix of `tests.yml` (a test holds the two equal), and the publish job needs it as well as the build job, which tests the source archive on Ubuntu with Python 3.13. That job has not run on GitHub yet, so at the first release that has it, look at the run and see that all eight test jobs are there and passed before you approve.

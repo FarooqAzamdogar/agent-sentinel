@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import POLICY, audit_records, without_ref
-from test_proxy import Harness, call, reply, request, text_result
+from test_proxy import Harness, call, request, text_result
 from agent_sentinel import BlockedError, Decision, Firewall, Policy, fix_hints
 from agent_sentinel import policy as policy_module
 from agent_sentinel.policy import NOT_PERMITTED, PERMITTED, limit_rule

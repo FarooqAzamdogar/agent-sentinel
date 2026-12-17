@@ -38,7 +38,8 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import stderr_lines
-from .jsonutil import strict_loads
+from .errors import CommandError  # noqa: F401  (offered here as before)
+from .jsonutil import strict_json  # noqa: F401  (offered here as before)
 from .leaks import redact
 from .policy import Policy, PolicyError
 from .policy_errors import file_error_message, quoted
@@ -71,10 +72,6 @@ _REF_SUFFIX = re.compile(r" \(ref [0-9a-f]{8}\)\Z")
 
 # How to install agent-sentinel, as the Install sections of README.md and GUIDE.md say (not on PyPI yet).
 INSTALL_COMMAND = "python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git"
-
-
-class CommandError(Exception):
-    """A problem with what the command was given. main() prints it and exits with code 2."""
 
 
 # ---- reporting problems ------------------------------------------------------------
@@ -165,20 +162,6 @@ def readings(data: bytes) -> list[str]:
         found.append(data.decode("utf-16-le", errors="replace"))
         found.append(data.decode("utf-16-be", errors="replace"))
     return list(dict.fromkeys(found))
-
-
-def strict_json(text: str, label: str) -> Any:
-    """Parse strict JSON (jsonutil.strict_loads), or raise CommandError saying what is wrong and where.
-
-    Refused: a repeated key, NaN and Infinity, a number too large to be one
-    (1e999), and integers longer than jsonutil.MAX_INT_DIGITS. A syntax error names
-    the line and column, shows the line with a caret, and adds a hint for the
-    common mistakes.
-    """
-    try:
-        return strict_loads(text, label)
-    except ValueError as exc:
-        raise CommandError(str(exc)) from exc
 
 
 def decode_utf8(data: bytes, label: str) -> str:

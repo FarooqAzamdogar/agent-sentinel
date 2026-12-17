@@ -38,7 +38,8 @@ from typing import Any, Callable
 
 from . import home, jsonutil
 from .filelock import FileChanged, replace_file
-from .cli_common import CommandError, strict_json
+from .errors import CommandError
+from .jsonutil import strict_json
 from .textutil import printable
 
 # Client configurations are small. A larger file is refused rather than read.

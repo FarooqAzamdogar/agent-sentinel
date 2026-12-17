@@ -16,7 +16,7 @@ from unittest import mock
 import support  # noqa: F401
 from cli_support import IsolatedHomeTest, run_cli
 
-from agent_sentinel import __version__, cli_doctor, cli_hook, codex_config, codex_hooks, commands, templates
+from agent_sentinel import __version__, cli_doctor, codex_config, codex_hooks, commands, templates
 from agent_sentinel.cli_common import CommandError
 from agent_sentinel.codex_config import CANNOT_TELL, NOT_TRUSTED, OTHER, SWITCHED_OFF, TRUSTED_ON_RECORD, read_toml
 from agent_sentinel.launch import shell_words
