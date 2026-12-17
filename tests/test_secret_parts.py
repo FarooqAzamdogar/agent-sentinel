@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_claude_hooks import HOOK_POLICY, HookTest, recorded
+from test_claude_hooks import HOOK_POLICY, HookTest
 from agent_sentinel import fix_hints, leaks, session
 from agent_sentinel.cli_replay import _UNREPLAYABLE_RULES
 from agent_sentinel.firewall import Firewall

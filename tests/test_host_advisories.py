@@ -11,7 +11,6 @@
 * Qwen Code's version note names the fields only its source documents.
 """
 
-import json
 import unittest.mock
 import os
 import tempfile

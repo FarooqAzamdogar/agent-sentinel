@@ -42,7 +42,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from .cli_common import CommandError
+from .errors import CommandError
 # Owner-only folders (see "Permissions" above). They live in filelock, which the session and hook-state stores
 # import too (this module cannot be: it imports what imports them).
 from .filelock import make_private_folder  # noqa: F401

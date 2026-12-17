@@ -2043,10 +2043,6 @@ def _token_start() -> re.Pattern[str]:
 _TOKEN_START: re.Pattern[str] | None = None
 
 
-def _token_like(run: str) -> bool:
-    return _LETTER.search(run) is not None and _DIGIT.search(run) is not None
-
-
 def _rejoined_windows(text: str) -> list[str]:
     if not _MAY_BE_CUT.search(text):
         return []

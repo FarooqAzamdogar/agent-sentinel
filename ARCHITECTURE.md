@@ -196,6 +196,8 @@ allows.
 
 ## 7. Components
 
+The diagram groups the modules by what they do. [MODULES.md](MODULES.md) lists every module, the group it is in and what it imports; it is written from the code, and a test keeps it current.
+
 ```mermaid
 flowchart TB
     subgraph entry[Entry points]
@@ -269,7 +271,21 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-6 | The system shall find API keys, tokens and private keys in tool arguments and results, also when encoded (base64, hex, URL encoding, written-out escapes) or split across calls, and shall block them in calls and redact them in results. | `test_leaks`, `test_secret_disguises`, `test_secret_parts`, `test_token_formats` |
 | FR-7 | The system shall scan tool descriptions, results, prompts and resources for prompt injection and hidden text (control characters, Unicode tags, bidi controls, terminal escapes) and clean what it passes on. | `test_detector`, `test_integration` |
 | FR-8 | Flow rules shall mark a session that has read untrusted or secret data, so that a later call that sends data out can be asked about or blocked. | `test_flows`, `test_session` |
-| FR-9 | Rate limits and session limits (calls, time) shall be enforced outside the agent. | `test_session` |
+| FR-9 | Rate limits and session limits (calls, time) shall be enforced outside the agent. | `test_session`, `test_session_limits`, `test_hook_state`, `test_core_end_to_end` |
+| FR-23 | The command reader shall class as `destructive` the commands that lose work for good (git commands that drop history or uncommitted changes, `gh` deletes, infrastructure and database deletes, recursive deletes and moves to the trash outside the working folder and the temporary folders, commands that stop every process), each under its own rule id; without a working folder, any recursive delete outside a temporary folder shall count. | `test_commands`, `test_reader_deletes`, `test_shell_gaps_071` |
+| FR-24 | The command reader shall class as `persistence` a command that leaves something to run later (scheduled jobs, services, Run keys, writes into folders whose programs start by themselves), and as `security_downgrade` a command that switches off certificate checks. | `test_commands`, `test_package_sources_and_tls` |
+| FR-25 | A command that changes where git pushes, skips the repository's hooks (`--no-verify`), keeps a program in a git setting, tells a package manager to fetch from another place, or adds plugins or MCP servers through an agent program shall be classed `config_write`; a file git writes through `--output` shall be judged as a write. | `test_commands`, `test_git_output_and_tags`, `test_package_sources_and_tls`, `test_shell_gaps_071` |
+| FR-26 | The command reader shall read past launchers and runners (`mise exec`, `op run`, `nix run`, `valgrind` and the like), into code given inline to an interpreter, into a heredoc given to a shell, and into a download the same line runs, and judge what they run. | `test_launchers_069`, `test_inline_code`, `test_reader_small_forms`, `test_reader_parsing`, `test_shell_gaps_071` |
+| FR-27 | The templates shall ask about or refuse writes to the start-up files of agents that have no hooks, to dev container files, `.envrc` and Claude Code's memory notes, and a write tool's path that is a link shall be judged where it leads. | `test_other_agents_files`, `test_devcontainer_and_memory`, `test_write_links` |
+| FR-28 | Argument entries shall match by pattern, text, exact value, path roots, URL hosts, e-mail domains and command classes, read paths by both Windows and POSIX rules, and in `deny_args` deny a value they cannot read. | `test_matchers`, `test_policy`, `test_commands` |
+| FR-29 | A call's arguments shall be checked as the JSON the tool receives, with JSON inside a string argument read as the tool will read it. | `test_call_arguments`, `test_json_arguments_meet_the_rules` |
+| FR-30 | A tool rule's `requires` shall refuse a call unless an earlier call of the named tool succeeded in the same session on the same values. | `test_requires` |
+| FR-31 | For a tool no rule names, `annotations_action` shall decide by the tool's MCP annotations, and a read-only hint that the tool's name contradicts shall not count as read-only. | `test_annotations_action`, `test_tool_names_069` |
+| FR-32 | Flow rules shall take exceptions by argument (`unless_args`), checks of arguments that came from marked data (`args_from_marked`) and a rule for values the user typed (`user_values`); marks shall also come from tool annotations, result findings and, with `injection.mark_media`, images and audio. | `test_flows`, `test_session_limits`, `test_mark_media`, `test_hook_session_features`, `test_checks_meet_the_session` |
+| FR-33 | After the number of refusals `limits.lock_session_after` sets, the session shall be locked until a person runs `resume --session` in a terminal; a call that names a file in `secrets.decoy_paths` shall be refused. | `test_session_lock` |
+| FR-34 | When a hook refuses an ask because nobody could be shown it, `allow-once CODE` typed in a terminal shall allow that one call once, and the agent's shell shall not be able to run it. | `test_cli_allow_once`, `test_own_commands` |
+| FR-35 | With `--monitor`, the hooks and the proxy shall record in the audit log what the policy would block and block none of it, except the stop switch and unreadable events; `suggest` shall draft exact-name rules from such a log. | `test_hook_monitor`, `test_cli_suggest`, `test_firewall` |
+| FR-36 | A result that reads like instructions at medium severity shall reach the agent with a fixed notice (`injection.warn_severity`) and an audit record, and may mark the session. | `test_warnings_and_tail` |
 
 ### 9.2 MCP proxy
 
@@ -280,6 +296,20 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-12 | A call to a tool that no list of the session showed and no pin holds shall be refused. | `test_protocol` |
 | FR-13 | Server-to-client requests (sampling, elicitation, roots) shall be checked against `server_requests`; sampling that asks for conversation context shall be refused. | `test_protocol`, `test_protocol_elicitation` |
 | FR-14 | The proxy shall check how a server is launched and refuse a package on the known-bad list. | `test_launch`, `test_host_advisories` |
+| FR-37 | The proxy shall run one server over stdio, apply the policy to each request and check each reply before the client sees it, and answer a request or reply it cannot read with an error when its id can be told. | `test_proxy`, `test_proxy_hardening`, `test_unreadable_replies` |
+| FR-38 | The proxy shall withhold a result larger than `limits.max_result_bytes`, and the results past `limits.max_result_bytes_per_session` in one session. | `test_result_limits` |
+| FR-39 | `schema_checks` shall check a call's arguments against the tool's `inputSchema` and a result's structured content against its `outputSchema` (off, warn or enforce), and refuse an object with two keys that read as one name (`ambiguous_args`). | `test_proxy_schemas`, `test_schema_check`, `test_arguments_check` |
+| FR-40 | The proxy shall refuse a sampling request above `limits.max_sampling_tokens`, and one from a server whose client did not declare sampling. | `test_sampling_limits` |
+| FR-41 | The proxy shall forward only safe icons, report repeated and look-alike tool names, remove a tool's MCP Apps page unless the extension is allowed, and hide blocked tools when `hide_blocked_tools` is set. | `test_proxy_lists`, `test_apps_metadata`, `test_policy_sections` |
+| FR-42 | The policy's `client_requests` section shall decide the client's requests other than tool calls and resource reads. | `test_proxy_client_requests`, `test_policy_sections` |
+| FR-43 | The proxy shall clean hidden text from the server's own requests and notifications and check `_meta` in both directions, mark a result it changed as not to be cached, and keep its method table in step with its coverage table. | `test_server_messages_cleaned`, `test_meta_071`, `test_cache_hints`, `test_protocol_coverage` |
+| FR-44 | A call the server does not answer within the policy's timeout shall get an error reply, and a tool, template or server in quarantine shall stay refused. | `test_proxy_gaps` |
+| FR-45 | When the policy says "ask", the proxy shall ask a person through the approver given with `--approve-with`, remember an answer only as the policy allows, and treat no answer in time as a refusal. | `test_approvers`, `test_approval`, `test_proxy_approvals` |
+| FR-46 | The proxy shall start the server with a cleaned environment when asked (`--clean-env`, `--pass-env`, `--env-file`), and with `--contain` or `--sandbox` shall not start a server it cannot contain as asked. | `test_proxy_launch`, `test_containment`, `test_startup_audit_and_sandbox` |
+| FR-47 | Proxies of one client started with `--session-group` shall share one session, so a mark set through one server holds for the others. | `test_session_groups`, `test_shared_marks_and_one_trail` |
+| FR-48 | `pins` shall list, accept, forget, renew and export pins, and a server shall be held to a reviewed lock given with `--pins-seed`. | `test_cli_pins`, `test_server_pin_and_flows` |
+| FR-49 | `wrap --bridge` shall put a remote server behind the proxy through a pinned stdio bridge. | `test_bridge` |
+| FR-50 | The proxy shall tell the operator on stderr, never on stdout, a startup summary and one line per block with its rule and reference, without waiting on a reader. | `test_proxy_report`, `test_stderr_lines` |
 
 ### 9.3 Hooks
 
@@ -288,31 +318,72 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-15 | The system shall answer the hook events of Claude Code, Codex CLI, GitHub Copilot, Cursor, Gemini CLI and Qwen Code in each host's own format. | `test_claude_hooks`, `test_codex_hooks`, `test_copilot_hooks`, `test_cursor_hooks`, `test_gemini_hooks`, `test_qwen_hooks`, `test_hook_events` |
 | FR-16 | `hook install` shall show the change before writing it, back up the file first, and keep every entry that is not its own. | `test_cli_hook` |
 | FR-17 | `stop` shall make every hook and proxy that uses the same folder refuse every call until `resume` is typed in a terminal. | `test_stop` |
+| FR-51 | `hook install` and `hook uninstall` shall write and remove the hook entries of each of the six hosts in that host's files, and `doctor` shall read them. | `test_codex_config`, `test_copilot_config`, `test_cursor_config`, `test_gemini_config`, `test_qwen_config`, `test_cli_hook` |
+| FR-52 | On hosts that send no after-call event for a failed call, the hook shall set a call's flow marks before the call. | `test_hook_gaps` |
+| FR-53 | `hook selftest` shall run the installed Claude Code hook once, as Claude Code runs it, and report the result. | `test_hook_selftest` |
 
 ### 9.4 Checks, reports and audit
 
 | ID | Requirement | Tests |
 |---|---|---|
 | FR-18 | Every decision that refuses or asks shall write one audit record, linked into a SHA-256 hash chain (and an HMAC with a key file), so that editing, removing or reordering records is found by `audit verify`. | `test_audit_chain` |
-| FR-19 | `report`, `explain` and `replay` shall summarise a log, explain a block by its reference, and re-decide a log under another policy without running anything. | `test_cli_report`, `test_proxy_report`, `test_cli_replay` |
+| FR-19 | `report`, `explain` and `replay` shall summarise a log, explain a block by its reference, and re-decide a log under another policy without running anything. | `test_cli_report`, `test_proxy_report`, `test_cli_replay`, `test_cli_explain` |
 | FR-20 | `scan-repo` shall report risky agent files in a repository (instructions, skills, hooks, MCP configurations, compiled code), as text, JSON or SARIF. | `test_repo_scan`, `test_cli_scan_repo` |
 | FR-21 | `doctor` and `clients` shall report, without changing anything, which servers and hooks are protected. | `test_cli_doctor`, `test_doctor_checks`, `test_clients` |
-| FR-22 | `check`, `test` and `validate` shall let a policy be tried and tested in CI with exit codes. | `test_cli_check`, `test_policy` |
+| FR-22 | `check`, `test` and `validate` shall let a policy be tried and tested in CI with exit codes. | `test_cli_check`, `test_cli_cases`, `test_policy` |
+| FR-54 | `report --timeline [N]` shall print the last N records the filters choose, oldest first, one line each, reading the log once. | `test_cli_report`, `test_auditlog` |
+| FR-55 | `audit coverage` shall list the tool calls of a Claude Code transcript that the audit log has no record of, and exit with 1 when there is one. | `test_audit_coverage` |
+| FR-56 | Audit records shall name the policy of every decision and where the call came from (host, session, subagent); with `--audit-required`, a call that cannot be recorded shall be refused. | `test_audit_identity`, `test_audit_end_to_end`, `test_audit_chain`, `test_hook_events` |
+| FR-57 | `scan-repo` shall read the scripts a repository's hooks run, and report a script that puts the call's text into code or a command line (`hook.script-injection`) or lets a call through when its own step fails (`hook.fails-open`). | `test_hook_scripts_070` |
+| FR-58 | `scan-repo` shall report files planted to run in place of real ones: a module named like one of Python's (`file.planted-module`), a program named like a system tool (`file.planted-tool`), compiled code beside a skill or in a plugin, and a link that leads outside the folder. | `test_planted_modules_069`, `test_repo_scan_advisories_autumn`, `test_repo_scan` |
+| FR-59 | `scan-repo` shall read dev containers, git hooks and git settings, package manager settings, and workflows that run a coding agent's action. | `test_repo_scan_advisories_autumn`, `test_devcontainer_and_memory`, `test_repo_scan` |
+| FR-60 | `scan-repo` shall take an accept file whose entries may carry an expiry date, and shall run as a pre-commit hook. | `test_cli_scan_repo` |
+| FR-61 | `doctor`, `inspect`, `scan` and `scan-repo` shall write SARIF, and the GitHub Action shall run a check, upload its SARIF if asked, and write the counts to the job's summary page with the text escaped. | `test_sarif` |
+| FR-62 | `init` shall write a policy from a template or from a server's tool list, with packs for common MCP servers; `init --no-ask` shall turn every "ask" into "block". | `test_cli_init`, `test_packs` |
+| FR-63 | `schema policy` shall print a JSON Schema of the policy file. | `test_cli_schema` |
+| FR-64 | A policy that cannot be loaded shall be refused with a message that names the problem, and `validate` shall warn about settings that load but do nothing. | `test_policy_errors`, `test_policy_slips`, `test_cli` |
+| FR-65 | `inspect` shall start a server, list its tools and report what the policy and the checks would do with them, without calling a tool. | `test_cli_inspect` |
+| FR-66 | `demo` shall show the library and the proxy at work in a temporary folder, with nothing else installed. | `test_cli_demo` |
+| FR-67 | `scan` shall check files for injection and secrets, with a verdict line, JSON, and an exit code set by `--fail-on`. | `test_cli_scan` |
+| FR-68 | `wrap` and `unwrap` shall put each server of a client's configuration behind the proxy and take it back out. | `test_cli_wrap`, `test_wrapping`, `test_config_file` |
+| FR-69 | `doctor` shall compare installed plugins, extensions and hook files with a saved baseline, name the known advisories of the agent hosts, and warn about another hook that can replace agent-sentinel's input. | `test_doctor_checks`, `test_host_advisories`, `test_cli_doctor` |
+| FR-70 | The commands shall give JSON where GUIDE.md says so and the exit codes it lists, and options shortened in earlier versions shall keep their meaning. | `test_cli_commands`, `test_shortened_options`, `test_end_to_end`, `test_cli` |
+
+### 9.5 Secrets and detection in more depth
+
+| ID | Requirement | Tests |
+|---|---|---|
+| FR-71 | The secret guard shall find a token also when cut by a line break, written as decimal character codes, written backwards, spelled in invisible or full-width characters, at the end of a long base64 run, or in base64 of UTF-16LE text. | `test_secret_spellings`, `test_secret_spellings_067`, `test_secret_gaps`, `test_hidden_text`, `test_textutil` |
+| FR-72 | The secret guard shall find wallet seed phrases and keys, PuTTY private keys, Docker registry passwords and private keys without their header lines, and with `secrets.payment_numbers` card numbers and IBANs. | `test_wallets`, `test_secret_formats_062`, `test_detector_round_061`, `test_secret_disguises` |
+| FR-73 | Secrets shall be kept out of the audit log: the arguments of a call that holds a known value, or a part of one, are not logged. | `test_secret_guard`, `test_second_review` |
+| FR-74 | Result rules shall find output poisoning, links and host names that carry data, and terminal sequences that hide text, and the caller shall choose which rules read a result. | `test_result_rules`, `test_results` |
+| FR-75 | The detector shall report opaque data in what a server says about its tools (`opaque_token`) and the description rules for coerced dependencies, hidden parameters, code tampering, conditional triggers and covert collection, and shall be held to a corpus of harmless metadata and published attacks. | `test_opaque_token`, `test_detection_end_to_end`, `test_attack_corpus`, `test_detector` |
+
+### 9.6 Library and project
+
+| ID | Requirement | Tests |
+|---|---|---|
+| FR-76 | The package shall be usable as a library: `Firewall` and the `guard()` decorator check calls and results in the program's own process, and the framework recipes in `examples/` use them. | `test_tool_guard`, `test_firewall`, `test_recipes` |
+| FR-77 | The website in `docs/` shall stay in step with the package, keep to its own Content-Security-Policy, and show every shipped tool on a real example. | `test_website`, `test_tool_examples` |
+| FR-78 | The repository shall include an injection benchmark and a trajectory replay that read local files only and check them by SHA-256 or known verdicts. | `test_injection_benchmark`, `test_trajectory_replay` |
 
 ## 10. Non-functional requirements
 
-| ID | Requirement |
-|---|---|
-| NFR-1 Offline | No network access at run time. Nothing is sent anywhere; no telemetry. |
-| NFR-2 No dependencies | Python 3.10 or later, standard library only. Nothing to audit beyond this repository. |
-| NFR-3 Deterministic | The same input and policy always give the same verdict. No model judges the agent. |
-| NFR-4 Fail closed | An error, an unreadable command or event, or a timeout ends in "ask" or "block", not "allow", wherever the host allows it. |
-| NFR-5 Speed | A hook decision on ordinary input takes milliseconds. Hostile input (megabytes of repeated starts) is bounded by tests to seconds, never more. |
-| NFR-6 Few false alarms | Everyday developer commands (`git status`, `npm test`, `pytest`, builds) are allowed by the templates; each new rule comes with tests of ordinary look-alikes that must pass. |
-| NFR-7 Tamper evidence | The agent cannot weaken its own guard: policy, pins, grants and the stop switch live in files the hooks protect; the audit log is hash-chained. |
-| NFR-8 Platforms | Windows and POSIX systems. CI runs the full suite on Linux, Windows and macOS with Python 3.10 to 3.14. |
-| NFR-9 Explainable | Every block has a reference, a rule id and a fix hint (`explain`); the agent is told only a neutral sentence. |
-| NFR-10 Safe writes | Changes to client configuration are shown as a diff first, written atomically after a backup, and can be undone (`unwrap`, `hook uninstall`). |
+| ID | Requirement | Verified by |
+|---|---|---|
+| NFR-1 Offline | No network access at run time. Nothing is sent anywhere; no telemetry. | `test_injection_benchmark`, `test_trajectory_replay`, `test_cli_hook`, `test_module_map` |
+| NFR-2 No dependencies | Python 3.10 or later, standard library only. Nothing to audit beyond this repository. | `test_packaging`, `test_digests`, `test_module_map` |
+| NFR-3 Deterministic | The same input and policy always give the same verdict. No model judges the agent. | `test_cli_replay`, `test_cli_cases`, `test_trajectory_replay` |
+| NFR-4 Fail closed | An error, an unreadable command or event, or a timeout ends in "ask" or "block", not "allow", wherever the host allows it. | `test_commands`, `test_jsonutil`, `test_unreadable_replies`, `test_hook_gaps` |
+| NFR-5 Speed | A hook decision on ordinary input takes milliseconds. Hostile input (megabytes of repeated starts) is bounded by tests to seconds, never more. | `test_detector`, `test_leaks`, `test_digests` |
+| NFR-6 Few false alarms | Everyday developer commands (`git status`, `npm test`, `pytest`, builds) are allowed by the templates; each new rule comes with tests of ordinary look-alikes that must pass. | `test_commands`, `test_attack_corpus`, `test_detector_round_061`, `test_trajectory_replay` |
+| NFR-7 Tamper evidence | The agent cannot weaken its own guard: policy, pins, grants and the stop switch live in files the hooks protect; the audit log is hash-chained. | `test_policy_hardening`, `test_own_commands`, `test_home`, `test_audit_chain` |
+| NFR-8 Platforms | Windows and POSIX systems. CI runs the full suite on Linux, Windows and macOS with Python 3.10 to 3.14. | `CI matrix`, `test_matchers` |
+| NFR-9 Explainable | Every block has a reference, a rule id and a fix hint (`explain`); the agent is told only a neutral sentence. | `test_rule_ids`, `test_fix_hints`, `test_cli_explain` |
+| NFR-10 Safe writes | Changes to client configuration are shown as a diff first, written atomically after a backup, and can be undone (`unwrap`, `hook uninstall`). | `test_config_file`, `test_cli_wrap`, `test_cli_hook` |
+| NFR-11 Documents match the code | The requirements here trace to the tests that verify them, the module map ([MODULES.md](MODULES.md)) is written from the code's imports, the modules that hooks and the proxy rely on load without the command line's code, and the website's examples come from running the tool. A test fails when any of these drifts. | `test_traceability`, `test_module_map`, `test_tool_examples` |
+
+tests/test_traceability.py checks that every ID is unique and the numbers have no gap, every requirement names a test module, every named test module exists, and every test module is named by a requirement: a new test module comes with the requirement it verifies.
 
 ## 11. Data the system keeps
 

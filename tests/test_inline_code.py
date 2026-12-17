@@ -4,7 +4,6 @@ programs it starts (0.48)."""
 import time
 import unittest
 
-from agent_sentinel import commands
 from agent_sentinel.commands import MAX_COMMAND_CHARS, read_command
 
 

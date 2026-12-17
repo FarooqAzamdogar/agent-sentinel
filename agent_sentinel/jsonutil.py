@@ -22,6 +22,7 @@ import json
 import math
 from typing import Any
 
+from .errors import CommandError
 from .policy_errors import json_error_message, quoted
 from .textutil import printable
 
@@ -185,3 +186,17 @@ def strict_loads(text: str, label: str) -> Any:
         raise ValueError(f"{label}: {exc}") from exc
     except (ValueError, RecursionError) as exc:  # absurd nesting, a huge number, NaN
         raise ValueError(f"{label}: not valid JSON ({printable(exc, limit=100)})") from exc
+
+
+def strict_json(text: str, label: str) -> Any:
+    """Parse strict JSON (strict_loads), or raise CommandError saying what is wrong and where.
+
+    Refused: a repeated key, NaN and Infinity, a number too large to be one
+    (1e999), and integers longer than MAX_INT_DIGITS. A syntax error names
+    the line and column, shows the line with a caret, and adds a hint for the
+    common mistakes.
+    """
+    try:
+        return strict_loads(text, label)
+    except ValueError as exc:
+        raise CommandError(str(exc)) from exc

@@ -2,6 +2,26 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## 0.72.0 (2026-12-17)
+
+This release makes the project's own documents checkable: the requirements trace to the tests, a module map is written from the code, and a rules file tells coding agents how a change is made. What the tool decides is unchanged, and everything written by 0.71.0 keeps working.
+
+### Added
+
+- **Requirements that trace to the tests**: ARCHITECTURE.md now states 78 functional and 11 non-functional requirements (FR-23 to FR-78 and NFR-11 are new), each naming the test modules that verify it; an independent review checked the new rows against the tests they name, and five were corrected. `tests/test_traceability.py` fails when an ID repeats, a named module does not exist, or a test module verifies no requirement.
+- **MODULES.md**, a map of the package's 92 modules in eight groups and what each imports, written by `python tests/module_map.py --write`. `tests/test_module_map.py` fails when it is out of date or a module is in no group, and checks that 26 modules (the foundations, the policy, session and firewall, the command reader, secret guard and detector, the proxy and the six hosts' hook adapters) load without the command line's code. The `agent-sentinel hook` command itself still runs through `cli_hook`.
+- **Offline and standard library only, checked**: no module of the package imports a network module (the one exception, `socket.gethostname()` for the machine's name in the record that starts an audit log, is held to that one call), loading every module loads none, every import is of the standard library, and `pyproject.toml` declares no dependency (NFR-1, NFR-2).
+- **Every requirement row is read**: a row of the requirement tables written so that the check would skip it now fails the check.
+- **ENGINEERING.md**: the rules every change keeps (standard library only, offline, fails closed, bounded, honest), and the steps of a change: requirement, tests with ordinary look-alikes, documents, the whole suite, an independent review. It is for people and coding agents alike, and is not named AGENTS.md because the Action's own test copies an AGENTS.md fixture over the checkout.
+
+### Changed
+
+- `CommandError` moved from `cli_common` to a module of its own (`errors`), and `strict_json` to `jsonutil`, so `home`, `config_file`, `doctor_baseline` and `server_probe` no longer load the command line's helpers. Both names are still offered by `cli_common`: there is one class and one function.
+
+### Removed
+
+- Two definitions nothing used (`leaks._token_like`, `repo_scan.PLANTED_MODULE_ENDINGS`), and unused imports in nine test modules. A scan of every top-level name of the package found no other definition without a use.
+
 ## 0.71.0 (2026-12-16)
 
 This release closes shell lines the command reader gave no class: moves to the trash, commands that stop every process, plugin changes through three more agent programs, and `nix run`. Everything written by 0.70.0 keeps working.

@@ -49,7 +49,7 @@ from typing import Any
 
 from . import __version__, auditlog, mcp_proxy
 from . import mcp_protocol as protocol
-from .cli_common import CommandError
+from .errors import CommandError
 from .firewall import BLOCKED_PREFIX, Firewall
 from .pins import definition_of
 from .policy import Policy

@@ -8,7 +8,6 @@ tests/e2e_mcp_server.py's ask_client tool.
 
 from __future__ import annotations
 
-import base64
 import json
 
 from test_end_to_end import E2E_SERVER, EndToEndTest, call, text_of
