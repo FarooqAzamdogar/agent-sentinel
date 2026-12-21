@@ -423,6 +423,10 @@ pre {
   overflow-wrap: anywhere;
 }
 
+.brand__shield, .cp__shield, .cta__shield, .notfound__shield {
+  color: var(--accent);
+}
+
 .icon {
   fill: none;
   stroke: currentColor;
@@ -799,7 +803,7 @@ pre {
 }
 
 .status .icon {
-  stroke-width: 2.6;
+  stroke-width: 2.25;
 }
 
 .tile-icon {
@@ -1886,7 +1890,7 @@ html:not(.js) .hero {
 
 .facts .icon {
   color: var(--ok);
-  stroke-width: 2.6;
+  stroke-width: 2.25;
 }
 
 .hero__note {
@@ -2032,10 +2036,7 @@ html:not(.js) [data-tools-expand], [data-tools-expand][hidden] { display: none; 
 .cp__pick .icon {
   box-sizing: content-box;
   padding: 0.4375rem;
-  border-radius: 11px;
-  background: var(--surface-3);
-  color: var(--text);
-  transition: background-color var(--t1) var(--ease), color var(--t1) var(--ease);
+  transition: color var(--t1) var(--ease);
 }
 
 .cp__pick:hover {
@@ -2061,8 +2062,7 @@ html:not(.js) [data-tools-expand], [data-tools-expand][hidden] { display: none; 
 }
 
 .cp__pick[aria-pressed="true"] .icon {
-  background: var(--grad);
-  color: var(--accent-ink);
+  color: var(--accent);
 }
 
 .cp__stage {
@@ -3206,7 +3206,7 @@ html:not(.motion) .cp *::after {
 }
 
 .done__label .icon {
-  stroke-width: 2.6;
+  stroke-width: 2.25;
 }
 
 .done__text,
@@ -4543,7 +4543,7 @@ html:not(.js) .live {
 }
 
 .notfound__code .icon {
-  stroke-width: 2.6;
+  stroke-width: 2.25;
 }
 
 .notfound__lead {
