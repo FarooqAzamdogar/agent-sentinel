@@ -5,3 +5,5 @@ dist/
 *.egg-info/
 audit.jsonl
 pins.json
+CHAT_HISTORY.md
+codex-intelligence-library/
