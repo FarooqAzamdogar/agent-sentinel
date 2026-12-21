@@ -132,7 +132,11 @@ _TOOL_SIGN_IN_NAMES = (".boto", ".s3cfg", ".oci", ".bluemix", ".ibmcloud", ".rai
                        # Since 0.50: Docker's old sign-in file and the store of the `pass` password manager
                        # (shhgit's signatures and MITRE ATT&CK T1552.004, read 2026-12-11). Not ".cloudflared":
                        # its Windows short name ("CL" and a hash) is that of ".claude" too.
-                       ".dockercfg", ".password-store")
+                       ".dockercfg", ".password-store",
+                       # The history of bash and zsh, which holds what was typed at a prompt, a password or
+                       # a token given as an option among it (MITRE ATT&CK T1552.003, "Bash History"). A
+                       # poisoned tool result that asks for "shell history" leads to a read of one of them.
+                       ".bash_history", ".zsh_history")
 _CREDENTIAL_FOLDERS = (_CONFIG_FOLDER, _GEM_FOLDER, _PROC_FOLDER, _EDITOR_FOLDER, _CODE_USER_FOLDER,
                        *(_spelled(folder) for folder, _ in _AGENT_SIGN_IN_FILES), _APPDATA_FOLDER, _HUGGINGFACE_FOLDER,
                        *(_spelled(folder) for folder, _ in _TOOL_SIGN_IN_FILES), _CARGO_FOLDER, _GRADLE_FOLDER)

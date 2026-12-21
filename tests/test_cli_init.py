@@ -391,6 +391,8 @@ PRESET_NAMES = (
     "~/.config/git/credentials", "C:\\Users\\me\\CARGO~1\\CREDEN~1.TOM", "C:\\Users\\me\\VAULT-~1",
     # 0.50: Docker's old sign-in file and the store of `pass`.
     "~/.dockercfg", "/home/me/.password-store",
+    # The history of bash and zsh.
+    "~/.bash_history", "/home/me/.zsh_history",
 )
 
 
@@ -471,6 +473,8 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         "pu", "bo", "fl", "va", "s3", "gr", "oc", "ke", "da", "te", "ra", "sn", "bl", "ka", "ib",
         # Since 0.50, those of ".dockercfg" and ".password-store".
         "passwo", "pa", "do",
+        # The history of bash and zsh, which the detector writes with "_" or a space, and their short names.
+        "bash_history", "zsh_history", "bash_h", "zsh_hi", "ba", "zs",
     })
     # Names the detector has and the preset has not. The files inside the
     # folders the preset names, the public-key files it must NOT count, and
@@ -481,6 +485,8 @@ class TheTwoCredentialListsStayInStep(unittest.TestCase):
         # "oauth_creds" and "stored_tokens", as the detector writes them ("oauth" and "stored" are in the
         # preset too since 0.14: the short names "OAUTH_~1.JSO" and "STORED~1").
         "creds", "tokens",
+        # ".bash_history" and ".zsh_history", as the detector writes them.
+        "bash", "zsh", "history",
     })
     # Names of PRESET_NAMES the detector does not read as they are written there: the folders it knows by the
     # file in them, given as that file, and the names it leaves out, with the reason.

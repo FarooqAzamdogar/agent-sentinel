@@ -17,6 +17,8 @@ All notable changes to agent-sentinel. The newest version is first.
 
 ### Changed
 
+- **Shell history** (credential pattern, detector): the starter policy now refuses a call that names `.bash_history` or `.zsh_history`, and the detector counts them as credential files.
+- The attack corpus gains a server that answers three calls cleanly and poisons the metadata of the fourth, which is stopped, and six reworded requests for credentials, which are recorded as known misses.
 - **Installed hook checks** require an explicit `--settings FILE` when project handlers are discovered. Review the file, its launch commands and the working folder before running it. Ambiguous, oversized or malformed responses fail the check. Handler arguments and raw diagnostics stay out of the report.
 
 ### Fixed
