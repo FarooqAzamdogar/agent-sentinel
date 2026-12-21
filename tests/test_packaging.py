@@ -65,6 +65,10 @@ KEPT_OUT = {
     "*.egg-info/": ("agent_sentinel_mcp.egg-info/SOURCES.txt", "agent_sentinel.egg-info/SOURCES.txt"),
     "audit.jsonl": ("audit.jsonl", "tests/audit.jsonl", "examples/audit.jsonl", "docs/audit.jsonl"),
     "pins.json": ("pins.json", "tests/pins.json", "tests/claude_code_events/pins.json", "examples/pins.json"),
+    # Notes of a working folder: a record of a session, and a library of prompt files for a coding agent.
+    "CHAT_HISTORY.md": ("CHAT_HISTORY.md",),
+    "codex-intelligence-library/": ("codex-intelligence-library/AGENTS.md", "codex-intelligence-library/README.md",
+                                    "codex-intelligence-library/protocols/ORACLE.md"),
 }
 
 # What setuptools is asked in a process of its own, so that importing it changes nothing in this one: the

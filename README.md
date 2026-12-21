@@ -43,7 +43,7 @@ python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git
 agent-sentinel demo
 ```
 
-> **Package warning** — The PyPI name `agent-sentinel` belongs to another project. This project has not published `agent-sentinel-mcp` there. Use the [installation guide](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#install) or the [hardened setup](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#a-hardened-install).
+> **Package warning** — This project is **not on PyPI yet**. Its name there will be `agent-sentinel-mcp`. The PyPI name `agent-sentinel` belongs to another project. Use the [installation guide](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#install) or the [hardened setup](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#a-hardened-install).
 
 The demo uses fake tools, a local MCP server and a temporary folder. No real email is sent.
 
