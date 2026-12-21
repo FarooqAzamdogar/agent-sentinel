@@ -601,8 +601,10 @@ def _matching_views(
     yield plain, "", ""
     seen = {plain}
     decoded = _decode(text)
+    # A str subclass can compare equal to a different spelling. Only reuse an unchanged input.
+    unchanged = decoded is text or (type(text) is str and type(decoded) is str and decoded == text)
     # (view, marker, whether to unglue it)
-    candidates = [(plain if decoded == text else _normalize(decoded), "", True)]
+    candidates = [(plain if unchanged else _normalize(decoded), "", True)]
     tagged = False  # whether the text has HTML tags or comments, which the view without tags removes
     if "<" in decoded:
         without_tags = _TAG_RE.sub("", decoded)
@@ -615,8 +617,9 @@ def _matching_views(
         candidates.append((_normalize(joined), "", True))
     invisible = len(text.translate(_WITHOUT_INVISIBLE)) != len(text)
     if invisible:
-        candidates.append((_normalize(text, _FOLD_SPACED), "", False))
-        candidates.append((_normalize(decoded, _FOLD_SPACED), "", True))
+        spaced = _normalize(text, _FOLD_SPACED)
+        candidates.append((spaced, "", False))
+        candidates.append((spaced if unchanged else _normalize(decoded, _FOLD_SPACED), "", True))
         if TAG_CHARACTERS.search(text):
             candidates.append((_normalize(decode_tags(text)), "[tags]", True))
         if unhidden is not None:
@@ -632,7 +635,7 @@ def _matching_views(
     # it arrived and, where something can stand inside a run that a reader looks through (an invisible
     # character, a tag, an escape, full-width letters), in the most decoded view as well.
     runs = context.encoded.decoded(text)
-    if invisible or tagged or decoded != text or not _ascii_but_for_field_breaks(text):
+    if invisible or tagged or not unchanged or not _ascii_but_for_field_breaks(text):
         runs += context.encoded.decoded(most_decoded, read_before=text)
     spellings = [(spelled, f"[{run.kind}]") for run in runs for spelled in _read_through(run.text)]
     spellings += [(spelled, f"[{notation}]") for notation, spelled in written_out(decoded)]

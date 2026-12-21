@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="268" viewBox="0 -5 400 268" role="img" aria-labelledby="title desc">
+  <title id="title">Before the agent reads</title>
+  <desc id="desc">When the tool runs, configured checks scan the result. It can be returned, redacted or withheld.</desc>
+  <rect width="400" height="258" rx="15" fill="#0d1322"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+    <g fill="#65e7ca">
+      <rect x="18" y="16" width="40" height="26" rx="6" fill-opacity=".12"/>
+      <text x="38" y="34.5" font-family="monospace" font-size="15" font-weight="700">02</text>
+    </g>
+    <text x="71" y="36" text-anchor="start" font-size="20" fill="#f5f7ff" font-weight="700">Before the agent reads</text>
+    <path d="M19 56H381" stroke="#28344d"/>
+    <text x="200" y="86" fill="#d1daeb" font-size="17">Tool sends a result</text>
+    <g stroke="#7f94af" fill="none" stroke-width="1.5">
+      <path d="M200 95V114m-4-5 4 5 4-5M200 164V197m-4-5 4 5 4-5"/>
+      <path d="M200 180H81Q72 180 72 189V197m-4-5 4 5 4-5M200 180H319Q328 180 328 189V197m-4-5 4 5 4-5"/>
+    </g>
+    <rect x="60" y="118" width="280" height="46" rx="9" fill="#65e7ca" fill-opacity=".08" stroke="#65e7ca" stroke-opacity=".7"/>
+    <path d="M80 137V132H85M80 145V150H85M98 137V132H93M98 145V150H93M80 141H98" fill="none" stroke="#65e7ca" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="215" y="147" fill="#65e7ca" font-size="17" font-weight="bold">Injection and secret scans</text>
+    <g transform="translate(17 201)" fill="#65e7ca">
+      <rect width="110" height="38" rx="8" fill-opacity=".095"/>
+      <text x="55" y="25" font-size="16" font-weight="bold">Return</text>
+    </g>
+    <g transform="translate(145 201)" fill="#ffcb77">
+      <rect width="110" height="38" rx="8" fill-opacity=".095"/>
+      <text x="55" y="25" font-size="16" font-weight="bold">Redact</text>
+    </g>
+    <g transform="translate(273 201)" fill="#ff97ad">
+      <rect width="110" height="38" rx="8" fill-opacity=".095"/>
+      <text x="55" y="25" font-size="16" font-weight="bold">Withhold</text>
+    </g>
+  </g>
+</svg>

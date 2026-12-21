@@ -301,7 +301,9 @@ def _walk(
                 # Pushed in reverse so that text comes out in document order.
                 if listed:
                     position = paths.setdefault((group, _ANY_POSITION), len(paths) + 1)
-                    stack.extend([(child, position) for child in reversed(listed)])
+                    # A text-only walk would immediately discard plain numbers. Avoid queuing them.
+                    stack.extend([(child, position) for child in reversed(listed)
+                                  if scalars or type(child) not in _PLAIN_NUMBERS])
                 rendered = id(item) in media
                 for key, child in reversed(named):
                     if rendered and key == "data" and type(child) is str:
@@ -324,6 +326,11 @@ def _members(item: Any) -> tuple[list[tuple[Any, Any]], list[Any]] | None:
     billions of numbers, and an array of characters is text in a form the
     scanner would read one letter at a time.
     """
+    # Only exact JSON containers have no other fields. Keep the snapshot and check subclasses below.
+    if type(item) is dict:
+        return list(item.items()), []
+    if type(item) is list:
+        return [], item.copy()
     if isinstance(item, (range, array.array)):
         return None
     named: list[tuple[Any, Any]] = []

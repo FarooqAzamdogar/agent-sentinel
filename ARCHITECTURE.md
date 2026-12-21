@@ -83,10 +83,12 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A[Install: pipx or uv tool install agent-sentinel-mcp] --> B[agent-sentinel init: write a policy from a template]
+    A[Run the checkout or install from the trusted repository] --> B[agent-sentinel init: write a policy from a template]
     B --> C{How does your agent use tools?}
     C -- MCP servers --> D[agent-sentinel wrap --client NAME: shows a diff, --apply writes it after a backup]
-    C -- built-in tools --> E[agent-sentinel hook install HOST: shows the change, --apply writes it]
+    C -- Claude Code --> V[hook selftest --policy FILE checks two sample events in memory]
+    V --> E[agent-sentinel hook install HOST: shows the change, --apply writes it]
+    C -- other built-in tools --> E
     D --> F[agent-sentinel doctor / clients: is every server and hook in place?]
     E --> F
     F --> G[Restart the agent]
@@ -101,6 +103,7 @@ flowchart TD
     I --> N[audit verify: the hash chain is intact]
     subgraph ci[In CI]
         O[scan-repo --format sarif] --> P[GitHub code scanning]
+        GL[scan-repo --format gitlab] --> GQ[GitLab Code Quality artifact]
         Q[agent-sentinel test: policy test cases] --> R[Pass / fail]
     end
     M -.-> Q
@@ -320,7 +323,7 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-17 | `stop` shall make every hook and proxy that uses the same folder refuse every call until `resume` is typed in a terminal. | `test_stop` |
 | FR-51 | `hook install` and `hook uninstall` shall write and remove the hook entries of each of the six hosts in that host's files, and `doctor` shall read them. | `test_codex_config`, `test_copilot_config`, `test_cursor_config`, `test_gemini_config`, `test_qwen_config`, `test_cli_hook` |
 | FR-52 | On hosts that send no after-call event for a failed call, the hook shall set a call's flow marks before the call. | `test_hook_gaps` |
-| FR-53 | `hook selftest` shall run the installed Claude Code hook once, as Claude Code runs it, and report the result. | `test_hook_selftest` |
+| FR-53 | `hook selftest` shall check a trusted installed Claude Code handler with a sample download and require an explicit settings path before starting a project handler. With `--expect` it shall first start a fresh session through that same program and require the expected decision on the download. With `--paired` it shall require silent success for routine Git and an ask or denial for the download, in separate fresh sessions under one deadline per entry. | `test_hook_selftest` |
 
 ### 9.4 Checks, reports and audit
 
@@ -328,7 +331,7 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 |---|---|---|
 | FR-18 | Every decision that refuses or asks shall write one audit record, linked into a SHA-256 hash chain (and an HMAC with a key file), so that editing, removing or reordering records is found by `audit verify`. | `test_audit_chain` |
 | FR-19 | `report`, `explain` and `replay` shall summarise a log, explain a block by its reference, and re-decide a log under another policy without running anything. | `test_cli_report`, `test_proxy_report`, `test_cli_replay`, `test_cli_explain` |
-| FR-20 | `scan-repo` shall report risky agent files in a repository (instructions, skills, hooks, MCP configurations, compiled code), as text, JSON or SARIF. | `test_repo_scan`, `test_cli_scan_repo` |
+| FR-20 | `scan-repo` shall report risky agent files in a repository (instructions, skills, hooks, MCP configurations, compiled code), as text, JSON, SARIF or a GitLab Code Quality array. An incomplete scan shall withhold the GitLab report and exit 2. | `test_repo_scan`, `test_cli_scan_repo` |
 | FR-21 | `doctor` and `clients` shall report, without changing anything, which servers and hooks are protected. | `test_cli_doctor`, `test_doctor_checks`, `test_clients` |
 | FR-22 | `check`, `test` and `validate` shall let a policy be tried and tested in CI with exit codes. | `test_cli_check`, `test_cli_cases`, `test_policy` |
 | FR-54 | `report --timeline [N]` shall print the last N records the filters choose, oldest first, one line each, reading the log once. | `test_cli_report`, `test_auditlog` |
@@ -364,8 +367,10 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | ID | Requirement | Tests |
 |---|---|---|
 | FR-76 | The package shall be usable as a library: `Firewall` and the `guard()` decorator check calls and results in the program's own process, and the framework recipes in `examples/` use them. | `test_tool_guard`, `test_firewall`, `test_recipes` |
-| FR-77 | The website in `docs/` shall stay in step with the package, keep to its own Content-Security-Policy, and show every shipped tool on a real example. | `test_website`, `test_tool_examples` |
+| FR-77 | The website in `docs/` shall stay in step with the package, keep to its own Content-Security-Policy, show every shipped tool on a real example, make the checkout demo usable without JavaScript and request live GitHub statistics only on visitor action. | `test_website`, `test_tool_examples` |
 | FR-78 | The repository shall include an injection benchmark and a trajectory replay that read local files only and check them by SHA-256 or known verdicts. | `test_injection_benchmark`, `test_trajectory_replay` |
+| FR-79 | `hook selftest --policy FILE` shall use the Claude Code event parser and adapter in fresh memory sessions. A routine command must pass and a download must ask or be denied. It shall start no configured program and write no hook state or audit records. | `test_hook_selftest` |
+| FR-80 | Hook speed measurements shall use valid isolated Claude Code events. A failed invocation or unexpected response shall invalidate a measurement. | `test_hook_speed` |
 
 ## 10. Non-functional requirements
 
@@ -375,7 +380,7 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | NFR-2 No dependencies | Python 3.10 or later, standard library only. Nothing to audit beyond this repository. | `test_packaging`, `test_digests`, `test_module_map` |
 | NFR-3 Deterministic | The same input and policy always give the same verdict. No model judges the agent. | `test_cli_replay`, `test_cli_cases`, `test_trajectory_replay` |
 | NFR-4 Fail closed | An error, an unreadable command or event, or a timeout ends in "ask" or "block", not "allow", wherever the host allows it. | `test_commands`, `test_jsonutil`, `test_unreadable_replies`, `test_hook_gaps` |
-| NFR-5 Speed | A hook decision on ordinary input takes milliseconds. Hostile input (megabytes of repeated starts) is bounded by tests to seconds, never more. | `test_detector`, `test_leaks`, `test_digests` |
+| NFR-5 Speed | A hook decision on ordinary input takes milliseconds. Tests bound the elapsed time for large argument lists, repeated text, hidden characters and structured results. | `test_detector`, `test_leaks`, `test_digests`, `test_call_arguments`, `test_hidden_text`, `test_integration` |
 | NFR-6 Few false alarms | Everyday developer commands (`git status`, `npm test`, `pytest`, builds) are allowed by the templates; each new rule comes with tests of ordinary look-alikes that must pass. | `test_commands`, `test_attack_corpus`, `test_detector_round_061`, `test_trajectory_replay` |
 | NFR-7 Tamper evidence | The agent cannot weaken its own guard: policy, pins, grants and the stop switch live in files the hooks protect; the audit log is hash-chained. | `test_policy_hardening`, `test_own_commands`, `test_home`, `test_audit_chain` |
 | NFR-8 Platforms | Windows and POSIX systems. CI runs the full suite on Linux, Windows and macOS with Python 3.10 to 3.14. | `CI matrix`, `test_matchers` |

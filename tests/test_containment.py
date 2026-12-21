@@ -1286,10 +1286,10 @@ class TheRealProxy(unittest.TestCase):
         path.write_text(source, encoding="utf-8")
         return path
 
-    def start(self, proxy_args, server, *server_args, environment=None, **popen_options):
+    def start(self, proxy_args, server, *server_args, environment=None, server_python=sys.executable, **popen_options):
         proxy = subprocess.Popen(
             [sys.executable, "-m", "agent_sentinel", "proxy", "--policy", str(EXAMPLE_POLICY_PATH), "--quiet",
-             *map(str, proxy_args), "--", sys.executable, str(server), *map(str, server_args)],
+             *map(str, proxy_args), "--", server_python, str(server), *map(str, server_args)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.folder,
             env=environment or self.environment, **popen_options,
         )
@@ -1320,7 +1320,9 @@ class TheRealProxy(unittest.TestCase):
     def ask(self, proxy):
         proxy.stdin.write(b'{"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}\n')
         proxy.stdin.flush()
-        return json.loads(proxy.stdout.readline())["result"]
+        reply = proxy.stdout.readline()
+        self.assertTrue(reply, "the proxy closed stdout before replying to ping")
+        return json.loads(reply)["result"]
 
     def test_what_cannot_be_contained_here_is_refused_before_the_server_starts(self):
         marker = self.folder / "started"
@@ -1374,9 +1376,13 @@ class TheRealProxy(unittest.TestCase):
     @unittest.skipUnless(WINDOWS, "job objects are a Windows matter")
     def test_on_windows_the_memory_and_process_limits_hold_for_the_server_alone(self):
         server = self.server("limits.py", LIMITS_SERVER)
-        limited = self.start(["--server-memory-mb", "128", "--server-processes", "1"], server)
+        # A Windows venv redirector launches another process. Run the standard-library fixture
+        # directly so the one permitted slot belongs to the server. The proxy keeps its venv.
+        python = getattr(sys, "_base_executable", None) or sys.executable
+        limited = self.start(["--server-memory-mb", "128", "--server-processes", "1"], server, server_python=python)
         self.assertEqual(self.ask(limited), {"memory": "refused", "child": "refused"})
-        roomy = self.start(["--contain", "--server-memory-mb", "2048", "--server-processes", "3"], server)
+        roomy = self.start(["--contain", "--server-memory-mb", "2048", "--server-processes", "3"], server,
+                           server_python=python)
         self.assertEqual(self.ask(roomy), {"memory": "allocated", "child": "ran"})
 
     @unittest.skipUnless(WINDOWS, "job objects are a Windows matter")

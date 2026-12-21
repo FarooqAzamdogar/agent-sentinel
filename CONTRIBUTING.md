@@ -430,7 +430,19 @@ The tests never start Claude Code, Codex, Copilot or Cursor, and the adapters fo
 
 To record a payload, put a stand-in in front of the hook for one call: a script that copies stdin to a file in the project and then runs the hook command with the same stdin. Remove anything personal from the file (Cursor sends the user's e-mail address in every payload) before it goes into `tests/`.
 
+### Why we check both a policy and a handler
+
+We reviewed two public reports on 2026-12-18. A [Claude Code user](https://github.com/anthropics/claude-code/issues/36397) reported a working session hook and a missing tool hook on 2026-03-19. A [Codex user](https://github.com/openai/codex/issues/47283) reported an enabled hook that still needed trust on 2026-09-22. These reports describe specific setups. They do not measure how often a host misses a call.
+
+Keep three questions separate. A policy preview checks synthetic events. A direct invocation checks a trusted handler's answer. A transcript compared with the audit log provides evidence of host dispatch. Follow the [Claude Code event contract](https://code.claude.com/docs/en/hooks#common-input-fields) when updating fixtures. [OWASP ASI02](https://genai.owasp.org/agentic-applications-2026/asi02-tool-misuse-and-exploitation/) and [NIST SSDF PW.8.2](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-218.pdf#page=24) informed the choice of paired permission cases and recorded test outcomes.
+
+For the static site, keep the first local demo available offline after loading the page. Leave live statistics behind a deliberate choice. [GitHub's anonymous API limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-unauthenticated-users) use the caller's IP address. Recheck the page with network access blocked, a malformed cache and a keyboard alone.
+
 ## Keeping a hook call fast
+
+Run `python -m unittest discover tests -p "test_hook_speed.py" -v` before measuring. A fixture must pass the current Claude Code event reader and record the expected decision. The benchmark builds the transcript path and session ID together and gives child processes isolated configuration directories. It measures a controlled environment, so the number of secrets and settings in a real account can change the cost. Use `python benchmarks/hook_speed.py --runs 1` for a smoke check and the default sample count for measurements. Compare runs on the same idle machine.
+
+For changes to hook verification, run `python -m unittest discover tests -p "test_hook_selftest.py" -v`. Keep both a routine and a risky sample. Test malformed responses and project settings with a fake handler and a temporary home. The [policy preview](GUIDE.md#verify-a-claude-code-hook) must work without running an installed program.
 
 Claude Code starts `agent-sentinel hook claude-code` anew for every event, so whatever a module does when it is imported is paid at every tool call. Four habits keep that small, and a test holds each:
 

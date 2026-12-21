@@ -263,7 +263,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     from . import cli_hook_selftest
 
     selftest = commands.add_parser(
-        "selftest", help="run the installed Claude Code hook once with a sample event, and say how it answered",
+        "selftest", help="preview a Claude Code policy or check an installed hook's decision",
         description=cli_hook_selftest.DESCRIPTION,
     )
     cli_hook_selftest.add_arguments(selftest)

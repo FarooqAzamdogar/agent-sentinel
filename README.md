@@ -1,67 +1,148 @@
-# agent-sentinel
+<p align="center">
+<picture>
+  <source media="(min-width: 0px)" srcset="docs/readme/banner.svg">
+  <img src="https://raw.githubusercontent.com/FarooqAzamdogar/agent-sentinel/main/docs/readme/banner.svg" width="1040" alt="agent-sentinel — A local firewall for AI tool calls">
+</picture>
+</p>
 
-[![tests](https://github.com/FarooqAzamdogar/agent-sentinel/actions/workflows/tests.yml/badge.svg)](https://github.com/FarooqAzamdogar/agent-sentinel/actions/workflows/tests.yml)
+<p align="center">
+  <a href="https://github.com/FarooqAzamdogar/agent-sentinel/actions/workflows/tests.yml"><img src="https://github.com/FarooqAzamdogar/agent-sentinel/actions/workflows/tests.yml/badge.svg" alt="Test workflow"></a>
+  &nbsp; <strong>Python 3.10–3.14</strong> &nbsp; · &nbsp; Linux, macOS, Windows &nbsp; · &nbsp; <a href="https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/LICENSE">MIT</a>
+</p>
 
-**A firewall for AI agents' tool calls and a scanner for prompt injection. It runs on your machine, uses no model and has no dependencies.**
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; / &nbsp;
+  <a href="#connect-your-agent">Integrations</a> &nbsp; / &nbsp;
+  <a href="https://farooqazamdogar.github.io/agent-sentinel/#tools">CLI examples</a> &nbsp; / &nbsp;
+  <a href="https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md">Guide</a> &nbsp; / &nbsp;
+  <a href="https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/ARCHITECTURE.md">Architecture</a>
+</p>
 
-Python 3.10 to 3.14 on Linux, Windows and macOS · MIT license · standard library only · runs locally, no telemetry
+**Agent Sentinel checks tool calls and scans the replies.** Set rules for file access, shell commands and network requests. Screen tool results for prompt injection before the agent reads them. Everything runs locally with the Python standard library. No model. No telemetry.
 
-agent-sentinel sits between an AI agent and its tools. It checks every tool call against a policy you can read, scans what tools send back for prompt injection and poisoned tool descriptions, keeps secrets from leaving, stops data from going out after the agent read something untrusted, and writes an audit log you can verify. It runs as a proxy in front of MCP servers, as hooks inside coding agents, or as a Python library.
+<p align="center">
+<picture>
+  <source media="(min-width: 0px)" srcset="docs/readme/request.svg">
+  <img src="https://raw.githubusercontent.com/FarooqAzamdogar/agent-sentinel/main/docs/readme/request.svg" width="390" alt="Request flow. Policy and secret checks allow the call, ask for approval or block it.">
+</picture>
+<picture>
+  <source media="(min-width: 0px)" srcset="docs/readme/response.svg">
+  <img src="https://raw.githubusercontent.com/FarooqAzamdogar/agent-sentinel/main/docs/readme/response.svg" width="390" alt="Response flow. Injection and secret scans can return, redact or withhold the result.">
+</picture>
+</p>
 
-This page is the short version. **The full guide is [GUIDE.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md)**; the website shows every command run on a real example: https://farooqazamdogar.github.io/agent-sentinel/
+**In the MCP proxy**, blocking a private-key read stops the tool from running. Withholding a suspicious page keeps its contents out of the model’s context after the fetch has run.
 
 ## Quick start
 
-agent-sentinel is **not on PyPI yet**. Install it from GitHub (any Python 3.10 or newer, nothing else):
+From a trusted checkout, run `python -m agent_sentinel demo`. To install from GitHub and run the same demo anywhere, use a virtual environment with Git available.
 
 ```bash
 python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git
-```
-
-See it stop an attack first. The demo needs nothing else and writes only to a temporary folder:
-
-```bash
 agent-sentinel demo
 ```
 
-Then guard Claude Code's own tools (Read, Bash, WebFetch, MCP tools ...) with its hooks, or your MCP servers with the proxy:
+> **Package warning** — The PyPI name `agent-sentinel` belongs to another project. This project has not published `agent-sentinel-mcp` there. Use the [installation guide](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#install) or the [hardened setup](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#a-hardened-install).
+
+The demo uses fake tools, a local MCP server and a temporary folder. No real email is sent.
+
+| Demo call | Decision | What happens |
+| :--- | :--- | :--- |
+| `read_file("notes/todo.txt")` | **Allow** | The agent receives the notes. |
+| `read_file("/home/me/.ssh/id_rsa")` | **Block** | The policy stops the private-key read. |
+| `send_email("boss@example.com", …)` | **Ask** | The simulated approver agrees, then the tool runs. |
+| `fetch_page(…)` | **Withhold** | The fetch succeeds. A hidden instruction triggers the result scan. |
+
+## Connect your agent
+
+| Where you work | How to connect | What it covers |
+| :--- | :--- | :--- |
+| Coding agent | [Host hooks](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#claude-code-hooks) | Tool events exposed by the host. Coverage varies by host. |
+| MCP client | [Local proxy](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#what-the-proxy-does-with-each-mcp-message) | Tool calls, replies and changes to pinned tool definitions. |
+| Python application | [`Firewall.run` or `guard()`](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#use-it-as-a-library) | Calls you route through the library, including Claude Agent SDK integrations. |
+| Repository or CI | [`scan-repo`](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#checking-a-repositorys-agent-files) | Instructions, skills, hooks and MCP settings. Export [SARIF](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#in-ci-sarif-and-a-github-action) for code scanning. |
+
+**Hooks** &nbsp; [Claude Code](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#claude-code-hooks) · [Codex CLI](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#codex-cli) · [GitHub Copilot](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#github-copilot)
+
+**Experimental** &nbsp; [Cursor](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#cursor-experimental) · [Gemini CLI](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#gemini-cli-experimental) · [Qwen Code](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#qwen-code-experimental)
+
+<details>
+<summary><strong>Claude Code</strong> · Preview and install hooks</summary>
+
+Use a checkout whose `hook selftest --help` lists `--policy` and `--paired` for the optional self-tests below. Create the policy and review the proposed settings change.
 
 ```bash
 agent-sentinel init --template claude-code --out ~/.agent-sentinel/hook-policy.json
-agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json --apply
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json
+```
 
+Before applying changes, [test the policy in memory](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#verify-a-claude-code-hook). Neither sample command runs.
+
+```bash
+agent-sentinel hook selftest --policy ~/.agent-sentinel/hook-policy.json
+```
+
+If the preview looks right, apply it and check the installation.
+
+```bash
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json --apply
+agent-sentinel doctor
+```
+
+To check the installed handler, use a trusted working directory, settings file and executable. This starts each handler up to four times, checking routine Git and a download in separate sessions.
+
+```bash
+agent-sentinel hook selftest --settings ~/.claude/settings.json --paired
+```
+
+</details>
+
+<details>
+<summary><strong>Claude Desktop</strong> · Put the proxy in front of MCP servers</summary>
+
+Generate the starter policy and preview the wrapper for each configured server.
+
+```bash
 agent-sentinel init --template starter
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog
+```
+
+After reviewing the preview, apply it and check the configuration.
+
+```bash
 agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply
 agent-sentinel doctor
 ```
 
-`wrap` and `hook install` show what they would change before `--apply` writes it, and `doctor` checks the result.
+</details>
 
-> **Do not install `agent-sentinel` from PyPI.** That name belongs to another project. When this one is published there, its name will be `agent-sentinel-mcp`; nothing is published under that name yet, so do not install that either. See [Install](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#install), and [a hardened install](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#a-hardened-install) for one your agents cannot rewrite.
+<details>
+<summary><strong>CI</strong> · Export a repository scan as SARIF</summary>
 
-## What it does
+Run this baseline scan from the root of a trusted repository. For a pull request, use a separately installed, trusted scanner and add `--no-accept` so the change cannot approve its own findings.
 
-- **A policy for every tool call**, checked before the tool runs: allow, ask a person, or block, by tool, by argument, and by what a shell command does (network, install, delete, secret read, hidden commands ...). [Write a policy](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#write-a-policy)
-- **Prompt injection and tool poisoning**: what servers and tools send is scanned before the agent reads it, through many disguises (invisible characters, look-alike letters, base64, hex, reversed text ...). [What the detector looks for](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#what-the-detector-looks-for)
-- **Secrets stay in**: keys and tokens with a known format (GitHub, AWS, OpenAI, Anthropic, Slack, Stripe and many more) and the secrets in your own environment are refused in calls, also when encoded or split, and can be redacted from results. [The secret guard](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#the-secret-guard)
-- **Flow rules**: once the agent has read something untrusted, sending data out can be refused, across the servers of one client. [Flow rules](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#flow-rules)
-- **Pinned tools**: a tool whose description changes after you approved it is held back (rug pulls). [What the proxy does with each MCP message](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#what-the-proxy-does-with-each-mcp-message)
-- **An audit log you can check**: hash-chained, optionally signed, with a short reference in every refusal; `report`, `explain`, `replay` and `suggest` read it. [The audit log](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#the-audit-log)
-- **Hooks for six hosts**: [Claude Code](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#claude-code-hooks), [Codex CLI](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#codex-cli), [GitHub Copilot](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#github-copilot), and, experimentally, [Cursor](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#cursor-experimental), [Gemini CLI](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#gemini-cli-experimental) and [Qwen Code](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#qwen-code-experimental). A monitor mode records what would be blocked and blocks nothing.
-- **A check of a repository's agent files** before an agent opens it (instructions, skills, hooks, MCP configurations), with SARIF and a GitHub Action for CI. [Checking a repository's agent files](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#checking-a-repositorys-agent-files)
-- **A library** for your own agent: `Firewall.run`, `guard()`, and the Claude Agent SDK. [Use it as a library](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#use-it-as-a-library)
+```bash
+agent-sentinel scan-repo --fail-on medium --format sarif > scan-repo.sarif
+```
 
-Its framework mapping (OWASP Top 10 for LLM and Agentic Applications, OWASP MCP Top 10, MITRE ATLAS, CWE-1427) states the limit of each claim: https://farooqazamdogar.github.io/agent-sentinel/#frameworks
+For GitLab, see [Code Quality reports](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#gitlab-code-quality). On checkouts that list it, the `--format gitlab` option writes an array for your CI job to upload.
 
-## Status
+Exit `0` means the threshold passed, `1` means a finding reached it and `2` means the scan or input failed.
 
-> **Status: early version (0.72.0, alpha).** The permission policy is the dependable part. The injection detector is a set of pattern rules, not a trained model: it catches common, direct injections and undoes many cheap disguises, but it will miss reworded or translated ones, and it can flag harmless text. Treat it as an extra layer. The checks of shell commands, the launch checks in `doctor` and the audit log's hash chain raise the bar; none of them is a boundary against code that already runs as you. The proxy is tested against test servers in this repository, not yet against many third-party MCP servers, and the Linux and macOS sandboxes have had little real-world testing. There has been no independent audit. [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) lists what is covered and what is not.
+</details>
 
-Not to be confused with "AgentSentinel", a research system from a 2025 paper that monitors agents with a language model. This project uses no model: every check is a rule you can read and test.
+## Follow a decision
 
-## More
+1. [Write a policy](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#write-a-policy) that allows ordinary work and asks before sensitive actions. The [secret guard](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#the-secret-guard) can refuse known token formats and configured secrets.
+2. [Track untrusted data](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#flow-rules) across calls. For example, a policy can prevent sending email after the agent reads an untrusted page.
+3. [Inspect the audit log](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#the-audit-log) using the reference in a refusal. Use `explain` to identify the rule and `replay` to try a policy change against recorded calls.
 
-- [GUIDE.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md): everything, from each host's setup to the policy reference, the commands, their exit codes and the limits of each check
-- [SECURITY.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md): what is covered, what is not, and how to report a problem
-- [ARCHITECTURE.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/ARCHITECTURE.md): how the whole system works, and its requirements
-- [CHANGELOG.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md) and [CONTRIBUTING.md](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CONTRIBUTING.md)
+## Security and maturity
+
+**0.72.0 · Alpha.** The [injection detector](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#what-the-detector-looks-for) uses patterns. It can miss paraphrases and translations or flag harmless text. Monitor mode records policy decisions without enforcing them. Code already running with your privileges can interfere with the controls or the audit log.
+
+Third-party MCP testing and real-world sandbox testing on Linux and macOS are limited. There has been no independent audit. Read the [security limits and reporting instructions](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) and [framework mapping](https://farooqazamdogar.github.io/agent-sentinel/#frameworks) before deploying.
+
+---
+
+[Full guide](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md) · [Architecture](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/ARCHITECTURE.md) · [Module map](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/MODULES.md) · [Changelog](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CHANGELOG.md) · [Contributing](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/CONTRIBUTING.md) · [License](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/LICENSE)

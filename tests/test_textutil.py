@@ -179,6 +179,21 @@ class LazyPatterns(unittest.TestCase):
 
 
 class TextsIn(unittest.TestCase):
+    def test_plain_containers_skip_dataclass_probes_but_subclasses_keep_all_fields(self):
+        @dataclasses.dataclass
+        class Lines(list):
+            title: str
+
+        with mock.patch.object(dataclasses, "is_dataclass", wraps=dataclasses.is_dataclass) as probe:
+            value = {"items": [1, "text", 2.5, {"n": 3}]}
+            self.assertEqual(texts_in(value, strict=True), ["items", "text", "n"])
+            self.assertEqual(texts_in(value, scalars=True), ["items", "1", "text", "2.5", "n", "3"])
+            probe.assert_not_called()
+        lines = Lines("header")
+        lines.extend([1, "body", 2.5])
+        self.assertEqual(texts_in(lines, strict=True), ["title", "header", "body"])
+        self.assertEqual(textutil.numbers_in(lines), ["2.5", "1"])
+
     def test_collects_nested_text_in_document_order(self):
         value = {"a": "one", "b": ["two", {"c": "three"}], "d": 4}
         self.assertEqual(texts_in(value), ["a", "one", "b", "two", "c", "three", "d"])

@@ -1826,6 +1826,12 @@ html:not(.js) .hero {
   min-width: 0;
 }
 
+.hero__checkout {
+  margin-top: 0.75rem;
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+
 .code--hero {
   box-shadow: var(--shadow-2);
 }
@@ -1922,6 +1928,50 @@ html:not(.js) .hero {
   .hero__inner {
     grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
   }
+}
+
+/* Keep the primary path short. The reference material stays available without scripts. */
+.hero__copy { gap: 1.1rem; }
+.hero__inner { align-items: center; }
+.hero .works { width: 100%; }
+.hero .works > summary, .reference > summary {
+  cursor: pointer;
+  color: var(--link);
+  font-weight: 650;
+  padding: .7rem 0;
+}
+.reference > summary { font-size: 1.1rem; }
+.reference[open] > summary { margin-bottom: 1rem; }
+.section.ref-section { padding-block: .55rem; border-block-start: 1px solid var(--line); }
+[data-tools-expand] { margin-top: 1rem; }
+html:not(.js) [data-tools-expand], [data-tools-expand][hidden] { display: none; }
+.cp__progress {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  transform-origin: left;
+  opacity: 0;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+.hero .cp { gap: .85rem; }
+.hero .cp__stage {
+  background-image: radial-gradient(var(--line) 1px, transparent 1px),
+    radial-gradient(ellipse at top, var(--accent-soft), transparent 75%);
+  background-size: 16px 16px, auto;
+  background-color: var(--bg-2);
+}
+.hero .cp__pick[aria-pressed="true"] {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.hero .cp__title { display: flex; align-items: center; gap: .55rem; }
+.hero .cp__title::before {
+  content: "";
+  width: .6rem;
+  height: .6rem;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 .25rem var(--ok-bg);
 }
 
 /* ---------- The checkpoint ---------- */
@@ -2460,8 +2510,11 @@ html:not(.js) .hero {
   color: var(--screen-muted);
 }
 
-/* With the script, a line is written when its scenario has played; until
-   then a faint bar keeps its place. */
+/* Show the current example in the interactive view. Print and script-free views keep all four. */
+@media screen {
+  .js .cp__line:not(.is-current) { display: none; }
+  .js .cp__lines { min-height: 3rem; align-items: center; }
+}
 .js .cp__line {
   position: relative;
 }
@@ -3127,6 +3180,11 @@ html:not(.motion) .cp *::after {
 .qs__cols {
   display: grid;
   gap: 1rem;
+}
+
+.qs__cols .code:target {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
 }
 
 /* What the step should end with. */
@@ -4200,6 +4258,11 @@ html:not(.js) .live {
   justify-self: start;
 }
 
+.live__button[aria-disabled="true"] {
+  opacity: 1;
+  cursor: progress;
+}
+
 .live__privacy {
   color: var(--faint);
   font-size: 0.8125rem;
@@ -4645,6 +4708,15 @@ html.motion .story__step[data-reveal].is-in .mock__hidden {
 @media screen and (prefers-reduced-motion: no-preference) {
   html.motion {
     scroll-behavior: smooth;
+  }
+
+  @keyframes reference-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  html.motion .reference[open] > :not(summary),
+  html.motion .works[open] > .works__list {
+    animation: reference-in 220ms ease-out;
   }
 
   @keyframes drift-a {

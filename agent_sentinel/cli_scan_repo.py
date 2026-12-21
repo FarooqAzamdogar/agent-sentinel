@@ -38,12 +38,16 @@ repository's own, and is said to be.
 scanning: one result per finding with its rule id, level, file and line. An
 accepted finding is a result too, with a suppression that says so. A file
 that was not checked is a notification of the run, which then did not
-succeed. The exit code is the same in every format.
+succeed. --format gitlab writes one GitLab Code Quality array for a
+repository root. It withholds the report on an incomplete scan or an
+unrepresentable finding. A report error exits 2 in that format.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from collections import Counter
 from dataclasses import dataclass
@@ -102,8 +106,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "when there is one)")
     parser.add_argument("--no-accept", action="store_true",
                         help=f"read no accept file, not even {repo_scan.ACCEPT_FILE} in FOLDER: every finding counts")
-    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
-                        help="output format (default text); sarif: a SARIF 2.1.0 log for code scanning")
+    parser.add_argument("--format", choices=("text", "json", "sarif", "gitlab"), default="text",
+                        help="output format (default text). Use sarif for a SARIF 2.1.0 log or gitlab for a GitLab "
+                             "Code Quality report from the repository root")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -124,6 +129,8 @@ def run(args: argparse.Namespace) -> int:
     by = _AcceptedBy(accept_file, own, sum(finding.accepted for finding in scan.findings))
     if args.format == "json":
         print(json_document(as_json(scan, args, verdict, by)))
+    elif args.format == "gitlab":
+        print(_gitlab_report(scan, by))
     elif args.format == "sarif":
         _print_sarif(scan, args, verdict, by, folder, code)
     else:
@@ -260,6 +267,62 @@ def _verdict(verdict: str, fail_on: str | None, counted: int, not_read: int, by:
     return f"Result: passed ({threshold}; nothing counted)"
 
 
+MAX_GITLAB_FINDINGS = 5_000
+_GITLAB_SEVERITY = {"low": "minor", "medium": "major", "high": "critical"}
+
+
+def _rule_summary(rule_id: str) -> str:
+    rule = repo_scan.rule_of(rule_id)
+    if rule is None:
+        raise CommandError("Unknown scan rule. No report written.")
+    return rule.summary
+
+
+def _gitlab_report(scan: repo_scan.RepoScan, by: _AcceptedBy) -> str:
+    """One Code Quality array, or no report. An empty array means a completed scan with no findings."""
+    from . import leaks
+
+    if scan.not_read_count:
+        raise CommandError(f"{scan.not_read_count} file(s) or folder(s) not checked. "
+                           "No GitLab report written. Run scan-repo --format json for details.")
+    if len(scan.findings) > MAX_GITLAB_FINDINGS:
+        raise CommandError(f"GitLab report exceeds the limit of {MAX_GITLAB_FINDINGS} findings. "
+                           "Run scan-repo --format json for details.")
+
+    rows = []
+    seen: Counter[tuple[str, str]] = Counter()
+    checked: set[str] = set()
+    for finding in sorted(scan.findings, key=lambda f: (f.file, f.rule, f.line or 1)):
+        path = finding.file
+        if path not in checked:
+            # The scanner displays controls as backslash escapes and adds a suffix to truncated paths.
+            # Neither form can point GitLab to the original file. Never send a masked path as a location.
+            if (len(path) > repo_scan.MAX_PATH_CHARS or "\\" in path or ":" in path
+                    or any(part in ("", ".", "..") for part in path.split("/"))
+                    or printable(path, limit=repo_scan.MAX_PATH_CHARS) != path or leaks.find_secrets(path)):
+                raise CommandError("A finding has a path unsuitable for GitLab. No report written.")
+            checked.add(path)
+
+        # Use the rule catalogue, never excerpts, commands, or the accept file's free text.
+        description = _rule_summary(finding.rule)
+        severity = _GITLAB_SEVERITY[finding.level]
+        if finding.line is None:
+            description += " (file-level finding)"
+        if finding.accepted:
+            owner = "the repository's own file" if by.own else "an external file"
+            description += f" (accepted by {owner})"
+            severity = "info"
+
+        # Keep identity across line shifts. Distinguish repeated hits without hashing private content.
+        name = "agent-sentinel/" + finding.rule
+        seen[path, name] += 1
+        identity = "\0".join((name, path, str(seen[path, name])))
+        rows.append({"check_name": name, "description": description, "severity": severity,
+                     "fingerprint": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+                     "location": {"path": path, "lines": {"begin": finding.line or 1}}})
+    return json.dumps(rows, ensure_ascii=True, separators=(",", ":"))
+
+
 def sarif_findings(scan: repo_scan.RepoScan, folder: str, by: _AcceptedBy) -> list[tuple]:
     """The findings as plain data for sarif.log: (rule, level, message, file, line, why it was accepted).
 
@@ -304,7 +367,7 @@ def _print_sarif(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: st
                  folder: str, code: int) -> None:
     from . import sarif  # here: only this output needs it
 
-    rules = [sarif.Rule(rule, repo_scan.rule_of(rule).summary, NOTE)
+    rules = [sarif.Rule(rule, _rule_summary(rule), NOTE)
              for rule in dict.fromkeys(finding.rule for finding in scan.findings)]
     document = sarif.log(
         "scan-repo", sarif_findings(scan, folder, by), rules, exit_code=code,

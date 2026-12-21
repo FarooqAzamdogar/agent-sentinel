@@ -652,6 +652,7 @@ class HostileInputStaysQuick(unittest.TestCase):
     LIMIT_SECONDS = 5
 
     def test_the_new_views_and_decoders_do_not_stall_the_scanner(self):
+        rng = random.Random(5)
         cases = {
             "variation selectors": "\U0001f600" + "\U000e0139" * 300_000,
             "selector pairs": "a️️" * 150_000,
@@ -683,7 +684,8 @@ class HostileInputStaysQuick(unittest.TestCase):
             # Round 3: bits scattered a few at a time, read joined across the text.
             "three bits after each word": (" w" + "\N{ZERO WIDTH SPACE}\N{ZERO WIDTH NON-JOINER}" * 2) * 200_000,
             "one bit after each letter": ("a\N{WORD JOINER}b\N{ZERO WIDTH NO-BREAK SPACE}") * 200_000,
-            "random zero-width characters": "".join(__import__("random").Random(5).choice(
+            "repeated zero-width no-break spaces": "\ufeff" * 800_000,
+            "random zero-width characters": "".join(rng.choice(
                 "​‌‍⁠﻿⁢⁤ ") for _ in range(800_000)),
             # Runs full of "/" (paths) are decoded out of a count of their own, and pieces are read joined up.
             "many paths": " ".join(f"/usr/Share/Org{n}/Gnome/Settings/Long/Path/Name" for n in range(40_000)),

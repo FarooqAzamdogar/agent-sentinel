@@ -81,6 +81,22 @@ def counting_alias_patterns():
 # ---- the simple matchers -----------------------------------------------------------
 
 class Contains(unittest.TestCase):
+    def test_plain_fields_do_not_need_percent_decoding_or_folder_lookups(self):
+        from agent_sentinel import commands
+
+        policy = rule({"arg": "*", "contains": ".aws/credentials"}, deny=True)
+        with mock.patch("agent_sentinel.policy.decoded_spellings", wraps=matchers.decoded_spellings) as decode, \
+                mock.patch.object(commands, "names_in_the_folder", wraps=commands.names_in_the_folder) as names:
+            self.assertEqual(verdict(policy, values=[1, 2.5, "credentials"]), "allow")
+            decode.assert_not_called()
+            names.assert_not_called()
+        self.assertEqual(verdict(policy, values=[1, "%252Eaws%2Fcredentials"]), "block")
+        with commands.run_as("/home/me/.aws"):
+            self.assertEqual(verdict(policy, values=[1, "credentials"]), "block")
+        with commands.run_as("unreadable\0path"):
+            self.assertEqual(verdict(policy, values=[1]), "block")
+        self.assertEqual(verdict(policy, values=[1, "credentials"]), "allow")
+
     def test_contains_denies_the_text_anywhere_in_any_case(self):
         policy = rule({"arg": "*", "contains": "id_rsa"}, deny=True)
         self.assertEqual(verdict(policy, path="/home/me/.ssh/ID_RSA.pub"), "block")

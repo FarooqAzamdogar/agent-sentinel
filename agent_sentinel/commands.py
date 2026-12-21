@@ -6777,6 +6777,11 @@ _WORD_ENDS = LazyPattern(r"[\s;|&<>()'\"`=,{}\[\]]+")
 _MAX_PART_IN_QUESTION_CHARS = 512
 
 
+def has_run_folder() -> bool:
+    """Whether run_as supplied a folder, including one that could not be read."""
+    return bool(getattr(_RUN, "folder", ""))
+
+
 def names_in_the_folder(text: Any) -> tuple[str, ...] | None:
     """Inside `run_as`: what the words of an argument's text name when they are names in the folder the
     call runs in, each as the path from there. For a policy's deny rules, which read text and no command:

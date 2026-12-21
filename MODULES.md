@@ -17,10 +17,10 @@ flowchart TD
     audit -->|8| base
     audit -->|1| engine
     cli -->|11| audit
-    cli -->|42| base
+    cli -->|43| base
     cli -->|46| engine
     cli -->|2| hooks
-    cli -->|23| hosts
+    cli -->|24| hosts
     cli -->|26| proxy
     cli -->|10| scan
     engine -->|1| audit
@@ -95,7 +95,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `cli_doctor` | cli | advisories, approvers, bridge, cli_common, clients, commands, config_file, containment, control_plane, doctor_baseline, elicitation, firewall, home, launch, leaks, mcp_protocol, mcp_proxy, pins, plugins, policy, policy_errors, server_env, session, templates, textutil, wrapping | codex_config, copilot_config, cursor_config, gemini_config, qwen_config, repo_scan, sarif | 3 |
 | `cli_explain` | cli | audit_chain, auditlog, cli_common, cli_report, cli_suggest, firewall, fix_hints, policy, policy_errors, textutil | - | 1 |
 | `cli_hook` | cli | audit_chain, claude_hooks, cli_common, firewall, home, leaks, policy, shortened_options, stderr_lines, templates, textutil | cli_hook_selftest, cli_wrap, clients, config_file, control_plane, hosts, launch, wrapping | 0 |
-| `cli_hook_selftest` | cli | cli_common, control_plane, textutil | cli_hook, launch | 0 |
+| `cli_hook_selftest` | cli | cli_common, config_file, control_plane, jsonutil, textutil | claude_hooks, cli_hook, firewall, launch | 0 |
 | `cli_init` | cli | cli_common, cli_inspect, home, packs, policy, server_probe, templates, textutil | - | 0 |
 | `cli_inspect` | cli | cli_common, cli_doctor, launch, pins, policy, server_probe, session, stderr_lines, textutil | sarif | 1 |
 | `cli_pins` | cli | cli_common, firewall, launch, pins, policy, stderr_lines, textutil | - | 0 |
@@ -103,7 +103,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `cli_report` | cli | approvers, audit_chain, auditlog, cli_common, fix_hints, textutil | - | 3 |
 | `cli_resume` | cli | cli_common, filelock, home, session, textutil | - | 0 |
 | `cli_scan` | cli | cli_common, detector, firewall, policy, stderr_lines, textutil | sarif | 0 |
-| `cli_scan_repo` | cli | cli_common, clients, detector, repo_scan, textutil | sarif | 0 |
+| `cli_scan_repo` | cli | cli_common, clients, detector, repo_scan, textutil | leaks, sarif | 0 |
 | `cli_schema` | cli | cli_common | - | 0 |
 | `cli_stop` | cli | cli_common, filelock, home, textutil | - | 0 |
 | `cli_suggest` | cli | auditlog, cli_common, fix_hints, policy, policy_errors, textutil | - | 1 |
@@ -116,7 +116,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `codex_config` | hosts | cli_common, codex_hooks, hosts, textutil | audit_chain, cli_hook, clients, config_file, control_plane, home, launch, leaks, wrapping | 1 |
 | `codex_hooks` | hooks | commands, firewall, hosts, policy, textutil | - | 1 |
 | `commands` | engine | templates, textutil | repo_scan | 11 |
-| `config_file` | hosts | errors, filelock, home, jsonutil, textutil | - | 5 |
+| `config_file` | hosts | errors, filelock, home, jsonutil, textutil | - | 6 |
 | `containment` | proxy | - | home, textutil | 2 |
 | `control_plane` | hosts | clients, commands, config_file, home, jsonutil, launch, matchers, policy, textutil | advisories, cli_hook, cli_hook_selftest | 4 |
 | `copilot_config` | hosts | cli_common, copilot_hooks, hosts, textutil | audit_chain, cli_hook, clients, config_file, control_plane, home, launch, leaks, wrapping | 0 |
@@ -137,7 +137,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `home` | base | errors, filelock | - | 16 |
 | `hook_state` | hooks | digests, filelock, firewall, jsonutil, policy, session | - | 2 |
 | `hosts` | hosts | audit_chain, auditlog, claude_hooks, commands, firewall, hook_state, jsonutil, policy, session, textutil | wrapping | 11 |
-| `jsonutil` | base | errors, policy_errors, textutil | - | 18 |
+| `jsonutil` | base | errors, policy_errors, textutil | - | 19 |
 | `launch` | proxy | advisories, commands, home, leaks, templates, textutil | server_env | 9 |
 | `leaks` | engine | textutil, wallets | - | 11 |
 | `matchers` | engine | commands, policy_errors, templates, textutil | - | 6 |

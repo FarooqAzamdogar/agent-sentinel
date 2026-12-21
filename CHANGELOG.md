@@ -2,6 +2,27 @@
 
 All notable changes to agent-sentinel. The newest version is first.
 
+## Unreleased
+
+### Added
+
+- [GitLab Code Quality](GUIDE.md#gitlab-code-quality) reports for `scan-repo --format gitlab`. The scanner writes a local JSON array for CI and withholds the report when the scan is incomplete.
+
+- `hook selftest --paired` checks that each trusted installed Claude Code handler leaves routine Git to the host and asks about or denies a sample download. Each sample starts a fresh session. The two checks share one timeout per handler.
+- [Preview a Claude Code policy](GUIDE.md#verify-a-claude-code-hook) with `hook selftest --policy FILE` before changing any settings. The check exercises two sample calls in memory. Use `--expect ask`, `deny` or `ask-or-deny` to check the risky sample's answer in a preview or from an installed handler. With this option an installed check starts a fresh session first so that missing history does not trigger a flow denial.
+- The documentation site offers a direct demo from a checkout and leaves requests for live GitHub statistics to the visitor.
+
+### Changed
+
+- **Installed hook checks** require an explicit `--settings FILE` when project handlers are discovered. Review the file, its launch commands and the working folder before running it. Ambiguous, oversized or malformed responses fail the check. Handler arguments and raw diagnostics stay out of the report.
+
+### Fixed
+
+- Large argument lists avoid redundant decoding and folder lookups. The scanner reuses identical Unicode normalization work and handles ordinary JSON containers directly.
+- The Windows process-limit test runs its single-process server directly, so a virtual environment launcher no longer takes the only slot. The proxy still uses the selected environment and enforces the same limits.
+- The invisible-text timing test now generates varied input from one seeded generator and retains the original repeated character case.
+- The hook benchmark now supplies the required transcript path, isolates its child environment and checks the answers used for timing, import and memory measurements.
+
 ## 0.72.0 (2026-12-17)
 
 This release makes the project's own documents checkable: the requirements trace to the tests, a module map is written from the code, and a rules file tells coding agents how a change is made. What the tool decides is unchanged, and everything written by 0.71.0 keeps working.

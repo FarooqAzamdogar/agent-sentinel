@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="268" viewBox="0 -5 400 268" role="img" aria-labelledby="title desc">
+  <title id="title">Before the tool runs</title>
+  <desc id="desc">The policy and the secret guard check the agent's request. The decision is allow, ask for approval or block.</desc>
+  <rect width="400" height="258" rx="15" fill="#0d1322"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+    <g fill="#c4afff">
+      <rect x="18" y="16" width="40" height="26" rx="6" fill-opacity=".12"/>
+      <text x="38" y="34.5" font-family="monospace" font-size="15" font-weight="700">01</text>
+    </g>
+    <text x="71" y="36" text-anchor="start" font-size="20" fill="#f5f7ff" font-weight="700">Before the tool runs</text>
+    <path d="M19 56H381" stroke="#28344d"/>
+    <text x="200" y="86" fill="#d1daeb" font-size="17">Agent requests a tool</text>
+    <g stroke="#7f94af" fill="none" stroke-width="1.5">
+      <path d="M200 95V114m-4-5 4 5 4-5M200 164V197m-4-5 4 5 4-5"/>
+      <path d="M200 180H81Q72 180 72 189V197m-4-5 4 5 4-5M200 180H319Q328 180 328 189V197m-4-5 4 5 4-5"/>
+    </g>
+    <rect x="60" y="118" width="280" height="46" rx="9" fill="#c4afff" fill-opacity=".08" stroke="#c4afff" stroke-opacity=".7"/>
+    <path d="M83 134H101M83 141H101M83 148H101M88 131V137M96 138V144M89 145V151" fill="none" stroke="#c4afff" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="215" y="147" fill="#c4afff" font-size="17" font-weight="bold">Policy and secret checks</text>
+    <g transform="translate(17 201)" fill="#65e7ca">
+      <rect width="110" height="38" rx="8" fill-opacity=".095"/>
+      <text x="55" y="25" font-size="16" font-weight="bold">Allow</text>
+    </g>
+    <g transform="translate(145 201)" fill="#ffcb77">
+      <rect width="110" height="38" rx="8" fill-opacity=".095"/>
+      <text x="55" y="25" font-size="16" font-weight="bold">Ask</text>
+    </g>
+    <g transform="translate(273 201)" fill="#ff97ad">
+      <rect width="110" height="38" rx="8" fill-opacity=".095"/>
+      <text x="55" y="25" font-size="16" font-weight="bold">Block</text>
+    </g>
+  </g>
+</svg>

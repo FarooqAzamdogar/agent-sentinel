@@ -27,10 +27,10 @@ scanned, and the first of them once more without compiled bytecode (what an
 install that was not compiled pays).
 
 It uses the standard library only and the network never. The policy is the
-`claude-code` template, written into a temporary folder that HOME,
-USERPROFILE and AGENT_SENTINEL_HOME point into, so the real profile is
-neither read nor changed. The numbers are those of one machine at one
-moment: a busy machine gives larger ones, so compare runs made close together.
+`claude-code` template, written into a temporary home with its own settings
+and state paths. The child processes inherit only interpreter and locale
+settings. A busy machine gives larger numbers, so compare runs made close
+together.
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ try:
         from agent_sentinel.__main__ import main
         status = main(sys.argv[1:])
 except SystemExit as exc:
-    status = exc.code if isinstance(exc.code, int) else 0
+    status = exc.code
 real = sys.__stderr__
 real.write("\npeak-bytes %d\n" % peak_bytes())
 real.flush()
@@ -121,9 +121,15 @@ sys.exit(status)
 
 def _environment(home: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     """The environment of every call: this checkout's package, and a home that is the temporary folder."""
-    environment = {name: value for name, value in os.environ.items() if not name.startswith("PYTHON")}
+    # Keep interpreter and locale settings only. A host-specific override such as CLAUDE_CONFIG_DIR
+    # takes precedence over HOME, and real secret values would change the work the guard has to do.
+    keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+            "LANG", "LC_ALL", "LC_CTYPE"}
+    environment = {name: value for name, value in os.environ.items() if name.upper() in keep}
     environment.update({
-        "PYTHONPATH": str(ROOT), "HOME": str(home), "USERPROFILE": str(home),
+        "PYTHONPATH": str(ROOT), "PYTHONNOUSERSITE": "1", "HOME": str(home), "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"), "LOCALAPPDATA": str(home / "AppData" / "Local"),
+        "XDG_CONFIG_HOME": str(home / ".config"), "TMP": str(home), "TEMP": str(home), "TMPDIR": str(home),
         "AGENT_SENTINEL_HOME": str(home / ".agent-sentinel"),
     })
     environment.update(extra or {})
@@ -131,11 +137,16 @@ def _environment(home: Path, extra: dict[str, str] | None = None) -> dict[str, s
 
 
 def _call(command: list[str], stdin: bytes, environment: dict[str, str]) -> tuple[float, subprocess.CompletedProcess]:
-    """Run one call; return the seconds it took and what it gave."""
+    """Time one successful call. For every probe with an event, the hook must pass it silently."""
     started = time.perf_counter()
     done = subprocess.run(command, input=stdin, capture_output=True, timeout=CALL_TIMEOUT_SECONDS, env=environment,
-                          cwd=environment["HOME"])
-    return time.perf_counter() - started, done
+                          cwd=environment["HOME"], check=False)
+    elapsed = time.perf_counter() - started
+    if done.returncode != 0 or (stdin and done.stdout.strip()):
+        raise SystemExit(f"the call did not end as expected (exit code {done.returncode}): "
+                         f"{' '.join(command)}\n{done.stdout.decode('utf-8', 'replace')}\n"
+                         f"{done.stderr.decode('utf-8', 'replace')}")
+    return elapsed, done
 
 
 def _percentile(sorted_values: list[float], fraction: float) -> float:
@@ -148,7 +159,9 @@ def _stdin(event: dict[str, Any] | None, name: str, number: int = 0) -> bytes:
     if event is None:
         return b""
     session = f"bench-{'-'.join(name.split())}-{number // CALLS_PER_SESSION}"
-    return json.dumps({**event, "session_id": session}).encode("utf-8")
+    # Every Claude Code event names its transcript. None of the measured hooks needs its contents.
+    transcript = Path(event["cwd"]) / f"{session}.jsonl"
+    return json.dumps({**event, "session_id": session, "transcript_path": str(transcript)}).encode("utf-8")
 
 
 def _wall_time(command: list[str], event: dict[str, Any] | None, name: str, environment: dict[str, str],
@@ -160,11 +173,7 @@ def _wall_time(command: list[str], event: dict[str, Any] | None, name: str, envi
     """
     times = []
     for number in range(WARM_UP_RUNS + runs):
-        seconds, done = _call(command, _stdin(event, name, number), environment)
-        if done.returncode != 0 or (event is not None and done.stdout.strip()):
-            raise SystemExit(f"the call did not end as expected (exit code {done.returncode}): "
-                             f"{' '.join(command)}\n{done.stdout.decode('utf-8', 'replace')}\n"
-                             f"{done.stderr.decode('utf-8', 'replace')}")
+        seconds, _ = _call(command, _stdin(event, name, number), environment)
         if number >= WARM_UP_RUNS:
             times.append(seconds * 1000)
     times.sort()
@@ -234,6 +243,12 @@ def _free_memory_note() -> str:
     return f"load average {one:.2f} {five:.2f} {fifteen:.2f} on {os.cpu_count()} processors"
 
 
+def _hook_cases(home: Path, policy: Path) -> list[tuple[str, list[str], dict[str, Any]]]:
+    """The actual hook invocation and sample for each of the three probes."""
+    hook = ["hook", "claude-code", "--policy", str(policy), "--state-dir", str(home / "state")]
+    return [(f"hook, {name}", hook, dict(event, cwd=str(home))) for name, event in EVENTS.items()]
+
+
 def measure(runs: int) -> dict[str, Any]:
     """Every case's numbers, with the machine they were measured on."""
     with tempfile.TemporaryDirectory(prefix="agent-sentinel-bench-") as folder:
@@ -242,12 +257,11 @@ def measure(runs: int) -> dict[str, Any]:
         policy = home / "policy.json"
         _, written = _call([sys.executable, "-m", "agent_sentinel", "init", "--template", "claude-code",
                             "--out", str(policy)], b"", environment)
-        if written.returncode != 0 or not policy.is_file():
+        if not policy.is_file():
             raise SystemExit(f"the policy could not be written:\n{written.stderr.decode('utf-8', 'replace')}")
-        hook = ["hook", "claude-code", "--policy", str(policy), "--state-dir", str(home / "state")]
         # name, the command's words, the event it reads (None: nothing)
         cases: list[tuple[str, list[str], dict[str, Any] | None]] = [("agent-sentinel --version", ["--version"], None)]
-        cases += [(f"hook, {name}", hook, event) for name, event in EVENTS.items()]
+        cases += _hook_cases(home, policy)
 
         results: dict[str, Any] = {}
         bare = [sys.executable, "-c", "pass"]

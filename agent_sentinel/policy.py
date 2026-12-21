@@ -2234,12 +2234,17 @@ def _found_in_any(matcher: Matcher, texts: list[str]) -> bool:
     A text matcher (pattern, contains, starts_with, ends_with) also reads what the text's
     words name from the folder the call runs in, when the caller says where that is.
     """
+    # The folder is fixed for this check. A large numeric array can supply millions of plain texts.
+    check_names = isinstance(matcher, (PatternMatcher, LiteralMatcher)) and commands.has_run_folder()
+    decode = matcher.deny_checks_decoded
     for text in texts:
-        spellings = decoded_spellings(text) if matcher.deny_checks_decoded else (text,)
-        for spelling in spellings:
-            if spelling is None or matcher.found_in(spelling):
-                return True
-        if isinstance(matcher, (PatternMatcher, LiteralMatcher)):
+        if decode and (type(text) is not str or "%" in text):
+            for spelling in decoded_spellings(text):
+                if spelling is None or matcher.found_in(spelling):
+                    return True
+        elif matcher.found_in(text):
+            return True
+        if check_names:
             # A caller that knows the folder the call runs in (commands.run_as, as a hook does): a word that
             # names a file relative to that folder is read as the path from there too, so that a rule finds
             # ".aws/credentials" in "cat credentials" run in ~/.aws. Nothing to read in an ordinary folder.

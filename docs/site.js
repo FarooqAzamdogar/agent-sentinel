@@ -3,10 +3,9 @@
    the tools filter, the live strip, and the motion: what rises in as it is
    scrolled to and the checkpoint in the hero, with their pause control. No
    dependencies. The page works without it, and is then complete and still.
-   What it requests, and when: on the home page, once the live strip comes
-   near the screen (600 pixels away), two GET requests to api.github.com, one for the repository's stars, forks and last
-   push and one for the latest run of the tests on main, and none while this
-   tab holds answers less than ten minutes old (in sessionStorage). Only after
+   On the home page only a click on "Load GitHub stats" can start the two
+   GET requests to api.github.com for the repository and its latest test run.
+   This tab reuses answers less than ten minutes old (sessionStorage). Only after
    the visitor clicks "Show my weather" does it ask the browser for their
    location, and it sends it, rounded to two decimals (about 1 km), in one GET
    request to api.open-meteo.com; the location is kept nowhere. Requests carry
@@ -702,7 +701,7 @@
     try {
       window.sessionStorage.setItem(key, JSON.stringify(entry));
     } catch (err) {
-      /* Storage can be blocked or full. The next page asks GitHub again. */
+      /* If storage is blocked or full, the next click asks GitHub again. */
     }
   }
 
@@ -712,10 +711,14 @@
   // ask again while it is likely to last.
   function askGitHub(key, address, keep) {
     var cached = readCached(key);
-    if (cached) {
-      return cached.limited ? Promise.reject(failure('limited')) : Promise.resolve(cached.data);
+    if (cached && cached.limited === true) {
+      return Promise.reject(failure('limited'));
     }
-    return getJson(address, { headers: { Accept: 'application/vnd.github+json' } }).then(function (data) {
+    var checked = cached && keep(cached.data);
+    if (checked) {
+      return Promise.resolve(checked);
+    }
+    return getJson(address, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } }).then(function (data) {
       var kept = keep(data);
       if (!kept) {
         throw failure('data');
@@ -768,7 +771,7 @@
   function readRun(data, repository) {
     var runs = data && data.workflow_runs;
     var run = Array.isArray(runs) && runs.length ? runs[0] : null;
-    if (!run || typeof run !== 'object' || run.head_branch !== 'main') {
+    if (!run || typeof run !== 'object' || run.head_branch !== 'main' || typeof run.status !== 'string') {
       return null;
     }
     var finished = run.status === 'completed';
@@ -776,7 +779,8 @@
     var state = finished ? run.conclusion : run.status;
     var address = run.html_url;
     var updated = readTime(run.updated_at);
-    if (!has(table, state) || !isCount(run.run_number) || run.run_number < 1 || updated === null ||
+    if (typeof state !== 'string' || !has(table, state) || !isCount(run.run_number) ||
+        run.run_number < 1 || updated === null ||
         typeof address !== 'string' || address.indexOf(repository + '/') !== 0 ||
         !RUN_PAGE.test(address.slice(repository.length + 1))) {
       return null;
@@ -844,16 +848,17 @@
     }
   }
 
-  // Stars, forks, the last push and the latest test run on main, from
-  // GitHub's API once the live strip is near. Whatever cannot be checked is not
-  // shown; if nothing can be, a plain "unavailable" takes its place.
+  // The two GitHub answers are independent. Show each one that checks out.
+  // Repeated clicks reuse the tab's cache, including on a partial failure.
   function initStats() {
     var part = document.querySelector('[data-stats]');
     if (!part) {
       return;
     }
+    var button = part.querySelector('[data-stats-button]');
     var wait = part.querySelector('[data-stats-wait]');
     var list = part.querySelector('[data-stats-list]');
+    var projectItems = part.querySelectorAll('[data-stats-project]');
     var repoLink = part.querySelector('[data-stats-repo]');
     var stars = part.querySelector('[data-stats-stars]');
     var forks = part.querySelector('[data-stats-forks]');
@@ -864,53 +869,38 @@
     var runWord = part.querySelector('[data-stats-run-word]');
     var runNumber = part.querySelector('[data-stats-run-number]');
     var runAgo = part.querySelector('[data-stats-run-ago]');
-    if (!wait || !list || !repoLink || !stars || !forks || !pushed ||
+    if (!button || !wait || !list || !repoLink || !stars || !forks || !pushed ||
         !runItem || !runLink || !runState || !runWord || !runNumber || !runAgo) {
       return;
     }
     var repository = repoLink.getAttribute('href');
-
-    function unavailable() {
-      list.hidden = true;
-      wait.hidden = false;
-      wait.textContent = 'Live stats unavailable.';
-    }
-
+    var timer = null;
     if (!window.fetch || !window.Promise || !window.JSON) {
-      unavailable();
+      button.hidden = true;
+      wait.textContent = 'This browser cannot load GitHub stats.';
       return;
     }
 
-    var repoAnswer = askGitHub('agent-sentinel-live-repo', REPO_API, function (data) {
-      return readRepo(data) ? pick(data, REPO_FIELDS) : null;
-    });
-    // The run is extra: without it, the other three still show.
-    var runAnswer = askGitHub('agent-sentinel-live-run', RUNS_API, function (data) {
-      return readRun(data, repository) ? { workflow_runs: [pick(data.workflow_runs[0], RUN_FIELDS)] } : null;
-    }).then(function (data) {
-      return readRun(data, repository);
-    }, function () {
-      return null;
-    });
-
-    Promise.all([repoAnswer, runAnswer]).then(function (answers) {
-      var repo = readRepo(answers[0]);
-      var run = answers[1];
-      if (!repo) {
-        throw failure('data');
-      }
-
+    function show(repo, run) {
       function showTimes() {
-        pushed.textContent = when(repo.pushed);
+        if (repo) {
+          pushed.textContent = when(repo.pushed);
+        }
         if (run) {
           runAgo.textContent = (run.finished ? 'finished ' : 'updated ') + when(run.updated);
         }
       }
 
-      stars.textContent = counted(repo.stars, 'star', 'stars');
-      forks.textContent = counted(repo.forks, 'fork', 'forks');
-      pushed.setAttribute('datetime', new Date(repo.pushed).toISOString());
-      pushed.setAttribute('title', 'Last push: ' + exactTime(repo.pushed));
+      Array.prototype.forEach.call(projectItems, function (item) {
+        item.hidden = !repo;
+      });
+      if (repo) {
+        stars.textContent = counted(repo.stars, 'star', 'stars');
+        forks.textContent = counted(repo.forks, 'fork', 'forks');
+        pushed.setAttribute('datetime', new Date(repo.pushed).toISOString());
+        pushed.setAttribute('title', 'Last push: ' + exactTime(repo.pushed));
+      }
+      runItem.hidden = !run;
       if (run) {
         runLink.setAttribute('href', run.address);
         runLink.setAttribute('title', 'Run ' + run.number + ', last updated ' + exactTime(run.updated));
@@ -926,14 +916,61 @@
         runNumber.textContent = '#' + run.number;
         runAgo.setAttribute('datetime', new Date(run.updated).toISOString());
         runAgo.setAttribute('title', exactTime(run.updated));
-        runItem.hidden = false;
       }
       showTimes();
-      wait.hidden = true;
       list.hidden = false;
-      // "3 hours ago" stays true while the page stays open.
-      window.setInterval(showTimes, 60000);
-    }).catch(unavailable);
+      // Only the relative times change automatically. No polling.
+      timer = window.setInterval(showTimes, 60000);
+    }
+
+    function finish(message) {
+      wait.textContent = message;
+      button.removeAttribute('aria-disabled');
+    }
+
+    button.addEventListener('click', function onStatsClick() {
+      // Keep keyboard focus on the button while the answers arrive.
+      if (button.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
+      button.setAttribute('aria-disabled', 'true');
+      window.clearInterval(timer);
+      list.hidden = true;
+      wait.textContent = 'Checking GitHub…';
+
+      var limited = false;
+      function missing(err) {
+        if (err.kind === 'limited') {
+          limited = true;
+        }
+        return null;
+      }
+
+      var repoAnswer = askGitHub('agent-sentinel-live-repo', REPO_API, function (data) {
+        return readRepo(data) ? pick(data, REPO_FIELDS) : null;
+      }).then(readRepo, missing);
+      var runAnswer = askGitHub('agent-sentinel-live-run', RUNS_API, function (data) {
+        return readRun(data, repository) ? { workflow_runs: [pick(data.workflow_runs[0], RUN_FIELDS)] } : null;
+      }).then(function (data) {
+        return readRun(data, repository);
+      }, missing);
+
+      Promise.all([repoAnswer, runAnswer]).then(function (answers) {
+        var repo = answers[0];
+        var run = answers[1];
+        if (repo || run) {
+          show(repo, run);
+        }
+        if (repo && run) {
+          finish('GitHub stats loaded.');
+          return;
+        }
+        var missingPart = repo ? 'Test status' : run ? 'Repository details' : 'GitHub stats';
+        finish(missingPart + ' unavailable. ' + (limited ? 'Request limit reached. Try again in 10 minutes.' : 'Try again.'));
+      }).catch(function () {
+        finish('GitHub stats unavailable. Try again.');
+      });
+    });
   }
 
   // The visitor's own time and time zone, and UTC, once a second. Nothing is
@@ -1141,32 +1178,12 @@
     });
   }
 
-  // Run start() once the element comes within 600 pixels of the screen; at
-  // once where the browser cannot tell. The live strip is near the end of a
-  // long page: a visitor who never scrolls there costs GitHub no request.
-  function whenNear(element, start) {
-    if (!('IntersectionObserver' in window)) {
-      start();
-      return;
-    }
-    var observer = new IntersectionObserver(function (entries) {
-      for (var i = 0; i < entries.length; i += 1) {
-        if (entries[i].isIntersecting) {
-          observer.disconnect();
-          start();
-          return;
-        }
-      }
-    }, { rootMargin: '600px 0px' });
-    observer.observe(element);
-  }
-
   function initLive() {
     var live = document.querySelector('.live');
     if (!live) {
       return;
     }
-    whenNear(live, initStats);
+    initStats();
     initClock();
     initWeather();
   }
@@ -1200,9 +1217,21 @@
       };
     });
     var chosen = 'all';
+    var expand = document.querySelector('[data-tools-expand]');
+    var essentials = ['tool-demo', 'tool-check', 'tool-doctor', 'tool-explain', 'tool-scan-repo', 'tool-hook-selftest'];
+    var expanded = !expand;
+
+    if (expand) {
+      expand.addEventListener('click', function () {
+        expanded = !expanded;
+        input.value = '';
+        choose('all');
+      });
+    }
 
     function apply() {
       var terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      var preview = !expanded && !terms.length && chosen === 'all';
       var shown = 0;
       var total = 0;
       groups.forEach(function (group) {
@@ -1212,6 +1241,9 @@
           var match = inGroup && terms.every(function (term) {
             return card.words.indexOf(term) !== -1;
           });
+          if (preview && essentials.indexOf(card.node.id) === -1) {
+            match = false;
+          }
           card.node.hidden = !match;
           kept += match ? 1 : 0;
         });
@@ -1219,6 +1251,15 @@
         shown += kept;
         total += group.cards.length;
       });
+      var all = controls.querySelector('[data-tools-group="all"]');
+      if (all) {
+        all.setAttribute('aria-pressed', chosen === 'all' && !preview ? 'true' : 'false');
+      }
+      if (expand) {
+        expand.hidden = !!terms.length || chosen !== 'all';
+        expand.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        expand.textContent = expanded ? 'Show essentials only' : 'Show all ' + total + ' examples';
+      }
       if (none) {
         none.hidden = shown > 0;
       }
@@ -1236,6 +1277,7 @@
     }
 
     function showAll() {
+      expanded = true;
       input.value = '';
       choose('all');
     }
@@ -1273,6 +1315,7 @@
 
     chips.forEach(function (chip) {
       chip.addEventListener('click', function () {
+        expanded = true;
         choose(chip.getAttribute('data-tools-group'));
       });
     });
@@ -1549,6 +1592,9 @@
       });
       Object.keys(steps).forEach(function (key) {
         steps[key].classList.toggle('is-current', key === name);
+        if (lines[key]) {
+          lines[key].classList.toggle('is-current', key === name);
+        }
       });
     }
 
@@ -1613,6 +1659,15 @@
         return;
       }
       playing = true;
+      // Use the scenario clock so a replay, pause or new selection cancels the old progress.
+      var progress = figure.querySelector('.cp__progress');
+      if (progress) {
+        running.push(animate(progress, [
+          frame(0, 'scaleX(0)', 1, null),
+          frame(0.96, 'scaleX(1)', 1, null),
+          frame(1, 'scaleX(1)', 0, null)
+        ], end + 250));
+      }
       later(function () {
         finish(name);
         later(turn, CP_REST);
@@ -1731,7 +1786,29 @@
     update();
   }
 
+  // A navigation link should take the visitor straight to the requested reference.
+  function initReferences() {
+    function reveal(hash) {
+      var section = document.getElementById(hash.slice(1));
+      if (section && section.classList.contains('ref-section')) {
+        var details = section.querySelector('details.reference');
+        if (details) {
+          details.open = true;
+        }
+      }
+    }
+    document.addEventListener('click', function (event) {
+      var link = event.target.closest && event.target.closest('a[href^="#"]');
+      if (link && !event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        reveal(link.hash);
+      }
+    });
+    window.addEventListener('hashchange', function () { reveal(window.location.hash); });
+    reveal(window.location.hash);
+  }
+
   function init() {
+    initReferences();
     initTheme();
     initMenu();
     initTabs();

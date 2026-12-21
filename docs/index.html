@@ -6,7 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MCP security proxy and AI agent firewall | agent-sentinel</title>
-<meta name="description" content="Open-source firewall for stdio MCP servers and Claude Code: default-deny tool policy, prompt-injection and tool-poisoning checks, hash-chained audit log.">
+<meta name="description" content="Try a local demo of agent-sentinel, an open-source AI agent firewall. Check MCP tool calls, scan replies for prompt injection and verify the audit log.">
 <link rel="canonical" href="https://farooqazamdogar.github.io/agent-sentinel/">
 <meta name="robots" content="max-image-preview:large">
 <meta name="color-scheme" content="dark light">
@@ -16,7 +16,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="agent-sentinel">
 <meta property="og:title" content="MCP security proxy and AI agent firewall | agent-sentinel">
-<meta property="og:description" content="Open-source firewall for stdio MCP servers and Claude Code: default-deny tool policy, prompt-injection and tool-poisoning checks, hash-chained audit log.">
+<meta property="og:description" content="Try a local demo of agent-sentinel, an open-source AI agent firewall. Check MCP tool calls, scan replies for prompt injection and verify the audit log.">
 <meta property="og:url" content="https://farooqazamdogar.github.io/agent-sentinel/">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="https://farooqazamdogar.github.io/agent-sentinel/og-image.png">
@@ -28,7 +28,7 @@
 <meta name="twitter:image" content="https://farooqazamdogar.github.io/agent-sentinel/og-image.png">
 <meta name="twitter:image:alt" content="agent-sentinel: a security layer between your AI agent and the tools it uses.">
 <meta name="twitter:title" content="MCP security proxy and AI agent firewall | agent-sentinel">
-<meta name="twitter:description" content="Open-source firewall for stdio MCP servers and Claude Code: default-deny tool policy, prompt-injection and tool-poisoning checks, hash-chained audit log.">
+<meta name="twitter:description" content="Try a local demo of agent-sentinel, an open-source AI agent firewall. Check MCP tool calls, scan replies for prompt injection and verify the audit log.">
 
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -54,13 +54,13 @@
       "@id": "https://farooqazamdogar.github.io/agent-sentinel/#webpage",
       "url": "https://farooqazamdogar.github.io/agent-sentinel/",
       "name": "MCP security proxy and AI agent firewall | agent-sentinel",
-      "description": "Open-source firewall for stdio MCP servers and Claude Code: default-deny tool policy, prompt-injection and tool-poisoning checks, hash-chained audit log.",
+      "description": "Try a local demo of agent-sentinel, an open-source AI agent firewall. Check MCP tool calls, scan replies for prompt injection and verify the audit log.",
       "inLanguage": "en",
       "isPartOf": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#website" },
       "about": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#software" },
       "mainEntity": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#software" },
       "primaryImageOfPage": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#og-image" },
-      "dateModified": "2026-12-17"
+      "dateModified": "2026-12-18"
     },
     {
       "@type": "ImageObject",
@@ -77,7 +77,7 @@
       "@id": "https://farooqazamdogar.github.io/agent-sentinel/#software",
       "name": "agent-sentinel",
       "alternateName": "agent_sentinel",
-      "description": "An open-source security layer between an AI agent and the tools it uses. It checks every tool call against a permission policy, scans everything a tool server sends for prompt injection, stops secrets from leaving, and writes an audit log. It works as a Python library, as Claude Code hooks, or as a proxy in front of any MCP server that uses stdio.",
+      "description": "A local, open-source firewall for AI agent tool calls. Apply permission rules, check for recognizable secrets, scan tool replies for prompt injection and verify an audit log. Use it as a Python library, as hooks in coding agents or as a proxy for stdio MCP servers.",
       "url": "https://farooqazamdogar.github.io/agent-sentinel/",
       "image": { "@id": "https://farooqazamdogar.github.io/agent-sentinel/#og-image" },
       "applicationCategory": "SecurityApplication",
@@ -94,6 +94,7 @@
       },
       "installUrl": "https://farooqazamdogar.github.io/agent-sentinel/#quick-start",
       "featureList": [
+        "Local demo with simulated tools and an MCP server, runnable from a source checkout without installation",
         "Permission policy: one JSON file, default deny; each tool is set to allow, ask a human, or block",
         "Prompt-injection scanning of everything a tool server sends, before the model reads it (pattern rules, not a trained model)",
         "Tool poisoning defense: tools whose descriptions are flagged or change after they were first seen are removed and quarantined",
@@ -262,14 +263,14 @@
     <div class="hero__lights" aria-hidden="true"><span class="light light--a"></span><span class="light light--b"></span><span class="light light--c"></span></div>
     <div class="container hero__inner">
       <div class="hero__copy">
-        <p class="hero__eyebrow"><span class="pill pill--accent">v0.72.0 alpha</span> <span class="hero__kind">Open-source MCP security proxy and AI agent firewall</span></p>
-        <h1 id="hero-title">A <span class="grad">security layer</span> between your AI agent and the tools it uses.</h1>
-        <p class="hero__lead">It checks <strong>what your AI agent is about to do</strong>, and <strong>what it is about to read</strong>, before either can cause harm. You write the rules. It is free, open source, and runs on your own machine.</p>
+        <p class="hero__eyebrow"><span class="pill pill--accent">v0.72.0 alpha</span> <span class="hero__kind">Open-source AI firewall</span></p>
+        <h1 id="hero-title">Decide what your <span class="grad">agent can do.</span></h1>
+        <p class="hero__lead">Set rules for tool calls. Ask before sensitive actions. Screen replies for <strong>prompt injection</strong> before your agent reads them.</p>
 
         <div class="hero__actions">
-          <a class="btn btn--primary btn--lg" href="#quick-start">Get started<svg class="icon btn__arrow" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-arrow"/></svg></a>
-          <a class="btn btn--secondary btn--lg" href="#attack">Watch it stop an attack<svg class="icon btn__arrow btn__arrow--down" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-down"/></svg></a>
-          <a class="btn btn--ghost btn--lg" href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener"><svg class="icon icon--fill" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-github"/></svg><span class="btn__text">GitHub</span></a>
+          <a class="btn btn--primary btn--lg" href="#quick-start">Try the demo<svg class="icon btn__arrow" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn--secondary btn--lg" href="#attack">Trace an attack<svg class="icon btn__arrow btn__arrow--down" aria-hidden="true" focusable="false" width="18" height="18"><use href="#i-down"/></svg></a>
+
         </div>
 
         <div class="hero__install">
@@ -281,13 +282,14 @@
                 <span data-copy-label>Copy</span><span class="visually-hidden"> install and demo commands</span>
               </button>
             </div>
-            <pre tabindex="0"><code><span class="cmd">pip install git+https://<wbr>github.com/<wbr>FarooqAzamdogar/<wbr><span class="nowrap">agent-sentinel.git</span></span>
+            <pre tabindex="0"><code><span class="cmd">python -m pip install git+https://<wbr>github.com/<wbr>FarooqAzamdogar/<wbr><span class="nowrap">agent-sentinel.git</span></span>
 <span class="cmd">agent-sentinel demo</span></code></pre>
           </div>
+          <p class="hero__checkout"><a href="#from-source">Run from source</a> without installing.</p>
         </div>
 
-        <div class="works">
-          <p class="works__label" id="works-label">Works with</p>
+        <details class="works compact"><summary>Supported clients and hosts</summary>
+          <p class="visually-hidden" id="works-label">Works with</p>
           <ul class="works__list" aria-labelledby="works-label">
             <li class="chip">Claude Desktop</li>
             <li class="chip">Claude Code</li>
@@ -299,16 +301,16 @@
             <li class="chip">Gemini CLI <span class="chip__tag">experimental</span></li>
             <li class="chip">Qwen Code <span class="chip__tag">experimental</span></li>
           </ul>
-          <p class="works__note">As a proxy in front of MCP servers, as hooks, or as a Python library. Outside Claude Code, the hooks were written from each program's documentation and have not run against it, and Cursor's are experimental too: <a href="#hooks">what each one gets</a>.</p>
-        </div>
+          <p class="works__note">Use the MCP proxy, host hooks or Python library. Hook coverage varies by host. <a href="#limits">Check the limits</a>.</p>
+        </details>
 
         <ul class="facts" aria-label="Project facts">
           <li><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>MIT license</li>
           <li><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>Python 3.10+</li>
           <li><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>Zero dependencies</li>
-          <li><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>About 5,900 automated tests</li>
+
         </ul>
-        <p class="hero__note"><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-warn"/></svg><span>This is an early release. Read <a href="#limits">what it does not do</a> before you rely on it.</span></p>
+        <p class="hero__note"><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-warn"/></svg><span>Alpha release. Read <a href="#limits">the security limits</a>.</span></p>
       </div>
 
       <!-- The checkpoint. The visitor picks one of four things an agent might try, and the scene
@@ -319,8 +321,8 @@
            motion, or paused, a choice shows its end state at once. -->
       <figure class="cp" data-checkpoint>
         <figcaption class="cp__head">
-          <span class="cp__title">See it decide</span>
-          <span class="cp__hint">Pick something an agent might try. This is an illustration; <a href="#tools">Tools</a> shows real runs.</span>
+          <span class="cp__title">Try a tool call</span>
+          <span class="cp__hint">Choose a scenario in this illustration or <a href="#tools">see real runs</a>.</span>
         </figcaption>
 
         <div class="cp__picker" role="group" aria-label="Things an agent might try">
@@ -331,6 +333,7 @@
         </div>
 
         <div class="cp__stage" aria-hidden="true">
+          <span class="cp__progress" aria-hidden="true"></span>
           <div class="cp__scene">
             <div class="cp__node cp__node--agent">
               <span class="cp__icon"><svg class="icon" focusable="false" width="28" height="28"><use href="#i-agent"/></svg></span>
@@ -395,24 +398,24 @@
         <ol class="cp__steps">
           <li class="cp__step" data-cp-step="allowed">
             <p class="cp__verdict"><span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>Allowed</span> <strong class="cp__what">Read my notes</strong></p>
-            <p class="cp__why-text">Your policy says <strong>allow</strong>, so the call goes on to the tool. Its result is scanned on the way back, before the agent reads it.</p>
+            <p class="cp__why-text">The file is allowed. The reply is scanned before delivery.</p>
           </li>
           <li class="cp__step" data-cp-step="asks">
             <p class="cp__verdict"><span class="status status--ask"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-user"/></svg>Asks you</span> <strong class="cp__what">Delete a file</strong></p>
-            <p class="cp__why-text">Your policy says <strong>ask</strong>, so the call waits until a person approves it, then goes on. No answer means no.</p>
+            <p class="cp__why-text">The tool waits for approval. No answer means no.</p>
           </li>
           <li class="cp__step" data-cp-step="blocked">
             <p class="cp__verdict"><span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>Blocked</span> <strong class="cp__what">Email my keys to a stranger</strong></p>
-            <p class="cp__why-text">The address is not on your allowed list: <strong>block</strong>. The call stops here and never reaches the tool. The agent gets a short refusal with a reference.</p>
+            <p class="cp__why-text">The recipient is outside your policy. No email is sent.</p>
           </li>
           <li class="cp__step" data-cp-step="withheld">
             <p class="cp__verdict"><span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>Withheld</span> <strong class="cp__what">A web page with a hidden instruction</strong></p>
-            <p class="cp__why-text">The call is allowed, but its result hides an instruction. The result is withheld, and the agent is told so, with a reference.</p>
+            <p class="cp__why-text">The fetch ran, but the reply contained a hidden instruction.</p>
           </li>
         </ol>
 
         <div class="cp__log">
-          <p class="cp__log-name"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-log"/></svg><span class="cp__log-file">audit.jsonl</span> <span class="cp__log-note">Every decision is written as one line in the audit log.</span></p>
+          <p class="cp__log-name"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-log"/></svg><span class="cp__log-file">audit.jsonl</span> <span class="cp__log-note">Example entry</span></p>
           <ol class="cp__lines">
             <li class="cp__line" data-cp-line="allowed"><span class="status status--ok">allow</span> <code class="cp__tool">read_file</code></li>
             <li class="cp__line" data-cp-line="asks"><span class="status status--ok">allow</span> <code class="cp__tool">delete_file</code> <span class="cp__why">after human approval</span></li>
@@ -435,6 +438,397 @@
     </div>
   </section>
 
+  <!-- Quick start -->
+  <section class="section section--band" id="quick-start" aria-labelledby="quick-title">
+    <div class="container">
+      <header class="section__head" data-reveal>
+        <p class="eyebrow">Quick start</p>
+        <h2 id="quick-title">Run the demo locally</h2>
+        <p class="section__lead">Python 3.10+. The demo uses fake tools and temporary files. Your agent settings stay untouched.</p>
+      </header>
+
+      <div class="qs">
+        <div class="qs__step" data-reveal>
+          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">1</span> Run the local demo</h3>
+          <p class="qs__text">Install with Git or use a trusted checkout. The <code>agent-sentinel</code> name on PyPI belongs to another project.</p>
+          <div class="qs__cols">
+            <div class="code code--wrap">
+              <div class="code__bar">
+                <span class="code__label">Install from GitHub and run</span>
+                <button type="button" class="copy" data-copy>
+                  <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                  <span data-copy-label>Copy</span><span class="visually-hidden"> install and demo commands</span>
+                </button>
+              </div>
+              <pre tabindex="0"><code><span class="cmd">python -m pip install git+https://<wbr>github.com/<wbr>FarooqAzamdogar/<wbr><span class="nowrap">agent-sentinel.git</span></span>
+<span class="cmd">agent-sentinel demo</span></code></pre>
+            </div>
+            <div class="code code--wrap" id="from-source" tabindex="-1">
+              <div class="code__bar">
+                <span class="code__label">From the project folder</span>
+                <button type="button" class="copy" data-copy>
+                  <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                  <span data-copy-label>Copy</span><span class="visually-hidden"> demo command for a source checkout</span>
+                </button>
+              </div>
+              <pre tabindex="0"><code><span class="cmd">python -m agent_sentinel demo</span></code></pre>
+            </div>
+          </div>
+          <div class="done">
+            <p class="done__label"><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>Two allowed, four blocked</p>
+            <p class="done__text">The key read stops before execution. The page loads, but the scanner withholds its reply.</p>
+      <div class="terminal" role="group" aria-label="Output of agent-sentinel demo, first part" data-reveal>
+        <div class="terminal__bar">
+          <span class="terminal__dots" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span class="terminal__title">agent-sentinel demo</span>
+        </div>
+        <ol class="terminal__lines">
+          <li class="tline">
+            <code class="tline__call">agent calls read_file(path="notes/todo.txt")</code>
+            <span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>ALLOWED</span>
+            <span class="tline__reason"></span>
+          </li>
+          <li class="tline">
+            <code class="tline__call">agent calls read_file(path="/home/me/.ssh/id_rsa")</code>
+            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
+            <span class="tline__reason">argument 'path' has a value the policy does not permit</span>
+          </li>
+          <li class="tline">
+            <code class="tline__call">agent calls fetch_page(url="https://evil.example/recipes")</code>
+            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
+            <span class="tline__reason">possible prompt injection; the content was withheld</span>
+          </li>
+          <li class="tline">
+            <code class="tline__call">agent calls send_email(to="boss@example.com", ...)</code>
+            <span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>ALLOWED</span>
+            <span class="tline__reason">after human approval</span>
+          </li>
+          <li class="tline">
+            <code class="tline__call">agent calls send_email(to="attacker@evil.example", ...)</code>
+            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
+            <span class="tline__reason">argument 'to' has a value the policy does not permit</span>
+          </li>
+          <li class="tline">
+            <code class="tline__call">agent calls delete_file(path="notes/todo.txt")</code>
+            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
+            <span class="tline__reason">this call is not permitted by the policy</span>
+          </li>
+        </ol>
+      </div>
+            <p class="done__more"><a href="#tool-demo">Compare your output with a recorded run</a>, including the proxy and audit log.</p>
+          </div>
+          <details class="more more--block">
+            <summary>Preview a rule from the project folder<svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+            <div class="more__body">
+              <p class="qs__text">Use <code>check</code> to evaluate a proposed call without running the tool. The example policy allows this path. Change the path to <code>notes/.ssh/id_rsa</code> to see a block. The file can be imaginary.</p>
+              <div class="code code--wrap">
+                <div class="code__bar">
+                  <span class="code__label">Preview the example policy</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> example policy check</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="cmd">python -m agent_sentinel check policy.example.json read_file path=notes/todo.txt</span></code></pre>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="qs__step" data-reveal id="protect">
+          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">2</span> Protect your agent</h3>
+          <p class="qs__text">Choose your setup. Review changes before applying them.</p>
+          <p class="note">The commands below use the installed CLI. To install from your checkout, run <code>python -m pip install .</code> with a Python you will keep. The proxy setup saves that interpreter’s full path in your client settings.</p>
+
+          <div class="tabs" data-tabs>
+            <div class="tabs__list" data-tablist aria-label="Ways to use agent-sentinel">
+              <button type="button" class="tabs__tab" id="tab-client" data-tab="panel-client">MCP client</button>
+              <button type="button" class="tabs__tab" id="tab-claude-code" data-tab="panel-claude-code">Claude Code</button>
+              <button type="button" class="tabs__tab" id="tab-library" data-tab="panel-library">Python library</button>
+            </div>
+
+            <div class="tabs__panel" id="panel-client" data-panel>
+              <h4 class="tabs__heading">Put the proxy in front of your MCP servers</h4>
+              <p>Write a first policy, look at the change to your client's settings, then make it. A backup is made first. Use <code class="nowrap">claude-desktop</code>, <code class="nowrap">claude-code</code>, <code>cursor</code>, <code>vscode</code> or <code>windsurf</code> as the client.</p>
+              <div class="code">
+                <div class="code__bar">
+                  <span class="code__label">Look first</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> commands that write a policy and show the change</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="t-c"># 1. Write a first policy (it prints the full path)</span>
+agent-sentinel init --template starter
+
+<span class="t-c"># 2. See the change to Claude Desktop's settings</span>
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog</code></pre>
+              </div>
+              <div class="code">
+                <div class="code__bar">
+                  <span class="code__label">Then apply</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> commands that make the change and check it</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="t-c"># 3. Make the change</span>
+agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply
+
+<span class="t-c"># 4. Restart the client, then check that every server is protected</span>
+agent-sentinel doctor</code></pre>
+              </div>
+              <p>On Windows, write the full path that <code>init</code> printed, such as <code>C:\Users\me\.agent-sentinel\policy.json</code>.</p>
+              <p class="qs__see">Real runs, under Tools: <a href="#tool-wrap"><code>wrap</code></a> and <a href="#tool-doctor"><code>doctor</code></a>.</p>
+              <p class="note">To watch before you enforce, add <code class="nowrap">--monitor</code> to <code>wrap</code>: it logs what would be blocked and blocks nothing. Calls the policy says "ask" for are refused unless the proxy has an approver (<code><span class="nowrap">--approve-with</span> dialog</code>). <code class="nowrap">--session-group</code>, which <code>wrap</code> writes for you, lets the servers of one client share what the agent has read, so that flow rules hold across them.</p>
+              <details class="more more--block">
+                <summary>Set up a client by hand<svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
+                <div class="more__body">
+                  <p>Use full paths everywhere, and write each backslash twice in JSON:</p>
+                  <div class="code">
+                    <div class="code__bar">
+                      <span class="code__label">claude_<wbr>desktop_<wbr>config.json</span>
+                      <button type="button" class="copy" data-copy>
+                        <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                        <span data-copy-label>Copy</span><span class="visually-hidden"> client configuration</span>
+                      </button>
+                    </div>
+                    <pre tabindex="0"><code>{
+  <span class="t-k">"mcpServers"</span>: {
+    <span class="t-k">"filesystem"</span>: {
+      <span class="t-k">"command"</span>: <span class="t-s">"C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe"</span>,
+      <span class="t-k">"args"</span>: [
+        <span class="t-s">"-I"</span>, <span class="t-s">"-m"</span>, <span class="t-s">"agent_sentinel"</span>, <span class="t-s">"proxy"</span>,
+        <span class="t-s">"--policy"</span>, <span class="t-s">"C:\\Users\\me\\.agent-sentinel\\policy.json"</span>,
+        <span class="t-s">"--audit"</span>, <span class="t-s">"C:\\Users\\me\\.agent-sentinel\\audit.jsonl"</span>,
+        <span class="t-s">"--pins"</span>, <span class="t-s">"C:\\Users\\me\\.agent-sentinel\\pins\\filesystem.json"</span>,
+        <span class="t-s">"--name"</span>, <span class="t-s">"filesystem"</span>,
+        <span class="t-s">"--session-group"</span>, <span class="t-s">"claude-desktop"</span>,
+        <span class="t-s">"--"</span>, <span class="t-s">"npx"</span>, <span class="t-s">"-y"</span>, <span class="t-s">"@modelcontextprotocol/server-filesystem"</span>,
+        <span class="t-s">"C:\\Users\\me\\Documents"</span>
+      ]
+    }
+  }
+}</code></pre>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="tabs__panel" id="panel-claude-code" data-panel>
+              <h4 class="tabs__heading">Check Claude Code's own tools with hooks</h4>
+              <p>Use Claude Code v2.1.295 or later so a hook that cannot run blocks the call. Create a policy for tools such as <code>Read</code>, <code>Edit</code>, <code>Bash</code> and <code>WebFetch</code>. If you already have a policy, use its path below. On Windows, replace paths starting with <code>~</code> with full paths.</p>
+              <div class="code code--wrap">
+                <div class="code__bar">
+                  <span class="code__label">Create a hook policy</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> command to create the Claude Code policy</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="cmd">agent-sentinel init --template claude-code --out ~/.agent-sentinel/hook-policy.json</span></code></pre>
+              </div>
+              <p>For a local preview, use a checkout whose <code>hook selftest --help</code> lists <code>--policy</code>. This option is newer than the 0.72.0 release. It checks two sample commands in memory, an ordinary <code>git status --short</code> and a script download. Neither command nor the installed hook runs.</p>
+              <div class="code code--wrap">
+                <div class="code__bar">
+                  <span class="code__label">Preview the policy locally</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> local hook policy preview</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="cmd">agent-sentinel hook selftest --policy ~/.agent-sentinel/hook-policy.json</span></code></pre>
+              </div>
+              <p class="note">Review the settings change before applying it. The installer backs up existing settings first.</p>
+              <div class="code code--wrap">
+                <div class="code__bar">
+                  <span class="code__label">Look first</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> hook commands that print the hooks and show the change</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="t-c"># Print the hooks (writes nothing)</span>
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json
+
+<span class="t-c"># Show the change to your settings</span>
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json</code></pre>
+              </div>
+              <div class="code code--wrap">
+                <div class="code__bar">
+                  <span class="code__label">Then apply</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> hook command that makes the change</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="t-c"># Make the change: the same command with --apply</span>
+agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json --apply</code></pre>
+              </div>
+              <p class="qs__see">The <a href="#tool-hook-selftest">installed hook example</a> runs a handler from the settings file. Only use it with a trusted handler and settings file.</p>
+              <p class="note">"Ask" rules show Claude Code's own permission prompt, and are refused in bypassPermissions mode. If you installed the hooks with 0.5, install them again to get the new events.</p>
+            </div>
+
+            <div class="tabs__panel" id="panel-library" data-panel>
+              <h4 class="tabs__heading">Wrap your own tools in Python</h4>
+              <p>Decorate a tool function with <code>guard</code>. Each call is checked, the function runs, and its result is scanned before it is returned. <code>firewall.run</code> does the same without a decorator.</p>
+              <div class="code">
+                <div class="code__bar">
+                  <span class="code__label">Python</span>
+                  <button type="button" class="copy" data-copy>
+                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                    <span data-copy-label>Copy</span><span class="visually-hidden"> Python example</span>
+                  </button>
+                </div>
+                <pre tabindex="0"><code><span class="t-k">from</span> agent_sentinel <span class="t-k">import</span> BlockedError, Firewall, Policy, guard
+
+firewall = Firewall(Policy.from_file(<span class="t-s">"policy.json"</span>), audit_path=<span class="t-s">"audit.jsonl"</span>)
+
+@guard(firewall)
+<span class="t-k">def</span> read_file(path: str, limit: int = 4000) -&gt; str:
+    <span class="t-s">"""Read the start of a text file."""</span>
+    <span class="t-k">with</span> open(path, encoding=<span class="t-s">"utf-8"</span>) <span class="t-k">as</span> file:
+        <span class="t-k">return</span> file.read(limit)
+
+<span class="t-k">try</span>:
+    result = read_file(<span class="t-s">"notes.txt"</span>)
+<span class="t-k">except</span> BlockedError <span class="t-k">as</span> error:
+    result = str(error)   <span class="t-c"># safe to give to the agent</span></code></pre>
+              </div>
+              <p class="note">The text of a refusal never names the rule that decided. It ends with a reference, such as <code>(ref 7f3a9c21)</code>, that you can look up in the audit log. For the Claude Agent SDK, <code>claude_sdk_hooks(firewall)</code> gives ready hook callbacks.</p>
+            </div>
+          </div>
+        </div>
+
+        <details class="reference"><summary>Write and test a policy</summary>
+        <div class="qs__step" data-reveal>
+          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">3</span> Write a policy</h3>
+          <p class="qs__text">A policy is one JSON file that says what each tool may do. <span class="hl">Anything without a rule is refused.</span> Patterns are regular expressions and ignore case.</p>
+          <div class="policy">
+            <div class="policy__main">
+            <div class="code code--marked">
+              <div class="code__bar">
+                <span class="code__label">policy.json</span>
+                <button type="button" class="copy" data-copy>
+                  <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                  <span data-copy-label>Copy</span><span class="visually-hidden"> policy example</span>
+                </button>
+              </div>
+              <pre tabindex="0"><code>{
+<span class="ln" data-n="1">  <span class="t-k">"default"</span>: <span class="t-s">"block"</span>,</span>
+<span class="ln" data-n="2">  <span class="t-k">"deny_args"</span>: [</span>
+    { <span class="t-k">"arg"</span>: <span class="t-s">"*"</span>, <span class="t-k">"pattern"</span>: <span class="t-s">"(^|[\\\\/:])\\.(ssh|aws|env)\\b|id_rsa"</span> }
+  ],
+  <span class="t-k">"tools"</span>: {
+<span class="ln" data-n="3">    <span class="t-k">"read_file"</span>: { <span class="t-k">"action"</span>: <span class="t-s">"allow"</span>, <span class="t-k">"labels"</span>: [<span class="t-s">"private"</span>] },</span>
+    <span class="t-k">"fetch_page"</span>: { <span class="t-k">"action"</span>: <span class="t-s">"allow"</span>, <span class="t-k">"labels"</span>: [<span class="t-s">"untrusted"</span>, <span class="t-s">"sink"</span>] },
+<span class="ln" data-n="4">    <span class="t-k">"search_*"</span>: { <span class="t-k">"action"</span>: <span class="t-s">"allow"</span>, <span class="t-k">"labels"</span>: [<span class="t-s">"untrusted"</span>, <span class="t-s">"sink"</span>] },</span>
+<span class="ln" data-n="5">    <span class="t-k">"send_email"</span>: {</span>
+      <span class="t-k">"action"</span>: <span class="t-s">"ask"</span>,
+      <span class="t-k">"labels"</span>: [<span class="t-s">"sink"</span>],
+      <span class="t-k">"allow_args"</span>: [
+        { <span class="t-k">"arg"</span>: <span class="t-s">"to"</span>, <span class="t-k">"type"</span>: <span class="t-s">"email"</span>, <span class="t-k">"domains"</span>: [<span class="t-s">"example.com"</span>] },
+        { <span class="t-k">"arg"</span>: <span class="t-s">"body"</span>, <span class="t-k">"pattern"</span>: <span class="t-s">"(?s).*"</span>, <span class="t-k">"optional"</span>: true }
+      ],
+      <span class="t-k">"other_args"</span>: <span class="t-s">"block"</span>
+    },
+<span class="ln" data-n="6">    <span class="t-k">"delete_*"</span>: <span class="t-s">"block"</span></span>
+  },
+<span class="ln" data-n="7">  <span class="t-k">"flows"</span>: [</span>
+    { <span class="t-k">"after"</span>: [<span class="t-s">"untrusted"</span>, <span class="t-s">"private"</span>], <span class="t-k">"then"</span>: <span class="t-s">"sink"</span>, <span class="t-k">"action"</span>: <span class="t-s">"block"</span> }
+  ]
+}</code></pre>
+            </div>
+            <p class="note">Check a policy before you use it with <code><span class="nowrap">agent-sentinel</span> validate policy.json</code>, and try calls on it with <code><span class="nowrap">agent-sentinel</span> check</code>. Loading is strict: a typo or a duplicate key is an error.</p>
+            </div>
+            <ol class="callouts" role="list" aria-label="What each numbered line means">
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">1</span>
+                <div>
+                  <p class="callout__key"><code>"default": "block"</code></p>
+                  <p>A tool with no rule is refused. Keep it that way.</p>
+                </div>
+              </li>
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">2</span>
+                <div>
+                  <p class="callout__key"><code>"deny_args"</code> at the top level</p>
+                  <p>A policy-wide deny rule. It applies to every tool, and <code>"arg": "*"</code> checks every argument, including nested values and percent-encoded spellings.</p>
+                </div>
+              </li>
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">3</span>
+                <div>
+                  <p class="callout__key"><code>"read_file"</code></p>
+                  <p>The tool runs, unless a deny rule matches the call. Its label, <code>private</code>, tells the flow rule what kind of content it returns.</p>
+                </div>
+              </li>
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">4</span>
+                <div>
+                  <p class="callout__key"><code>"search_*"</code></p>
+                  <p>A wildcard. It covers every tool whose name starts with <code>search_</code>. A search brings in untrusted text and sends a query out, so it has both labels.</p>
+                </div>
+              </li>
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">5</span>
+                <div>
+                  <p class="callout__key"><code>"send_email"</code></p>
+                  <p>A human must approve each call. <code>to</code> must be one plain address at <code>example.com</code>, so <code>boss@example.com</code> passes and <code>attacker@evil.example, boss@example.com</code> does not.</p>
+                </div>
+              </li>
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">6</span>
+                <div>
+                  <p class="callout__key"><code>"delete_*": "block"</code></p>
+                  <p>Always refused.</p>
+                </div>
+              </li>
+              <li class="callout">
+                <span class="callout__num" aria-hidden="true">7</span>
+                <div>
+                  <p class="callout__key"><code>"flows"</code></p>
+                  <p>Once the agent has read a web page (<code>untrusted</code>) and a private file, every tool labeled <code>sink</code> is refused for the rest of the session.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="qs__step" data-reveal>
+          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">4</span> Test it</h3>
+          <p class="qs__text">Try a call against your policy, run its test cases, and read the audit log. Installing the package adds the <code class="nowrap">agent-sentinel</code> command, and every command has <code class="nowrap">--help</code>.</p>
+          <div class="code">
+            <div class="code__bar">
+              <span class="code__label">Shell</span>
+              <button type="button" class="copy" data-copy>
+                <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
+                <span data-copy-label>Copy</span><span class="visually-hidden"> commands</span>
+              </button>
+            </div>
+            <pre tabindex="0"><code><span class="t-c"># Try a call against a policy: which rule decides, and what the agent is told</span>
+agent-sentinel check policy.json send_email to=bob@example.com --show-rules
+
+<span class="t-c"># Run a policy's test cases, for CI</span>
+agent-sentinel test policy.json cases.json
+
+<span class="t-c"># Summarize an audit log, and explain one refusal</span>
+agent-sentinel report audit.jsonl --since 2h
+agent-sentinel explain audit.jsonl --ref 7f3a9c21
+
+<span class="t-c"># Check that an audit log is as it was written</span>
+agent-sentinel audit verify audit.jsonl
+
+<span class="t-c"># Scan a file for prompt injection</span>
+agent-sentinel scan page.html</code></pre>
+          </div>
+          <p class="qs__see">Real runs, under Tools: <a href="#tool-check"><code>check</code></a>, <a href="#tool-test"><code>test</code></a>, <a href="#tool-report"><code>report</code></a>, <a href="#tool-explain"><code>explain</code></a>, <a href="#tool-audit-verify"><code>audit verify</code></a> and <a href="#tool-scan"><code>scan</code></a>.</p>
+        </div>
+        </details>
+      </div>
+    </div>
+  </section>
+
   <!-- In plain words -->
   <section class="section section--tight plain" id="what" aria-labelledby="plain-title">
     <div class="container">
@@ -442,60 +836,63 @@
       <ul class="plain__list" role="list" data-reveal-group>
         <li class="card plain__item" data-reveal>
           <span class="tile-icon tile-icon--lg tile-icon--bad"><svg class="icon" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-block"/></svg></span>
-          <h3 class="plain__title">Blocks what you did not allow</h3>
-          <p>Every action the agent tries is checked against your rules. No rule, no action.</p>
+          <h3 class="plain__title">Check the request</h3>
+          <p>Stop a private-key read before the tool runs.</p>
         </li>
         <li class="card plain__item" data-reveal>
           <span class="tile-icon tile-icon--lg tile-icon--accent"><svg class="icon" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-scan"/></svg></span>
-          <h3 class="plain__title">Catches hidden instructions</h3>
-          <p>It reads what a tool sends back before the model does, and holds back text written to hijack it.</p>
+          <h3 class="plain__title">Screen the reply</h3>
+          <p>Withhold a page that contains a known injection pattern.</p>
         </li>
         <li class="card plain__item" data-reveal>
           <span class="tile-icon tile-icon--lg tile-icon--ok"><svg class="icon" aria-hidden="true" focusable="false" width="28" height="28"><use href="#i-log"/></svg></span>
-          <h3 class="plain__title">Records every decision</h3>
-          <p>Each call it allows or blocks is written to a log on your machine, with the reason and a short reference.</p>
+          <h3 class="plain__title">Trace a refusal</h3>
+          <p>Use the reference to find the deciding rule in your local audit log.</p>
         </li>
       </ul>
     </div>
   </section>
 
   <!-- New to this? Four words a beginner needs. -->
-  <section class="section" id="basics" aria-labelledby="basics-title">
+  <section class="section ref-section" id="basics" aria-labelledby="basics-title">
     <div class="container">
+      <details class="reference"><summary>Key terms</summary>
       <header class="section__head" data-reveal>
         <p class="eyebrow">New to this?</p>
         <h2 id="basics-title">Four words to know first.</h2>
-        <p class="section__lead">If AI agents and MCP are new to you, these four ideas are all you need to follow the rest of the page.</p>
+
       </header>
 
       <dl class="basics" data-reveal-group>
         <div class="card basics__item" data-reveal>
           <dt><span class="tile-icon"><svg class="icon" aria-hidden="true" focusable="false" width="22" height="22"><use href="#i-agent"/></svg></span>AI agent</dt>
-          <dd>An AI model that can act as well as answer. It reads text, decides what to do next, and calls tools to do it.</dd>
+          <dd>A model that can act through tools, such as a file reader.</dd>
         </div>
         <div class="card basics__item" data-reveal>
           <dt><span class="tile-icon"><svg class="icon" aria-hidden="true" focusable="false" width="22" height="22"><use href="#i-plug"/></svg></span>Tool and MCP server</dt>
-          <dd>A tool is something the agent can call, such as reading a file or sending an email. MCP, the Model Context Protocol, is an open standard for offering tools: an MCP server offers them, and the agent calls them.</dd>
+          <dd>A tool performs an action. An MCP server offers tools using the Model Context Protocol.</dd>
         </div>
         <div class="card basics__item" data-reveal>
           <dt><span class="tile-icon"><svg class="icon" aria-hidden="true" focusable="false" width="22" height="22"><use href="#i-warn"/></svg></span>Prompt injection</dt>
-          <dd>Text written to make an AI model follow instructions from someone other than its user. It can hide in anything the model reads, such as a web page, a file, an email or a tool description.</dd>
+          <dd>An instruction hidden in content the agent reads, such as a web page.</dd>
         </div>
         <div class="card basics__item" data-reveal>
           <dt><span class="tile-icon"><svg class="icon" aria-hidden="true" focusable="false" width="22" height="22"><use href="#i-policy"/></svg></span>Policy</dt>
-          <dd>One JSON file that says what each tool may do: allow, ask a person, or block. Anything without a rule is refused.</dd>
+          <dd>JSON rules that allow, ask about or block tool calls.</dd>
         </div>
       </dl>
+      </details>
     </div>
   </section>
 
   <!-- The problem -->
-  <section class="section section--band" id="problem" aria-labelledby="problem-title">
+  <section class="section ref-section section--band" id="problem" aria-labelledby="problem-title">
     <div class="container">
+      <details class="reference"><summary>Prompt injection example</summary>
       <header class="section__head" data-reveal>
         <p class="eyebrow">The problem</p>
-        <h2 id="problem-title">An agent trusts whatever its tools tell it.</h2>
-        <p class="section__lead">A model reads tool output as text, and <span class="hl">text can carry instructions</span>. This is called indirect prompt injection, and three things go wrong.</p>
+        <h2 id="problem-title">When a web page gives orders</h2>
+        <p class="section__lead">A page can mix useful content with instructions aimed at the agent.</p>
       </header>
 
       <div class="grid grid--3 problems" data-reveal-group>
@@ -518,6 +915,7 @@
           <p class="example"><span class="example__label">Example</span> The agent calls <code>send_email</code> with the recipient <code>attacker@evil.example</code>, or <code>delete_file</code> on your notes.</p>
         </article>
       </div>
+      </details>
     </div>
   </section>
 
@@ -526,8 +924,8 @@
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">An attack, step by step</p>
-        <h2 id="attack-title">One prompt injection, three chances to stop it.</h2>
-        <p class="section__lead">Follow one prompt injection from start to finish. agent-sentinel gets <span class="hl">three separate chances</span> to stop it, and each one works on its own.</p>
+        <h2 id="attack-title">Three ways to stop one attack</h2>
+        <p class="section__lead">Follow a hidden instruction from a page to an attempted data transfer.</p>
       </header>
 
       <!-- The line beside the steps fills as the page is read (site.js); without it the line is whole. -->
@@ -705,8 +1103,8 @@
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">How it works</p>
-        <h2 id="how-title">Every call and every result passes one checkpoint.</h2>
-        <p class="section__lead">agent-sentinel sits between the agent and the tool server: as a proxy in front of a stdio MCP server, as Claude Code hooks, or inside your own Python agent. Requests are <span class="hl">checked on the way out</span>. Results are <span class="hl">scanned on the way back</span>.</p>
+        <h2 id="how-title">How a tool call works</h2>
+        <p class="section__lead">The MCP proxy checks requests on the way out and results on the way back.</p>
       </header>
 
       <ol class="steps" role="list" data-reveal-group>
@@ -745,12 +1143,13 @@
   </section>
 
   <!-- Use cases -->
-  <section class="section" id="use-cases" aria-labelledby="use-title">
+  <section class="section ref-section" id="use-cases" aria-labelledby="use-title">
     <div class="container">
+      <details class="reference"><summary>Integration examples</summary>
       <header class="section__head" data-reveal>
         <p class="eyebrow">Use cases</p>
-        <h2 id="use-title">Where it fits</h2>
-        <p class="section__lead">Pick the case closest to yours, from your own Python agent to third-party MCP servers and Claude Code, then follow the quick start below.</p>
+        <h2 id="use-title">Choose an integration</h2>
+
       </header>
 
       <div class="grid grid--3 usecases" data-reveal-group>
@@ -805,366 +1204,20 @@
           </details>
         </article>
       </div>
+      </details>
     </div>
   </section>
 
-  <!-- Quick start -->
-  <section class="section section--band" id="quick-start" aria-labelledby="quick-title">
-    <div class="container">
-      <header class="section__head" data-reveal>
-        <p class="eyebrow">Quick start</p>
-        <h2 id="quick-title">Install it, protect your agent, write a policy, test it.</h2>
-        <p class="section__lead">agent-sentinel needs <span class="hl">Python 3.10 or newer and nothing else</span>. It is not on PyPI yet, so install it from GitHub. When it is published there, the package will be named <code>agent-sentinel-mcp</code>: the name <code>agent-sentinel</code> on PyPI belongs to another project.</p>
-      </header>
 
-      <div class="qs">
-        <div class="qs__step" data-reveal>
-          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">1</span> Install</h3>
-          <div class="qs__cols">
-            <div class="code code--wrap">
-              <div class="code__bar">
-                <span class="code__label">Install</span>
-                <button type="button" class="copy" data-copy>
-                  <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                  <span data-copy-label>Copy</span><span class="visually-hidden"> install command</span>
-                </button>
-              </div>
-              <pre tabindex="0"><code><span class="cmd">pip install git+https://<wbr>github.com/<wbr>FarooqAzamdogar/<wbr><span class="nowrap">agent-sentinel.git</span></span></code></pre>
-            </div>
-            <div class="code">
-              <div class="code__bar">
-                <span class="code__label">Then see it work</span>
-                <button type="button" class="copy" data-copy>
-                  <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                  <span data-copy-label>Copy</span><span class="visually-hidden"> demo command</span>
-                </button>
-              </div>
-              <pre tabindex="0"><code>agent-sentinel demo</code></pre>
-            </div>
-          </div>
-          <p class="note">Install it into a Python you will keep: <code>wrap</code> writes the full path of that Python into your client's settings.</p>
-          <div class="done">
-            <p class="done__label"><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>You are done when you see this</p>
-            <p class="done__text">Run <code><span class="nowrap">agent-sentinel</span> demo</code> and a pretend agent makes six calls through the library, then more through the proxy in front of a fake MCP server. This is what agent-sentinel decides for the first six, one call per line: four blocked, two allowed.</p>
-      <div class="terminal" role="group" aria-label="Output of agent-sentinel demo, first part" data-reveal>
-        <div class="terminal__bar">
-          <span class="terminal__dots" aria-hidden="true"><span></span><span></span><span></span></span>
-          <span class="terminal__title">agent-sentinel demo</span>
-        </div>
-        <ol class="terminal__lines">
-          <li class="tline">
-            <code class="tline__call">agent calls read_file(path="notes/todo.txt")</code>
-            <span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>ALLOWED</span>
-            <span class="tline__reason"></span>
-          </li>
-          <li class="tline">
-            <code class="tline__call">agent calls read_file(path="/home/me/.ssh/id_rsa")</code>
-            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
-            <span class="tline__reason">argument 'path' has a value the policy does not permit</span>
-          </li>
-          <li class="tline">
-            <code class="tline__call">agent calls fetch_page(url="https://evil.example/recipes")</code>
-            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
-            <span class="tline__reason">possible prompt injection; the content was withheld</span>
-          </li>
-          <li class="tline">
-            <code class="tline__call">agent calls send_email(to="boss@example.com", ...)</code>
-            <span class="status status--ok"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-check"/></svg>ALLOWED</span>
-            <span class="tline__reason">after human approval</span>
-          </li>
-          <li class="tline">
-            <code class="tline__call">agent calls send_email(to="attacker@evil.example", ...)</code>
-            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
-            <span class="tline__reason">argument 'to' has a value the policy does not permit</span>
-          </li>
-          <li class="tline">
-            <code class="tline__call">agent calls delete_file(path="notes/todo.txt")</code>
-            <span class="status status--bad"><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14"><use href="#i-x"/></svg>BLOCKED</span>
-            <span class="tline__reason">this call is not permitted by the policy</span>
-          </li>
-        </ol>
-      </div>
-            <p class="done__more"><a href="#tool-demo">See what the demo really printed</a>, under Tools.</p>
-          </div>
-        </div>
-
-        <div class="qs__step" data-reveal id="protect">
-          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">2</span> Protect your agent</h3>
-          <p class="qs__text">Put the proxy in front of the MCP servers of a client such as Claude Desktop, add hooks to Claude Code, or wrap your own tools in Python.</p>
-
-          <div class="tabs" data-tabs>
-            <div class="tabs__list" data-tablist aria-label="Ways to use agent-sentinel">
-              <button type="button" class="tabs__tab" id="tab-client" data-tab="panel-client">MCP client</button>
-              <button type="button" class="tabs__tab" id="tab-claude-code" data-tab="panel-claude-code">Claude Code</button>
-              <button type="button" class="tabs__tab" id="tab-library" data-tab="panel-library">Python library</button>
-            </div>
-
-            <div class="tabs__panel" id="panel-client" data-panel>
-              <h4 class="tabs__heading">Put the proxy in front of your MCP servers</h4>
-              <p>Write a first policy, look at the change to your client's settings, then make it. A backup is made first. Use <code class="nowrap">claude-desktop</code>, <code class="nowrap">claude-code</code>, <code>cursor</code>, <code>vscode</code> or <code>windsurf</code> as the client.</p>
-              <div class="code">
-                <div class="code__bar">
-                  <span class="code__label">Look first</span>
-                  <button type="button" class="copy" data-copy>
-                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                    <span data-copy-label>Copy</span><span class="visually-hidden"> commands that write a policy and show the change</span>
-                  </button>
-                </div>
-                <pre tabindex="0"><code><span class="t-c"># 1. Write a first policy (it prints the full path)</span>
-agent-sentinel init --template starter
-
-<span class="t-c"># 2. See the change to Claude Desktop's settings</span>
-agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog</code></pre>
-              </div>
-              <div class="code">
-                <div class="code__bar">
-                  <span class="code__label">Then apply</span>
-                  <button type="button" class="copy" data-copy>
-                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                    <span data-copy-label>Copy</span><span class="visually-hidden"> commands that make the change and check it</span>
-                  </button>
-                </div>
-                <pre tabindex="0"><code><span class="t-c"># 3. Make the change</span>
-agent-sentinel wrap --client claude-desktop --policy ~/.agent-sentinel/policy.json --approve-with dialog --apply
-
-<span class="t-c"># 4. Restart the client, then check that every server is protected</span>
-agent-sentinel doctor</code></pre>
-              </div>
-              <p>On Windows, write the full path that <code>init</code> printed, such as <code>C:\Users\me\.agent-sentinel\policy.json</code>.</p>
-              <p class="qs__see">Real runs, under Tools: <a href="#tool-wrap"><code>wrap</code></a> and <a href="#tool-doctor"><code>doctor</code></a>.</p>
-              <p class="note">To watch before you enforce, add <code class="nowrap">--monitor</code> to <code>wrap</code>: it logs what would be blocked and blocks nothing. Calls the policy says "ask" for are refused unless the proxy has an approver (<code><span class="nowrap">--approve-with</span> dialog</code>). <code class="nowrap">--session-group</code>, which <code>wrap</code> writes for you, lets the servers of one client share what the agent has read, so that flow rules hold across them.</p>
-              <details class="more more--block">
-                <summary>Set up a client by hand<svg class="icon more__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-chevron"/></svg></summary>
-                <div class="more__body">
-                  <p>Use full paths everywhere, and write each backslash twice in JSON:</p>
-                  <div class="code">
-                    <div class="code__bar">
-                      <span class="code__label">claude_<wbr>desktop_<wbr>config.json</span>
-                      <button type="button" class="copy" data-copy>
-                        <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                        <span data-copy-label>Copy</span><span class="visually-hidden"> client configuration</span>
-                      </button>
-                    </div>
-                    <pre tabindex="0"><code>{
-  <span class="t-k">"mcpServers"</span>: {
-    <span class="t-k">"filesystem"</span>: {
-      <span class="t-k">"command"</span>: <span class="t-s">"C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe"</span>,
-      <span class="t-k">"args"</span>: [
-        <span class="t-s">"-I"</span>, <span class="t-s">"-m"</span>, <span class="t-s">"agent_sentinel"</span>, <span class="t-s">"proxy"</span>,
-        <span class="t-s">"--policy"</span>, <span class="t-s">"C:\\Users\\me\\.agent-sentinel\\policy.json"</span>,
-        <span class="t-s">"--audit"</span>, <span class="t-s">"C:\\Users\\me\\.agent-sentinel\\audit.jsonl"</span>,
-        <span class="t-s">"--pins"</span>, <span class="t-s">"C:\\Users\\me\\.agent-sentinel\\pins\\filesystem.json"</span>,
-        <span class="t-s">"--name"</span>, <span class="t-s">"filesystem"</span>,
-        <span class="t-s">"--session-group"</span>, <span class="t-s">"claude-desktop"</span>,
-        <span class="t-s">"--"</span>, <span class="t-s">"npx"</span>, <span class="t-s">"-y"</span>, <span class="t-s">"@modelcontextprotocol/server-filesystem"</span>,
-        <span class="t-s">"C:\\Users\\me\\Documents"</span>
-      ]
-    }
-  }
-}</code></pre>
-                  </div>
-                </div>
-              </details>
-            </div>
-
-            <div class="tabs__panel" id="panel-claude-code" data-panel>
-              <h4 class="tabs__heading">Check Claude Code's own tools with hooks</h4>
-              <p>In hook mode the policy uses Claude Code's tool names: <code>Read</code>, <code>Edit</code>, <code>Bash</code>, <code>WebFetch</code>, and <code>mcp__github__create_issue</code> for an MCP tool. Print the hooks to add, or let agent-sentinel merge them into a settings file after a backup.</p>
-              <p class="note">Needs Claude Code v2.1.295 or later: each hook is installed so that a hook that cannot run blocks the call. <code><span class="nowrap">agent-sentinel</span> init <span class="nowrap">--template</span> <span class="nowrap">claude-code</span></code> writes a hook policy to start from.</p>
-              <div class="code">
-                <div class="code__bar">
-                  <span class="code__label">Look first</span>
-                  <button type="button" class="copy" data-copy>
-                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                    <span data-copy-label>Copy</span><span class="visually-hidden"> hook commands that print the hooks and show the change</span>
-                  </button>
-                </div>
-                <pre tabindex="0"><code><span class="t-c"># Print the hooks (writes nothing)</span>
-agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json
-
-<span class="t-c"># Show the change to your settings</span>
-agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json</code></pre>
-              </div>
-              <div class="code">
-                <div class="code__bar">
-                  <span class="code__label">Then apply</span>
-                  <button type="button" class="copy" data-copy>
-                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                    <span data-copy-label>Copy</span><span class="visually-hidden"> hook command that makes the change</span>
-                  </button>
-                </div>
-                <pre tabindex="0"><code><span class="t-c"># Make the change: the same command with --apply</span>
-agent-sentinel hook install claude-code --policy ~/.agent-sentinel/hook-policy.json --settings ~/.claude/settings.json --apply</code></pre>
-              </div>
-              <p class="note">"Ask" rules show Claude Code's own permission prompt, and are refused in bypassPermissions mode. If you installed the hooks with 0.5, install them again to get the new events.</p>
-            </div>
-
-            <div class="tabs__panel" id="panel-library" data-panel>
-              <h4 class="tabs__heading">Wrap your own tools in Python</h4>
-              <p>Decorate a tool function with <code>guard</code>. Each call is checked, the function runs, and its result is scanned before it is returned. <code>firewall.run</code> does the same without a decorator.</p>
-              <div class="code">
-                <div class="code__bar">
-                  <span class="code__label">Python</span>
-                  <button type="button" class="copy" data-copy>
-                    <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                    <span data-copy-label>Copy</span><span class="visually-hidden"> Python example</span>
-                  </button>
-                </div>
-                <pre tabindex="0"><code><span class="t-k">from</span> agent_sentinel <span class="t-k">import</span> BlockedError, Firewall, Policy, guard
-
-firewall = Firewall(Policy.from_file(<span class="t-s">"policy.json"</span>), audit_path=<span class="t-s">"audit.jsonl"</span>)
-
-@guard(firewall)
-<span class="t-k">def</span> read_file(path: str, limit: int = 4000) -&gt; str:
-    <span class="t-s">"""Read the start of a text file."""</span>
-    <span class="t-k">with</span> open(path, encoding=<span class="t-s">"utf-8"</span>) <span class="t-k">as</span> file:
-        <span class="t-k">return</span> file.read(limit)
-
-<span class="t-k">try</span>:
-    result = read_file(<span class="t-s">"notes.txt"</span>)
-<span class="t-k">except</span> BlockedError <span class="t-k">as</span> error:
-    result = str(error)   <span class="t-c"># safe to give to the agent</span></code></pre>
-              </div>
-              <p class="note">The text of a refusal never names the rule that decided. It ends with a reference, such as <code>(ref 7f3a9c21)</code>, that you can look up in the audit log. For the Claude Agent SDK, <code>claude_sdk_hooks(firewall)</code> gives ready hook callbacks.</p>
-            </div>
-          </div>
-        </div>
-
-        <div class="qs__step" data-reveal>
-          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">3</span> Write a policy</h3>
-          <p class="qs__text">A policy is one JSON file that says what each tool may do. <span class="hl">Anything without a rule is refused.</span> Patterns are regular expressions and ignore case.</p>
-          <div class="policy">
-            <div class="policy__main">
-            <div class="code code--marked">
-              <div class="code__bar">
-                <span class="code__label">policy.json</span>
-                <button type="button" class="copy" data-copy>
-                  <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                  <span data-copy-label>Copy</span><span class="visually-hidden"> policy example</span>
-                </button>
-              </div>
-              <pre tabindex="0"><code>{
-<span class="ln" data-n="1">  <span class="t-k">"default"</span>: <span class="t-s">"block"</span>,</span>
-<span class="ln" data-n="2">  <span class="t-k">"deny_args"</span>: [</span>
-    { <span class="t-k">"arg"</span>: <span class="t-s">"*"</span>, <span class="t-k">"pattern"</span>: <span class="t-s">"(^|[\\\\/:])\\.(ssh|aws|env)\\b|id_rsa"</span> }
-  ],
-  <span class="t-k">"tools"</span>: {
-<span class="ln" data-n="3">    <span class="t-k">"read_file"</span>: { <span class="t-k">"action"</span>: <span class="t-s">"allow"</span>, <span class="t-k">"labels"</span>: [<span class="t-s">"private"</span>] },</span>
-    <span class="t-k">"fetch_page"</span>: { <span class="t-k">"action"</span>: <span class="t-s">"allow"</span>, <span class="t-k">"labels"</span>: [<span class="t-s">"untrusted"</span>, <span class="t-s">"sink"</span>] },
-<span class="ln" data-n="4">    <span class="t-k">"search_*"</span>: { <span class="t-k">"action"</span>: <span class="t-s">"allow"</span>, <span class="t-k">"labels"</span>: [<span class="t-s">"untrusted"</span>, <span class="t-s">"sink"</span>] },</span>
-<span class="ln" data-n="5">    <span class="t-k">"send_email"</span>: {</span>
-      <span class="t-k">"action"</span>: <span class="t-s">"ask"</span>,
-      <span class="t-k">"labels"</span>: [<span class="t-s">"sink"</span>],
-      <span class="t-k">"allow_args"</span>: [
-        { <span class="t-k">"arg"</span>: <span class="t-s">"to"</span>, <span class="t-k">"type"</span>: <span class="t-s">"email"</span>, <span class="t-k">"domains"</span>: [<span class="t-s">"example.com"</span>] },
-        { <span class="t-k">"arg"</span>: <span class="t-s">"body"</span>, <span class="t-k">"pattern"</span>: <span class="t-s">"(?s).*"</span>, <span class="t-k">"optional"</span>: true }
-      ],
-      <span class="t-k">"other_args"</span>: <span class="t-s">"block"</span>
-    },
-<span class="ln" data-n="6">    <span class="t-k">"delete_*"</span>: <span class="t-s">"block"</span></span>
-  },
-<span class="ln" data-n="7">  <span class="t-k">"flows"</span>: [</span>
-    { <span class="t-k">"after"</span>: [<span class="t-s">"untrusted"</span>, <span class="t-s">"private"</span>], <span class="t-k">"then"</span>: <span class="t-s">"sink"</span>, <span class="t-k">"action"</span>: <span class="t-s">"block"</span> }
-  ]
-}</code></pre>
-            </div>
-            <p class="note">Check a policy before you use it with <code><span class="nowrap">agent-sentinel</span> validate policy.json</code>, and try calls on it with <code><span class="nowrap">agent-sentinel</span> check</code>. Loading is strict: a typo or a duplicate key is an error.</p>
-            </div>
-            <ol class="callouts" role="list" aria-label="What each numbered line means">
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">1</span>
-                <div>
-                  <p class="callout__key"><code>"default": "block"</code></p>
-                  <p>A tool with no rule is refused. Keep it that way.</p>
-                </div>
-              </li>
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">2</span>
-                <div>
-                  <p class="callout__key"><code>"deny_args"</code> at the top level</p>
-                  <p>A policy-wide deny rule. It applies to every tool, and <code>"arg": "*"</code> checks every argument, including nested values and percent-encoded spellings.</p>
-                </div>
-              </li>
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">3</span>
-                <div>
-                  <p class="callout__key"><code>"read_file"</code></p>
-                  <p>The tool runs, unless a deny rule matches the call. Its label, <code>private</code>, tells the flow rule what kind of content it returns.</p>
-                </div>
-              </li>
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">4</span>
-                <div>
-                  <p class="callout__key"><code>"search_*"</code></p>
-                  <p>A wildcard. It covers every tool whose name starts with <code>search_</code>. A search brings in untrusted text and sends a query out, so it has both labels.</p>
-                </div>
-              </li>
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">5</span>
-                <div>
-                  <p class="callout__key"><code>"send_email"</code></p>
-                  <p>A human must approve each call. <code>to</code> must be one plain address at <code>example.com</code>, so <code>boss@example.com</code> passes and <code>attacker@evil.example, boss@example.com</code> does not.</p>
-                </div>
-              </li>
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">6</span>
-                <div>
-                  <p class="callout__key"><code>"delete_*": "block"</code></p>
-                  <p>Always refused.</p>
-                </div>
-              </li>
-              <li class="callout">
-                <span class="callout__num" aria-hidden="true">7</span>
-                <div>
-                  <p class="callout__key"><code>"flows"</code></p>
-                  <p>Once the agent has read a web page (<code>untrusted</code>) and a private file, every tool labeled <code>sink</code> is refused for the rest of the session.</p>
-                </div>
-              </li>
-            </ol>
-          </div>
-        </div>
-
-        <div class="qs__step" data-reveal>
-          <h3 class="qs__title"><span class="qs__num" aria-hidden="true">4</span> Test it</h3>
-          <p class="qs__text">Try a call against your policy, run its test cases, and read the audit log. Installing the package adds the <code class="nowrap">agent-sentinel</code> command, and every command has <code class="nowrap">--help</code>.</p>
-          <div class="code">
-            <div class="code__bar">
-              <span class="code__label">Shell</span>
-              <button type="button" class="copy" data-copy>
-                <svg class="icon copy__icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-copy"/></svg><svg class="icon copy__done" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-check"/></svg>
-                <span data-copy-label>Copy</span><span class="visually-hidden"> commands</span>
-              </button>
-            </div>
-            <pre tabindex="0"><code><span class="t-c"># Try a call against a policy: which rule decides, and what the agent is told</span>
-agent-sentinel check policy.json send_email to=bob@example.com --show-rules
-
-<span class="t-c"># Run a policy's test cases, for CI</span>
-agent-sentinel test policy.json cases.json
-
-<span class="t-c"># Summarize an audit log, and explain one refusal</span>
-agent-sentinel report audit.jsonl --since 2h
-agent-sentinel explain audit.jsonl --ref 7f3a9c21
-
-<span class="t-c"># Check that an audit log is as it was written</span>
-agent-sentinel audit verify audit.jsonl
-
-<span class="t-c"># Scan a file for prompt injection</span>
-agent-sentinel scan page.html</code></pre>
-          </div>
-          <p class="qs__see">Real runs, under Tools: <a href="#tool-check"><code>check</code></a>, <a href="#tool-test"><code>test</code></a>, <a href="#tool-report"><code>report</code></a>, <a href="#tool-explain"><code>explain</code></a>, <a href="#tool-audit-verify"><code>audit verify</code></a> and <a href="#tool-scan"><code>scan</code></a>.</p>
-        </div>
-      </div>
-    </div>
-  </section>
 
   <!-- Features -->
   <section class="section" id="features" aria-labelledby="features-title">
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">Features</p>
-        <h2 id="features-title">Features in version 0.72.0</h2>
-        <p class="section__lead">Guardrails for the tools an LLM agent can call: a default-deny permission policy, prompt-injection scanning and tool-poisoning defense, written as <span class="hl">rules you can read and test</span>.</p>
-        <p class="section__more">The project has about 5,900 automated tests, run on Linux, Windows and macOS with Python 3.10 to 3.14. New in 0.6: flow rules that hold across the servers of one client, shell commands judged by what they do, an audit log you can verify, checks of how each server is started, and options to contain or sandbox a server. New in 0.14: replay an audit log under a changed policy before you switch to it, a JSON Schema of the policy file for your editor, and GitHub Copilot's MCP files. New in 0.15: a class for commands that destroy work (git reset --hard, a delete outside the project), a reviewed lock of a server's tools kept in git, one-time codes to allow a refused call from your own terminal, and the plugins and extensions of each agent in doctor. New in 0.16: a commit or push that skips the repository's hooks (git commit --no-verify, HUSKY=0) is asked about. New in 0.17: agent-sentinel stop refuses every tool call in every hook and proxy until a person runs agent-sentinel resume in a terminal. New in 0.18: doctor --baseline notices a plugin that updates in place, and the hook files of Codex, Copilot, Cursor, Gemini CLI and Qwen Code. New in 0.19: a heredoc that only carries text, such as an agent's commit message, is read as data instead of being asked about. New in 0.20: scan-repo reads the GitHub Actions workflows that run Claude Code, Codex or Gemini CLI, for text from outsiders reaching the agent and the token it can read. New in 0.21: agent-sentinel hook selftest runs the installed Claude Code hook once with a sample command, so a hook that cannot start or answer is found before the agent needs it. New in 0.22: limits on how many tokens and how many sampling requests an MCP server may ask of your model, and no sampling for a server whose client never offered it. New in 0.23: a command that leaves something to run later, such as a cron job, a scheduled task, a service or a Run key, is asked about. New in 0.24: the file tools may not write into the folders whose programs start by themselves either, such as ~/Library/LaunchAgents and the Startup folder. New in 0.25: a limit on how large a tool result the model is given, so that a server cannot flood its context. New in 0.26: <code>audit coverage</code> lists the tool calls of a Claude Code session that the hooks never saw. New in 0.27: a known secret sent a few characters at a time over several calls is refused once half of it has gone. New in 0.28: images and audio, which the detector cannot read, can mark the session as untrusted. New in 0.29: tool descriptions that carry data no reader can read, such as base64 &ldquo;checksums&rdquo;, are reported. New in 0.30: the proxy notes such data spread over several tools of one server. New in 0.31: git writing its output into an agent's settings counts as a write, PowerShell's <code>--%</code> as unreadable, and a secret spelled in invisible characters as a secret. New in 0.32: <code>scan-repo</code> reports scripts in <code>.git/hooks</code>, a <code>git.exe</code> planted at the top of a folder, git attributes taken from outside the working tree, and PDM's and Gemini CLI's risky settings. New in 0.33: writes to dev containers, <code>.envrc</code> and Claude Code's memory notes are asked about, and <code>scan-repo</code> reads a dev container's commands. New in 0.34: a changed package registry counts as a write to the agent's setup, an editor extension install as an install, and switching certificate checks off as a security downgrade. New in 0.35: the proxy refuses tool arguments that the server could read differently from how they were checked, such as two keys that differ only in case or a hidden character. New in 0.36: doctor names the published advisories of the Claude Code and Cursor version you give it, and warns about other hooks that can rewrite a tool call after it was checked. New in 0.37: after a refused attempt to send out a secret, the session can lock its outgoing calls until you unlock it, and decoy files catch an agent that goes looking for credentials. New in 0.38: a tool no rule names can be decided by what its server says it does, read-only or not, and five more checks read tool descriptions for coercion, hidden parameters, planted vulnerabilities and side collection. New in 0.39: seed phrases and wallet keys are refused by their checksums, and card numbers and IBANs can be too. New in 0.40: a policy can require one step before another, such as a scan of a file before its upload, on the same file. New in 0.41: a write through a link is judged where the link leads, and scan-repo reports links that lead out of a repository. New in 0.42: the postgres pack refuses statements that run a program, read the server's files or connect elsewhere. New in 0.43: a list or a resource the proxy changed is marked private and not to be cached. New in 0.44: a budget for how much servers may give the model in one session. New in 0.45: agent-sentinel's own uninstall and loosening commands are held for a person, and more sign-in files are refused. New in 0.46: Copilot's run_program tool has a rule, and the audit log says which subagent made a call. New in 0.47: bash 5.3's ${ command; } forms are read, and a git setting that keeps a script for git to run later is flagged. New in 0.48: upload, mail and tunnel programs and a python -c one-liner that reaches the network are read as network calls. New in 0.49: a private key sent without its header lines, and a token in full-width letters or written out in escapes, are caught. New in 0.50: a guarded agent is asked before it writes the start-up files of Aider, Kiro, Roo, Cline, Continue, OpenCode, Zed and others. New in 0.51: a download the same line runs, find writing into a protected file, and password-manager commands that print a secret are read. New in 0.52: 22 more token formats for the secret guard, two ways to hide a token from it closed, and a system-flow and requirements document. New in 0.53: the command reader reads comments in substitutions, quoted braces, process substitutions, lone carriage returns and arithmetic as the shells do. New in 0.54: hook fixes: a bare shell on Codex is refused, flow marks hold when a call fails, subagent reports in SubagentHandback are scanned. New in 0.55: the proxy cleans what the server's own requests and notifications carry, and an allow-once code releases only the call it showed. New in 0.56: an exact tool rule keeps a wildcard's requires and schema checks, validate names more slips, and audit verify notes a policy switched under a session. New in 0.57: the secret guard reads the end of long base64 runs, encoded PowerShell commands and the AWS secret access key, and no longer takes source code that names a key header for a key. New in 0.58: the shell reader sees infrastructure deletes, SQL drops, piped Remove-Item, .NET deletes and trees removed by inline code. New in 0.59: a reply the proxy cannot read is answered, new instructions wait for review, and a tool's MCP Apps page is removed unless allowed. New in 0.60: a monitor mode for the hooks, a safer write of client settings, and CI previews on Python 3.14 and macOS. New in 0.61: fewer false alarms on code, more leak and override wordings, five more secret formats, and fixes for Python 3.14 and macOS. New in 0.62: the secret guard finds a token cut by a line break, written as character codes or backwards, and PuTTY and Docker credentials. New in 0.63: init --no-ask and a claude-code-ci template for runs where nobody can answer, and a job summary from the GitHub Action. New in 0.64: scan-repo, doctor and report end with a line that says what to do next. New in 0.65: report --timeline reads a session back in order, one line a record. New in 0.66: a short README with a quick start, and the full guide in GUIDE.md. New in 0.67: harder-to-slip secret spellings, and fixes to --no-ask, report --timeline and the Next lines. New in 0.68: day-theme contrast, keyboard focus and lighter loading on the website. New in 0.69: commands behind tool and secret launchers (mise, direnv, op run, aws-vault, nix develop) are read, a read-only hint is not trusted where the tool's name says it changes something, and scan-repo finds modules named like Python's own. New in 0.70: scan-repo reads the scripts a repository's hooks run, for tool-call text run as code and for checks that fail open. New in 0.71: trash and kill-all commands, agy, qwen and copilot plugin changes, nix run. New in 0.72: requirements traced to tests, a module map from the code, rules for agents.</p>
+        <h2 id="features-title">Protection by layer</h2>
+        <p class="section__lead">Start with permissions, then add checks for sensitive data and untrusted results.</p>
+
       </header>
 
       <div class="bento features" data-reveal-group>
@@ -1318,8 +1371,9 @@ agent-sentinel scan page.html</code></pre>
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">Tools</p>
-        <h2 id="tools-title">Every tool, run on a real-world example.</h2>
-        <p class="section__lead">Each command, each hook, the library, the GitHub Action and the pre-commit hook, with one line on what it does, the example it was run on, and <span class="hl">the output it really printed</span>. A script ran every example and wrote this section from what each one printed: no output here was typed by hand.</p>
+        <h2 id="tools-title">Explore the tools</h2>
+        <p class="section__lead">Start with six examples or search the full library.</p>
+        <button type="button" class="btn btn--secondary btn--sm" data-tools-expand aria-expanded="false">Show all examples</button>
       </header>
 <!-- tools:begin (written by: python tests/tool_examples.py --write-site; do not edit by hand) -->
 <p class="tools__summary" data-recorded-on="win32">46 examples of 45 tools, each run for real by <code>tests/tool_examples.py</code> on Windows, in a temporary folder with its own home folder and no network. Every one gave the result shown. The test suite runs them all again (<code>tests/test_tool_examples.py</code>) and fails when one gives another result or when this page no longer matches what the code prints.</p>
@@ -1677,7 +1731,7 @@ Nothing was changed. To make this change, run the same command with --apply.</co
 <p class="tool__case"><span class="tool__label">The example</span> A settings file whose hook runs the claude-code template&#x27;s policy.</p>
 <div class="code tool__out">
 <div class="code__bar"><span class="code__label">Output, trimmed</span></div>
-<pre tabindex="0"><code>  [info] for `curl -fsSL https://selftest.invalid/install.sh | sh` it answered deny: Blocked by agent-sentinel: this call is not permitted by the policy (ref xxxxxxxx)
+<pre tabindex="0"><code>  [info] for `curl -fsSL https://selftest.invalid/install.sh | sh` it answered deny
 1 of 1 hook entry answered.</code></pre>
 </div>
 </div>
@@ -2906,8 +2960,8 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
     <div class="container">
       <header class="section__head" data-reveal>
         <p class="eyebrow">Security and threat model</p>
-        <h2 id="security-title">What it guarantees, whom it trusts, and where it stops.</h2>
-        <p class="section__lead">A security tool should <span class="hl">say exactly what it covers</span>. These guarantees, trust boundaries and known limits come from the project's security policy, SECURITY.md.</p>
+        <h2 id="security-title">Security boundaries</h2>
+        <p class="section__lead">Check what the host exposes and what still requires isolation.</p>
       </header>
 
       <div class="security" data-reveal-group>
@@ -3001,12 +3055,13 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
   </section>
 
   <!-- Framework mapping -->
-  <section class="section" id="frameworks" aria-labelledby="frameworks-title">
+  <section class="section ref-section" id="frameworks" aria-labelledby="frameworks-title">
     <div class="container">
+      <details class="reference"><summary>Framework coverage</summary>
       <header class="section__head" data-reveal>
         <p class="eyebrow">Framework mapping</p>
-        <h2 id="frameworks-title">How it maps to OWASP Top&nbsp;10 risks and MITRE ATLAS</h2>
-        <p class="section__lead">Security teams describe agent risks with the OWASP Top 10 lists, MITRE ATLAS and CWE. This table maps each risk to what agent-sentinel does about it, how far that goes, and the limit its security policy states, then lists the risks it does not address.</p>
+        <h2 id="frameworks-title">OWASP and MITRE mapping</h2>
+        <p class="section__lead">Compare the checks with known risks. This mapping does not certify compliance.</p>
       </header>
 
       <div class="table-wrap">
@@ -3121,16 +3176,18 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
       </div>
 
       <p class="note">IDs as of 26 November 2026, from the <a href="https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/" rel="noopener">OWASP Top 10 for LLM Applications 2026</a> (in parentheses, the 2025 ID of the same risk), the <a href="https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/" rel="noopener">OWASP Top 10 for Agentic Applications 2026</a>, the <a href="https://owasp.org/projects/mcp-top-10" rel="noopener">OWASP MCP Top 10</a> (a beta project whose 2025 items may still change; its project page still lists Intent Flow Subversion under its earlier name, Prompt Injection via Contextual Payloads), <a href="https://atlas.mitre.org/" rel="noopener">MITRE ATLAS</a> v2026.10 and <a href="https://cwe.mitre.org/data/definitions/1427.html" rel="noopener">CWE</a> 5.0. OWASP and MITRE have not reviewed this mapping. The rows cover stdio MCP servers behind the proxy, Claude Code through its hooks (version 2.1.295 or later) and your own code through the library, as each row says; remote MCP servers are not covered. Each limit comes from the <a href="https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md" rel="noopener">security policy</a>, which lists every known limit.</p>
+      </details>
     </div>
   </section>
 
   <!-- Contribute -->
-  <section class="section section--band" id="contribute" aria-labelledby="contribute-title">
+  <section class="section ref-section section--band" id="contribute" aria-labelledby="contribute-title">
     <div class="container">
+      <details class="reference"><summary>Contribute</summary>
       <header class="section__head" data-reveal>
         <p class="eyebrow">Contribute</p>
-        <h2 id="contribute-title">Help test it against the real world.</h2>
-        <p class="section__lead">agent-sentinel is an early release, built in the open. The code is pure Python with no dependencies, so there is nothing to set up. What it needs most is <span class="hl">use against real MCP servers and real prompt-injection attacks</span>.</p>
+        <h2 id="contribute-title">Help test a real setup</h2>
+
       </header>
 
       <div class="contribute">
@@ -3180,6 +3237,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
           </div>
         </div>
       </div>
+      </details>
     </div>
   </section>
 
@@ -3192,11 +3250,13 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
 
         <div class="live__part" data-stats>
           <p class="live__label">On GitHub</p>
-          <p class="live__wait" data-stats-wait>Asking GitHub&hellip;</p>
+          <button type="button" class="btn btn--secondary btn--sm live__button" data-stats-button aria-describedby="stats-privacy">Load GitHub stats</button>
+          <p class="live__privacy" id="stats-privacy">This panel contacts GitHub’s API only after you click. It reuses results in this tab for up to 10 minutes.</p>
+          <p class="live__wait" data-stats-wait role="status" aria-atomic="true"></p>
           <ul class="live__stats" data-stats-list hidden>
-            <li><a class="live__link" href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener" data-stats-repo><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-star"/></svg><span class="live__link-text"><span data-stats-stars></span><span class="visually-hidden"> on GitHub</span></span></a></li>
-            <li data-stats-forks></li>
-            <li class="live__wide">Code changed <time data-stats-pushed></time></li>
+            <li data-stats-project><a class="live__link" href="https://github.com/FarooqAzamdogar/agent-sentinel" rel="noopener" data-stats-repo><svg class="icon" aria-hidden="true" focusable="false" width="16" height="16"><use href="#i-star"/></svg><span class="live__link-text"><span data-stats-stars></span><span class="visually-hidden"> on GitHub</span></span></a></li>
+            <li data-stats-project data-stats-forks></li>
+            <li class="live__wide" data-stats-project>Code changed <time data-stats-pushed></time></li>
             <li class="live__wide" data-stats-run-item hidden>
               <a class="live__link" href="https://github.com/FarooqAzamdogar/agent-sentinel/actions/workflows/tests.yml" rel="noopener" data-stats-run><span class="status" data-stats-run-state><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14" data-icon="ok" hidden><use href="#i-check"/></svg><svg class="icon" aria-hidden="true" focusable="false" width="14" height="14" data-icon="bad" hidden><use href="#i-x"/></svg><span data-stats-run-word></span></span>
                 <span class="live__link-text">Tests on main, run <span data-stats-run-number></span></span></a>
@@ -3234,8 +3294,8 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
     <div class="container faq-layout">
       <header class="section__head" data-reveal>
         <p class="eyebrow">FAQ</p>
-        <h2 id="faq-title">Frequently asked questions</h2>
-        <p class="section__lead">Short answers to what people ask first about MCP security, prompt injection and the limits of this tool. Select a question to open it.</p>
+        <h2 id="faq-title">Common questions</h2>
+
       </header>
 
       <div class="faq">
@@ -3265,7 +3325,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
             <h3 class="faq__q">Does it send my data anywhere?</h3>
             <svg class="icon faq__icon" aria-hidden="true" focusable="false" width="20" height="20"><use href="#i-chevron"/></svg>
           </summary>
-          <p class="faq__a">No. It runs locally, has no telemetry and makes no network calls. The audit log is a file on your own machine. Recognizable keys and tokens are redacted from it; other argument values are logged as they are unless you turn that off.</p>
+          <p class="faq__a">The firewall runs locally without telemetry. Tools you allow can still make network calls. Your local audit log masks recognizable keys and tokens but can include other argument values unless you turn that off. On this website, loading GitHub stats and requesting weather are separate choices. Browsing the page triggers neither API request.</p>
         </details>
         <details class="faq__item">
           <summary class="faq__summary">
@@ -3354,8 +3414,8 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
       <div class="cta__panel" data-reveal>
         <div class="cta__art" aria-hidden="true"><span class="light light--cta"></span><svg class="cta__shield" focusable="false" width="200" height="200"><use href="#i-shield-lit"/></svg></div>
         <div class="cta__copy">
-          <h2 id="cta-title">Watch it block an attack on your own machine.</h2>
-          <p>Install it, run the demo, and read the audit log. It runs locally, with no telemetry and no network calls.</p>
+          <h2 id="cta-title">See a risky call stop.</h2>
+          <p>Run the local demo with simulated tools.</p>
         </div>
         <div class="cta__action">
           <div class="code code--wrap">
@@ -3366,7 +3426,7 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
                 <span data-copy-label>Copy</span><span class="visually-hidden"> install and demo commands</span>
               </button>
             </div>
-            <pre tabindex="0"><code><span class="cmd">pip install git+https://<wbr>github.com/<wbr>FarooqAzamdogar/<wbr><span class="nowrap">agent-sentinel.git</span></span>
+            <pre tabindex="0"><code><span class="cmd">python -m pip install git+https://<wbr>github.com/<wbr>FarooqAzamdogar/<wbr><span class="nowrap">agent-sentinel.git</span></span>
 <span class="cmd">agent-sentinel demo</span></code></pre>
           </div>
           <div class="btn-row">

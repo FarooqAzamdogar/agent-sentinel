@@ -583,7 +583,7 @@ class ScanRepoAsSarif(IsolatedHomeTest):
                 self.assertTrue(repo_scan.rule_of(name).summary)
 
     def test_the_help_names_the_format(self):
-        self.assertIn("{text,json,sarif}", run_cli("scan-repo", "--help")[1])
+        self.assertIn("{text,json,sarif,gitlab}", run_cli("scan-repo", "--help")[1])
 
 
 class DoctorAsSarif(DoctorTest):

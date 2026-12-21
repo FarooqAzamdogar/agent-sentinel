@@ -3,9 +3,9 @@
 The pages are read with html.parser, and nothing is fetched. The version the site gives is
 the package's, every link and every file a page names exists, nothing comes from another
 origin, and the pages and site.js keep to the policy, which allows no inline code and
-enforces Trusted Types. site.js asks GitHub's API and Open-Meteo for data, the only origins
-the home page's policy lets it connect to, and reads the visitor's location, and asks for
-the weather, only once they click. styles.css loads only files in docs/, blurs nothing, and
+enforces Trusted Types. site.js asks GitHub for stats only after a click, and asks the browser
+for location and Open-Meteo for weather only after a separate click. styles.css loads
+only files in docs/, blurs nothing, and
 declares exactly the fonts docs/fonts holds. The animations move only transform and opacity, only
 where motion is allowed, stop with a real "Pause animations" button and for reduced motion, and
 the words they illustrate stay readable to everyone. Nothing a visitor reads waits for the script:
@@ -53,8 +53,8 @@ UNSAFE_IN_SCRIPT = {
     "setHTMLUnsafe, parseHTMLUnsafe": re.compile(r"HTMLUnsafe"),
     "a timer given a string": re.compile(r"\bset(?:Timeout|Interval)\s*\(\s*['\"`]"),
 }
-# Where the home page may fetch from: itself, GitHub's API (the live stats, as the page loads) and
-# Open-Meteo (the weather, once the visitor asks). The 404 page, which also runs site.js, may fetch nothing.
+# Where the home page may fetch from: itself, GitHub's API and Open-Meteo. Both services need a
+# separate choice by the visitor. The 404 page, which also runs site.js, may fetch nothing.
 CONNECT_SRC = ["'self'", "https://api.github.com", "https://api.open-meteo.com"]
 ADDRESS = re.compile(r"""https?://[^\s'"`<>()\\]+""")
 WEATHER_HANDLER = "addEventListener('click', function onWeatherClick("
@@ -385,6 +385,46 @@ class TheVersionTheSiteGives(unittest.TestCase):
                              (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.MULTILINE)
         self.assertIsNotNone(released, "CHANGELOG.md has no heading for this version")
         self.assertEqual([node.get("dateModified") for node in software], [released.group(1)])
+
+
+class FirstRun(unittest.TestCase):
+    def test_the_checkout_has_an_install_free_demo_and_a_policy_preview(self):
+        hero = next(item for item in page(HOME) if item.attr("id") == "top")
+        self.assertIn("#from-source", [item.attr("href") for item in hero.walk() if item.tag == "a"])
+        quick = next(item for item in page(HOME) if item.attr("id") == "quick-start")
+        source = next(item for item in quick.walk() if item.attr("id") == "from-source")
+        self.assertIn("python -m agent_sentinel demo", words(source))
+        # Copy buttons use textContent. Shell prompts and line wraps must stay out of it.
+        commands = [item.text() for item in quick.walk() if item.tag == "pre"
+                    and any("data-copy" in child.attrs for child in item.parent.walk())]
+        self.assertIn("python -m agent_sentinel demo", commands)
+        self.assertIn("python -m agent_sentinel check policy.example.json read_file path=notes/todo.txt", commands)
+        self.assertIn("python -m pip install git+https://github.com/FarooqAzamdogar/agent-sentinel.git\n"
+                      "agent-sentinel demo", commands)
+
+    def test_the_claude_policy_preview_comes_before_changing_settings(self):
+        panel = next(item for item in page(HOME) if item.attr("id") == "panel-claude-code")
+        commands = [item.text() for item in panel.walk() if item.tag == "pre"]
+        path = "~/.agent-sentinel/hook-policy.json"
+        create = commands.index("agent-sentinel init --template claude-code --out " + path)
+        preview = commands.index("agent-sentinel hook selftest --policy " + path)
+        apply = next(i for i, text in enumerate(commands) if "--apply" in text)
+        self.assertLess(create, preview)
+        self.assertLess(preview, apply)
+        self.assertIn("#tool-hook-selftest", [item.attr("href") for item in panel.walk() if item.tag == "a"])
+        self.assertIn("trusted", words(panel))
+        self.assertIn("git status --short", words(panel))
+        self.assertIn("download", words(panel))
+
+    def test_page_and_share_descriptions_point_to_the_same_local_demo(self):
+        descriptions = [item.attr("content") for item in page(HOME) if item.tag == "meta" and
+                        (item.attr("name") in ("description", "twitter:description")
+                         or item.attr("property") == "og:description")]
+        descriptions += [node["description"] for data in parsed_json_ld(HOME)
+                         for node in nodes_of_type(data, "WebPage")]
+        self.assertEqual(len(descriptions), 4)
+        self.assertEqual(len(set(descriptions)), 1)
+        self.assertIn("local demo", descriptions[0].lower())
 
 
 class WhatThePagesPointAt(unittest.TestCase):
@@ -880,6 +920,35 @@ class WhatThePageFetchesAndWhen(unittest.TestCase):
         unused = [origin for origin in origins if not any(address.startswith(origin) for address in found)]
         self.assertEqual(unused, [])
 
+    def test_github_is_asked_only_inside_the_stats_buttons_click_handler(self):
+        code = without_comments(script())
+        header = "button.addEventListener('click', function onStatsClick("
+        self.assertIn(header, code)
+        start, end = braces(code, code.index(header))
+        calls = [match.start() for match in re.finditer(r"\baskGitHub\(", code)
+                 if not code[:match.start()].endswith("function ")]
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(start < call < end for call in calls))
+        self.assertEqual(len(re.findall(r"\bonStatsClick\b", code)), 1)
+        # All requests, including GitHub's, go through getJson's cookie and referrer protections.
+        self.assertEqual(code.count("window.fetch("), 1)
+        self.assertIn("init.credentials = 'omit'", code)
+        self.assertIn("init.referrerPolicy = 'no-referrer'", code)
+
+    def test_bad_github_cache_entries_are_validated_before_lookup_and_reuse(self):
+        # A cache entry is JSON too. Arrays and objects in status or conclusion must never become keys
+        # in the status lookup, even if they would stringify to an allowed state (or fail to stringify).
+        code = without_comments(script())
+        start, end = braces(code, code.index("function readRun("))
+        reader = code[start:end]
+        lookup = reader.index("has(table, state)")
+        self.assertIn("typeof run.status !== 'string'", reader[:lookup])
+        self.assertIn("typeof state !== 'string'", reader[:lookup])
+        start, end = braces(code, code.index("function askGitHub("))
+        cache = code[start:end]
+        self.assertLess(cache.index("keep(cached.data)"), cache.index("return Promise.resolve("))
+        self.assertIn("cached.limited === true", cache)
+
     def test_the_location_and_the_weather_are_asked_for_only_after_a_click(self):
         # The weather button's click handler is a named function expression, a name that exists only
         # inside it, passed straight to addEventListener('click', ...). Everything that touches the
@@ -918,6 +987,17 @@ class TheLivePanel(unittest.TestCase):
         styles = (DOCS / "styles.css").read_text(encoding="utf-8")
         self.assertRegex(styles, r"html:not\(\.js\)\s+\.live\s*\{\s*display:\s*none;\s*\}")
         self.assertEqual(len([element for element in page(HOME) if "live" in element.classes()]), 1)
+
+    def test_github_choice_is_described_and_status_updates_are_announced(self):
+        buttons = marked(HOME, "data-stats-button")
+        self.assertEqual([item.tag for item in buttons], ["button"])
+        self.assertIn("GitHub", words(buttons[0]))
+        self.assertTrue(buttons[0].attr("aria-describedby"))
+        note = next(item for item in page(HOME) if item.attr("id") == buttons[0].attr("aria-describedby"))
+        for phrase in ("GitHub", "only after", "10 minutes"):
+            self.assertIn(phrase, words(note))
+        self.assertEqual([(item.attr("role"), item.attr("aria-atomic")) for item in marked(HOME, "data-stats-wait")],
+                         [("status", "true")])
 
     def test_the_weather_answer_is_announced_and_the_clock_is_not(self):
         answers = marked(HOME, "data-weather-out")

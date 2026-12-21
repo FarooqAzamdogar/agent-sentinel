@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
 from support import INJECTION, ROOT
@@ -32,6 +33,111 @@ class CommandTest(IsolatedHomeTest):
         self.assertEqual(next(iter(data)), "format_version")
         self.assertEqual(data["format_version"], 1)
         return code, data, err
+
+
+class GitLabCodeQuality(CommandTest):
+    def report(self, *args):
+        return run_cli("scan-repo", "--format", "gitlab", *args)
+
+    def test_gitlab_clean_then_annotated_report_and_repeat_delivery(self):
+        self.put("AGENTS.md", CLEAN)
+        self.assertEqual(self.report(), (0, "[]\n", ""))
+        name = "docs #10% \u00e9/AGENTS.md"
+        self.put(name, "# Guide\n\n" + INJECTION + "\n")
+        code, out, err = self.report("--no-accept")
+        self.assertEqual((code, err), (1, ""))
+        self.assertTrue(out.startswith("["))
+        out.encode("ascii")
+        self.assertEqual(self.report("--no-accept")[1], out)
+        items = json.loads(out)
+        match = next(row for row in items if row["check_name"] == "agent-sentinel/text.instruction_override")
+        self.assertEqual(set(match), {"check_name", "description", "fingerprint", "severity", "location"})
+        self.assertEqual(match["location"], {"path": name, "lines": {"begin": 3}})
+        self.assertEqual(match["severity"], "critical")
+        self.assertRegex(match["fingerprint"], r"^[a-f0-9]{64}$")
+        self.assertNotIn(INJECTION, out)
+        self.put(name, "\n# Guide\n\n" + INJECTION + "\n")
+        moved = next(item for item in json.loads(self.report()[1]) if item["check_name"] == match["check_name"])
+        self.assertEqual(moved["location"]["lines"]["begin"], 4)
+        self.assertEqual(moved["fingerprint"], match["fingerprint"])
+
+    def test_gitlab_gate_and_acceptance_do_not_hide_results_or_copy_free_text(self):
+        self.put("AGENTS.md", MEDIUM_ONLY)
+        code, out, _ = self.report("--fail-on", "high")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["severity"], "major")
+        self.assertEqual(self.report("--fail-on", "medium")[:2], (1, out))
+        _, scan, _ = self.json()
+        entry = {"file": "AGENTS.md", "rule": scan["findings"][0]["rule"], "reason": "private exception"}
+        self.put(repo_scan.ACCEPT_FILE, {"version": 1, "accepted": [entry]})
+        code, own, _ = self.report()
+        self.assertEqual(code, 0)
+        self.assertIn("accepted by the repository", own)
+        self.assertEqual(json.loads(own)[0]["severity"], "info")
+        self.assertNotIn("private exception", own)
+        self.assertEqual(self.report("--no-accept")[:2], (1, out))
+        other = self.write("user/private-policy.json", {"version": 1, "accepted": [entry]})
+        code, external, _ = self.report("--accept-file", other)
+        self.assertEqual(code, 0)
+        self.assertIn("accepted by an external", external)
+        self.assertNotIn("private-policy", external)
+
+    def test_gitlab_has_no_partial_report_on_input_error_and_recovers(self):
+        self.put("AGENTS.md", INJECTION)
+        self.put(".mcp.json", "[]")
+        code, out, err = self.report()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("not checked", err)
+        self.put(".mcp.json", {"mcpServers": {}})
+        self.assertEqual(self.report()[0], 1)
+        self.put(repo_scan.ACCEPT_FILE, "broken")
+        self.assertEqual(self.report()[:2], (2, ""))
+        self.assertEqual(self.report("--no-accept")[0], 1)
+
+    def test_gitlab_repeated_rules_have_distinct_ids_and_no_private_messages(self):
+        finding = repo_scan.Finding("hook.runs-program", "low", "private command", "AGENTS.md")
+        scan = repo_scan.RepoScan(findings=[finding, finding])
+        with mock.patch.object(repo_scan, "scan_repository", return_value=scan):
+            code, out, err = self.report()
+        self.assertEqual(code, 1)
+        first, second = json.loads(out)
+        self.assertEqual(first["severity"], "minor")
+        self.assertEqual(first["location"]["lines"]["begin"], 1)
+        self.assertIn("file-level", first["description"])
+        self.assertNotIn("private command", out + err)
+        self.assertNotEqual(first["fingerprint"], second["fingerprint"])
+
+    def test_an_unknown_rule_cannot_produce_a_misleading_ci_report(self):
+        scan = repo_scan.RepoScan(findings=[repo_scan.Finding("unknown", "low", "private", "AGENTS.md")])
+        with mock.patch.object(repo_scan, "scan_repository", return_value=scan):
+            for name in ("gitlab", "sarif"):
+                with self.subTest(name=name):
+                    code, out, err = run_cli("scan-repo", "--format", name)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("Unknown scan rule", err)
+                    self.assertNotIn("private", err)
+
+    def test_gitlab_rejects_ambiguous_or_sensitive_locations_and_an_overfull_report(self):
+        token = "ghp_" + "a1B2" * 9
+        finding = repo_scan.Finding("hook.runs-program", "medium", "private command", "AGENTS.md", 1)
+        scan = repo_scan.RepoScan(findings=[finding])
+        with mock.patch.object(repo_scan, "scan_repository", return_value=scan):
+            for path in ("./file", "a/../file", "/file", "C:/file", "a//file", "x\\x1b/file", "x\n/file",
+                         token + "/file", "x" * (repo_scan.MAX_PATH_CHARS + 1)):
+                with self.subTest(path=path[:3]):
+                    finding.file = path
+                    code, out, err = self.report()
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("path", err)
+                    self.assertNotIn(token, err)
+            finding.file = "AGENTS.md"
+            with mock.patch.object(cli_scan_repo, "MAX_GITLAB_FINDINGS", 1):
+                scan.findings.append(finding)
+                code, out, err = self.report()
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("limit", err)
+                scan.findings.pop()
+                self.assertEqual(self.report()[0], 1)
 
 
 class TextOutput(CommandTest):

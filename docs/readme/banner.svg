@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 248" width="1040" height="248" role="img" aria-labelledby="title desc">
+  <title id="title">agent-sentinel</title>
+  <desc id="desc">A local firewall for AI tool calls. The project shield is surrounded by concentric signal rings.</desc>
+  <defs>
+    <linearGradient id="night" x2="1" y2=".6">
+      <stop stop-color="#090e1b"/><stop offset=".57" stop-color="#101529"/><stop offset="1" stop-color="#071420"/>
+    </linearGradient>
+    <linearGradient id="metal" x1=".14" x2=".92" y2="1">
+      <stop stop-color="#f3cdfa"/><stop offset=".38" stop-color="#c98ff0"/>
+      <stop offset=".7" stop-color="#7e62e6"/><stop offset="1" stop-color="#1aa39c"/>
+    </linearGradient>
+    <linearGradient id="trace">
+      <stop stop-color="#a58aff" stop-opacity="0"/><stop offset=".58" stop-color="#9b88f4"/>
+      <stop offset="1" stop-color="#55ebd1"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#8767f5" stop-opacity=".38"/><stop offset="1" stop-color="#7267f7" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+      <path d="M0 26V0H26" fill="none" stroke="#889cca" stroke-opacity=".1"/>
+      <circle cx="1" cy="1" r="1" fill="#9eaddc" opacity=".21"/>
+    </pattern>
+    <clipPath id="board"><rect width="1040" height="248" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#board)">
+    <rect width="1040" height="248" fill="url(#night)"/>
+    <rect width="1040" height="248" fill="url(#grid)"/>
+    <circle cx="825" cy="124" r="206" fill="url(#halo)"/>
+    <g stroke="url(#trace)" fill="none" stroke-width="1.5">
+      <path d="M482 78H621L659 116H727M463 187H596L642 141H724M536 49H649L680 80H722"/>
+      <path d="M898 104H946L985 65H1048M919 124H1050M901 149H950L1002 201H1048"/>
+    </g>
+    <g transform="translate(825 124)" fill="none">
+      <circle r="154" stroke="#8fb2d6" stroke-opacity=".21"/>
+      <circle r="126" stroke="#9e8eef" stroke-opacity=".4" stroke-dasharray="1.5 7.3" stroke-width="5"/>
+      <circle r="108" stroke="#545c91" stroke-opacity=".75"/>
+      <circle r="108" stroke="#bfa6ff" stroke-width="2" stroke-dasharray="111 568" transform="rotate(185)"/>
+      <circle r="108" stroke="#4edcc9" stroke-width="2" stroke-dasharray="84 595" transform="rotate(12)"/>
+      <circle r="86" stroke="#ac94f6" stroke-opacity=".5" fill="#10132a"/>
+      <circle r="79" stroke="#9684dc" stroke-opacity=".25"/>
+      <g fill="#6eead4"><circle cx="75" cy="78" r="4"/><circle cx="124" cy="-20" r="3"/><circle cx="169" cy="69" r="3"/></g>
+      <g fill="#d6bdff"><circle cx="-75" cy="-78" r="4"/><circle cx="-126" cy="0" r="3"/><circle cx="-180" cy="14" r="3"/></g>
+      <g transform="translate(-75 -75) scale(4.6875)">
+        <path fill="url(#metal)" d="M16 3.3l10 3.7v8.3c0 6.1-4 10.7-10 13.3-6-2.6-10-7.2-10-13.3V7z"/>
+        <path stroke="#10132a" stroke-width="2.6" stroke-linecap="square" d="M11.5 16l3.2 3.2 5.9-6.4"/>
+      </g>
+    </g>
+    <g font-family="Arial, Helvetica, sans-serif">
+      <text x="49" y="125" font-size="78" font-weight="700" letter-spacing="-3.5" fill="#f5f7ff">agent<tspan fill="#c4afff">-sentinel</tspan></text>
+      <text x="53" y="177" font-size="29" fill="#c5d2eb">A local firewall for AI tool calls</text>
+    </g>
+    <path stroke="#69e5d0" stroke-width="5" d="M54 51H98"/><path stroke="#b49afe" stroke-width="5" d="M105 51H118"/>
+  </g>
+</svg>

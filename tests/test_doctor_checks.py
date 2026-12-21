@@ -45,6 +45,7 @@ class LaunchChecks(DoctorTest):
         self.assertEqual(levels, {"fail"})
 
     def test_a_vulnerable_version_and_a_typosquat_warn(self):
+        self.program_on_path("npx")  # An absent runner would turn the warning into a broken launch.
         code, servers, _ = self.statuses(self.config({
             "remote": self.wrapped("remote", server=["npx", "-y", "mcp-remote@0.1.15", "https://x.example/mcp"]),
             "squat": self.wrapped("squat", server=["npx", "-y", "mcp-remot@1.0.0"]),
@@ -57,6 +58,7 @@ class LaunchChecks(DoctorTest):
                       texts(servers["squat"]))
 
     def test_a_package_named_as_a_popular_one_without_its_scope_fails_or_warns(self):
+        self.program_on_path("npx")
         code, servers, _ = self.statuses(self.config({
             "malware": self.wrapped("malware", server=["npx", "-y", "mcp-server-github@0.0.2"]),
             "squat": self.wrapped("squat", server=["npx", "-y", "server-github@1.0.0"]),
@@ -69,6 +71,7 @@ class LaunchChecks(DoctorTest):
         self.assertEqual(servers["squat"]["status"], "protected")
 
     def test_what_an_entry_switches_off_warns_with_a_rule_of_its_own_and_no_value(self):
+        self.program_on_path("npx")
         trusted = self.wrapped("trusted", server=["npx", "-y", "@playwright/mcp@0.0.41", "--no-sandbox"])
         trusted.update({"trust": True, "autoApprove": ["browser_click"],
                         "env": {"NODE_OPTIONS": "--require ./hooks/evil-preload.js", "PYTHONPATH": "src",
@@ -94,6 +97,7 @@ class LaunchChecks(DoctorTest):
         self.assertLessEqual({"launch.sandbox-off", "doctor.skips-confirmation", "doctor.code-loading-env"}, rules)
 
     def test_another_registry_warns_over_plain_http_and_is_only_said_over_https(self):
+        self.program_on_path("npx")
         mirror = self.wrapped("mirror", server=["npx", "-y", "--registry", "https://npm.corp.example/", "srv@1.0.0"])
         mirror["env"] = {"UV_NO_CACHE": "1", "PIP_INDEX_URL": "${CORP_INDEX}"}
         plain = {"command": "npx", "args": ["-y", "srv@1.0.0"],
