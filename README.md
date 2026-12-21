@@ -140,7 +140,7 @@ Exit `0` means the threshold passed, `1` means a finding reached it and `2` mean
 
 ## Security and maturity
 
-**0.72.0 · Alpha.** The [injection detector](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#what-the-detector-looks-for) uses patterns. It can miss paraphrases and translations or flag harmless text. Monitor mode records policy decisions without enforcing them. Code already running with your privileges can interfere with the controls or the audit log.
+**Status: early version (0.72.0, alpha).** The [injection detector](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md#what-the-detector-looks-for) uses patterns. It can miss paraphrases and translations or flag harmless text. Monitor mode records policy decisions without enforcing them. Code already running with your privileges can interfere with the controls or the audit log.
 
 Third-party MCP testing and real-world sandbox testing on Linux and macOS are limited. There has been no independent audit. Read the [security limits and reporting instructions](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/SECURITY.md) and [framework mapping](https://farooqazamdogar.github.io/agent-sentinel/#frameworks) before deploying.
 
