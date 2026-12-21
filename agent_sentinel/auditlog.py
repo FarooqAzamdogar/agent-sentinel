@@ -378,7 +378,10 @@ def _zone(text: str | None) -> timezone | None:
         return None
     if text in ("Z", "z"):
         return timezone.utc
-    offset = timedelta(hours=int(text[1:3]), minutes=int(text[4:6]))
+    minutes = int(text[4:6])
+    if minutes >= 60:  # timedelta would silently carry these into the next hour.
+        raise ValueError("invalid offset minutes")
+    offset = timedelta(hours=int(text[1:3]), minutes=minutes)
     return timezone(-offset if text[0] == "-" else offset)
 
 
@@ -403,11 +406,13 @@ def clock_time(record: dict[str, Any]) -> str:
         return field_text(record, "time", limit=32)
 
 
-def parse_when(text: str, now: datetime | None = None, end_of_day: bool = False) -> datetime:
+def parse_when(text: str, now: datetime | None = None, end_of_day: bool = False, *,
+               inclusive_end: bool = False) -> datetime:
     """Read a --since or --until value: "30m", "2h", "7d", "1w" ago, or a date or time such as
     "2026-11-18" or "2026-11-18T14:30". A date or time without a zone is local time.
 
-    end_of_day: a plain date means the end of that day, not its start (for --until).
+    end_of_day: a plain date means the next local midnight. For an inclusive
+    upper bound use inclusive_end to get the last microsecond of the requested date.
     Raises ValueError with a message for the person who typed it.
     """
     now = now or datetime.now(timezone.utc)
@@ -429,11 +434,23 @@ def parse_when(text: str, now: datetime | None = None, end_of_day: bool = False)
         )
     when, plain_date = parsed
     try:
-        if end_of_day and plain_date:
+        if plain_date and inclusive_end:
+            when = when.replace(hour=23, minute=59, second=59, microsecond=999999)
+        elif plain_date and end_of_day:
             when += timedelta(days=1)
         return when if when.tzinfo is not None else when.astimezone()  # a time without a zone is the local time
     except (OverflowError, OSError, ValueError):  # a date at the very edge of what the clock can show
         raise ValueError(f"{quoted(spelled, limit=40)} is too far from today to compare with") from None
+
+
+def report_window(start: str | None, end: str | None) -> tuple[datetime | None, datetime | None]:
+    """Inclusive bounds. Resolve both relative times against a single clock reading."""
+    now = datetime.now(timezone.utc)
+    since = parse_when(start, now) if start is not None else None
+    until = parse_when(end, now, inclusive_end=True) if end is not None else None
+    if since is not None and until is not None and since > until:
+        raise ValueError("--since must not be later than --until")
+    return since, until
 
 
 # ---- names with wildcards ----------------------------------------------------------------
@@ -460,10 +477,18 @@ class RecordFilter:
     events: tuple[str, ...] = ()
     since: datetime | None = None
     until: datetime | None = None
+    sessions: tuple[str, ...] = ()
+    traces: tuple[str, ...] = ()
+    methods: tuple[str, ...] = ()
+
+    def exact_fields(self) -> tuple[tuple[tuple[str, ...], str], ...]:
+        """Repeat a field to accept alternatives. Different fields must all match."""
+        return ((self.servers, "server"), (self.actions, "action"), (self.events, "event"),
+                (self.sessions, "session"), (self.traces, "trace"), (self.methods, "mcp_method"))
 
     @property
     def active(self) -> bool:
-        return any((self.tool is not None, self.servers, self.actions, self.events, self.since, self.until))
+        return self.tool is not None or self.needs_time or any(values for values, _ in self.exact_fields())
 
     @property
     def needs_time(self) -> bool:
@@ -474,7 +499,7 @@ class RecordFilter:
             tool = text_of(record, "tool")
             if tool is None or not glob_matches(self.tool, tool):
                 return False
-        for wanted, name in ((self.servers, "server"), (self.actions, "action"), (self.events, "event")):
+        for wanted, name in self.exact_fields():
             if wanted and text_of(record, name) not in wanted:
                 return False
         if self.needs_time:
@@ -492,11 +517,11 @@ class RecordFilter:
         parts = []
         if self.tool is not None:
             parts.append(f"tool {printable(self.tool, limit=80)}")
-        for wanted, name in ((self.servers, "server"), (self.actions, "action"), (self.events, "event")):
+        for wanted, name in self.exact_fields():
             if wanted:
                 parts.append(f"{name} {' or '.join(printable(value, limit=60) for value in wanted)}")
         if self.since is not None:
-            parts.append(f"since {self.since.isoformat(timespec='seconds')}")
+            parts.append(f"since {self.since.isoformat()}")
         if self.until is not None:
-            parts.append(f"until {self.until.isoformat(timespec='seconds')}")
+            parts.append(f"until {self.until.isoformat()}")
         return ", ".join(parts)

@@ -5,6 +5,7 @@ import io
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 from cli_support import TempFolderTest, run_cli
 from support import POLICY
@@ -20,6 +21,63 @@ def record(tool="read_file", action="block", event="call", **fields):
 
 
 class Filters(TempFolderTest):
+    def test_window_budget_releases_evicted_rows_and_never_returns_partial_json(self):
+        log = self.write_log("large.jsonl", [record(reason="r" * 500) for _ in range(40)])
+        with patch("agent_sentinel.cli_report.MAX_WINDOW_BYTES", 1000):
+            self.assertEqual(run_cli("report", log, "--last", "1")[0], 0)
+            self.assertEqual(run_cli("report", log, "--last", "0", "--timeline", "1", "--format", "json")[0], 0)
+            for flags in (("--last", "2"), ("--last", "0", "--timeline", "2")):
+                code, out, err = run_cli("report", log, *flags, "--format", "json")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("window", err)
+
+    def test_trace_and_session_are_exact_even_for_mixed_logs(self):
+        base = record(trace="a", session="web", mcp_method="tools/call")
+        records = [base, dict(base, trace="ab"), dict(base, trace=["a"]), dict(base, session="worker"),
+                   dict(base, mcp_method="tools/list"), dict(base, trace="b"), record()]
+        out = self.report(records, "--trace", "a", "--trace", "b", "--session", "web",
+                          "--method", "tools/call", "--timeline", "5", "--format", "json")
+        data = json.loads(out)
+        self.assertEqual([r["trace"] for r in data["timeline"]], ["a", "b"])
+        self.assertEqual(data["filter"]["methods"], ["tools/call"])
+        self.assertEqual(data["filter"]["sessions"], ["web"])
+        self.assertEqual(data["filter"]["traces"], ["a", "b"])
+        self.assertIn("session web", self.report(records, "--session", "web"))
+
+    def test_gate_considers_every_match_even_before_the_display_window(self):
+        log = self.write_log("audit.jsonl", [record(action="would_block", event="result", session="one"),
+                                            record(session="two"), record(action="allow", session="one")])
+        options = ("report", log, "--session", "one", "--last", "0", "--timeline", "1", "--format", "json")
+        self.assertEqual(run_cli(*options, "--fail-on", "block")[0], 0)
+        code, out, _ = run_cli(*options, "--fail-on", "block", "--fail-on", "would_block")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["timeline"][0]["action"], "allow")
+        self.assertEqual(run_cli("report", log, "--fail-on", "block")[0], 1)
+        self.assertEqual(run_cli("report", log, "--follow", "--fail-on", "block")[0], 2)
+
+    def test_an_unreadable_line_prevents_a_successful_gate(self):
+        log = self.write_log("audit.jsonl", [record(), "{"])
+        code, out, _ = run_cli("report", log, "--format", "json", "--fail-on", "block")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["unreadable_lines"], 1)
+
+    def test_bad_ranges_and_excessive_retention_are_errors(self):
+        log = self.write_log("audit.jsonl", [record()])
+        for flags in (("--since", ""), ("--until", ""), ("--since", "2026-10-12", "--until", "2026-10-11"),
+                      ("--since", "1h", "--until", "2h"), ("--last", "10001"), ("--trace", " ")):
+            with self.subTest(flags=flags):
+                self.assertEqual(run_cli("report", log, *flags)[0], 2)
+
+    def test_until_date_excludes_next_midnight_but_exact_timestamp_includes_it(self):
+        midnight = datetime(2026, 11, 19).astimezone()
+        last_in_day = midnight - timedelta(microseconds=1)
+        records = [record(time=last_in_day.isoformat()), record(time=midnight.isoformat())]
+        for end, count, bound in (("2026-11-18", 1, last_in_day), (midnight.isoformat(), 2, midnight)):
+            out = self.report(records, "--until", end, "--format", "json")
+            data = json.loads(out)
+            self.assertEqual(data["matching_records"], count)
+            self.assertEqual(datetime.fromisoformat(data["filter"]["until"]), bound)
+
     def report(self, records, *options):
         code, out, err = run_cli("report", self.write_log("audit.jsonl", records), *options)
         self.assertEqual(code, 0, err)
@@ -32,6 +90,7 @@ class Filters(TempFolderTest):
         self.assertNotIn("send_email", out)
 
     def test_server_action_and_event_filters(self):
+        self.assertIn("server files", self.report([record(server="files")], "--se", "files"))
         records = [
             record(server="files", action="allow"), record(server="files"), record(server="mail"),
             record(event="result", tool="fetch_page", server="files"),
@@ -310,6 +369,17 @@ class JsonOutput(TempFolderTest):
 
 
 class Follow(TempFolderTest):
+    def test_follow_combines_all_three_correlation_filters(self):
+        chosen = RecordFilter(sessions=("build",), methods=("tools/call",), traces=("42",))
+        out = self.follow_while_writing([
+            self.line(tool="unrelated", session="other", mcp_method="tools/call", trace="42"),
+            self.line(tool="no_trace", session="build", mcp_method="tools/call"),
+            self.line(tool="match_here", session="build", mcp_method="tools/call", trace="42"),
+        ], chosen)
+        self.assertIn("match_here", out)
+        self.assertNotIn("unrelated", out)
+        self.assertNotIn("no_trace", out)
+
     def follow_while_writing(self, lines_to_add, chosen=RecordFilter(), show_args=False, output="text"):
         """Run follow() on a log, appending `lines_to_add` (bytes) one batch per poll, and return what it printed."""
         audit = self.write_log("audit.jsonl", [record(tool="before_follow")])

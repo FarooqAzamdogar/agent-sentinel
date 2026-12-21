@@ -1,5 +1,6 @@
 """The layout of the command line: one module per command, put together by __main__.py."""
 
+import json
 import unittest
 
 from cli_support import run_cli
@@ -8,6 +9,21 @@ from agent_sentinel import __main__ as cli
 
 
 class EveryCommand(unittest.TestCase):
+    def test_machine_readable_help_covers_the_real_parsers_without_running_commands(self):
+        code, out, err = run_cli("--help-json")
+        self.assertEqual(code, 0, err)
+        catalog = json.loads(out)
+        self.assertIn("format_version", catalog)
+        commands = catalog["commands"]
+        self.assertEqual(set(commands), {"proxy", *cli._COMMAND_NAMES})
+        self.assertIn("install", commands["hook"]["subcommands"])
+        self.assertIn("--policy", commands["proxy"]["options"])
+        self.assertTrue(commands["proxy"]["options"]["--policy"]["required"])
+        self.assertEqual(commands["report"]["options"]["--fail-on"]["choices"], ["block", "would_block"])
+        self.assertTrue(commands["report"]["options"]["--session"]["repeatable"])
+        self.assertNotIn("--se", commands["report"]["options"])
+        self.assertEqual(run_cli("--help-json", "demo")[0], 2)
+
     def test_each_command_module_has_what_the_dispatcher_needs(self):
         for name, module in cli._COMMANDS:
             with self.subTest(command=name):

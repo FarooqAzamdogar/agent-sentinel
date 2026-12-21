@@ -180,7 +180,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     path = full_path(args.audit)
     try:
-        since = auditlog.parse_when(args.since) if args.since else None
+        since = auditlog.parse_when(args.since) if args.since is not None else None
     except ValueError as exc:
         raise CommandError(str(exc)) from exc
     _check_size(path, args.audit)

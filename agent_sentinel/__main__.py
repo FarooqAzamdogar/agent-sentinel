@@ -102,6 +102,7 @@ def _keep_the_exit_code() -> None:
 def _top_parser() -> argparse.ArgumentParser:
     """The parser before any command is added to it: all that `agent-sentinel --version` needs."""
     parser = argparse.ArgumentParser(prog="agent-sentinel", description="A firewall for AI agent tool calls.")
+    parser.epilog = "Run agent-sentinel --help-json for a machine-readable catalog of commands and options."
     parser.add_argument("--version", action="version", version=f"agent-sentinel {__version__}")
     return parser
 
@@ -128,6 +129,43 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     return parser, command_parsers
 
 
+def _describe_parser(parser: argparse.ArgumentParser) -> dict[str, Any]:
+    """Read public arguments from the same parsers that handle commands. Omit runtime defaults."""
+    options = {}
+    positionals = []
+    subcommands = {}
+    for action in parser._actions:
+        if action.help == argparse.SUPPRESS:
+            continue
+        if isinstance(action, argparse._SubParsersAction):
+            subcommands = {name: _describe_parser(child) for name, child in action.choices.items()}
+            continue
+        details = {
+            "help": action.help or "",
+            "required": action.required,
+            "nargs": 1 if action.nargs is None else action.nargs,
+            "repeatable": isinstance(action, argparse._AppendAction),
+            "choices": list(action.choices) if action.choices is not None else None,
+        }
+        if action.option_strings:
+            for flag in action.option_strings:
+                options[flag] = details
+        else:
+            positionals.append({"name": action.dest, **details})
+    return {"description": parser.description or "", "options": options, "positionals": positionals,
+            "subcommands": subcommands}
+
+
+def _print_catalog() -> None:
+    from . import mcp_proxy
+    from .cli_common import json_document
+
+    _, parsers = _build_parser()
+    parsers["proxy"] = mcp_proxy._argument_parser()
+    print(json_document({"version": __version__,
+                         "commands": {name: _describe_parser(parser) for name, parser in parsers.items()}}))
+
+
 def _split_server_command(argv: list[str]) -> tuple[list[str], list[str] | None]:
     """Split "COMMAND [options] -- server words..." at the first "--", for the commands that start a server.
 
@@ -151,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(argv: list[str]) -> int:
+    if argv == ["--help-json"]:
+        _print_catalog()
+        return 0
     if argv[:2] == ["hook", "claude-code"]:
         # What Claude Code runs for every event: answered without loading the other commands.
         from . import cli_hook

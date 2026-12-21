@@ -37,10 +37,10 @@ from typing import Any, Callable
 
 from . import auditlog, fix_hints
 from .approvers import MIN_SECONDS_TO_APPROVE
-from .audit_chain import ChainChecker, ChainReport
+from .audit_chain import BROKEN, ChainChecker, ChainReport
 from .auditlog import BLOCK_ACTIONS, RECORD_ACTIONS, RecordFilter, field_text, text_of
-from .cli_common import (EXIT_OK, CommandError, json_document, non_negative_int, positive_int, print_field, shown_args,
-                         shown_path)
+from .cli_common import (EXIT_ERROR, EXIT_FAIL, EXIT_OK, CommandError, json_document, non_negative_int,
+                         positive_int, print_field, shown_args, shown_path)
 from .textutil import printable
 
 HELP = "summarize an audit log (filters, top reasons with fixes, --follow, --format json)"
@@ -55,6 +55,7 @@ times for --since and --until:
 examples:
   agent-sentinel report audit.jsonl --tool 'read_*' --since 2h --show-args
   agent-sentinel report audit.jsonl --by server --action block --format json
+  agent-sentinel report audit.jsonl --session build-42 --method tools/call --fail-on block
   agent-sentinel report audit.jsonl --follow
 """
 
@@ -79,7 +80,7 @@ MAX_APPROVER_NAMES = 16
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("audit", nargs="?", help="the audit log (JSON lines)")
     parser.add_argument("--last", type=non_negative_int, default=None,
-                        help="how many recent blocks to list (default 10); 0 shows the counts only, "
+                        help=f"how many recent blocks to list (default 10, at most {MAX_LAST}); 0 shows the counts only, "
                              "without blocks or reasons")
     choose = parser.add_argument_group("which records count")
     choose.add_argument("--tool", metavar="GLOB", help="only these tools; '*' stands for anything ('read_*')")
@@ -91,6 +92,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="only records of this kind: call, result, tool_description, ...; repeat for several")
     choose.add_argument("--since", metavar="WHEN", help="only records from this time on")
     choose.add_argument("--until", metavar="WHEN", help="only records up to this time")
+    for option, label in (("session", "session ID"), ("trace", "trace"), ("method", "MCP method")):
+        choose.add_argument("--" + option, action="append", default=[], type=_identifier,
+                            help=f"match the exact {label}; repeat for alternatives")
+    parser.add_argument("--fail-on", action="append", choices=BLOCK_ACTIONS, default=[],
+                        help="exit 1 on a matching action anywhere in the report, 2 on unreadable lines or "
+                             "a broken chain; repeat to include both actions")
     show = parser.add_argument_group("what is shown")
     show.add_argument("--by", choices=("tool", "server"), default=None, help="group the calls table (default tool)")
     show.add_argument("--show-args", action="store_true", help="also show the arguments of the blocked calls")
@@ -106,6 +113,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 DEFAULT_TIMELINE = 100
 MAX_TIMELINE = 10_000
 DEFAULT_LAST = 10
+MAX_LAST = 10_000
+# Each display window holds parsed records. Limit the size of their original JSON
+# as well as the row count, since a single audit record can be several MiB.
+MAX_WINDOW_BYTES = 32 * 1024 * 1024
+
+
+def _identifier(text: str) -> str:
+    if not text.strip() or len(text) > 256 or not text.isprintable():
+        raise argparse.ArgumentTypeError("expected a nonblank, printable identifier of at most 256 characters")
+    return text
 
 
 def _timeline_count(text: str) -> int | str:
@@ -123,6 +140,10 @@ def run(args: argparse.Namespace) -> int:
         args.audit, timeline = timeline, DEFAULT_TIMELINE
     if args.audit is None:
         raise CommandError("report needs the audit log: agent-sentinel report AUDIT_LOG")
+    if args.last is not None and args.last > MAX_LAST:
+        raise CommandError(f"--last lists at most {MAX_LAST} blocks")
+    if args.fail_on and args.follow:
+        raise CommandError("--fail-on needs a completed report and cannot be used with --follow")
     if timeline is not None and args.format == "text" and (args.last is not None or args.by is not None):
         raise CommandError("--last and --by shape the counts and the blocks, which --timeline does not print: leave "
                            "them out, or add --format json")
@@ -140,18 +161,23 @@ def run(args: argparse.Namespace) -> int:
         print_timeline(summary, args.show_args)
     else:
         print_summary(summary, args.show_args)
+    if args.fail_on:
+        if summary.unreadable or summary.integrity is None or summary.integrity.state == BROKEN:
+            return EXIT_ERROR
+        if summary.block_actions.intersection(args.fail_on):
+            return EXIT_FAIL
     return EXIT_OK
 
 
 def record_filter(args: argparse.Namespace) -> RecordFilter:
     """The filter the options describe. CommandError for a time that cannot be read."""
     try:
-        since = auditlog.parse_when(args.since) if args.since else None
-        until = auditlog.parse_when(args.until, end_of_day=True) if args.until else None
+        since, until = auditlog.report_window(args.since, args.until)
     except ValueError as exc:
         raise CommandError(str(exc)) from exc
     return RecordFilter(
         tool=args.tool, servers=tuple(args.server), actions=tuple(args.action), events=tuple(args.event),
+        sessions=tuple(args.session), traces=tuple(args.trace), methods=tuple(args.method),
         since=since, until=until,
     )
 
@@ -222,6 +248,7 @@ class Summary:
     has_ask: bool = False
     reasons: dict[str, _Reason] = field(default_factory=dict)
     blocked: deque = field(default_factory=deque)
+    block_actions: set[str] = field(default_factory=set)  # independent of --last and --timeline
     meta: int = 0  # chain_start and session records: not counted in the tables (auditlog.META_EVENTS)
     # Calls an approver approved, by approver, of the records that say how long the answer took; and those of
     # them whose answer came sooner than QUICK_APPROVAL_SECONDS.
@@ -247,12 +274,39 @@ def summarize(path: str, chosen: RecordFilter, by: str, last: int, timeline: int
     return auditlog.read_again_if_changed(lambda: _summarize_once(path, chosen, by, last, timeline))
 
 
+class _WindowBudget:
+    """Account for one bounded deque, including the record evicted on append."""
+
+    def __init__(self, count: int, option: str) -> None:
+        self.sizes: deque[int] = deque(maxlen=count)
+        self.total = 0
+        self.option = option
+
+    def add(self, size: int) -> None:
+        if len(self.sizes) == self.sizes.maxlen:
+            self.total -= self.sizes.popleft()
+        self.sizes.append(size)
+        self.total += size
+        if self.total > MAX_WINDOW_BYTES:
+            raise CommandError(f"{self.option} window exceeds {MAX_WINDOW_BYTES} bytes of log data. "
+                               f"Reduce {self.option} or narrow the filters.")
+
+
 def _summarize_once(path: str, chosen: RecordFilter, by: str, last: int, timeline: int = 0) -> Summary:
     summary = Summary(path, chosen, by, blocked=deque(maxlen=last),
                       timeline=deque(maxlen=timeline) if timeline else None)
     checker = ChainChecker()
     checker.start_file()
-    for record in auditlog.iter_records(path, on_line=checker.add):
+    blocks = _WindowBudget(last, "--last") if last else None
+    history = _WindowBudget(timeline, "--timeline") if timeline else None
+    line_size = 0
+
+    def check_line(line: bytes | None) -> dict[str, Any] | None:
+        nonlocal line_size
+        line_size = len(line) if line else 0
+        return checker.add(line)
+
+    for record in auditlog.iter_records(path, on_line=check_line):
         if record is None:
             summary.unreadable += 1
             continue
@@ -261,6 +315,10 @@ def _summarize_once(path: str, chosen: RecordFilter, by: str, last: int, timelin
             continue
         summary.total += 1
         if chosen.matches(record):
+            if history:
+                history.add(line_size)
+            if blocks and auditlog.is_block(record):
+                blocks.add(line_size)
             _count(summary, record)
     summary.integrity = checker.finish()
     return summary
@@ -294,8 +352,9 @@ def _count(summary: Summary, record: dict[str, Any]) -> None:
     else:
         summary.checks.add(field_text(record, "event", 40), action)
     if action in BLOCK_ACTIONS:
-        _count_reason(summary.reasons, record)
+        summary.block_actions.add(action)
         if summary.blocked.maxlen:
+            _count_reason(summary.reasons, record)
             summary.blocked.append(record)
     if action == "allow" and record.get("event") == "approval":
         _count_approval(summary, record)
@@ -519,8 +578,10 @@ def _as_json(summary: Summary, show_args: bool) -> dict[str, Any]:
         "filter": {
             "tool": chosen.tool, "servers": list(chosen.servers), "actions": list(chosen.actions),
             "events": list(chosen.events),
-            "since": chosen.since.isoformat(timespec="seconds") if chosen.since else None,
-            "until": chosen.until.isoformat(timespec="seconds") if chosen.until else None,
+            **{key: list(values) for key, values in (("sessions", chosen.sessions), ("traces", chosen.traces),
+                                                     ("methods", chosen.methods)) if values},
+            "since": chosen.since.isoformat() if chosen.since else None,
+            "until": chosen.until.isoformat() if chosen.until else None,
         },
         "from": field_text(summary.first, "time", 64) if summary.first is not None else None,
         "to": field_text(summary.last, "time", 64) if summary.last is not None else None,

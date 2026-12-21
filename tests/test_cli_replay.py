@@ -489,6 +489,7 @@ class FailingClosed(ReplayTest):
         _, data = self.replay_json(STRICTER, "--since", "2026-12-05")
         self.assertEqual((data["calls"], data["before_since"]), (1, 1))
         self.assertEqual(self.replay(STRICTER, "--since", "someday")[0], 2)
+        self.assertEqual(self.replay(STRICTER, "--since", "")[0], 2)
 
 
 class Bounds(ReplayTest):

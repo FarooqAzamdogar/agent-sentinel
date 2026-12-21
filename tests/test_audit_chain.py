@@ -1128,6 +1128,9 @@ class Readers(LogTest):
         self.write_calls(4)
         lines = raw_lines(self.audit)
         self.audit.write_bytes(b"".join(lines[:2] + lines[3:]))
+        code, report, _ = run_cli("report", self.audit, "--session", "absent", "--fail-on", "block", "--format", "json")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(report)["integrity"]["state"], "broken")
         for command in (("report",), ("explain",)):
             with self.subTest(command=command):
                 _, out, _ = run_cli(*command, self.audit)

@@ -371,6 +371,8 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-78 | The repository shall include an injection benchmark and a trajectory replay that read local files only and check them by SHA-256 or known verdicts. | `test_injection_benchmark`, `test_trajectory_replay` |
 | FR-79 | `hook selftest --policy FILE` shall use the Claude Code event parser and adapter in fresh memory sessions. A routine command must pass and a download must ask or be denied. It shall start no configured program and write no hook state or audit records. | `test_hook_selftest` |
 | FR-80 | Hook speed measurements shall use valid isolated Claude Code events. A failed invocation or unexpected response shall invalidate a measurement. | `test_hook_speed` |
+| FR-81 | `report` shall filter by session, trace and MCP method and optionally return a failure status for selected block actions across all matching records, independent of display limits. Each displayed window shall have row and source byte limits. | `test_cli_report`, `test_auditlog` |
+| FR-82 | `--help-json` shall describe registered commands, nested commands and public options from the live parsers without executing any command. | `test_cli_commands` |
 
 ## 10. Non-functional requirements
 

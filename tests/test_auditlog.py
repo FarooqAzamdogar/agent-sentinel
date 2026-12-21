@@ -38,6 +38,14 @@ class Records(unittest.TestCase):
 
 
 class Times(unittest.TestCase):
+    def test_offsets_do_not_normalize_invalid_minutes(self):
+        for zone in ("+01:60", "-00:99", "+24:00"):
+            stamp = "2026-11-18T12:00" + zone
+            self.assertIsNone(record_time({"time": stamp}))
+            with self.assertRaises(ValueError):
+                parse_when(stamp)
+        self.assertEqual(parse_when("2026-11-18T12:00+05:45"), parse_when("2026-11-18T06:15Z"))
+
     def test_record_times_are_read_with_or_without_a_zone(self):
         utc = datetime(2026, 11, 18, 10, 0, tzinfo=timezone.utc)
         for text in ("2026-11-18T10:00:00+00:00", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00"):

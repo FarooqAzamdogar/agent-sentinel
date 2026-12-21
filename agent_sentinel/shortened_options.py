@@ -30,7 +30,7 @@ KEPT: dict[str, dict[str, str]] = {
     # doctor's --codex-version, added in 0.8, made "--co" ambiguous with --config too.
     "doctor": {"--c": "--config", "--co": "--config"},
     # report's --timeline, added in 0.65, made "--t" ambiguous with --tool.
-    "report": {"--t": "--tool"},
+    "report": {"--t": "--tool", "--se": "--server"},  # --session also starts with --se
     "hook claude-code": {"--a": "--audit", "--au": "--audit", "--aud": "--audit", "--audi": "--audit"},
     "hook install": {
         "--au": "--audit", "--aud": "--audit", "--audi": "--audit",

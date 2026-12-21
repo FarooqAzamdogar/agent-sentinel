@@ -73,6 +73,12 @@ Without either `--paired` or `--expect`, only the tool event is sent and missing
 
 ## Known limits
 
+The optional `report --fail-on` check evaluates recorded actions. A missing field, an unreadable
+timestamp under a time filter, or an empty selection can leave no matching actions. A successful
+exit alone cannot establish that all activity was logged. Unchained and partially chained logs
+can still be reported. Use `audit verify` separately for integrity checks. Report window limits
+count source bytes. Parsed Python objects can occupy more memory.
+
 These are not guarantees, and reports about them are not vulnerabilities.
 
 ### The detector

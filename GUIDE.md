@@ -1,5 +1,10 @@
 # agent-sentinel: the guide
 
+For a machine-readable command reference, run `agent-sentinel --help-json`. The document includes
+`format_version`, the package `version` and a `commands` object keyed by command name. Each entry
+describes its positional arguments, options and nested subcommands. This reads parser definitions
+without running tools. Use the command's own `--help` for option combinations and server arguments after `--`.
+
 This is the full guide. The [README](https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/README.md) is the short version: what it is, how to install it and a quick start.
 
 An open-source security guard for AI agents and MCP servers: a firewall for tool calls and a scanner for prompt injection and tool poisoning. It sits between an agent and its tools, whether those are stdio MCP servers, Claude Code's own tools or functions in your Python code. It does five things:
@@ -2102,6 +2107,27 @@ A few more details:
 - **`report --last N`** lists that many of the most recent blocks (default 10); `--last 0` prints the counts only, without blocks or reasons. `--tool GLOB` (`read_*`), `--server NAME`, `--action`, `--event`, `--since` and `--until` choose which records count; `--server`, `--action` and `--event` can be repeated. `--by server` groups the calls table by server instead of by tool, and `--show-args` adds the arguments of the blocked calls.
 - **`report --timeline [N]`** (since 0.65) lists the last N records the filters choose (default 100, at most 10,000), oldest first, one line each: time, action, event, tool, reason, and the rule, reference, server and session. It is the session read back in order; with `--format json` the records are under `"timeline"`. Since 0.67 `report --timeline audit.jsonl` reads that log (a value after `--timeline` that is not a number is the log), and in text `--last` and `--by`, which shape what `--timeline` does not print, are refused with it rather than left unused.
 - **`report --follow`** watches the log and prints a line for each new block. `--format json` gives JSON. `--since` and `--until` take `30m`, `2h`, `7d`, `1w`, `2026-11-18` or `2026-11-18T14:30`.
+
+### Investigate a run or check a CI log
+
+```sh
+agent-sentinel report audit.jsonl --session build-42 --method tools/call --timeline 25
+agent-sentinel report audit.jsonl --trace request-7 --format json
+agent-sentinel report audit.jsonl --last 0 --fail-on block --fail-on would_block
+```
+
+Substitute values from your own log. The filters match the exact text of `session`, `mcp_method`
+and `trace`. Repeating a filter accepts any listed value. Different filters must all match.
+An explicit timestamp includes that instant. A date for `--until` includes the entire local day.
+Each of `--last` and `--timeline` holds at most 10,000 records and 32 MiB of original log lines.
+If a window exceeds either limit, reduce its size or narrow the filters.
+
+With `--fail-on`, exit 1 means at least one selected action occurred anywhere in the filtered
+records, even outside the displayed window. Exit 0 means none matched, including an empty selection.
+Unreadable lines anywhere in the file or a broken chain take precedence and return 2.
+The report is still printed in those cases. Invalid options or oversized windows also return 2.
+Use a completed log for this check. `--follow` cannot be combined with `--fail-on`.
+Check the integrity field separately when your job requires a fully chained log.
 - **`explain --last N`** explains the last N blocks (the default, with N=3). `--ref` explains one instead.
 - **`explain --policy POLICY --draft`** prints, for each block it explains, the narrowest change to the policy that would have let that call through, as JSON to paste, or the reason why none is drafted. It writes nothing. [Look up a refusal](#look-up-a-refusal) has an example and the list of what gets no draft.
 - **`report` and `explain`** start with a line about the log's hash chain, such as `Integrity: hash chain intact, seq 0 to 13; MACs not checked here (audit verify --key-file checks them).` They read the current log file only. The one exception: when `explain --ref` finds the reference nowhere in the log, it looks in the newest files the log was rotated to and says where it found it, since just after a rotation the record is there. In `report --format json` the integrity line is under `integrity`.

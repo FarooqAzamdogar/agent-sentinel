@@ -6,6 +6,9 @@ All notable changes to agent-sentinel. The newest version is first.
 
 ### Added
 
+- `agent-sentinel --help-json` lists the installed CLI's commands, subcommands, options and positional arguments as versioned JSON.
+- `report` can select sessions, traces and MCP methods and return a CI failure for matching blocks, even when the display omits them. Each display window now has limits of 10,000 rows and 32 MiB of source data.
+- Audit time filters reject empty values and invalid offset minutes. Reports reject inverted ranges and stop a calendar day before the next midnight.
 - [GitLab Code Quality](GUIDE.md#gitlab-code-quality) reports for `scan-repo --format gitlab`. The scanner writes a local JSON array for CI and withholds the report when the scan is incomplete.
 
 - `hook selftest --paired` checks that each trusted installed Claude Code handler leaves routine Git to the host and asks about or denies a sample download. Each sample starts a fresh session. The two checks share one timeout per handler.
