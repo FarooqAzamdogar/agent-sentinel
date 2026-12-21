@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; / &nbsp;
+  <a href="https://farooqazamdogar.github.io/agent-sentinel/"><strong>Website</strong></a> &nbsp; / &nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp; / &nbsp;
   <a href="#connect-your-agent">Integrations</a> &nbsp; / &nbsp;
   <a href="https://farooqazamdogar.github.io/agent-sentinel/#tools">CLI examples</a> &nbsp; / &nbsp;
   <a href="https://github.com/FarooqAzamdogar/agent-sentinel/blob/main/GUIDE.md">Guide</a> &nbsp; / &nbsp;
