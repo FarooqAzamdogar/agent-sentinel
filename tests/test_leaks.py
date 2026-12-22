@@ -233,7 +233,7 @@ class HostileInputIsHandledQuickly(unittest.TestCase):
                 started = time.perf_counter()
                 find_secrets(text)
                 redact(text)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_a_guard_with_the_most_values_the_policy_allows_stays_fast(self):
         # 100 environment values and 100 canaries (the policy's limits), each also
@@ -246,7 +246,7 @@ class HostileInputIsHandledQuickly(unittest.TestCase):
                 with self.subTest(text=text[:12], action=action.__name__):
                     started = time.perf_counter()
                     action(text)
-                    self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                    self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_dotted_labels_with_the_most_values_stay_fast(self):
         # Dots between labels are taken out to read base32 and hex cut into DNS labels.
@@ -266,7 +266,7 @@ class HostileInputIsHandledQuickly(unittest.TestCase):
                 with self.subTest(text=name, action=action.__name__):
                     started = time.perf_counter()
                     action(text)
-                    self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                    self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
         self.assertEqual(guard.find(texts["a value after many labels"]),
                          [Found("value of VAR_9_TOKEN", leaks.ENVIRONMENT)])
         self.assertNotIn(hidden, guard.redact(texts["a value after many labels"]))
@@ -281,7 +281,7 @@ class HostileInputIsHandledQuickly(unittest.TestCase):
             with self.subTest(action=action.__name__):
                 started = time.perf_counter()
                 action(result)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
         copy, kinds = guard.redact_result(result)
         self.assertEqual(copy["content"][-1]["text"], "[redacted GitHub token] [redacted secret]")
         self.assertEqual(kinds, ("GitHub token", "value of VAR_7"))
@@ -299,14 +299,14 @@ class HostileInputIsHandledQuickly(unittest.TestCase):
                 started = time.perf_counter()
                 self.assertEqual(guard.find(text), [])
                 self.assertEqual(guard.redact(text), text)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_redacting_a_result_of_many_small_strings_with_one_secret_stays_fast(self):
         result = {"content": [{"type": "text", "text": f"line {n}"} for n in range(100_000)]}
         result["content"].append({"type": "text", "text": GITHUB_TOKEN})
         started = time.perf_counter()
         copy, kinds = SecretGuard().redact_result(result)
-        self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
         self.assertEqual(kinds, ("GitHub token",))
         self.assertEqual(copy["content"][-1]["text"], "[redacted GitHub token]")
 
@@ -623,7 +623,7 @@ class FormatsAddedIn010(unittest.TestCase):
                 redact(text)
                 SecretGuard().find(text, redaction_only=True)
                 SecretGuard().redact(text)  # with the password in a URL, which redact leaves out
-                self.assertLess(time.perf_counter() - started, HostileInputIsHandledQuickly.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(HostileInputIsHandledQuickly.LIMIT_SECONDS))
 
 
 class CustomFormats(unittest.TestCase):
@@ -888,7 +888,7 @@ class PiecesAndBase32OfValues(unittest.TestCase):
                 with self.subTest(text=text[:12], action=action.__name__):
                     started = time.perf_counter()
                     action(text)
-                    self.assertLess(time.perf_counter() - started, HostileInputIsHandledQuickly.LIMIT_SECONDS)
+                    self.assertLess(time.perf_counter() - started, support.time_limit(HostileInputIsHandledQuickly.LIMIT_SECONDS))
 
 
 class ValuesOfTheEnvironment(unittest.TestCase):

@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from cli_support import FAKE_SERVER, TESTS, IsolatedHomeTest, run_cli
+import support
 from support import EXAMPLE_POLICY_PATH
 from agent_sentinel import Policy, cli_init, detector, templates
 from agent_sentinel.cli_common import shown_path
@@ -106,7 +107,7 @@ class TheTemplates(unittest.TestCase):
             with self.subTest(text=text[:16]):
                 start = time.perf_counter()
                 pattern.search(text)
-                self.assertLess(time.perf_counter() - start, 5.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
     def test_making_the_committed_example_file_is_not_refused_by_the_hook_templates(self):
         """The preset is a deny rule with no action: a hard block in every template, with no prompt. It

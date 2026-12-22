@@ -218,7 +218,7 @@ class TheWriterThread(WriterTest):
         started = time.monotonic()
         for number in range(200):
             writer.put(f"line {number}")
-        self.assertLess(time.monotonic() - started, 2)
+        self.assertLess(time.monotonic() - started, support.time_limit(2))
         wait_until(lambda: stream.waiting)
         self.assertEqual(stream.lines, [])  # the thread waits; nobody else does
         stream.read()
@@ -268,7 +268,7 @@ class TheWriterThread(WriterTest):
             writer.put(f"line {number}")
         started = time.monotonic()
         self.assertIs(writer.close(0.3), False)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         self.assertIs(writer.put("too late"), False)  # a closed writer takes no more
 
     def test_lines_that_could_not_be_written_are_counted_and_said_once_stderr_works_again(self):
@@ -337,7 +337,7 @@ class StartingAndStopping(WriterTest):
         for number in range(100):
             stderr_lines.say(f"line {number}")
         self.assertIs(stderr_lines.stop(writer, 0.3), False)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
     def test_a_writer_that_cannot_finish_lets_go_of_stderr_so_that_nothing_else_waits_for_it(self):
         # What is written to stderr after the proxy stops would wait behind the line the thread is stuck on:
@@ -352,7 +352,7 @@ class StartingAndStopping(WriterTest):
         started = time.monotonic()
         print("Traceback (most recent call last):", file=sys.stderr)
         sys.stderr.flush()
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         self.assertEqual(stream.lines, [])
 
 

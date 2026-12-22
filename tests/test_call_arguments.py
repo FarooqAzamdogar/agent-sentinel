@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 from cli_support import TempFolderTest
+import support
 from support import REF_SUFFIX, audit_records
 from agent_sentinel import BlockedError, Firewall, Policy, textutil
 from agent_sentinel.leaks import SecretGuard
@@ -218,7 +219,7 @@ class TheJsonCopy(unittest.TestCase):
         value = {"rows": [{"id": n, "name": f"row {n}", "tags": ["a", "b"]} for n in range(30_000)]}
         started = time.perf_counter()
         self.assertEqual(normalised_arguments(value), value)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 def deque_of_broken():
@@ -245,7 +246,7 @@ class NumbersAreRead(unittest.TestCase):
         guarded = firewall()  # a known value of digits: every number is looked at
         started = time.perf_counter()
         self.assertTrue(guarded.check_call("t", {"values": list(range(1_000_000))}).allowed)
-        self.assertLess(time.perf_counter() - started, 10)
+        self.assertLess(time.perf_counter() - started, support.time_limit(10))
 
     def test_a_numeric_known_value_or_canary_is_found_in_a_number(self):
         guard = SecretGuard(known_values={"PIN": PIN}, canaries=[ACCOUNT_CANARY])
@@ -293,7 +294,7 @@ class NumbersAreRead(unittest.TestCase):
             with self.subTest(args=name):
                 started = time.perf_counter()
                 self.assertTrue(block.check_call("t", args).allowed)
-                self.assertLess(time.perf_counter() - started, 10)
+                self.assertLess(time.perf_counter() - started, support.time_limit(10))
 
     def test_arguments_that_are_json_already_are_not_copied(self):
         value = {"a": [1, 2.5, "x", None, True, {"b": []}]}

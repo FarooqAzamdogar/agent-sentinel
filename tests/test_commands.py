@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 from cli_support import IsolatedHomeTest, run_cli
+import support
 from support import ROOT
 from agent_sentinel import Firewall, Policy, PolicyError, claude_hooks, commands, fix_hints, templates
 from agent_sentinel.commands import CLASSES, MAX_COMMAND_CHARS, MAX_SEGMENTS, CommandRule, read_command
@@ -268,13 +269,13 @@ class Reading(unittest.TestCase):
                 with self.subTest(shell=shell, text=text[:30]):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)  # not cached: a space makes it new
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
     def test_the_powershell_splitter_does_not_rejoin_the_command_at_each_ampersand(self):
         # "&" asks whether the command so far is empty or ends in ">"; that must not copy the text each time.
         start = time.perf_counter()
         read_command("echo " + ">&" * 4000, "powershell")
-        self.assertLess(time.perf_counter() - start, 0.5)
+        self.assertLess(time.perf_counter() - start, support.time_limit(0.5))
 
 
 class HiddenProgramsAndTargets(unittest.TestCase):
@@ -589,7 +590,7 @@ class ReviewRoundTwo(unittest.TestCase):
                 with self.subTest(shell=shell, text=ascii(text[:30])):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 class ReviewRoundThree(unittest.TestCase):
@@ -795,7 +796,7 @@ class ReviewRoundThree(unittest.TestCase):
                 with self.subTest(shell=shell, text=ascii(text[:30])):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 # ---- ordinary commands, under the claude-code templates -------------------------------------------
@@ -2215,7 +2216,7 @@ class NamesTheShellExpands(unittest.TestCase):
                 with self.subTest(shell=shell, text=ascii(text[:30])):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 # ---- every spelling of every protected name, generated from the one declaration --------------------
@@ -2362,7 +2363,7 @@ class ReviewRoundSix(unittest.TestCase):
         for text in ("cp x " + "{a,b}" * 200 + "/y", "cp x " + "{.cl,x}" * 100 + "aude/settings.json",
                      "cp x " + "{a,b,c,d,e,f,g,h}" * 50 + "/y"):
             self.assertIsNotNone(kinds(text))
-        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
     def test_the_documents_say_how_far_a_chain_written_backwards_is_followed(self):
         """Three documents said sixteen steps where the code follows fifteen: the rounds reach the
@@ -3322,7 +3323,7 @@ class AgentProgramsThatChangeWhatAnAgentLoads(unittest.TestCase):
                 with self.subTest(command=text[:40], shell=shell):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS], shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 class AgentProgramsStartedWithTheirChecksOff(unittest.TestCase):
@@ -3554,7 +3555,7 @@ class AgentProgramsStartedWithTheirChecksOff(unittest.TestCase):
                 with self.subTest(command=text[:40], shell=shell):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS], shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 class VariablesSetForLaterSessions(unittest.TestCase):
@@ -3758,7 +3759,7 @@ class TheConfigurationOfASubmoduleOrAWorkingTree(unittest.TestCase):
             with self.subTest(command=text[:30]):
                 start = time.perf_counter()
                 read_command(text[:MAX_COMMAND_CHARS])
-                self.assertLess(time.perf_counter() - start, 1.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 class CommandsPublishedInTheAutumnOf2026(unittest.TestCase):
@@ -4064,7 +4065,7 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                 with self.subTest(shell=shell, text=ascii(text[:40])):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
     def test_the_class_says_what_it_now_covers(self):
         self.assertIn("the code agent-sentinel runs from", commands.CLASS_TEXT["config_write"])
@@ -4185,7 +4186,7 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                 start = time.perf_counter()
                 read_command(text, "bash")
                 read_command(text, "powershell")
-                self.assertLess(time.perf_counter() - start, 5.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
     def test_the_folder_claude_code_loads_a_mod_from_is_read_as_the_plugin_folder_is(self):
         """Claude Code can load a mod from ~/.claude/dev-mods/<session id>/. A write below ".claude" was
@@ -4499,7 +4500,7 @@ class TheCodeAgentSentinelRunsFrom(unittest.TestCase):
                 with self.subTest(shell=shell, text=ascii(text[:40])):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
-                    self.assertLess(time.perf_counter() - start, 1.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(1.0))
 
 
 # Lines an agent runs all day. No reader finds anything in them, in an ordinary folder or as any shell.
@@ -4651,7 +4652,7 @@ class ALineReadWhereItRuns(unittest.TestCase):
                 with self.subTest(text=text[:12], folder=folder[:12]):
                     start = time.perf_counter()
                     kinds_as_run(text[:MAX_COMMAND_CHARS], folder, readers=commands.READERS)
-                    self.assertLess(time.perf_counter() - start, 3.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(3.0))
 
 
 class ARuleThatRefusesATextWhereTheCallRuns(unittest.TestCase):
@@ -4714,7 +4715,7 @@ class ARuleThatRefusesATextWhereTheCallRuns(unittest.TestCase):
                 start = time.perf_counter()
                 with commands.run_as("/home/me/.codex"):
                     starter.evaluate("view", {"path": text, "more": [text[:5000]] * 20})
-                self.assertLess(time.perf_counter() - start, 3.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(3.0))
 
 
 class ALineReadByEveryShellThatMayRunIt(unittest.TestCase):
@@ -6764,7 +6765,7 @@ class DestructiveDeletes(unittest.TestCase):
             for shell in ("bash", "powershell"):
                 with commands.run_as(folder=PROJECT):
                     read_command(text, shell)
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
 
 
 class DestructiveInTheTemplates(unittest.TestCase):

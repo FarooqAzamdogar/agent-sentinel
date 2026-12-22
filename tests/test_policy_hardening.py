@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
+import support
 from support import EXAMPLE_POLICY_PATH, POLICY, ROOT
 from agent_sentinel import Firewall, Policy, PolicyError, templates
 from agent_sentinel.matchers import PathMatcher, PatternMatcher
@@ -151,12 +152,12 @@ class PathsAToolWouldExpand(unittest.TestCase):
                 start = time.perf_counter()
                 deny.found_in(value)
                 deny.found_in(value + "/")
-                self.assertLess(time.perf_counter() - start, 0.5)
+                self.assertLess(time.perf_counter() - start, support.time_limit(0.5))
         policy = Policy.from_dict({"deny_args": [{"arg": f"name{n}", "contains": "x"} for n in range(50)],
                                    "tools": {"t": "allow"}})
         start = time.perf_counter()
         policy.evaluate("t", {f"Key{n}": "v" for n in range(10_000)})
-        self.assertLess(time.perf_counter() - start, 2.0)
+        self.assertLess(time.perf_counter() - start, support.time_limit(2.0))
 
     def test_a_root_with_text_like_a_variable_is_the_folder_of_that_name_and_is_warned_about(self):
         # The operator wrote it and nothing expands it, so the policy loads, as it did in 0.5.0. The values of
@@ -450,7 +451,7 @@ class AgentConfigurationIsWriteProtected(unittest.TestCase):
         for text in (escape + "u0041" * 1400, (escape + "u0041" + "a" * 80) * 90, escape + "u0041" + "." * 8000):
             start = time.perf_counter()
             pattern.search(text)
-            self.assertLess(time.perf_counter() - start, 0.5)
+            self.assertLess(time.perf_counter() - start, support.time_limit(0.5))
 
     def test_a_name_is_read_whole_and_a_megabyte_of_escapes_stays_quick(self):
         # The escaped-name alternative was tried at every escape of a run of them, each time reading up to 80
@@ -473,11 +474,11 @@ class AgentConfigurationIsWriteProtected(unittest.TestCase):
             with self.subTest(text=text[:14]):
                 start = time.perf_counter()
                 self.assertFalse(pattern.search(text))
-                self.assertLess(time.perf_counter() - start, 2.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(2.0))
         claude_code = Policy.from_dict(templates.template("claude-code"))
         start = time.perf_counter()
         verdict = claude_code.evaluate("Write", {"file_path": "notes.txt", "content": (escape + "u0041") * 166_667})
-        self.assertLess(time.perf_counter() - start, 3.0)
+        self.assertLess(time.perf_counter() - start, support.time_limit(3.0))
         self.assertEqual(verdict.action, "allow")
 
     def test_may_ask_counts_every_source_of_an_ask(self):
@@ -792,7 +793,7 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 start = time.perf_counter()
                 pattern.search(text)
-                self.assertLess(time.perf_counter() - start, 5.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
     def test_a_stream_of_the_folder_is_refused_by_the_rule_itself_and_never_asked_about(self):
         """Windows opens "site-packages::$INDEX_ALLOCATION\\evil.pth" as "site-packages\\evil.pth". The
@@ -934,11 +935,11 @@ class AgentSentinelsOwnCodeIsWriteProtected(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 start = time.perf_counter()
                 pattern.search(text)
-                self.assertLess(time.perf_counter() - start, 5.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
         claude_code = Policy.from_dict(templates.template("claude-code"))
         start = time.perf_counter()
         verdict = claude_code.evaluate("Write", {"file_path": "site-packages" + ":a/" * 100_000, "content": "x"})
-        self.assertLess(time.perf_counter() - start, 5.0)
+        self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
         self.assertNotEqual(verdict.action, "allow")
 
 
@@ -1017,7 +1018,7 @@ class TheOtherFoldersThroughAStream(unittest.TestCase):
                 with self.subTest(text=text[:16], pattern=pattern.pattern[:16]):
                     start = time.perf_counter()
                     pattern.search(text)
-                    self.assertLess(time.perf_counter() - start, 5.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
 
 # Every read, search and listing tool of every template, and the arguments that name a file, a folder or a file
@@ -1123,14 +1124,14 @@ class ACredentialFileSpelledInARoundaboutWay(unittest.TestCase):
             with self.subTest(text=text[:16]):
                 start = time.perf_counter()
                 pattern.search(text)
-                self.assertLess(time.perf_counter() - start, 5.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
         # A long value is searched in parts by the policy (matchers.LONG_TEXT_CHARS): the spelling is still found.
         policy = Policy.from_dict(templates.template("cursor"))
         for value in ("a/" * 100_000 + ".claude/./.credentials.json", "/.claude/./" + "a" * 200_000 + "/.credentials"):
             with self.subTest(value=value[:16]):
                 start = time.perf_counter()
                 self.assertEqual(policy.evaluate("Read", {"path": value}).action, "block")
-                self.assertLess(time.perf_counter() - start, 5.0)
+                self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
 
 class ACredentialFileByAnotherWindowsName(unittest.TestCase):
@@ -1226,7 +1227,7 @@ class ACredentialFileByAnotherWindowsName(unittest.TestCase):
                 with self.subTest(text=text[:16], pattern=pattern.pattern[:16]):
                     start = time.perf_counter()
                     pattern.search(text)
-                    self.assertLess(time.perf_counter() - start, 5.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
 
 # ---- R5: labels and the Rule of Two -----------------------------------------------------------------------
@@ -1418,7 +1419,7 @@ class PublicNamesOfLocalAddresses(unittest.TestCase):
                 with self.subTest(text=text[:20], pattern=pattern.pattern[:20]):
                     start = time.perf_counter()
                     pattern.search(text)
-                    self.assertLess(time.perf_counter() - start, 5.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
 
 class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
@@ -1559,7 +1560,7 @@ class AnAddressOnThisMachineOrThisNetwork(unittest.TestCase):
                 with self.subTest(text=text[:20], pattern=pattern.pattern[:20]):
                     start = time.perf_counter()
                     pattern.search(text)
-                    self.assertLess(time.perf_counter() - start, 5.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
 
 # ---- POL-4: the README's hook policy -----------------------------------------------------------------------

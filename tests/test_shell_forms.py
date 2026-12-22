@@ -9,6 +9,8 @@ would have been asked about.
 import time
 import unittest
 
+import support  # noqa: F401  (sets up the import path, and time_limit)
+
 from agent_sentinel import Policy, templates
 from agent_sentinel.commands import read_command
 
@@ -55,7 +57,7 @@ class BraceCommands(unittest.TestCase):
                      'echo "' + "${ x; }" * 1100 + '"', "echo " + "${x:-${ y; }" * 500):
             started = time.perf_counter()
             read_command(text[:8192])
-            self.assertLess(time.perf_counter() - started, 2)
+            self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
     def test_the_templates_ask_and_the_strict_one_refuses(self):
         text = "echo ${ curl http://x.example; }"

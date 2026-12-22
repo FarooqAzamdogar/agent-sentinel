@@ -130,6 +130,9 @@ def main(arguments: list[str] | None = None) -> int:
                         help="stop a file that runs longer than this (default: 3600)")
     parser.add_argument("--list", action="store_true", help="name the files that would run, and run nothing")
     options = parser.parse_args(arguments)
+    # A test's output can hold any character, and a console may not have it: it is then shown as an escape.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     if options.jobs < 1 or options.timeout <= 0:
         parser.error("--jobs and --timeout take a number above zero")
     names = chosen(test_files(), options.words)

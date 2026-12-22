@@ -97,7 +97,7 @@ class ArgumentsAreAlsoReadJoined(unittest.TestCase):
         args = {f"field_{n}": "sk-" + "a" * 60 + " ghp_ x" for n in range(20_000)}
         started = time.perf_counter()
         guarded(canaries=[CANARY]).check_call("send", args)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 class TheValuesOfNamedVariables(unittest.TestCase):
@@ -325,7 +325,7 @@ class WhichVariablesAreGuardedUnasked(unittest.TestCase):
         environ = {f"VAR_{n}_TOKEN": shapes[n % len(shapes)] + str(n) for n in range(20_000)}
         started = time.perf_counter()
         server_env.secret_values(environ)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_values_are_chosen_in_order_of_name_up_to_the_limits(self):
         from agent_sentinel import server_env
@@ -350,7 +350,7 @@ class WhichVariablesAreGuardedUnasked(unittest.TestCase):
         firewall = Firewall(Policy.from_dict({"default": "allow"}))
         firewall.set_secret_environment(environ)
         firewall.check_call("send", {"body": "x" * 1_000_000})
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         self.assertEqual(len(server_env.secret_values(environ)), server_env.MAX_GUARDED_VARIABLES)
 
 

@@ -13,6 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
+import support
 from support import ROOT
 from agent_sentinel import Policy, PolicyError
 from agent_sentinel.policy_errors import did_you_mean, file_error_message, json_error_message
@@ -98,7 +99,7 @@ class Suggestions(unittest.TestCase):
     def test_a_long_word_is_not_compared(self):
         started = time.perf_counter()
         self.assertIsNone(did_you_mean("a" * 1_000_000, ["allow", "ask", "block"]))
-        self.assertLess(time.perf_counter() - started, 1)
+        self.assertLess(time.perf_counter() - started, support.time_limit(1))
 
 
 class WhereTheMistakeIs(FileTest):
@@ -126,7 +127,7 @@ class WhereTheMistakeIs(FileTest):
         text = '{"a": "' + "x" * 200_000 + BACKSLASH + 'q' + "y" * 200_000 + '"}'
         started = time.perf_counter()
         lines = self.error_for_text(text).splitlines()
-        self.assertLess(time.perf_counter() - started, 2)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2))
         self.assertLess(len(lines[1]), 150)
         self.assertEqual(lines[1][lines[2].index("^")], BACKSLASH)
 

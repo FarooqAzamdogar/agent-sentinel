@@ -695,14 +695,14 @@ class HostileInputStaysQuick(unittest.TestCase):
             with self.subTest(case=name):
                 started = time.perf_counter()
                 scan_views([text], parameter_names=["sidenote"])
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_many_parameter_names_are_taken_but_bounded(self):
         names = [f"p{n}" for n in range(50_000)]
         started = time.perf_counter()
         scan(ATPA)
         scan_views([ATPA * 100], parameter_names=names)
-        self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
 
 if __name__ == "__main__":

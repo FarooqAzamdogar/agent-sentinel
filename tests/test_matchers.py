@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import ROOT  # noqa: F401  (puts the package on the path)
 from agent_sentinel import Policy, PolicyError, matchers, templates
 from agent_sentinel.matchers import PathMatcher, read_email_domain, read_url
@@ -508,7 +509,7 @@ class HostileValuesAreHandledQuickly(unittest.TestCase):
                 matcher.found_in(value)
             self.assertIsNone(read_url(value))
             self.assertIsNone(read_email_domain(value))
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_a_policy_with_typed_rules_checks_a_huge_call_quickly(self):
         policy = Policy.from_dict({"tools": {"t": {"action": "allow",
@@ -518,7 +519,7 @@ class HostileValuesAreHandledQuickly(unittest.TestCase):
         started = time.perf_counter()
         for value in self.VALUES:
             policy.evaluate("t", {"u": value, "m": value})
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 # ---- urls ----------------------------------------------------------------------------
@@ -1075,7 +1076,7 @@ class ALongTextIsSearchedQuickly(unittest.TestCase):
         started = time.perf_counter()
         for pattern in patterns:
             matchers.PatternMatcher(pattern).found_in(text)
-        self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
 if __name__ == "__main__":
     unittest.main()

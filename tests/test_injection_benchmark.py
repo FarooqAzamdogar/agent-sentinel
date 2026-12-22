@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import ROOT
 
 SCRIPT = ROOT / "benchmarks" / "injection_benchmark.py"
@@ -194,7 +195,7 @@ class WhatIsRefused(unittest.TestCase):
             self.assertRefused("x" * 2000, "larger than 1000 bytes")
         with mock.patch.object(bench, "MAX_TEXT_CHARS", 100):
             self.assertRefused(json.dumps({"text": "y" * 200, "label": 0}) + "\n", "longer than 100 characters")
-        self.assertLess(time.perf_counter() - started, 20)
+        self.assertLess(time.perf_counter() - started, support.time_limit(20))
 
     def test_a_line_separator_inside_a_string_does_not_end_the_row(self):
         with tempfile.TemporaryDirectory() as folder:

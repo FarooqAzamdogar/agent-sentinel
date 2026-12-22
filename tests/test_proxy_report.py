@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from cli_support import SCRIPTED_SERVER
+import support
 from support import (
     EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, after_input, audit_records, child_environment,
     exit_code_with_a_pipe_gone, without_stderr,
@@ -756,7 +757,7 @@ class AStderrThatLetsTheProxyDown(unittest.TestCase):
         process.stdin.close()
         started = time.monotonic()
         self.assertEqual(process.wait(timeout=30), 0)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import weakref
 from unittest import mock
 
 from cli_support import TempFolderTest, run_cli
+import support
 from support import INJECTION
 from agent_sentinel import Firewall, Policy, auditlog, cli_replay, templates
 from agent_sentinel.firewall import MAX_LOGGED_ARGS_CHARS
@@ -507,7 +508,7 @@ class Bounds(ReplayTest):
         self.audit = self.write_log("audit.jsonl", [self.call(number, args) for number in range(8)])
         started = time.monotonic()
         code, data = self.replay_json({"default": "allow"})
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertEqual((code, data["unchanged"]), (0, 8))
 
     def test_no_call_keeps_its_arguments_once_it_is_checked(self):

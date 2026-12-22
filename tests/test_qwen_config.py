@@ -341,7 +341,7 @@ class WhatDoctorSays(QwenHomeTest):
         self.put(self.own_file, json.dumps({"hooks": {"PreToolUse": groups}}))
         started = time.perf_counter()
         self.said(self.doctor(), "warn", "more hook entries than doctor reads")
-        self.assertLess(time.perf_counter() - started, 20)
+        self.assertLess(time.perf_counter() - started, support.time_limit(20))
 
     def test_the_doctor_command_shows_the_section_and_fails_when_hooks_are_off(self):
         self.installed()

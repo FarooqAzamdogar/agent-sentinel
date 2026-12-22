@@ -147,7 +147,7 @@ class JsonWithComments(unittest.TestCase):
                 loads_with_comments(text)
             except ValueError:
                 pass
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
 
     def test_a_comment_inside_a_string_is_text(self):
         self.assertEqual(loads_with_comments('["a // b", "/* c */", "d\\\\", "e\\",]"] // f'),

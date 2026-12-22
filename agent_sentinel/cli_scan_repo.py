@@ -81,6 +81,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -104,7 +105,7 @@ RISK_ADVICE = {
     "low": "little was found; read it when you can",
     "none": "no open finding",
 }
-REPORT_FORMATS = ("json", "sarif", "gitlab", "markdown")
+REPORT_FORMATS = ("json", "sarif", "gitlab", "markdown", "html")
 BASE_VERSION = 1
 MAX_BASE_BYTES = 8 * 1024 * 1024
 MAX_BASE_FINDINGS = 50_000
@@ -168,9 +169,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "when there is one)")
     parser.add_argument("--no-accept", action="store_true",
                         help=f"read no accept file, not even {repo_scan.ACCEPT_FILE} in FOLDER: every finding counts")
-    parser.add_argument("--format", choices=("text", "json", "sarif", "gitlab", "markdown"), default="text",
+    parser.add_argument("--format", choices=("text", "json", "sarif", "gitlab", "markdown", "html"), default="text",
                         help="output format (default text). Use sarif for a SARIF 2.1.0 log, gitlab for a GitLab "
-                             "Code Quality report from the repository root, or markdown for a report to read")
+                             "Code Quality report from the repository root, markdown for a report to read, or "
+                             "html for one page to open in a browser (no script, nothing fetched)")
+    parser.add_argument("--build-files", action="store_true",
+                        help="also report what the project's build files run as a side effect of an everyday "
+                             "command: package.json install scripts, setup.py, $(shell ...) in a Makefile, git "
+                             "hooks kept in the folder, risky submodules (the rules project.*)")
     parser.add_argument("--report", action="append", default=[], metavar="FORMAT=FILE",
                         help="also write a report of this run to a new file FILE, as json, sarif, gitlab or "
                              "markdown; may be given more than once, each with a FILE of its own")
@@ -206,7 +212,7 @@ def run(args: argparse.Namespace) -> int:
             _new_file(option, given)
     base_ids = _read_base(args.base) if args.base is not None else None
     accept_file, accepted, own = (None, [], False) if args.no_accept else _accepted(folder, args.accept_file)
-    scan = repo_scan.scan_repository(folder, accepted)
+    scan = repo_scan.scan_repository(folder, accepted, build_files=args.build_files)
     identities = _identities(scan)
     compared = _Compared.of(scan, identities, base_ids) if base_ids is not None else None
     counted = [finding for finding in scan.open_findings()
@@ -232,6 +238,8 @@ def run(args: argparse.Namespace) -> int:
             return _gitlab_report(scan, by)
         if kind == "sarif":
             return _sarif_text(scan, args, verdict, by, folder, code)
+        if kind == "html":
+            return _html(scan, args, verdict, by)
         return _markdown(scan, args, verdict, by)
 
     # A report that cannot be made (a GitLab report of an incomplete scan) is not written and makes the run
@@ -388,6 +396,75 @@ def _markdown(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, 
     return "\n".join(lines)
 
 
+_HTML_STYLE = """
+body{font:15px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:70rem;padding:0 1rem;color:#1b1f24;background:#fff}
+h1{font-size:1.5rem;margin:0 0 1rem}h2{font-size:1.1rem;margin:1.5rem 0 .5rem}
+.cards{display:flex;flex-wrap:wrap;gap:.75rem;margin:0 0 1rem}
+.card{border:1px solid #d0d7de;border-radius:8px;padding:.6rem .9rem;min-width:9rem}
+.card b{display:block;font-size:1.3rem}.card span{color:#57606a;font-size:.85rem}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #d0d7de;padding:.4rem .6rem;text-align:left;
+vertical-align:top}th{background:#f6f8fa;font-size:.85rem}
+td.file{font-family:ui-monospace,monospace;font-size:.85rem;word-break:break-all}
+.level{border-radius:999px;padding:.1rem .6rem;font-size:.8rem;font-weight:600;white-space:nowrap}
+.high{background:#ffebe9;color:#a40e26}.medium{background:#fff8c5;color:#7d4e00}.low{background:#ddf4ff;color:#0550ae}
+.accepted{opacity:.6}.passed{color:#1a7f37}.failed,.error{color:#a40e26}
+footer{margin-top:2rem;color:#57606a;font-size:.85rem}
+""".strip()
+
+
+def _html_text(text: object, limit: int = 500) -> str:
+    """Text as a browser shows it literally: made printable, cut, and every character of markup escaped."""
+    return html.escape(printable(str(text), limit=limit), quote=True)
+
+
+def _html(scan: repo_scan.RepoScan, args: argparse.Namespace, verdict: str, by: _AcceptedBy) -> str:
+    """One page to open in a browser: the result, the risk score, the counts and a table of the findings.
+
+    Like the Markdown report it names a finding by its rule's summary, never by its message, which can quote
+    the repository. The page holds no script, loads nothing (its policy says so to the browser as well) and
+    every text in it is escaped: a file's name is the only text of the repository in it."""
+    opened = scan.open_findings()
+    levels = Counter(finding.level for finding in opened)
+    cards = [(verdict, "result" + (f" (--fail-on {args.fail_on})" if args.fail_on else ""), verdict),
+             (_risk_said(scan).split(":", 1)[0], "risk score", ""),
+             *((str(levels[level]), f"{level} finding(s)", "") for level in ("high", "medium", "low")),
+             (str(by.count), "accepted", ""), (str(len(scan.files)), "file(s) checked", ""),
+             (str(scan.not_read_count), "not checked", "")]
+    lines = [
+        "<!DOCTYPE html>", '<html lang="en">', "<head>", '<meta charset="utf-8">',
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>agent-sentinel scan-repo</title>", f"<style>{_HTML_STYLE}</style>", "</head>", "<body>",
+        "<h1>agent-sentinel scan-repo</h1>", '<div class="cards">',
+        *(f'<div class="card"><b class="{_html_text(mark)}">{_html_text(value)}</b><span>{_html_text(label)}</span>'
+          "</div>" for value, label, mark in cards),
+        "</div>", f"<p>{_html_text(_risk_said(scan))}</p>",
+    ]
+    if scan.findings:
+        lines += ["<h2>Findings</h2>", "<table>",
+                  "<tr><th>Level</th><th>Rule</th><th>File</th><th>Line</th><th>What it means</th></tr>"]
+        for finding in sorted(scan.findings, key=lambda f: (-SEVERITY_ORDER[f.level], f.file, f.line or 0)):
+            level = _html_text(finding.level)
+            row = '<tr class="accepted">' if finding.accepted else "<tr>"
+            said = level + (" (accepted)" if finding.accepted else "")
+            lines.append(
+                f'{row}<td><span class="level {level}">{said}</span></td><td>{_html_text(finding.rule)}</td>'
+                f'<td class="file">{_html_text(finding.file)}</td>'
+                f'<td>{finding.line if finding.line is not None else ""}</td>'
+                f"<td>{_html_text(_rule_summary(finding.rule))}</td></tr>")
+        lines.append("</table>")
+    if scan.not_read:
+        lines += ["<h2>Not checked</h2>", "<ul>"]
+        lines += [f"<li>{_html_text(skipped.file)}: {_html_text(skipped.why)}</li>" for skipped in scan.not_read]
+        if scan.not_read_count > len(scan.not_read):
+            lines.append(f"<li>and {scan.not_read_count - len(scan.not_read)} more</li>")
+        lines.append("</ul>")
+    if by.count:
+        lines.append(f"<p>{_html_text(by.said()[0].upper() + by.said()[1:] + '.')}</p>")
+    lines += [f"<footer>{_html_text(NOTE)}</footer>", "</body>", "</html>"]
+    return "\n".join(lines)
+
+
 def _identities(scan: repo_scan.RepoScan) -> dict[int, str]:
     """An identity for each finding, by id(): a SHA-256 of its rule, its file, its level, what it says (its
     message, which names no line) and its place among the findings that are alike in all four.
@@ -419,8 +496,9 @@ def _write_base(given: str, scan: repo_scan.RepoScan, identities: dict[int, str]
 
 
 def _read_base(given: str) -> dict[str, tuple[str, str, str]]:
-    """The identities of a base file, each with its rule, its file and that file's SHA-256. Strict: a file that is not exactly what
-    --write-base writes is an error, so that a damaged base is not taken for one without findings."""
+    """The identities of a base file, each with its rule, its file and that file's SHA-256. Strict: a file that
+    is not exactly what --write-base writes is an error, so that a damaged base is not taken for one without
+    findings."""
     shown = printable(given, limit=200)
     try:
         with open(full_path(given), "rb") as handle:

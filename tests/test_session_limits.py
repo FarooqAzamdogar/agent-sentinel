@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from cli_support import TempFolderTest, run_cli
+import support
 from support import ROOT, audit_records
 from test_proxy import Harness, call
 from test_proxy_approvals import FakeApprover, wait_until
@@ -349,7 +350,7 @@ class SessionLimits(unittest.TestCase):
         self.assertEqual((refused.allowed, refused.rule), (False, "limits.max_distinct[0]"))
         started = time.perf_counter()
         self.assertTrue(long_list.check_call("send", {"to": ["a@x.example"] * MAX_LIST_ENTRIES}).allowed)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_arguments_with_keys_that_are_not_text_are_counted_or_refused_never_an_error(self):
         # CORE-4: a library caller can pass keys json.dumps cannot sort or write.

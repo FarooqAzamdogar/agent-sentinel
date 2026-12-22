@@ -514,7 +514,7 @@ class OnePinsFileAndSeveralWriters(WithATemporaryFolder):
         started = time.monotonic()
         with mock.patch.object(pins_module, "LOCK_SECONDS", 0.2), self.assertRaises(OSError) as caught:
             pins.save()
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         self.assertIn("lock", str(caught.exception))
         self.assertFalse(self.pins_file.exists())
         release.set()
@@ -1122,7 +1122,7 @@ class NewEntriesWithheld(WithATemporaryFolder):
         started = time.monotonic()
         with mock.patch.object(pins_module, "MAX_PINS_PER_LIST", 1_000):
             self.assertEqual(listed(h, 1, "tools/list", "tools", [TOOL, *many]), ["search_web"])
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertEqual(len(read_pins_file(pending_path(self.pins_file)).lists["tools"]), 1_000)
 
 

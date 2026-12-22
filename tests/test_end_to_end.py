@@ -35,6 +35,7 @@ from pathlib import Path
 from unittest import mock
 
 from cli_support import run_cli
+import support
 from support import INJECTION, ROOT, audit_records
 from agent_sentinel import (
     BlockedError, FileSessionStore, Firewall, MemorySessionStore, Policy, __version__, claude_sdk_hooks, guard,
@@ -1321,7 +1322,7 @@ class TheProxyInALegacySession(EndToEndTest):
         started = time.monotonic()
         timed_out = proxy.call(3, "send_email", {"to": "slow@example.com"})
         self.assertTrue(timed_out["result"]["isError"])
-        self.assertLess(time.monotonic() - started, 9)  # refused at the timeout, not when the program ended
+        self.assertLess(time.monotonic() - started, support.time_limit(9))  # refused at the timeout, not when the program ended
         self.assertEqual(proxy.stop(), 0)
         asked = [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
         # 0.6: "destinations" too, where the matchers read that the call sends data. 0.6.1: "digest".
@@ -1816,7 +1817,7 @@ class TheProxiesOfOneClient(EndToEndTest):
         self.assertEqual(question["method"], "roots/list")
         started = time.monotonic()
         answer = proxy.reply_to(5)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertEqual(answer["error"]["code"], -32001)
         self.assertRegex(answer["error"]["message"],
                          r"\ABlocked by agent-sentinel: the server did not answer in time, so the request was "
@@ -1869,7 +1870,7 @@ class TheProxiesOfOneClient(EndToEndTest):
         while len(answers) < len(messages):
             message = proxy.next_message()  # fails the test when nothing comes within WAIT seconds
             answers[message["id"]] = message
-        self.assertLess(time.monotonic() - started, WAIT)
+        self.assertLess(time.monotonic() - started, support.time_limit(WAIT))
         sender.join(timeout=WAIT)
         self.assertEqual(sorted(answers), list(range(1, 63)))
         for answer in answers.values():

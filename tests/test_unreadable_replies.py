@@ -10,6 +10,8 @@ import io
 import json
 import time
 import unittest
+
+import support  # noqa: F401  (sets up the import path, and time_limit)
 from unittest import mock
 
 from test_proxy import Harness, call, reply, request
@@ -60,7 +62,7 @@ class ServerRepliesThatCannotBeRead(unittest.TestCase):
         self.assertIn("error", answer)
         started = time.monotonic()
         self.h.from_client(call(7, "read_file", {"path": "a.txt"}))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         # The list could not be checked, so no tool of it is vouched for.
         self.assertEqual(self.h.sent_to_server(), [])
         (refused,) = self.h.sent_to_client()

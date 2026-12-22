@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import support
 from cli_support import SCRIPTED_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
 from agent_sentinel.cli_common import shown_path
 from test_cli_doctor import DoctorTest
@@ -1993,7 +1994,7 @@ class WhereClaudeCodeReadsManagedSettings(TempFolderTest):
         started = time.monotonic()
         for path in ("/mnt/c/" + "Program Files/" * 200_000, "\\??\\" * 200_000, "C:\\" + " .:" * 300_000 + "\\x"):
             control_plane.managed_location(path)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
 
 
 class WhatCanSwitchTheHooksOff(DoctorTest):
@@ -2314,7 +2315,7 @@ class WhatCanSwitchTheHooksOff(DoctorTest):
         self.write("user/.claude/settings.json", {"hooks": {"PreToolUse": groups}})
         started = time.monotonic()
         code, _, text = self.section()
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
         self.assertEqual(code, 0)
         self.assertIn("more hook entries than doctor reads", text)
 
@@ -3183,7 +3184,7 @@ class ClaudeCodesOwnLocks(unittest.TestCase):
                     self.project({"sandbox": "not a table", "permissions": []})]
         started = time.monotonic()
         rows = self.rows(settings)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         self.assertEqual(rows["permissions.deny"][0], "info")
 
 

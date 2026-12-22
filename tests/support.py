@@ -179,3 +179,65 @@ def outcome_within(seconds, action):
     thread.start()
     thread.join(seconds)
     return outcome[0] if outcome else ("waited", None)
+
+
+# ---- time limits ----------------------------------------------------------------------------------------
+#
+# Many tests hold a piece of work to a time limit, so that a pattern that backtracks without end, or a loop
+# that reads its input again and again, fails a test instead of passing slowly. The limits are written for
+# an idle laptop. On a slower machine, or while other test files run beside this one (tests/run_local.py),
+# honest work takes longer, and a fixed limit fails a test for the machine's reason, not the code's.
+# `time_limit(seconds)` gives the limit for this machine at this moment: the written one times how much
+# slower a small fixed piece of work runs here than on the machine the limits were written for. Never less
+# than the written limit, and never more than MAX_TIME_FACTOR times it: work that goes wrong in the way these
+# tests look for takes a hundred times too long, not four.
+# What `_piece_of_work` takes on the machine the limits were written for. Measured on 2026-12-23 against the
+# limits themselves: a machine that takes 0.019 seconds for it needs 3.6 to 4.5 of the 5 seconds the slowest
+# detector case is given, where "well under a second on a laptop" was meant, so the reference is a machine
+# somewhat more than twice as fast.
+REFERENCE_SECONDS = 0.008
+MAX_TIME_FACTOR = 4.0
+TIME_FACTOR_VARIABLE = "AGENT_SENTINEL_TEST_TIME_FACTOR"  # a number to use instead of measuring
+_PIECE_OF_TEXT = "alpha beta gamma delta " * 700
+_PIECE_OF_PATTERN = re.compile(r"(?:[a-z]+ ){3}[a-z]+\d")
+
+
+def _piece_of_work():
+    """Seconds one run of a small fixed piece of work takes now: a pattern over a text, and a sum."""
+    import time
+
+    started = time.perf_counter()
+    for _ in range(3):
+        _PIECE_OF_PATTERN.findall(_PIECE_OF_TEXT)
+        sum(number * number for number in range(10_000))
+    return time.perf_counter() - started
+
+
+def time_factor(measure=_piece_of_work, given=None):
+    """How many times the written limits are stretched here: from 1 to MAX_TIME_FACTOR.
+
+    `given`: the variable's text (default: read from the environment). A number there is used as it is, within
+    the same bounds; anything else is passed over and the machine is measured: the least of three runs, so that
+    one interruption does not count."""
+    text = os.environ.get(TIME_FACTOR_VARIABLE, "") if given is None else given
+    try:
+        factor = float(text)
+    except ValueError:
+        factor = min(measure() for _ in range(3)) / REFERENCE_SECONDS
+    if factor != factor:  # not a number
+        factor = 1.0
+    return min(max(factor, 1.0), MAX_TIME_FACTOR)
+
+
+_MEASURED = [0.0, 0.0]  # the factor, and when it was measured: it is measured again after MEASURE_EVERY seconds
+MEASURE_EVERY = 5.0
+
+
+def time_limit(seconds):
+    """The time limit, in seconds, to hold work to here that an idle laptop is held to `seconds` for."""
+    import time
+
+    now = time.monotonic()
+    if not _MEASURED[0] or now - _MEASURED[1] > MEASURE_EVERY:
+        _MEASURED[:] = [time_factor(), now]
+    return seconds * _MEASURED[0]

@@ -164,7 +164,7 @@ class TheValidator(unittest.TestCase):
             with self.subTest(schema=str(schema)[:60]):
                 started = time.perf_counter()
                 problems = validate(value, schema)
-                self.assertLess(time.perf_counter() - started, 2.0)
+                self.assertLess(time.perf_counter() - started, support.time_limit(2.0))
                 self.assertTrue(problems)
                 self.assertLessEqual(len(problems), schema_check.MAX_PROBLEMS)
         self.assertIn("too large to check", " ".join(validate([0] * 1_000_000, cases[0][1])))
@@ -191,7 +191,7 @@ class TheValidator(unittest.TestCase):
             with self.subTest(label):
                 started = time.perf_counter()
                 problems = validate(value, schema)
-                self.assertLess(time.perf_counter() - started, 2.0)
+                self.assertLess(time.perf_counter() - started, support.time_limit(2.0))
                 self.assertEqual(bool(problems), problem, problems)
         # A short list is read as before, and costs nothing extra.
         self.assertEqual(validate(list(range(100_000)), {"items": {"type": ["integer", "null"]}}), [])
@@ -274,7 +274,7 @@ class RemoteReferences(unittest.TestCase):
         schema = {"items": [{"a": [{}] * 10} for _ in range(20_000)]}
         started = time.perf_counter()
         found = remote_refs({"inputSchema": schema})
-        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2.0))
         self.assertEqual(len(found), 1)
         self.assertIn("too large to look through", found[0])
 

@@ -761,7 +761,7 @@ class TheCommandForReal(unittest.TestCase):
         started = time.monotonic()
         answer = approver.ask(request(), 1)
         self.assertEqual(answer, Answer(False, "no answer within 1 second", timed_out=True))
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
 
     def test_a_program_that_reads_nothing_still_answers(self):
         self.assertTrue(self.program("print('approve')\n").ask(request({"body": "x" * 200_000}), 30).approved)

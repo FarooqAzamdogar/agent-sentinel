@@ -133,7 +133,7 @@ class TheCommandLineOfAHook(unittest.TestCase):
             self.assertFalse(codex_config.is_ours(handler), handler)
         began = time.monotonic()
         codex_config.is_ours(others[-1])
-        self.assertLess(time.monotonic() - began, 2)
+        self.assertLess(time.monotonic() - began, support.time_limit(2))
 
     def test_what_differs_from_what_install_writes_is_named(self):
         entry = codex_config.hook_entry("PreToolUse", POSIX_WORDS, "linux")
@@ -435,7 +435,7 @@ class TheTomlReader(unittest.TestCase):
                 read_toml(text)
             except codex_config.TomlUnreadable:
                 pass
-        self.assertLess(time.monotonic() - began, 5)
+        self.assertLess(time.monotonic() - began, support.time_limit(5))
 
     def test_a_file_that_is_missing_reads_as_empty_and_one_that_cannot_be_read_says_why(self):
         import tempfile

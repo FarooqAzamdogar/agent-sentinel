@@ -16,6 +16,8 @@ import os
 import re
 import time
 import unittest
+
+import support  # noqa: F401  (sets up the import path, and time_limit)
 from unittest import mock
 
 from test_claude_hooks import HOOK_POLICY, REF, HookTest, recorded
@@ -186,7 +188,7 @@ class CleaningMcpContent(HookTest):
                 started = time.monotonic()
                 code, _, _ = self.result(text)
                 self.assertEqual(code, 0)
-                self.assertLess(time.monotonic() - started, 15)
+                self.assertLess(time.monotonic() - started, support.time_limit(15))
 
     def test_an_output_near_the_largest_event_that_needs_cleaning_is_withheld_at_once(self):
         # Checking it, with the more views an escape adds, and its cleaned copy would take about three scans of
@@ -199,7 +201,7 @@ class CleaningMcpContent(HookTest):
                                lambda firewall, *a, **k: checks.append(a) or real(firewall, *a, **k)):
             started = time.monotonic()
             code, answer, _ = self.result(text)
-            self.assertLess(time.monotonic() - started, 15)
+            self.assertLess(time.monotonic() - started, support.time_limit(15))
         self.assertEqual((code, checks), (0, []))
         self.assertRegex(answer["reason"], BLOCKED + "what the tool returned could not be checked " + REF)
         record = self.records()[-1]
@@ -569,7 +571,7 @@ class ConfigChanges(HookTest):
                 self.settings.write_bytes(content)
                 started = time.monotonic()
                 self.assertEqual(self.change()[:2], (0, None))
-                self.assertLess(time.monotonic() - started, 3)
+                self.assertLess(time.monotonic() - started, support.time_limit(3))
                 self.assertIn("which top-level keys changed is not known", self.last()["reason"])
 
 
@@ -689,7 +691,7 @@ class ReviewOfTheHookEvents(HookTest):
         text = f"{ESC}[1m" + "The quick brown fox jumps over the lazy dog near the river bank. " * 16_000
         started = time.monotonic()
         code, answer, _ = self.hook(recorded("post_tool_use_mcp.json", tool_response=[{"type": "text", "text": text}]))
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertEqual(code, 0)
         self.assertNotIn(ESC, answer["hookSpecificOutput"]["updatedMCPToolOutput"][0]["text"])
 
@@ -919,7 +921,7 @@ class WhereAnMcpServerComesFrom(NewEventTest):
         began = time.monotonic()
         for source in ("u" * 1_000_000, "user" + "-" * 1_000_000 + "!", ["user"] * 100_000):
             self.assertEqual(self.decision(self.call({"name": "mail", "source": source})[1])[0], "deny")
-        self.assertLess(time.monotonic() - began, 5)
+        self.assertLess(time.monotonic() - began, support.time_limit(5))
 
 
 # ---- a command that runs while a skill loads (0.7): PreSkillShellCommand --------------------------------
@@ -1328,7 +1330,7 @@ class EventsOfAnotherHost(HookTest):
                  "tool_input": {"command": "x" * 4_000_000}}
         started = time.monotonic()
         self.assert_refused_with_exit_code_2(event)
-        self.assertLess(time.monotonic() - started, 10.0)
+        self.assertLess(time.monotonic() - started, support.time_limit(10.0))
 
 
 def claude_hooks_events():

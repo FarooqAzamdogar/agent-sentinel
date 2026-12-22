@@ -10,6 +10,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import support
 from cli_support import TempFolderTest
 from agent_sentinel import auditlog
 from agent_sentinel.auditlog import RecordFilter, glob_matches, iter_lines, parse_record, parse_when, record_time
@@ -34,7 +35,7 @@ class Records(unittest.TestCase):
     def test_a_huge_number_is_refused_quickly_on_every_python(self):
         started = time.perf_counter()
         self.assertIsNone(parse_record(b'{"n": ' + b"9" * 3_000_000 + b"}"))
-        self.assertLess(time.perf_counter() - started, 2)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
 
 class Times(unittest.TestCase):
@@ -110,7 +111,7 @@ class Names(unittest.TestCase):
     def test_a_long_hostile_name_is_matched_quickly(self):
         started = time.perf_counter()
         glob_matches("*_a_*_b_*_c_*", "_a_" * 200_000)
-        self.assertLess(time.perf_counter() - started, 1)
+        self.assertLess(time.perf_counter() - started, support.time_limit(1))
 
 
 class Filters(unittest.TestCase):
@@ -301,7 +302,7 @@ class AWritersLock(TempFolderTest):
             started = time.monotonic()
             with self.assertRaises(PermissionError) as raised:
                 auditlog._despite_lock(read, "audit.jsonl")
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         self.assertIn("a writer held the log's lock", raised.exception.strerror)
         self.assertEqual(raised.exception.filename, "audit.jsonl")
 

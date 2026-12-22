@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import INJECTION, POLICY, audit_records
 from test_proxy import Harness, call, initialize, reply, request
 from agent_sentinel import Firewall, Policy, mcp_proxy
@@ -105,7 +106,7 @@ class Icons(unittest.TestCase):
         self.assertEqual(protocol.clean_icons([{"src": too_big}])[0], [])
         self.assertEqual(len(protocol.clean_icons([{"src": just_fits}] * protocol.MAX_ICONS)[0]), protocol.MAX_ICONS)
         self.assertEqual(protocol.clean_icons([{"src": just_fits[:-1] + "!"}])[0], [])
-        self.assertLess(time.perf_counter() - started, 2)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
     def test_the_entry_stays_when_its_icons_are_dropped(self):
         h = Harness()
@@ -182,7 +183,7 @@ class NamingRules(unittest.TestCase):
         for name in ("ﷺ" * 256, "a" + "́" * 255, "​" * 256):
             protocol.name_skeleton(name)
             protocol.tool_name_problem(name)
-        self.assertLess(time.perf_counter() - started, 1)
+        self.assertLess(time.perf_counter() - started, support.time_limit(1))
 
 
 class ToolNames(WithAnAuditLog):

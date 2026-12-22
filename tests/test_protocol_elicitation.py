@@ -13,6 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
+import support
 from support import POLICY, audit_records
 from test_proxy import Harness, call, request
 from test_protocol import input_required, modern_call
@@ -128,7 +129,7 @@ class Forms(unittest.TestCase):
         started = time.perf_counter()
         for _ in range(16):  # as many such fields as a form may have
             review_request(form(**fields), None)
-        self.assertLess(time.perf_counter() - started, 3)
+        self.assertLess(time.perf_counter() - started, support.time_limit(3))
 
     def test_a_label_that_grows_too_much_when_normalised_is_refused_quickly(self):
         # U+FDFA becomes 18 characters under NFKC: a form full of it used to take seconds to read.
@@ -137,7 +138,7 @@ class Forms(unittest.TestCase):
         for _ in range(elicitation.MAX_FORM_FIELDS):
             with self.assertRaises(ShapeError):
                 review_request(form(f=text_field(title=label, description=label)), None)
-        self.assertLess(time.perf_counter() - started, 3)
+        self.assertLess(time.perf_counter() - started, support.time_limit(3))
         # A little growth is ordinary: a ligature, a circled digit, a squared word.
         self.assertIsNone(review_request(form(f=text_field(title="㍿ ﬁle ①")), None).refusal)
 
@@ -470,7 +471,7 @@ class Links(unittest.TestCase):
         for name, text in cases.items():
             with self.subTest(name):
                 elicitation.link_refusal(text, "the message")
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 # ---- in the proxy ---------------------------------------------------------------------------------

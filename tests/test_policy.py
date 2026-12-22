@@ -4,6 +4,7 @@ import time
 import unittest
 from pathlib import Path
 
+import support
 from support import POLICY
 from agent_sentinel import Policy, PolicyError
 from agent_sentinel.matchers import OneOfMatcher
@@ -148,7 +149,7 @@ class GlobSyntax(unittest.TestCase):
         name = "_a_" * 200_000
         started = time.perf_counter()
         self.assertEqual(policy.evaluate(name, {}).action, "block")
-        self.assertLess(time.perf_counter() - started, 2)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
 
 class DenyArgs(unittest.TestCase):
@@ -291,7 +292,7 @@ class PercentEncodedDenyValues(unittest.TestCase):
         started = time.perf_counter()
         for text in ("%" * 300_000, "%zz" * 100_000, "%25" * 100_000, "%" + "25" * 150_000):
             POLICY.evaluate("search_web", {"q": text})
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_a_long_value_whose_ascii_and_other_letters_alternate_is_decoded_quickly(self):
         # urllib.parse.unquote is many times slower on this shape; every deny rule decodes the value again.
@@ -300,7 +301,7 @@ class PercentEncodedDenyValues(unittest.TestCase):
         })
         started = time.perf_counter()
         self.assertEqual(policy.evaluate("search_web", {"q": "aé" * 250_000 + "%252541"}).action, "allow")
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_named_deny_argument_is_decoded_too(self):
         policy = rules({"read": {"action": "allow", "deny_args": [{"arg": "path", "pattern": "private/"}]}})
@@ -684,7 +685,7 @@ class Warnings(unittest.TestCase):
                 "flows": [{"after": ["untrusted", "private"], "then": "sink", "action": "block"}]}
         started = time.perf_counter()
         warnings = Policy.from_dict(data).warnings()
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         # What the warnings say is unchanged: each exact rule is told that it replaces its wildcard's allow_args.
         self.assertEqual(len(warnings), 6000)
         self.assertIn("tools.srv7_tool307: this exact rule replaces the allow_args of the wildcard rule 'srv7_*'",

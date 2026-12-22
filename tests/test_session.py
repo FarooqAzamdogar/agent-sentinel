@@ -726,7 +726,7 @@ class CandidateValues(unittest.TestCase):
                 started = time.perf_counter()
                 values_of(text)
                 session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS])
-                self.assertLess(time.perf_counter() - started, 10)
+                self.assertLess(time.perf_counter() - started, support.time_limit(10))
 
     def test_an_argument_is_read_at_any_depth_in_keys_strings_and_numbers(self):
         self.assertEqual(session.argument_values({"to": ["Bob <bob@x.example>"]}), {"bob@x.example"})
@@ -758,7 +758,7 @@ class CandidateValues(unittest.TestCase):
                 started = time.perf_counter()
                 values_of(text)
                 session.argument_values(text[:session.MAX_PROVENANCE_ARGUMENT_CHARS])
-                self.assertLess(time.perf_counter() - started, 10)
+                self.assertLess(time.perf_counter() - started, support.time_limit(10))
 
 
 class ProvenanceInTheStores(FileStoreSetup):

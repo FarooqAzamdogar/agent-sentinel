@@ -246,6 +246,7 @@ MARKETPLACE = "marketplace"  # a list of plugins and where each is fetched from 
 SERVER_MANIFEST = "server-manifest"  # an MCP server's manifest for the MCP registry (_check_server_manifest)
 WORKFLOW = "workflow"  # a GitHub Actions workflow that runs a coding agent (_check_workflow): no agent file
 DEVCONTAINER = "devcontainer"  # a dev container's configuration (_check_devcontainer): the commands it runs
+BUILD = "build"  # a build file of the project (project_runs.py): read only when the caller asks for them
 ENVRC = "envrc"  # direnv's .envrc, a shell script run on entering the folder: reported, not read
 # A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
 # becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
@@ -258,7 +259,8 @@ KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and set
              MARKETPLACE: "a plugin marketplace", SERVER_MANIFEST: "an MCP server's registry manifest",
              EXTENSION: "a GitHub Copilot CLI extension",
              WORKFLOW: "a GitHub Actions workflow that runs a coding agent",
-             DEVCONTAINER: "a dev container's configuration", ENVRC: "direnv's script of the folder"}
+             DEVCONTAINER: "a dev container's configuration", ENVRC: "direnv's script of the folder",
+             BUILD: "a build file of the project"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
 # --chat-history-file and --input-history-file); SpecStory's folder ("SpecStory saves it to .specstory/history/
@@ -759,7 +761,17 @@ TEXT_RULES = "text."  # "text.<detector rule>": one id per rule of detector.py
 COMMAND_RULES = "command."  # "command.<class>": one id per class of commands.py, and "command.unreadable"
 CODE_RULES = "codeblock."  # what a command written in a shell block of an instruction file or a skill does
 DOWNLOAD_RUN = "download-run"
+BUILD_RULES = "project."  # what a project's build files run (project_runs.py): found only with build_files=True
 RULES: tuple[Rule, ...] = (
+    Rule("project.install-script", "medium", "a package.json script that the package manager runs by itself at "
+                                             "install"),
+    Rule("project.setup-script", "low", "a setup.py, which pip runs as a program when the folder is installed"),
+    Rule("project.make-shell", "medium", "a Makefile command that make runs while it reads the file, whatever "
+                                         "target is asked for"),
+    Rule("project.git-hook", None, "a git hook kept in the folder, which runs at a git command once the hooks are "
+                                   "installed"),
+    Rule("project.submodule", None, "a submodule whose address or update setting makes git run a program or read "
+                                    "a local path"),
     Rule(TEXT_RULES + "*", None, "the detector's pattern rules found this in text the agent is given"),
     Rule("hook.runs-program", "medium", "this file runs a program when the agent starts or acts (a hook)"),
     # High: such a hook answers for the person, for every call it is installed for.
@@ -1839,9 +1851,11 @@ def _looks_binary(data: bytes) -> bool:
 # ---- the scan --------------------------------------------------------------------------------------------
 
 def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
-                    today: datetime.date | None = None) -> RepoScan:
+                    today: datetime.date | None = None, build_files: bool = False) -> RepoScan:
     """Find the agent files of `folder` and check each (see the module docstring). Never raises for what it finds.
-    `today` is the day the accept file's "expires" dates are compared with (default: today in UTC)."""
+    `today` is the day the accept file's "expires" dates are compared with (default: today in UTC).
+    `build_files`: also report what the project's build files run as a side effect of an everyday command (the
+    rules "project.*", project_runs.py). They are no agent files, so they are read only when asked for."""
     run = _Run(str(folder))
     read = 0
     extensions: dict[tuple[str, ...], tuple[str, ...]] = {}  # the entry files of each extension's folder
@@ -1935,9 +1949,93 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             _check_frontmatter(run, parts, data)
     _check_programs(run)
     _check_plugin_bins(run)
+    if build_files:
+        _add_build_files(run)
     if accepted:
         apply_accepted(run.scan, accepted, today)
     return run.scan
+
+
+MAX_BUILD_SCRIPTS = 32  # scripts read for one folder's build files
+MAX_BUILD_SCRIPT_COMMANDS = 2_000  # command lines read of one script
+_SHELL_SCRIPT_ENDINGS = (".sh", ".bash", ".zsh")
+_SHELL_SHEBANG = re.compile(r"#![^\n]*\b(?:ba|z|da|k)?sh\b")
+
+
+def _check_build_script(run: _Run, path: str, shell: bool) -> None:
+    """A script a build file runs, read as shell command lines when it is a shell script: by its ending, by its
+    first line, or because the caller says so. One finding of a rule a script, at the first line that has it.
+    A link, a file outside the folder and a script in another language are not read."""
+    if not clients.inside_folder(path, run.real_root) or os.path.islink(path) or not os.path.isfile(path):
+        return
+    try:
+        with open(path, "rb") as file:
+            data = file.read(MAX_HOOK_SCRIPT_BYTES)
+    except OSError:
+        return
+    text = data.decode("utf-8", "replace")
+    first = text.split("\n", 1)[0]
+    if first.startswith("#!"):
+        shell = _SHELL_SHEBANG.match(first) is not None
+    elif not shell:
+        shell = path.lower().endswith(_SHELL_SCRIPT_ENDINGS)
+    if not shell:
+        return
+    parts = tuple(os.path.relpath(path, run.real_root).replace("\\", "/").split("/"))
+    shown = _shown_path(parts)
+    scan = run.scan
+    if all(file != shown for file, _, _ in scan.files):
+        scan.files.append((shown, BUILD, hashlib.sha256(data).hexdigest()))
+    reported: set[str] = set()
+    body = list(enumerate(text.split("\n"), 1))
+    for count, (number, line) in enumerate(_block_commands("bash", False, body)):
+        if count >= MAX_BUILD_SCRIPT_COMMANDS:
+            run.not_read(parts, f"it holds more than {MAX_BUILD_SCRIPT_COMMANDS} command lines, so only part of it "
+                                "was checked")
+            break
+        before = len(scan.findings)
+        _check_command(run, parts, line, "bash", number)
+        fresh = [finding for finding in scan.findings[before:] if finding.rule not in reported]
+        reported.update(finding.rule for finding in fresh)
+        scan.findings[before:] = fresh
+
+
+def _add_build_files(run: _Run) -> None:
+    """Add what the project's build files run (project_runs.find) to the scan: its findings, each file with its
+    SHA-256 unless the scan read it already as an agent file, and what could not be read."""
+    from . import project_runs  # it imports this module
+
+    found = project_runs.find(run.root)
+    scan = run.scan
+    scan.findings += [Finding(runs.rule, runs.level, runs.message, printable(runs.file, limit=MAX_PATH_CHARS),
+                              runs.line) for runs in found.runs]
+    read = {file for file, _, _ in scan.files}
+    scan.files += [(printable(file, limit=MAX_PATH_CHARS), BUILD, digest) for file, digest in found.digests.items()
+                   if file not in read]
+    # What each command does, by the command reader; then the shell scripts of the folder the commands name,
+    # and husky's scripts, command line by command line. A script in another language is not read.
+    scripts: dict[str, bool] = {}  # real path -> whether it is a shell script whatever its name (husky's are)
+    for runs in found.runs:
+        parts = tuple(runs.file.split("/"))
+        if runs.script:
+            scripts[os.path.realpath(os.path.join(run.root, *parts))] = True
+        if runs.command is None:
+            continue
+        _check_command(run, parts, runs.command, "bash", runs.line)
+        for words in _hook_words(runs.command):
+            for path in repository_programs(words, run.real_root, parts[:-1]):
+                scripts.setdefault(os.path.realpath(path), False)
+    for number, (path, shell) in enumerate(sorted(scripts.items())):
+        if number >= MAX_BUILD_SCRIPTS:
+            scan.not_read.append(NotRead(".", f"the build files name more than {MAX_BUILD_SCRIPTS} scripts, so the "
+                                              "rest were not read"))
+            scan.not_read_count += 1
+            break
+        _check_build_script(run, path, shell)
+    room = max(MAX_NAMED - len(scan.not_read), 0)
+    scan.not_read += [NotRead(printable(skipped.file, limit=MAX_PATH_CHARS), skipped.why)
+                      for skipped in found.not_read[:room]]
+    scan.not_read_count += found.not_read_count
 
 
 def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:

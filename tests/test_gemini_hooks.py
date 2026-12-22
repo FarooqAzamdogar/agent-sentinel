@@ -324,7 +324,7 @@ class ReadingThePayload(GeminiTest):
         started = time.perf_counter()
         for event in events:
             gemini_hooks.read_event(json.dumps(event).encode())
-        self.assertLess(time.perf_counter() - started, TIME_LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(TIME_LIMIT_SECONDS))
 
     def test_the_url_pattern_reads_a_large_hostile_prompt_quickly(self):
         pattern = re.compile(templates.LOCAL_URL_IN_TEXT, re.IGNORECASE)  # as the policy's pattern matcher compiles it
@@ -334,7 +334,7 @@ class ReadingThePayload(GeminiTest):
         started = time.perf_counter()
         for text in texts:
             pattern.search(text)
-        self.assertLess(time.perf_counter() - started, TIME_LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(TIME_LIMIT_SECONDS))
 
 
 class WhatACallReturned(GeminiTest):

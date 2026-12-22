@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import INJECTION, POLICY, audit_records, without_ref
 from test_approvers import write_program
 from test_proxy import Harness, call, initialize, reply, request, text_result
@@ -688,7 +689,7 @@ class AskingThroughTheClient(ApprovalTest):
         h.from_client({"jsonrpc": "2.0", "method": "notifications/cancelled",
                        "params": {"requestId": question["id"], "reason": "the user closed the form"}})
         to_server, (refusal,) = self.settled(h)  # the refusal only: a question the client ended is not withdrawn
-        self.assertLess(time.monotonic() - asked_at, 5)
+        self.assertLess(time.monotonic() - asked_at, support.time_limit(5))
         self.assertEqual(to_server, [])
         self.assertTrue(refusal["result"]["isError"])
         (answered,) = [r for r in read_audit(self.audit) if r["event"] == "approval"]

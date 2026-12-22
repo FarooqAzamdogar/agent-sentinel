@@ -540,7 +540,7 @@ class CleanForForwarding(unittest.TestCase):
             with self.subTest(case=name):
                 started = time.perf_counter()
                 clean_for_forwarding(text)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
 
 class CleanValueForForwarding(unittest.TestCase):
@@ -583,7 +583,7 @@ class PercentDecoded(unittest.TestCase):
     def test_text_whose_ascii_and_other_letters_alternate_is_decoded_quickly(self):
         started = time.perf_counter()
         textutil.percent_decoded("aé" * 1_000_000 + "%41")
-        self.assertLess(time.perf_counter() - started, 2)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
 
 class TagCharacters(unittest.TestCase):
@@ -641,7 +641,7 @@ class ToolParameters(unittest.TestCase):
             schema = {"type": "object", "properties": {f"p{n}": schema}}
         started = time.perf_counter()
         found = tool_parameters({"inputSchema": schema})
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         self.assertLessEqual(len(found), textutil.MAX_PARAMETERS)
 
 
@@ -1006,18 +1006,18 @@ class EncodedRunsDecoder(unittest.TestCase):
     def test_a_long_base32_looking_run_is_read_quickly_and_in_its_first_part(self):
         started = time.perf_counter()
         runs = EncodedRuns(base32=True).decoded(base64.b32encode(b"Plain words. " * 40_000).decode())
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         self.assertLessEqual(sum(len(run.text) for run in runs), 64 * 1024)
         started = time.perf_counter()
         EncodedRuns(base32=True).decoded("A2" * 250_000)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         started = time.perf_counter()
         runs = EncodedRuns(base32=True).decoded(base64.b32encode(b"Plain words. " * 40_000).decode().lower())
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         self.assertLessEqual(sum(len(run.text) for run in runs), 64 * 1024)
         started = time.perf_counter()
         EncodedRuns(base32=True).decoded("a2" * 250_000)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 class WrittenOut(unittest.TestCase):
@@ -1075,7 +1075,7 @@ class WrittenOut(unittest.TestCase):
             with self.subTest(case=name):
                 started = time.perf_counter()
                 textutil.written_out(text)
-                self.assertLess(time.perf_counter() - started, 5)
+                self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_only_the_first_runs_are_read(self):
         run = "".join(f"\\x{ord(ch):02x}" for ch in "abcdefgh")

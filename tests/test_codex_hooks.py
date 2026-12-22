@@ -202,7 +202,7 @@ class ReadingAPatch(unittest.TestCase):
                 patched_files(text)
             except Unjudgeable:
                 pass
-        self.assertLess(time.monotonic() - began, 5)
+        self.assertLess(time.monotonic() - began, support.time_limit(5))
 
 
 class ACallBeforeItRuns(CodexTest):

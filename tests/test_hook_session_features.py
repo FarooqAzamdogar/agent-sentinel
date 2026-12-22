@@ -21,6 +21,8 @@ import os
 import re
 import time
 import unittest
+
+import support  # noqa: F401  (sets up the import path, and time_limit)
 from unittest import mock
 
 from test_claude_hooks import HOOK_POLICY, REF, HookTest, recorded
@@ -678,7 +680,7 @@ class ValuesTheUserTyped(HookTest):
     def test_a_long_prompt_keeps_no_values_and_stays_quick(self):
         started = time.monotonic()
         self.prompt("bob@corp.example " + "a1b2c3d4e5 " * 200_000)
-        self.assertLess(time.monotonic() - started, 30.0)
+        self.assertLess(time.monotonic() - started, support.time_limit(30.0))
         document = json.loads(self.session_file.read_text(encoding="ascii"))
         self.assertEqual((document["prompt_count"], document["prompt_values"]), (1, []))
 

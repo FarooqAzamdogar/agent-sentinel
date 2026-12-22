@@ -62,7 +62,7 @@ class SeedPhrases(unittest.TestCase):
         for text in ("abandon ability " * 60_000, ("abandon " * 24 + "x ") * 8_000, "zoo " * 200_000):
             started = time.perf_counter()
             wallets.seed_phrases(text)
-            self.assertLess(time.perf_counter() - started, 5)
+            self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 class Base58Keys(unittest.TestCase):

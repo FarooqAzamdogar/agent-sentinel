@@ -16,6 +16,7 @@ from collections import Counter
 from unittest import mock
 
 from cli_support import IsolatedHomeTest
+import support
 from support import INJECTION
 from agent_sentinel import advisories, clients, commands, control_plane, doctor_baseline, repo_scan
 from agent_sentinel.detector import SEVERITY_ORDER
@@ -576,7 +577,7 @@ class Skills(RepositoryTest):
             self.put(f"p/lib/f{number:04}.bin", b"MZ" + bytes(range(256)) * 15)
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
         self.assertEqual(len(scan.findings), 1_500)  # each a DOS program; the manifest names nothing that runs
 
     def test_an_mcp_configuration_inside_a_skill_is_still_read_as_one(self):
@@ -765,7 +766,7 @@ class ShellBlocks(RepositoryTest):
         self.put("kit/b.md", "```bash\n" + 'eval "$(a' + " b" * 4000 + "\n")
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertIn("AGENTS.md", [skipped.file for skipped in scan.not_read])
 
 
@@ -989,7 +990,7 @@ class GitConfiguration(RepositoryTest):
         self.put(f".git/modules/{deep}/config", "[core]\n\tpager = ./p\n")
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertLess(len(scan.findings), repo_scan.MAX_SUBMODULE_FOLDERS)
         self.assertTrue(scan.not_read)
         self.assertIn("past the limit of", scan.not_read[0].why)
@@ -1007,7 +1008,7 @@ class GitConfiguration(RepositoryTest):
         self.put(".git/modules/wide/logs/HEAD", "")
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertLess(len(scan.findings), repo_scan.MAX_SUBMODULE_FOLDERS)
         self.assertNotIn(f".git/modules/{deep}/config", [finding.file for finding in scan.findings])
         self.assertTrue(scan.not_read)
@@ -1093,7 +1094,7 @@ class GitConfiguration(RepositoryTest):
             self.put(f".git/worktrees/w{number:04}/config.worktree", "[core]\n\tpager = ./p\n")
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertEqual(len(scan.findings), repo_scan.MAX_WORKTREE_FOLDERS)
         self.assertEqual([skipped.file for skipped in scan.not_read], [".git/worktrees"])
         self.assertIn("past the limit of", scan.not_read[0].why)
@@ -1175,7 +1176,7 @@ class GitConfiguration(RepositoryTest):
         self.put("c/.git/config", "[core]\n\tpager = " + " " * 900_000 + "#" + "\\" * 50_000 + "\n")
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertEqual(sorted(skipped.file for skipped in scan.not_read), ["a/.git/config", "b/.git/config"])
         self.assertEqual(len([finding for finding in scan.findings if finding.file == "a/.git/config"]),
                          repo_scan.MAX_GIT_ENTRIES)
@@ -1422,7 +1423,7 @@ class HookAndSettingsFiles(RepositoryTest):
                                                              for name in repo_scan.PERMISSION_LISTS}})
         start = time.monotonic()
         found = self.scan().findings
-        self.assertLess(time.monotonic() - start, 10)
+        self.assertLess(time.monotonic() - start, support.time_limit(10))
         self.assertIn("setting.secret-in-file", {finding.rule for finding in found})
 
     def test_which_variables_redirect_the_agent(self):
@@ -1608,7 +1609,7 @@ class HookAndSettingsFiles(RepositoryTest):
         self.put("wide/.vscode/settings.json", json.dumps({
             "chat.tools.terminal.autoApprove": {f"command {number}" + chr(0x202e): True for number in range(30_000)}}))
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 60)
+        self.assertLess(time.monotonic() - started, support.time_limit(60))
         why = {skipped.file: skipped.why for skipped in scan.not_read}
         self.assertIn(f"more than {repo_scan.MAX_JSON_NODES} values", why[".vscode/settings.json"])
         self.assertIn(f"more than {repo_scan.MAX_TASKS} tasks", why[".vscode/tasks.json"])
@@ -1800,7 +1801,7 @@ class HookAndSettingsFiles(RepositoryTest):
             {"command": "echo " + "decision\\\"" * 100_000 + ":allow"}]}]}})
         started = time.monotonic()
         self.scan()
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
 
     def test_a_codex_config_toml_is_reported_as_not_read_and_says_when_it_holds_hooks(self):
         self.put(".codex/config.toml", "model = \"x\"\n\n[[hooks.PreToolUse]]\nmatcher = \"^Bash$\"\n\n"
@@ -2176,7 +2177,7 @@ class TomlConfigurations(RepositoryTest):
         self.put(".grok/config.toml", "[permission]\nallow = [" + '"Bash(x)", ' * 20_000 + "]\n")
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertNotIn("toml.setting", {finding.rule for finding in scan.findings})
 
 
@@ -2385,7 +2386,7 @@ class Frontmatter(RepositoryTest):
         self.put(".claude/skills/load/SKILL.md", "!`x` " * 20_000)
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertTrue({".claude/skills/deep/SKILL.md", ".claude/skills/nest/SKILL.md"}
                         <= {skipped.file for skipped in scan.not_read})
 
@@ -2783,7 +2784,7 @@ class CommentsAndReferences(RepositoryTest):
         self.put("b/.vscode/mcp.json", "{\"servers\": {}, " + "/*" * 400_000)
         started = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
         self.assertEqual(scan.not_read_count, 2)
 
     def test_a_value_that_is_only_a_reference_is_no_secret_in_the_file(self):
@@ -2879,7 +2880,7 @@ class ChatLogs(RepositoryTest):
             for number in range(8):
                 self.put(f".specstory/history/{number}.md", self.LOG)
             scan = self.scan()
-        self.assertLess(time.monotonic() - started, 60)
+        self.assertLess(time.monotonic() - started, support.time_limit(60))
         # No log is a file not checked: each is reported, and its finding says what of it was not read.
         self.assertEqual(scan.not_read, [])
         said = {finding.file: finding.message for finding in scan.findings if finding.rule == "file.chat-log"}
@@ -3224,7 +3225,7 @@ class BoundedAndSafe(RepositoryTest):
                                               for n in range(40)}})
         start = time.monotonic()
         scan = self.scan()
-        self.assertLess(time.monotonic() - start, 15)
+        self.assertLess(time.monotonic() - start, support.time_limit(15))
         found = Counter(finding.rule for finding in scan.findings)
         self.assertEqual((found["mcp.unpinned-package"], found["hook.runs-program"]), (40, 400))
 
@@ -3751,7 +3752,7 @@ class PackageManagerConfigurations(RepositoryTest):
         self.put(".yarnrc.yml", "yarnPath: " + "\\" * 500_000)
         self.put("uv.toml", "url = " + "\"http://" * 100_000)
         scan = self.scan()
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertIn("more than 10000 lines", " ".join(skipped.why for skipped in scan.not_read))
         for finding in scan.findings:
             self.assertTrue(finding.message.isprintable())

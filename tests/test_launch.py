@@ -144,7 +144,7 @@ class TheOtherRisks(unittest.TestCase):
             found = launch_risks(words, user_home=HOME)
             runner_package(words)
             launch_identity("C:/x/" + words[0], words)
-            self.assertLess(time.perf_counter() - started, 2)
+            self.assertLess(time.perf_counter() - started, support.time_limit(2))
             # and where the reading stopped short, the risks say so
             self.assertTrue([risk for risk in found if "only part of it was checked" in risk
                              or "only its start was checked" in risk], found)
@@ -156,7 +156,7 @@ class TheOtherRisks(unittest.TestCase):
                       ["node", "x.js"] + ["é" * 1000 + "a" * 1000] * 200):
             started = time.perf_counter()
             lines = launch_lines(words)
-            self.assertLess(time.perf_counter() - started, 3)
+            self.assertLess(time.perf_counter() - started, support.time_limit(3))
             self.assertTrue(lines[-1].text.endswith(full_command(words[-1:])))  # in full, never cut short
         from agent_sentinel.cli_common import shell_line
         from agent_sentinel.leaks import redact
@@ -218,7 +218,7 @@ class TheOtherRisks(unittest.TestCase):
         words += ["--header-command", "echo $(echo $(echo " + "a" * 7000 + "))"] * 1000
         started = time.perf_counter()
         found = risks(*words)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
         self.assertTrue(any(risk.startswith("has mcp-remote run a program") for risk in found))
         self.assertTrue(found[0].startswith("is longer than this check reads"))  # only some of them were read
         two = risks("npx", "-y", "mcp-remote", "https://x.example/mcp", "--header-command", "a", "--header-command",
@@ -537,7 +537,7 @@ class OtherSpellings(unittest.TestCase):
             launch_risks(words, user_home=HOME)
             launch.runner_packages(words)
             launch_identity("C:/x/" + words[0], words)
-            self.assertLess(time.perf_counter() - started, 2)
+            self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
 
 class ListeningAndMounts(unittest.TestCase):
@@ -649,7 +649,7 @@ class ListeningAndMounts(unittest.TestCase):
                       ["env"] + ["HOST=" + ":" * 100_000] * 60 + ["node"]):
             started = time.perf_counter()
             launch_risks(words, user_home=HOME)
-            self.assertLess(time.perf_counter() - started, 2)
+            self.assertLess(time.perf_counter() - started, support.time_limit(2))
 
 
 class ScriptsPastTheirOptions(unittest.TestCase):
@@ -1101,7 +1101,7 @@ class TheVersionsAnEntryCounts(unittest.TestCase):
                     self.assertIn("pins a version that could not be compared", text)
             for version in ("1." + "9" * 100_000 + ".0", "0.0.1" + "-x" * 100_000, "2026.8.31" + "+b" * 100_000):
                 advisory_findings(runner_package(["npx", "-y", f"{name}@{version}"]))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
 
 class TheListAsItStands(unittest.TestCase):
@@ -1655,7 +1655,7 @@ class SecretsInWhatIsQuoted(unittest.TestCase):
         for text in ("://" * 400_000, "a://" + "b" * 1_000_000, "x://u:" + "p" * 600 + "@h " * 2000,
                      ("https://user:pw@h.example/" + "a" * 50 + " ") * 20_000):
             launch.masked(text)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
 
 class ContainerOptionsWrittenTogether(unittest.TestCase):
@@ -1714,7 +1714,7 @@ class LongerThanTheBounds(unittest.TestCase):
             with self.subTest(words=words[:3], count=len(words)):
                 found = launch_risks(words, user_home=HOME)
                 self.assertIn(self.PART, found[0], found)  # first: never among the risks left out
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
     def test_an_ordinary_command_is_not_called_too_long(self):
         for words in (["npx", "-y", "mcp-remote@0.1.16", "https://x.example/mcp"],
@@ -1798,7 +1798,7 @@ class ArgumentsThatHideTheirEnd(unittest.TestCase):
             found = self.padded(*words)
             self.assertEqual(len(found), 1)
             self.assertLess(len(found[0]), 2000)  # 120 characters quoted, each at most 10 as an escape
-        self.assertLess(time.perf_counter() - started, 3)
+        self.assertLess(time.perf_counter() - started, support.time_limit(3))
 
     def test_doctor_names_it_beside_the_full_command(self):
         from agent_sentinel.cli_doctor import launch_lines
@@ -1993,7 +1993,7 @@ class PinsSpelledAsTheirRegistryAllows(unittest.TestCase):
                      "mcp-server-git==1.0+" + "a." * 50_000, "mcp-server-git==1" + ".1" * 50_000):
             advisory_findings(runner_package(["uvx", spec]))
             version_before(spec.split("==")[1], "2026.11.27", advisories.PYPI)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
 
 class MoreCodeOnTheCommandLine(unittest.TestCase):
@@ -2200,7 +2200,7 @@ class WhatAnEntrySwitchesOff(unittest.TestCase):
         launch.loading_env({"env": {"NODE_OPTIONS": "--no-warnings " * 200_000}})
         launch.sandbox_off(["node", "s.js", *["--no-sandbox=" + "x" * 1000] * 5000])
         launch.skipped_questions({"autoApprove": ["t"] * 1_000_000})
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
 
 class OtherRegistries(unittest.TestCase):
@@ -2301,7 +2301,7 @@ class OtherRegistries(unittest.TestCase):
         variables = {f"V{number}": "x" for number in range(launch.MAX_ENTRY_VARIABLES)}
         variables["UV_INDEX_URL"] = "http://late.example"  # past the bound: loading_env says the bound is passed
         self.assertEqual(launch.other_registries({"env": variables}, []), [])
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
 
 class MoreRegistriesAndNpmPrograms(unittest.TestCase):

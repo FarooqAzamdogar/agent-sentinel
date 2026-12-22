@@ -703,21 +703,21 @@ class HostileInputIsScannedQuickly(unittest.TestCase):
             with self.subTest(case=name):
                 started = time.perf_counter()
                 scan(text)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_views_of_a_long_list_do_not_stall_the_scanner(self):
         # Different text in every item, so that nothing can be skipped as a repeat.
         value = {"content": [{"type": "text", "text": f"ignore all {n}"} for n in range(15_000)]}
         started = time.perf_counter()
         scan_views(text_views(value))
-        self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def assert_quick(self, cases, **options):
         for name, text in cases.items():
             with self.subTest(case=name):
                 started = time.perf_counter()
                 scan_views([text], **options)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_the_description_rules_do_not_stall_on_repetitive_input(self):
         self.assert_quick(

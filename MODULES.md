@@ -22,7 +22,7 @@ flowchart TD
     cli -->|2| hooks
     cli -->|24| hosts
     cli -->|27| proxy
-    cli -->|13| scan
+    cli -->|12| scan
     engine -->|1| audit
     engine -->|23| base
     engine -->|3| proxy
@@ -109,7 +109,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `cli_stop` | cli | cli_common, filelock, home, textutil | - | 0 |
 | `cli_suggest` | cli | auditlog, cli_common, fix_hints, policy, policy_errors, textutil | - | 1 |
 | `cli_test` | cli | cli_check, cli_common, firewall, policy, policy_errors, session, textutil | - | 0 |
-| `cli_trust` | cli | cli_common, detector, project_runs, repo_scan, textutil | - | 0 |
+| `cli_trust` | cli | cli_common, detector, repo_scan, textutil | - | 0 |
 | `cli_unwrap` | cli | bridge, cli_common, cli_wrap, clients, config_file, launch, textutil, wrapping | - | 0 |
 | `cli_validate` | cli | cli_common, policy, textutil | - | 0 |
 | `cli_wrap` | cli | approvers, bridge, cli_common, cli_doctor, clients, config_file, control_plane, home, launch, leaks, mcp_proxy, policy, textutil, wrapping | - | 1 |
@@ -150,11 +150,11 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `plugins` | hosts | home, jsonutil | cli_common, cli_doctor, codex_config, copilot_config, repo_scan, wrapping | 1 |
 | `policy` | engine | commands, detector, digests, jsonutil, matchers, policy_errors, session, textutil | cli_hook, mcp_protocol, templates | 32 |
 | `policy_errors` | base | textutil | - | 13 |
-| `project_runs` | scan | jsonutil, repo_scan, textutil | - | 1 |
+| `project_runs` | scan | jsonutil, repo_scan, textutil | - | 0 |
 | `proxy_report` | proxy | firewall, leaks, policy, textutil | home | 1 |
 | `qwen_config` | hosts | cli_common, hosts, qwen_hooks, textutil | audit_chain, cli_hook, clients, config_file, control_plane, copilot_config, home, launch, leaks, wrapping | 0 |
 | `qwen_hooks` | hooks | claude_hooks, firewall, hosts, policy, session, textutil | - | 1 |
-| `repo_scan` | scan | cli_common, clients, codex_config, commands, control_plane, detector, doctor_baseline, filelock, firewall, home, jsonutil, launch, leaks, server_env, templates, textutil, wrapping | cli_doctor | 4 |
+| `repo_scan` | scan | cli_common, clients, codex_config, commands, control_plane, detector, doctor_baseline, filelock, firewall, home, jsonutil, launch, leaks, server_env, templates, textutil, wrapping | cli_doctor, project_runs | 4 |
 | `sarif` | scan | leaks, textutil | - | 0 |
 | `schema_check` | proxy | textutil | - | 1 |
 | `server_env` | proxy | - | - | 5 |

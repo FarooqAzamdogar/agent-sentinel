@@ -29,6 +29,7 @@ from unittest import mock
 
 import action_check
 from cli_support import FAKE_SERVER, IsolatedHomeTest, TempFolderTest, run_cli
+import support
 from support import INJECTION, ROOT
 from test_cli_doctor import DoctorTest
 from test_packaging import files_here, tracked_files
@@ -292,7 +293,7 @@ class TheLog(TempFolderTest):
         findings += [("r", "medium", "the one warning")]
         started = time.monotonic()
         run = self.log(findings)
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertEqual(len(run["results"]), sarif.MAX_RESULTS)
         levels = [result["level"] for result in run["results"]]
         self.assertEqual((levels.count("error"), levels.count("warning"), levels.count("note")), (4500, 1, 499))
@@ -330,7 +331,7 @@ class TheLog(TempFolderTest):
         findings = [(HOSTILE_NAME * 50_000, "warn", "\u0301" * 2_000_000 + GITHUB_TOKEN, "a/" * 400_000, 1)] * 200
         self.log(findings, [(HOSTILE_NAME * 50_000, "\x1b" * 1_000_000, "\x1b" * 1_000_000)],
                  notes=["\x1b" * 1_000_000] * 500)
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
 
     def test_the_limits_are_within_what_github_documents(self):
         self.assertLessEqual(sarif.MAX_RESULTS, sarif.GITHUB_SHOWN_RESULTS)
@@ -583,7 +584,7 @@ class ScanRepoAsSarif(IsolatedHomeTest):
                 self.assertTrue(repo_scan.rule_of(name).summary)
 
     def test_the_help_names_the_format(self):
-        self.assertIn("{text,json,sarif,gitlab,markdown}", run_cli("scan-repo", "--help")[1])
+        self.assertIn("{text,json,sarif,gitlab,markdown,html}", run_cli("scan-repo", "--help")[1])
 
 
 class DoctorAsSarif(DoctorTest):
@@ -742,7 +743,7 @@ class DoctorAsSarif(DoctorTest):
                  json.dumps({"x": "a" * 3_900_000})]
         started = time.monotonic()
         found = [cli_doctor.entry_lines(text) for text in texts]
-        self.assertLess(time.monotonic() - started, 15)
+        self.assertLess(time.monotonic() - started, support.time_limit(15))
         self.assertEqual(len(found[2]), cli_doctor.MAX_ENTRY_KEYS)
 
     def test_the_help_names_the_format(self):

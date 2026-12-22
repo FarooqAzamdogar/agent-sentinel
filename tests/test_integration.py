@@ -25,6 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import ROOT, audit_records
 from test_claude_hooks import HOOK_POLICY, HookTest, recorded
 from test_proxy import Harness, call, initialize, reply, request, text_result
@@ -242,7 +243,7 @@ class CleanedForForwarding(ProxyTest):
         parts = [{"type": "text", "text": "word \x1b[1m" * 50} for _ in range(2_000)]  # about 1 MB
         started = time.perf_counter()
         delivered = h.round_trip(call(1, "read_file", {}), {"content": parts})
-        self.assertLess(time.perf_counter() - started, 8)
+        self.assertLess(time.perf_counter() - started, support.time_limit(8))
         self.assertNotIn("\x1b", json.dumps(delivered))
 
     def test_a_resource_whose_uri_would_change_is_removed(self):

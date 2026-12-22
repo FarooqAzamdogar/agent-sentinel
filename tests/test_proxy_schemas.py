@@ -23,6 +23,7 @@ import time
 import unittest
 from pathlib import Path
 
+import support
 from support import INJECTION, REF_SUFFIX, ROOT
 from test_proxy import Harness, call, initialize, reply, request
 from agent_sentinel import Firewall, Policy
@@ -337,7 +338,7 @@ class TheResults(SchemaTest):
         started = time.perf_counter()
         delivered = self.call_and_answer(h, 1, {"content": [], "structuredContent": {"v": list(range(50_000))}},
                                          tool="slow")
-        self.assertLess(time.perf_counter() - started, 3.0)
+        self.assertLess(time.perf_counter() - started, support.time_limit(3.0))
         self.assertTrue(delivered["result"]["isError"])
         (record,) = self.records(action="block", rule="schema.result")
         self.assertIn("too large to check", record["reason"])
@@ -664,7 +665,7 @@ class TheFilesExtension(SchemaTest):
         (path,) = mcp_protocol.file_arguments(deep)
         self.assertTrue(path.startswith("…/items/items"), path)
         self.assertEqual(mcp_protocol.file_arguments(wide), ["(not read whole)"])
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 class TheAuditTrailOfTheSchemaChecks(SchemaTest):

@@ -1,8 +1,14 @@
 name: tests
 
+# A pull request, and a run started by hand ("Run workflow" on the Actions tab), get the whole suite on every
+# system and Python (the job `test`: fifteen runs). A plain push gets one run on Linux (the job `quick`), with
+# the test files several at a time (tests/run_local.py): the author has run the suite on their own machine, and
+# release.yml runs the whole matrix again before anything is published. Start the full run by hand before a
+# release, or when a change is about one system.
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 # The tests only need to read the code. No job gets a token that can write.
 permissions:
@@ -10,6 +16,7 @@ permissions:
 
 jobs:
   test:
+    if: github.event_name != 'push'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     # A preview run (below) may fail without failing the workflow: its failures still show as annotations.
@@ -87,5 +94,23 @@ jobs:
               annotate("result", summary[-2:])
           REPORT
       # The tests import the package from the folder. This checks that it also installs and starts.
+      - run: python -m pip install .
+      - run: agent-sentinel --version
+
+  # One run for a plain push: see the top of this file.
+  quick:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # It prints the output of each file that failed, and of one that passed only when it ran alone.
+      - name: tests, several files at a time
+        run: python tests/run_local.py
       - run: python -m pip install .
       - run: agent-sentinel --version

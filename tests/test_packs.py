@@ -12,6 +12,7 @@ import json
 import re
 import unittest
 
+import support
 from cli_support import TESTS, IsolatedHomeTest, run_cli
 from agent_sentinel import Policy, cli_init, packs, templates
 from agent_sentinel.cli_common import shown_path
@@ -354,7 +355,7 @@ class TheArgumentChecks(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 started = time.perf_counter()
                 self.assertIsNone(pattern.search(text))
-                self.assertLess(time.perf_counter() - started, 5)
+                self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_with_starter_a_query_after_a_web_page_is_refused_and_so_is_a_fetch_after_both(self):
         policy = Policy.from_dict(composed("starter", "postgres"))
@@ -382,7 +383,7 @@ class TheArgumentChecks(unittest.TestCase):
             with self.subTest(tool=tool):
                 started = time.perf_counter()
                 policy.evaluate(tool, {argument: text})
-                self.assertLess(time.perf_counter() - started, 5)
+                self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 class AskingForAPack(unittest.TestCase):

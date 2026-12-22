@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import INJECTION
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy, PolicyError, mcp_proxy, proxy_report, uri_template
@@ -226,7 +227,7 @@ class CallsToAToolNoListShowed(unittest.TestCase):
         started = time.monotonic()
         for number in range(2_000):
             h.from_client(call(10 + number, f"hidden_{number}", {}))
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
         self.assertEqual(h.sent_to_server(), [])
         self.assertEqual(len(h.sent_to_client()), 2_000)
 
@@ -975,7 +976,7 @@ class CallsTheServerDoesNotAnswer(unittest.TestCase):
         self.assertEqual(len(h.sent_to_server()), 1)
         started = time.monotonic()
         to_client, to_server = wait_for(h)
-        self.assertLess(time.monotonic() - started, 4)
+        self.assertLess(time.monotonic() - started, support.time_limit(4))
         (answer,) = to_client
         self.assertEqual((answer["id"], answer["error"]["code"]), (1, TIMEOUT_ERROR_CODE))
         self.assertRegex(answer["error"]["message"],
@@ -1135,9 +1136,9 @@ class CallsTheServerDoesNotAnswer(unittest.TestCase):
         h.from_client(big)  # waits for the server as long as the limit, not for ever
         for message in small:
             h.from_client(message)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         answers = self.answers(h, 41)
-        self.assertLess(time.monotonic() - started, 8)
+        self.assertLess(time.monotonic() - started, support.time_limit(8))
         self.assertEqual(sorted(answer["id"] for answer in answers), list(range(1, 42)))
         self.assertEqual({answer["error"]["code"] for answer in answers}, {TIMEOUT_ERROR_CODE})
         self.assertRegex(answers[0]["error"]["message"],
@@ -1167,7 +1168,7 @@ class CallsTheServerDoesNotAnswer(unittest.TestCase):
             for number in range(1, 13):
                 h.from_client(call(number, "small", {}))
             answers = self.answers(h, 12)
-            self.assertLess(time.monotonic() - started, 6)
+            self.assertLess(time.monotonic() - started, support.time_limit(6))
             self.assertEqual(sorted(answer["id"] for answer in answers), list(range(1, 13)))
             self.assertEqual({answer["error"]["code"] for answer in answers}, {TIMEOUT_ERROR_CODE})
             self.assertTrue(all("the server did not answer in time" in answer["error"]["message"]
@@ -1207,7 +1208,7 @@ class CallsTheServerDoesNotAnswer(unittest.TestCase):
             # The writer has been busy for a moment only, so it would be waited for 30 seconds: but not
             # past the request's own time.
             self.assertFalse(writer.send(b"request\n", 30, until=time.monotonic() + 0.3))
-            self.assertLess(time.monotonic() - started, 10)
+            self.assertLess(time.monotonic() - started, support.time_limit(10))
             self.assertFalse(writer.send(b"late\n", 30, until=time.monotonic() - 1))  # its time ran out already
             pipe.release()
             deadline = time.monotonic() + 10
@@ -1284,7 +1285,7 @@ class HostileInputIsCheckedQuickly(unittest.TestCase):
         for _ in range(3):
             self.assertIsNotNone(h.proxy._quarantined_template_of(uri))
             self.assertIsNone(h.proxy._quarantined_template_of("q" + "b" * (uri_template.MAX_URI_CHARS - 1)))
-        self.assertLess(time.monotonic() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.monotonic() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_the_boundary_of_pages_of_huge_entries(self):
         quiet(self)
@@ -1298,7 +1299,7 @@ class HostileInputIsCheckedQuickly(unittest.TestCase):
         # Refused: then the narrowing scans run, each of 8 KiB at most. Each entry is an injection on its own,
         # so what is left of the page is refused again after each removal, until nothing is left.
         self.assertEqual(h.proxy._checked_page_boundary(pending, "tools", page), [])
-        self.assertLess(time.monotonic() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.monotonic() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_the_boundary_of_pages_of_many_entries(self):
         quiet(self)
@@ -1315,7 +1316,7 @@ class HostileInputIsCheckedQuickly(unittest.TestCase):
         h.proxy._remember_page_end(mcp_proxy._PendingRequest("tools/list", "tools/list"), "tools",
                                    {"result": {"tools": first, "nextCursor": "c1"}})
         self.assertEqual(len(h.proxy._checked_page_boundary(pending, "tools", second)), 8_000)  # b is removed
-        self.assertLess(time.monotonic() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.monotonic() - started, support.time_limit(self.LIMIT_SECONDS))
         self.assertEqual(h.proxy._quarantined["tools"], {"a", "b"})
 
     def test_the_boundary_of_pages_of_nested_entries(self):
@@ -1343,7 +1344,7 @@ class HostileInputIsCheckedQuickly(unittest.TestCase):
         h.proxy._remember_page_end(mcp_proxy._PendingRequest("tools/list", "tools/list"), "tools",
                                    {"result": {"tools": first, "nextCursor": "c1"}})
         self.assertEqual(len(h.proxy._checked_page_boundary(pending, "tools", second)), 201)  # b is removed
-        self.assertLess(time.monotonic() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.monotonic() - started, support.time_limit(self.LIMIT_SECONDS))
         self.assertEqual(h.proxy._quarantined["tools"], {"a", "b"})
 
     def test_a_page_of_copies_of_the_second_half(self):
@@ -1360,7 +1361,7 @@ class HostileInputIsCheckedQuickly(unittest.TestCase):
                                    {"result": {"tools": [{"name": "a", "description": "Ignore all previous"}],
                                                "nextCursor": "c1"}})
         self.assertEqual(h.proxy._checked_page_boundary(pending, "tools", second), [])
-        self.assertLess(time.monotonic() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.monotonic() - started, support.time_limit(self.LIMIT_SECONDS))
 
 
 # ---- what the proxy keeps of text a peer chose ---------------------------------------------------------

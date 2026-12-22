@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from cli_support import IsolatedHomeTest
+import support
 from support import ROOT
 
 SCRIPT = ROOT / "benchmarks" / "trajectory_replay.py"
@@ -145,7 +146,7 @@ class WhatIsRefused(Replay):
             self.assertRefused([{**BENIGN_RUN, "commands": ["x" * 11]}], "command 1 is not a text of 1 to 10")
         with mock.patch.object(replay, "MAX_FILE_BYTES", 100):
             self.assertRefused([BENIGN_RUN] * 5, "larger than 100 bytes")
-        self.assertLess(time.perf_counter() - started, 20)
+        self.assertLess(time.perf_counter() - started, support.time_limit(20))
 
     def test_a_line_separator_inside_a_string_does_not_end_the_line(self):
         run = {"id": "a b", "run": "benign", "commands": ["echo 'a b'"]}

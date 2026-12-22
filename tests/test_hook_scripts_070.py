@@ -10,6 +10,8 @@ no test reads the real home folder.
 import json
 import unittest
 
+import support  # noqa: F401  (sets up the import path, and time_limit)
+
 from test_repo_scan import RepositoryTest
 
 
@@ -135,7 +137,7 @@ class HookScripts(RepositoryTest):
         self.put("h/d.sh", ("eval \"" * 10_000 + "\n") * 5)
         start = time.perf_counter()
         self.found()
-        self.assertLess(time.perf_counter() - start, 5.0)
+        self.assertLess(time.perf_counter() - start, support.time_limit(5.0))
 
 
 if __name__ == "__main__":

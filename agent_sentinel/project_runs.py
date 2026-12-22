@@ -12,8 +12,11 @@ make a program run when a person or an agent types something everyday in it:
   * `.gitmodules`: a submodule whose address runs a program (`ext::`, `fd::`), starts with a dash, or is a
     file path, and a submodule's `update` set to a command.
 
-`find(folder)` lists them. Nothing is run, no link is followed, and a file is read as text only: the scripts
-themselves (what a postinstall does, what a husky script holds) are named and not read. The YAML of a
+`find(folder)` lists them, for `trust` and for `scan-repo --build-files` (repo_scan.scan_repository with
+build_files=True, which makes findings of them: the rules are rows of repo_scan.RULES). Nothing is run, no
+link is followed, and a file is read as text only. The scripts are not read here: repo_scan reads the commands with the command reader, and the shell scripts
+they name and husky's scripts line by line (repo_scan._add_build_files). A script in another language (what
+`node tools/setup.js` does) is named and not read. The YAML of a
 pre-commit configuration is matched by line, not parsed. A folder that has none of these still runs whatever
 a person types in it: `npm test` and `make` run what the folder says, and are not listed because they are
 asked for.
@@ -21,12 +24,13 @@ asked for.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
 from dataclasses import dataclass, field
 
-from . import jsonutil
+from . import jsonutil, repo_scan
 from .repo_scan import GitConfigError, git_config_entries
 from .textutil import printable
 
@@ -56,15 +60,12 @@ MAX_LINES = 20_000  # of a Makefile or a pre-commit configuration
 MAX_PER_FILE = 20  # places reported for one file; one more line says how many were left out
 MAX_NOT_READ = 50
 
-RULES: dict[str, str] = {
-    "project.install-script": "a package.json script that the package manager runs by itself at install",
-    "project.setup-script": "a setup.py, which pip runs as a program when the folder is installed",
-    "project.make-shell": "a Makefile command that make runs while it reads the file, whatever target is asked for",
-    "project.git-hook": "a git hook kept in the folder, which runs at a git command once the hooks are installed",
-    "project.submodule": "a submodule whose address or update setting makes git run a program or read a local path",
-}
+# The rules of this module, with what each means: the rows of repo_scan.RULES that begin with "project.".
+RULES: dict[str, str] = {rule.id: rule.summary for rule in repo_scan.RULES
+                         if rule.id.startswith(repo_scan.BUILD_RULES)}
 
 _MAKE_SHELL = re.compile(r"\$[({]shell\s")
+_MAKE_SHELL_COMMAND = re.compile(r"\$[({]shell\s+([^)}]*)")  # the words up to the first closing bracket
 _MAKE_ASSIGNED = re.compile(r"^[A-Za-z0-9_.-]+\s*!=")
 _YAML_REPO = re.compile(r"^\s*-?\s*repo:\s*['\"]?([^'\"#\s]+)")
 _YAML_ENTRY = re.compile(r"^\s*-?\s*entry:\s*(.+?)\s*$")
@@ -81,6 +82,8 @@ class Runs:
     message: str
     file: str
     line: int | None = None
+    command: str | None = None  # the command line it runs, where the file gives one: for the command reader
+    script: bool = False  # the file is itself the script that runs (a husky script)
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,7 @@ class NotRead:
 class Found:
     runs: list[Runs] = field(default_factory=list)
     files: int = 0  # build files looked at
+    digests: dict[str, str] = field(default_factory=dict)  # the SHA-256 of each one that could be read
     not_read: list[NotRead] = field(default_factory=list)  # the first MAX_NOT_READ
     not_read_count: int = 0
 
@@ -104,6 +108,13 @@ class Found:
 
 def _shown(text: object, limit: int = 160) -> str:
     return printable(str(text), limit=limit)
+
+
+def _unquoted(value: str) -> str:
+    """A YAML value without the one pair of quotes around the whole of it, if it has one."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"" and value[0] not in value[1:-1]:
+        return value[1:-1]
+    return value
 
 
 def _line_of(text: str, needle: str) -> int | None:
@@ -134,7 +145,7 @@ def _package_json(found: Found, file: str, text: str) -> None:
                 "project.install-script", "medium",
                 f"the package manager runs the script \"{name}\" by itself when this folder's packages are "
                 f"installed (npm install, pnpm install, yarn, bun install): {_shown(command)}",
-                file, _line_of(text, f'"{name}"')))
+                file, _line_of(text, f'"{name}"'), command))
 
 
 def _makefile(found: Found, file: str, lines: list[str]) -> None:
@@ -145,10 +156,12 @@ def _makefile(found: Found, file: str, lines: list[str]) -> None:
             continue
         count += 1
         if count <= MAX_PER_FILE:
+            called = _MAKE_SHELL_COMMAND.search(line)
+            command = called.group(1) if called is not None else line.split("!=", 1)[1]
             found.runs.append(Runs(
                 "project.make-shell", "medium",
                 "make runs this command while it reads the file, whatever target is asked for, and with -n as "
-                f"well: {_shown(stripped)}", file, number))
+                f"well: {_shown(stripped)}", file, number, command.strip() or None))
     if count > MAX_PER_FILE:
         found.runs.append(Runs("project.make-shell", "medium",
                                f"{count - MAX_PER_FILE} more such command(s) in this file, not named here", file))
@@ -174,7 +187,7 @@ def _pre_commit(found: Found, file: str, lines: list[str]) -> None:
                 found.runs.append(Runs(
                     "project.git-hook", "medium",
                     "pre-commit runs this command of the folder at a git commit, once `pre-commit install` was "
-                    f"run here: {_shown(entry.group(1))}", file, number))
+                    f"run here: {_shown(entry.group(1))}", file, number, _unquoted(entry.group(1))))
     if count > MAX_PER_FILE:
         found.runs.append(Runs("project.git-hook", "medium",
                                f"{count - MAX_PER_FILE} more command(s) of the folder in this file, not named here",
@@ -231,11 +244,25 @@ def _read(found: Found, path: str, file: str) -> str | None:
     except OSError as problem:
         found.skip(file, f"could not be read ({problem.__class__.__name__}), so it was not checked")
         return None
+    found.digests[file] = hashlib.sha256(data).hexdigest()
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         found.skip(file, "not UTF-8 text, so it was not checked")
         return None
+
+
+def _note(found: Found, path: str, file: str) -> None:
+    """Count a build file that is reported and not read, with its SHA-256 when it is a regular file of a size
+    this module reads: the hash is what an accepted finding and a base file hold it to."""
+    found.files += 1
+    try:
+        status = os.lstat(path)
+        if stat.S_ISREG(status.st_mode) and status.st_size <= MAX_FILE_BYTES:
+            with open(path, "rb") as stream:
+                found.digests[file] = hashlib.sha256(stream.read(MAX_FILE_BYTES + 1)).hexdigest()
+    except OSError:
+        pass
 
 
 def _lines(found: Found, file: str, text: str) -> list[str]:
@@ -254,13 +281,13 @@ def _check_file(found: Found, path: str, file: str, name: str) -> None:
     elif lowered in MAKEFILES or lowered in PRE_COMMIT_FILES:
         reader = None
     elif name == SETUP_FILE:
-        found.files += 1
+        _note(found, path, file)
         found.runs.append(Runs("project.setup-script", "low",
                                "pip runs this file as a program when the folder is installed or built (pip install "
                                "., python -m build). This check does not read it", file))
         return
     elif lowered in LEFTHOOK_FILES:
-        found.files += 1
+        _note(found, path, file)
         found.runs.append(Runs("project.git-hook", "low",
                                "lefthook runs the commands this file names at a git commit or push, once `lefthook "
                                "install` was run here. This check does not read it", file))
@@ -289,11 +316,11 @@ def _husky(found: Found, path: str, file: str) -> None:
         found.skip(file, f"could not be listed ({problem.__class__.__name__}), so it was not checked")
         return
     for name in names:
-        found.files += 1
+        _note(found, os.path.join(path, name), f"{file}/{name}")
         found.runs.append(Runs("project.git-hook", "medium",
                                f"git runs this script at its \"{name}\" event once husky is installed, which the "
-                               "\"prepare\" script of package.json usually does at npm install. This check does not "
-                               "read it", f"{file}/{name}"))
+                               "\"prepare\" script of package.json usually does at npm install",
+                               f"{file}/{name}", script=True))
 
 
 def find(folder: str) -> Found:

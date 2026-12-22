@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from cli_support import IsolatedHomeTest, run_cli
+import support
 from support import INJECTION, audit_records, without_ref
 from test_proxy import Harness, call, request, text_result
 from agent_sentinel import BlockedError, Firewall, Policy, PolicyError
@@ -831,7 +832,7 @@ class ArgsFromMarkedInTheFirewall(unittest.TestCase):
         self.firewall.run("fetch_page", {"url": "u"}, says(page))
         argument = " ".join(f"x{n}@h{n}.example" for n in range(20_000))[:session_module.MAX_PROVENANCE_ARGUMENT_CHARS]
         self.assertEqual(self.firewall.check_call("send_email", {"to": argument}).rule, "flows[0]")
-        self.assertLess(time.perf_counter() - started, 20)
+        self.assertLess(time.perf_counter() - started, support.time_limit(20))
 
     def test_two_firewalls_over_one_session_file(self):
         with tempfile.TemporaryDirectory() as tmp:

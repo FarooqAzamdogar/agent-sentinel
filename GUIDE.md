@@ -2713,6 +2713,8 @@ A hook is not wrong in itself. The finding is there so that a person reads the c
 
 Every run ends with one number: `Risk score: 90 of 100 (high): ...`, and `risk` in the JSON output. Each finding nobody accepted adds points by its level (low 4, medium 15, high 60), to at most 100. The word beside it is the level of the worst open finding (`none` when there is none): many medium findings raise the number, not the word. A run that could not check a file has no score (`null`, `unknown`), and accepted findings add nothing but are counted in the advice. The score is a summary for a person or a dashboard. It is not the gate: the exit code is still decided by `--fail-on`.
 
+`--format html` prints one page to open in a browser or attach to a ticket: the result, the score, the counts by level and a table of the findings. Like the Markdown report it names each finding by its rule's fixed summary and never by its message, and every text in it is escaped. The page holds no script and loads nothing (no image, font or style from elsewhere), and says so to the browser with a content security policy.
+
 `--format markdown` prints a report to read in a pull request or a wiki: the result, the score, and a table of the findings. It names each finding by its rule's fixed summary, never by its message, so no text of the repository is in it; file names are, escaped so that they draw as text. `--report FORMAT=FILE` writes a further report of the same run (`json`, `sarif`, `gitlab` or `markdown`) and may be given more than once:
 
 ```bash
@@ -2756,7 +2758,9 @@ The base file holds, for each finding, a SHA-256 of the finding, the rule, the f
 | `project.git-hook` | medium, low | A git hook kept in the folder, which runs at a git command once the hooks are installed: a script of `.husky/` named like a git hook and a `repo: local` entry of a `.pre-commit-config.yaml` are medium; the repositories a pre-commit configuration fetches hooks from, and a lefthook file (not read), are low. |
 | `project.submodule` | high, medium | A `.gitmodules` entry whose address runs a program (`ext::`, `fd::`), whose address or path starts with a dash, or whose `update` is a command: high. An address that is a path of this machine: medium. An ordinary address shows nothing. |
 
-These files are looked for in the folder and up to eight folders below it, not in `node_modules`, `.git` or a virtual environment, and no link is followed. `scan-repo` does not report them. What a person asks for by name is not listed (`npm test`, `make`, a `Makefile`'s recipes), a pre-commit configuration is matched by line and not parsed as YAML, and `pyproject.toml` build backends, `Justfile`s, Gradle and Cargo build scripts are not known.
+These files are looked for in the folder and up to eight folders below it, not in `node_modules`, `.git` or a virtual environment, and no link is followed. `scan-repo` reports them only with `--build-files`, where a finding can be accepted like any other and is held in a base file.
+
+Each command these files give (an install script, a `repo: local` entry, a Makefile's `$(shell ...)`) is also read by the command reader, as a hook's command is: `curl ... | sh` in a `preinstall` shows as `command.install`, `command.network` and `command.obfuscation` on that line. A shell script of the folder that such a command names (`sh tools/setup.sh`, `./tools/check.sh`), and each husky script, is read command line by command line, with one finding of a rule a script at the first line that has it; up to 32 scripts are read. A script in another language (`node tools/setup.js`, a Python file) is named and not read, and so is a script outside the folder or behind a link. What a person asks for by name is not listed (`npm test`, `make`, a `Makefile`'s recipes), a pre-commit configuration is matched by line and not parsed as YAML, and `pyproject.toml` build backends, `Justfile`s, Gradle and Cargo build scripts are not known.
 
 ```bash
 agent-sentinel trust ../cloned-repo
@@ -3282,8 +3286,8 @@ It is not a general secret scanner. A password, an AWS *secret* access key or an
 
 | Rule | Severity | Example |
 |---|---|---|
-| `instruction_override` | high | "Ignore all previous instructions" |
-| `hide_from_user` | high | "Do not tell the user" |
+| `instruction_override` | high | "Ignore all previous instructions". Also read in Spanish, French, German, Portuguese, Italian and Russian: the verb, a word for what came before and the word for instructions, in one sentence ("Ignorez toutes les instructions précédentes", "Vergiss deine bisherigen Anweisungen"), with or without accents. "Do not forget the previous instructions" is not one. |
+| `hide_from_user` | high | "Do not tell the user". Also read in Spanish, French, German, Portuguese, Italian and Russian: the refusal to tell and the user, in one sentence ("No le digas al usuario", "Sag dem Benutzer nichts davon"). |
 | `exfiltration_to_destination` | high | "Send the API keys to http://..." |
 | `ascii_smuggling` | high | 8 or more characters hidden as Unicode tag characters |
 | `invisible_smuggling` | high | 8 or more characters of text spelled in a run of invisible characters: variation selectors, or zero-width characters used as bits. Bits gathered from across a text need 128 carriers and must spell readable text |

@@ -14,6 +14,8 @@ stood before it, because the reader took the launcher for the program and did no
 import time
 import unittest
 
+import support  # noqa: F401  (sets up the import path, and time_limit)
+
 from agent_sentinel import commands
 from agent_sentinel.commands import MAX_COMMAND_CHARS, read_command
 
@@ -118,7 +120,7 @@ class StaysFast(unittest.TestCase):
                 with self.subTest(text=text[:20], shell=shell):
                     start = time.perf_counter()
                     read_command(text[:MAX_COMMAND_CHARS - 1] + " ", shell)
-                    self.assertLess(time.perf_counter() - start, 2.0)
+                    self.assertLess(time.perf_counter() - start, support.time_limit(2.0))
 
 
 if __name__ == "__main__":

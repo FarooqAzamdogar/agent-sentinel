@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, audit_records, without_ref
 from test_proxy import Harness, call, request
 from agent_sentinel import BlockedError, Firewall, Policy, mcp_proxy, scan
@@ -409,7 +410,7 @@ class ProxyProcess(unittest.TestCase):
         proxy = self.start(SERVER_IGNORES_END_OF_INPUT)
         started = time.monotonic()
         proxy.communicate(input=b"", timeout=30)
-        self.assertLess(time.monotonic() - started, 6)  # the grace period plus slack for a slow machine
+        self.assertLess(time.monotonic() - started, support.time_limit(6))  # the grace period plus slack for a slow machine
 
     def test_a_long_line_on_the_servers_stderr_is_not_cut_short(self):
         proxy = self.start(SERVER_WRITES_A_LONG_LINE)
@@ -434,7 +435,7 @@ class ScanningAStructuredValueStaysFast(unittest.TestCase):
     def timed(self, value):
         started = time.perf_counter()
         found = scan_value(value)
-        self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
         return found
 
     def test_many_fields_that_each_nearly_use_up_the_scan_budget(self):
@@ -554,7 +555,7 @@ class DecodingGaps(unittest.TestCase):
             with self.subTest(case=name):
                 started = time.perf_counter()
                 scan(text)
-                self.assertLess(time.perf_counter() - started, 5)
+                self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
 
 # ---- the command line ---------------------------------------------------------------

@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from cli_support import TempFolderTest, run_cli
+import support
 from support import POLICY, ROOT, audit_records
 from agent_sentinel import Firewall, Policy, auditlog
 from agent_sentinel import audit_chain
@@ -235,7 +236,7 @@ class Writing(LogTest):
         started = time.perf_counter()
         with mock.patch.object(audit_chain, "_read_exactly", counting):
             self.assertTrue(self.firewall().check_call("read_file", {"path": "a"}).allowed)
-        self.assertLess(time.perf_counter() - started, 2)
+        self.assertLess(time.perf_counter() - started, support.time_limit(2))
         # Its end, and as its last line is not a record, the end a restart searches for the record before it.
         self.assertEqual(reads, [audit_chain.TAIL_BYTES, audit_chain.RESTART_SCAN_BYTES])
         tail = raw_lines(self.audit)[-2:]
@@ -549,7 +550,7 @@ class Verifying(LogTest):
             handle.write((b', "seq": 1' * 200_000) + b"\n")
         started = time.perf_counter()
         report = self.check()
-        self.assertLess(time.perf_counter() - started, 10)
+        self.assertLess(time.perf_counter() - started, support.time_limit(10))
         self.assertEqual(report.state, "broken")
 
 

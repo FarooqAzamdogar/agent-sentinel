@@ -611,7 +611,7 @@ class KnownValueSpellings(unittest.TestCase):
     def test_folding_is_bounded_for_hostile_text(self):
         started = time.perf_counter()
         folded_text("ﷺ" * 200_000 + "á" * 200_000)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_text_full_of_characters_that_expand_is_folded_about_as_quickly_as_other_text(self):
         # U+FDFA becomes 18 characters, U+FDFB 8, U+3307 5: slices full of them were normalised whole and
@@ -698,7 +698,7 @@ class HostileInputStaysQuick(unittest.TestCase):
                 started = time.perf_counter()
                 scan(text)
                 clean_for_forwarding(text)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
     def test_the_secret_guard_stays_quick_on_wrapped_and_binary_text(self):
         guard = SecretGuard(known_values={f"V{n}": f"value-{n:03d}-{'x' * 20}" for n in range(100)},
@@ -714,7 +714,7 @@ class HostileInputStaysQuick(unittest.TestCase):
                 started = time.perf_counter()
                 guard.find(text)
                 guard.redact(text)
-                self.assertLess(time.perf_counter() - started, self.LIMIT_SECONDS)
+                self.assertLess(time.perf_counter() - started, support.time_limit(self.LIMIT_SECONDS))
 
 
 if __name__ == "__main__":

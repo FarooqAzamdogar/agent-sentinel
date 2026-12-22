@@ -20,6 +20,8 @@ import textwrap
 import time
 import unittest
 
+import support  # noqa: F401  (sets up the import path, and time_limit)
+
 from agent_sentinel import leaks, textutil
 
 RANDOM = random.Random(67)
@@ -139,7 +141,7 @@ class ATokenCutIntoPieces(unittest.TestCase):
             with self.subTest(text=name):
                 started = time.perf_counter()
                 self.assertEqual(found(text + "\n" + self.wrapped(GITHUB, 14)), ["GitHub token"])
-                self.assertLess(time.perf_counter() - started, 10)
+                self.assertLess(time.perf_counter() - started, support.time_limit(10))
 
     def test_words_are_not_joined_into_a_token(self):
         self.assertEqual(found("internationalization documentation " * 50), [])

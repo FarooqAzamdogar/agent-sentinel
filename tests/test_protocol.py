@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY, ROOT, audit_records
 from test_proxy import Harness, call, initialize, reply, request, text_result
 from agent_sentinel import Firewall, Policy, mcp_proxy
@@ -974,7 +975,7 @@ class RequestScopedNotifications(WithAnAuditLog):
         for number in range(2_000):
             self.h.from_server(log_message(f"line {number}"))
             self.h.from_server(progress(f"t{number}"))
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertEqual(self.h.sent_to_client(), [])
         self.assertEqual(len(self.dropped_records()), 2)
 
@@ -991,7 +992,7 @@ class RequestScopedNotifications(WithAnAuditLog):
         for number in range(count):
             self.h.from_server(log_message(f"line {number}"))
             self.h.from_server(progress(f"t{number}"))
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         self.assertEqual(self.h.sent_to_client(), [])
         self.assertEqual(self.h.proxy._log_requests, {})
         self.assertEqual(self.h.proxy._progress_tokens, {})
@@ -1255,7 +1256,7 @@ class MethodsOutsideTheTable(WithAnAuditLog):
         started = time.monotonic()
         for number in range(2000):
             h.from_client(notification(f"notifications/made_up/{number}"))
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, support.time_limit(10))
         with contextlib.redirect_stderr(h.warnings):
             h.proxy.close_report()
         self.assertEqual(len(self.table_records()), 1)
@@ -1322,7 +1323,7 @@ class MethodsOutsideTheTable(WithAnAuditLog):
         for number in range(2000):
             h.from_client(notification(f"notifications/made_up/{number}"))
             h.from_server(notification(f"notifications/invented/{number}"))
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
         # Monitor mode's promise holds: every one was forwarded.
         self.assertEqual((len(h.sent_to_server()), len(h.sent_to_client())), (2000, 2000))
         first = self.table_records()
@@ -1354,7 +1355,7 @@ class MethodsOutsideTheTable(WithAnAuditLog):
         started = time.monotonic()
         h.from_client(request(10, "\x1b[2Jskills/" + "a/" * 200_000))
         h.from_server(notification("\x1b]0;owned\x07" + "n" * 400_000))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         self.assertEqual(h.sent_to_server(), [])
         self.assertNotIn("\x1b", h.warnings.getvalue())
         self.assertLess(len(h.warnings.getvalue()), 3000)
@@ -1558,7 +1559,7 @@ class CapabilitiesTheProxyDoesNotImplement(WithAnAuditLog):
         h = self.harness()
         started = time.monotonic()
         h.from_client(initialize(1, capabilities=hostile))
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         (forwarded,) = h.sent_to_server()
         self.assertEqual(forwarded["params"]["capabilities"], {"extensions": {}})
         said = h.warnings.getvalue()

@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from cli_support import FAKE_SERVER, IsolatedHomeTest, run_cli
+import support
 from support import EXAMPLE_POLICY_PATH, POLICY
 from agent_sentinel import server_probe
 from agent_sentinel.cli_common import shell_line
@@ -121,7 +122,7 @@ class TheProbe(IsolatedHomeTest):
         started = time.monotonic()
         with self.assertRaises(ProbeError) as caught:
             server_probe.probe(self.scenario(hang_on="initialize"), timeout=1)
-        self.assertLess(time.monotonic() - started, 15)
+        self.assertLess(time.monotonic() - started, support.time_limit(15))
         self.assertIn("did not answer initialize within 1 seconds", str(caught.exception))
 
     def test_a_server_that_stops_reading_its_input_cannot_hang_the_probe(self):
@@ -142,7 +143,7 @@ class TheProbe(IsolatedHomeTest):
         worker.start()
         worker.join(timeout=60)
         self.assertFalse(worker.is_alive(), "the probe hung on a server that does not read its input")
-        self.assertLess(time.monotonic() - started, 30)
+        self.assertLess(time.monotonic() - started, support.time_limit(30))
         self.assertEqual(len(outcome), 1)
         self.assertIn("initialize", outcome[0])
 

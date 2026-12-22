@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from cli_support import TempFolderTest, run_cli
+import support
 from support import EXAMPLE_POLICY_PATH, INJECTION, POLICY
 from agent_sentinel import BlockedError, Firewall, Policy, templates
 from agent_sentinel.audit_chain import chained_line
@@ -477,7 +478,7 @@ class DraftsFromLogsThisMachineDidNotWrite(TempFolderTest):
             with self.subTest(arguments=len(args)), mock.patch.object(Policy, "evaluate") as evaluate:
                 started = time.monotonic()
                 code, out, _ = run_cli("explain", log, "--ref", "0123abcd", "--policy", self.policy, "--draft")
-                self.assertLess(time.monotonic() - started, 10)
+                self.assertLess(time.monotonic() - started, support.time_limit(10))
                 evaluate.assert_not_called()
                 self.assertEqual(code, 0)
                 self.assertIn("to allow:    No tool rule matches 'list_issues'", out)

@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import POLICY, ROOT
 from agent_sentinel import Policy, PolicyError
 from agent_sentinel.policy import NOT_PERMITTED, PERMITTED, SecretPattern
@@ -663,7 +664,7 @@ class McpPromptsOfTheHookSection(unittest.TestCase):
         for name in ("/" * 500_000 + "mcp__s1__ab", " \u200b" * 200_000 + "x", "mcp__s1__" + "a" * 500_000,
                      ":" * 300_000, "\ufdfa" * 50_000):
             policy.mcp_prompt_verdict(name)
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, support.time_limit(20))
 
     def test_a_block_list_without_a_catch_all_block_gets_a_warning(self):
         """While the spelling is not confirmed, a block list cannot be relied on: validate says so."""

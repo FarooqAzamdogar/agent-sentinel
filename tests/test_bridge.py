@@ -11,6 +11,8 @@ import subprocess
 import sys
 import time
 import unittest
+
+import support  # noqa: F401  (sets up the import path, and time_limit)
 from pathlib import Path
 from unittest import mock
 
@@ -318,7 +320,7 @@ class HostileEntries(unittest.TestCase):
             bridge.unbridged(marker)
         with self.assertRaises(WrapError):
             bridge.read_command(["npx", "-y", bridge.SPEC, ADDRESS] + ["--header"] * 200_000)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
 
     def bridged_with_marker(self, marker):
         entry = bridge.bridged({"url": ADDRESS}, "cursor")

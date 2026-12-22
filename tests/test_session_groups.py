@@ -390,7 +390,7 @@ class FailingClosed(GroupStoreTest):
             store.add(["private"], "read_file")
         with self.assertRaises(SessionStateError):
             self.store("other", lock_timeout=0.2).join()
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started, support.time_limit(5))
         release.set()
         holder.join()
         self.assertFalse(store.read().everything)

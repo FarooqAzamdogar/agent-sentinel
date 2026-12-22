@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import support
 from support import EXAMPLE_POLICY_PATH, ROOT
 from test_cli_doctor import DoctorTest
 from agent_sentinel import containment, mcp_proxy, wrapping
@@ -1394,7 +1395,7 @@ class TheRealProxy(unittest.TestCase):
         (server_pid,) = self.pids(pid_file)
         self.addCleanup(kill, server_pid)
         proxy.wait(timeout=45)  # the server's end closes its output, and the proxy stops
-        self.assertLess(time.monotonic() - started, 40)
+        self.assertLess(time.monotonic() - started, support.time_limit(40))
         self.assertFalse(alive(server_pid))
 
     @unittest.skipUnless(CONTAINMENT_WORKS, "a process group, resource limits and signal delivery are needed here")

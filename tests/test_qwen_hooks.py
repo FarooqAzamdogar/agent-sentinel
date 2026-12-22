@@ -270,7 +270,7 @@ class McpCalls(QwenTest):
         self.begun()
         started = time.perf_counter()
         self.denied(self.answer(pre("mcp__s__t_0abc123", {"a": "x" * 100_000})))
-        self.assertLess(time.perf_counter() - started, TIME_LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(TIME_LIMIT_SECONDS))
 
 
 class ReadingThePayload(QwenTest):
@@ -322,7 +322,7 @@ class ReadingThePayload(QwenTest):
         started = time.perf_counter()
         for event in events:
             qwen_hooks.read_event(json.dumps(event).encode())
-        self.assertLess(time.perf_counter() - started, TIME_LIMIT_SECONDS)
+        self.assertLess(time.perf_counter() - started, support.time_limit(TIME_LIMIT_SECONDS))
 
 
 class WhatACallReturned(QwenTest):

@@ -353,7 +353,7 @@ class WhatDoctorSays(GeminiHomeTest):
         self.put(self.own_file, json.dumps({"hooks": {"BeforeTool": groups}}))
         started = time.perf_counter()
         self.said(self.doctor(), "warn", "more hook entries than doctor reads")
-        self.assertLess(time.perf_counter() - started, 20)
+        self.assertLess(time.perf_counter() - started, support.time_limit(20))
 
     def test_the_doctor_command_shows_the_section_and_fails_when_hooks_are_off(self):
         self.installed()
@@ -567,7 +567,7 @@ class TheGeminiTemplate(unittest.TestCase):
         for text in ("/.gemini" * 250_000, ".qwen/" + "a" * 2_000_000, "/.gemini/" * 220_000 + "x",
                      ".gemini" + ":" * 2_000_000, ".qwen" + "/. " * 600_000 + "x", "." * 2_000_000):
             pattern.search(text)
-        self.assertLess(time.perf_counter() - started, 5)
+        self.assertLess(time.perf_counter() - started, support.time_limit(5))
 
     def test_init_writes_it(self):
         with tempfile.TemporaryDirectory() as folder:

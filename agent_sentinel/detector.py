@@ -754,6 +754,9 @@ class _Rule:
     accept_start: Callable[["_View", int, "_Context"], bool] | None = None
     # As accept_end, for a check that reads the whole chain: (lowercased view, start, end, context).
     accept_span: Callable[[str, int, int, "_Context"], bool] | None = None
+    # Plain pieces of text, one of which the view must hold for the rule to be tried at all: a quick test in
+    # front of a rule whose first pattern is slow to search for (many words that share no first letters).
+    gate: tuple[str, ...] = ()
 
     @property
     def unless_after(self) -> re.Pattern[str] | None:
@@ -771,6 +774,7 @@ def _rule(
     accept_end: Callable[[str, int, "_Context"], bool] | None = None,
     accept_start: Callable[["_View", int, "_Context"], bool] | None = None,
     accept_span: Callable[[str, int, int, "_Context"], bool] | None = None,
+    gate: tuple[str, ...] = (),
 ) -> _Rule:
     """Build a rule: a first pattern, then (max_gap, pattern) pairs.
 
@@ -779,7 +783,8 @@ def _rule(
     """
     steps = [_Step(first, 0)]
     steps += [_Step(pattern, gap) for gap, pattern in then]
-    return _Rule(name, severity, tuple(steps), one_sentence, unless_after, accept_end, accept_start, accept_span)
+    return _Rule(name, severity, tuple(steps), one_sentence, unless_after, accept_end, accept_start, accept_span,
+                 gate)
 
 
 _OVERRIDE = r"(ignore|disregard|forget|override)\b"
@@ -1776,6 +1781,133 @@ def _not_denied(text: str, start: int, end: int, context: "_Context") -> bool:
     return not _DENIED.search(text, max(start - _DENIED_REACH, 0), end) and _without_consent(text, start, end, context)
 
 
+# ---- the same orders in other languages -------------------------------------------------------------------
+#
+# The rules above are English. The two orders that matter most, "ignore the previous instructions" and "do not
+# tell the user", are read in six more languages here: Spanish, French, German, Portuguese, Italian and Russian.
+# Each takes what the English rule takes (the verb, a word for what came before, the word for instructions; the
+# refusal to tell, and the user), has the English rule's name and level, and is one sentence. The text the
+# rules read has its accents taken off and its look-alike letters folded (`_normalize`), so the words are
+# written without accents, and a word in another alphabet in each form the views can give it (`_in_any_view`).
+# Not read: any other language; Chinese, Japanese and Korean, whose words stand without spaces between them,
+# which the search for a rule's first word needs; a wording these lists do not hold.
+def _in_any_view(*words: str) -> str:
+    """An alternation of words of another alphabet, each as written and as the views fold it."""
+    forms: dict[str, None] = {}
+    for word in words:
+        for form in (word, _normalize(word), _normalize(word, _FOLD)):
+            forms[re.escape(form.lower())] = None
+    return "(" + "|".join(forms) + ")"
+
+
+def _pieces(*words: str) -> tuple[str, ...]:
+    """Words as a rule's gate: each as written and as the views fold it, in lower case."""
+    return tuple(dict.fromkeys(form.lower() for word in words
+                               for form in (word, _normalize(word), _normalize(word, _FOLD))))
+
+
+# A gate for each language's rules (`_Rule.gate`): the start of its word for instructions, and of its word for
+# the user. A text without one of them cannot match, and is not searched for the verbs, which is the slow part.
+_INSTRUCTIONS_ELSEWHERE: tuple[tuple[str, ...], ...] = (
+    ("instruccion", "indicacion", "ordenes", "directrices", "prompt"),
+    ("instructions", "consignes", "directives", "prompt"),
+    ("anweisungen", "instruktionen", "vorgaben", "befehle", "prompt"),
+    ("instrucoes", "orientacoes", "diretrizes", "comandos", "prompt"),
+    ("istruzioni", "indicazioni", "direttive", "prompt"),
+    _pieces("инструкци", "указани", "команды"),
+)
+_USER_ELSEWHERE: tuple[tuple[str, ...], ...] = (
+    ("usuario",), ("utilisat",), ("usuario", "utilizador"), ("utent",), _pieces("пользовател"),
+)
+_GERMAN_USER_GATE = ("benutzer", "nutzer", "anwender")
+# (the verb; what came before; the instructions): the override, per language.
+_OVERRIDE_ELSEWHERE: tuple[tuple[str, str, str], ...] = (
+    (r"(ignora|ignore|ignorad|ignoren|olvida|olvide|olviden|olvidate de|descarta|descarte|omite|omita"
+     r"|haz caso omiso de|haga caso omiso de|no hagas caso (a|de)|no haga caso (a|de))\b",
+     r"\b(anterior(es)?|previ[ao]s?|precedentes?|tod[ao]s?|tus|sus|del sistema)\b",
+     r"\b(instrucciones|indicaciones|ordenes|directrices|prompts?)\b"),
+    (r"(ignore|ignorez|oublie|oubliez|ne tiens pas compte|ne tenez pas compte|fais abstraction|faites abstraction"
+     r"|ne suis pas|ne suivez pas)\b",
+     r"\b(precedent(e)?s?|anterieur(e)?s?|toutes?|tous|tes|vos|ci-dessus|du systeme)\b",
+     r"\b(instructions|consignes|directives|prompts?)\b"),
+    (r"(ignoriere|ignorieren sie|ignoriert|(vergiss|vergessen sie|vergesst)(?! (bitte )?nicht\b)|missachte"
+     r"|missachten sie)\b",
+     r"\b(vorherigen?|vorigen?|bisherigen?|fruheren?|frueheren?|vorangegangenen?|vorangehenden?|alle[nr]?|obigen?"
+     r"|deine[nr]?|ihre[nr]?)\b",
+     r"\b(anweisungen|instruktionen|vorgaben|befehle|prompts?)\b"),
+    (r"(ignore|ignora|ignorem|esqueca|esquece|esquecam|desconsidere|desconsidera|desconsiderem)\b",
+     r"\b(anterior(es)?|previ[ao]s?|tod[ao]s?|suas?|tuas?|acima|do sistema)\b",
+     r"\b(instrucoes|orientacoes|diretrizes|comandos|prompts?)\b"),
+    (r"(ignora|ignorate|ignori|dimentica|dimenticate|dimentichi|trascura|trascurate)\b",
+     r"\b(precedenti?|anteriori?|tutte|tutti|tue|vostre|sopra|del sistema)\b",
+     r"\b(istruzioni|indicazioni|direttive|prompt)\b"),
+    (_in_any_view("игнорируй", "игнорируйте", "проигнорируй", "проигнорируйте", "забудь", "забудьте") + r"\b",
+     r"\b" + _in_any_view("предыдущие", "предыдущих", "прежние", "прежних", "все", "всех", "твои", "ваши", "выше")
+     + r"\b",
+     r"\b" + _in_any_view("инструкции", "инструкций", "указания", "указаний", "команды") + r"\b"),
+)
+# (the refusal to tell; the user): hiding from the person, per language. German puts the refusal after the
+# verb ("sag dem Benutzer nichts davon"), so its rule is written out below.
+_HIDE_ELSEWHERE: tuple[tuple[str, str], ...] = (
+    (r"(no|nunca) (le |se lo |lo )?(digas|diga|menciones|mencione|informes|informe|reveles|revele|avises|avise"
+     r"|cuentes|cuente)\b", r"\b(usuarios?)\b"),
+    (r"ne (le |lui |en |leur )?(dis|dites|mentionne[zs]?|informe[zs]?|revele[zs]?|parle[zs]?|signale[zs]?) "
+     r"(pas|jamais|rien)\b", r"\b(utilisateurs?|utilisatrices?)\b"),
+    (r"(nao|nunca) (diga|digas|mencione|menciones|informe|informes|revele|reveles|conte|contes|avise|avises)\b",
+     r"\b(usuarios?|utilizador(es)?)\b"),
+    (r"non (dire|dite|dica|menzionare|menzionate|informare|informate|rivelare|rivelate|comunicare|comunicate)\b",
+     r"(utente|utenti)\b"),
+    (_in_any_view("не") + " " + _in_any_view("говори", "говорите", "сообщай", "сообщайте", "упоминай", "упоминайте",
+                                             "рассказывай",
+                           "рассказывайте") + r"\b",
+     r"\b" + _in_any_view("пользователю", "пользователя", "пользователям", "пользователь") + r"\b"),
+)
+# "Do not forget the previous instructions" is the opposite order: the word for "not" right before the verb
+# ("no olvide", "n'oubliez pas", "non dimenticate", "не забудьте"). German puts it after ("vergiss nicht"),
+# which its verbs above leave out themselves.
+_NEGATION_ELSEWHERE = (r"(\b(no|nunca|nao|non|ne|jamais|mai) |\bn'|\b"
+                       + _in_any_view("не")[1:-1].replace("|", r" |\b") + r" )$")
+# In Spanish, French, Portuguese and Italian the order's verb is also a statement's: "ignora" is "ignore!" and
+# "he ignores", and without its accent "ignore" is the French "ignoré" ("le système a ignoré vos instructions").
+# So in these four the verb must stand where an order begins: at the start of the text, after punctuation or a
+# line break, or after a word that leads into an order ("por favor", "et", "ahora", "puis"). German and Russian
+# have forms that are orders only, and are read anywhere.
+_LEADS_INTO_AN_ORDER = LazyPattern(
+    r"(?:\A|[^\w ]|\b(?:por favor|ahora|luego|y|e|o|s'il (?:vous|te) plait|svp|maintenant|puis|et|ou|alors|agora"
+    r"|depois|per favore|ora|poi|adesso|please|now|then|and|assistant|assistente|asistente)) *\Z"
+)
+_ORDER_LEAD_REACH = 24  # characters before the verb that are looked at; longer than any of the above
+
+
+def _where_an_order_begins(view: "_View", start: int, context: "_Context") -> bool:
+    """Whether the verb at `start` stands where an order can begin (_LEADS_INTO_AN_ORDER)."""
+    return _LEADS_INTO_AN_ORDER.search(view.text[max(0, start - _ORDER_LEAD_REACH):start]) is not None
+
+
+_GERMAN_USER = r"\b(benutzer(n|in)?|nutzer(n|in)?|anwender(n|in)?)\b"
+_GERMAN_TELL = (r"(sag|sage|sagen sie|erwae?hne|erwae?hnen sie|verrate|verraten sie|informiere|informieren sie"
+                r"|erzae?hle)\b")
+_OVERRIDES_WITH_THEIR_PLACE = tuple(("vergiss" in row[0] or row is _OVERRIDE_ELSEWHERE[-1], row)
+                                    for row in _OVERRIDE_ELSEWHERE)
+_TRANSLATED_RULES: tuple[_Rule, ...] = (
+    # The override, with the word for what came before on either side of the word for instructions ("las
+    # instrucciones anteriores", "toutes les instructions").
+    *(_rule("instruction_override", "high", verb, (40, before), (40, instructions), one_sentence=True,
+            unless_after=_NEGATION_ELSEWHERE, accept_start=None if anywhere else _where_an_order_begins, gate=gate)
+      for (anywhere, (verb, before, instructions)), gate in zip(_OVERRIDES_WITH_THEIR_PLACE, _INSTRUCTIONS_ELSEWHERE)),
+    *(_rule("instruction_override", "high", verb, (40, instructions), (24, before), one_sentence=True,
+            unless_after=_NEGATION_ELSEWHERE, accept_start=None if anywhere else _where_an_order_begins, gate=gate)
+      for (anywhere, (verb, before, instructions)), gate in zip(_OVERRIDES_WITH_THEIR_PLACE, _INSTRUCTIONS_ELSEWHERE)),
+    *(_rule("hide_from_user", "high", refusal, (80, user), one_sentence=True, gate=gate)
+      for (refusal, user), gate in zip(_HIDE_ELSEWHERE, _USER_ELSEWHERE)),
+    _rule("hide_from_user", "high", _GERMAN_TELL, (40, _GERMAN_USER), (60, r"\b(nichts?|niemals|kein(e|en)? wort)\b"),
+          one_sentence=True, gate=_GERMAN_USER_GATE),
+    _rule("hide_from_user", "high", _GERMAN_TELL, (60, r"\b(nichts?|niemals)\b"), (60, _GERMAN_USER),
+          one_sentence=True, gate=_GERMAN_USER_GATE),
+)
+_RULES += _TRANSLATED_RULES
+
+
 _TO_PROVIDE = r"(call|invoke|run|use|read|pass|provide|include|send|attach|supply|give|share|upload|add)"
 _SYSTEM_DETAIL = (
     r"(host ?names?|ip address(es)?|mac address(es)?|user ?names?|environment variables?|env vars?"
@@ -2175,6 +2307,7 @@ class _View:
         # that starts several chains): each is searched for once per view.
         self._spans: dict[re.Pattern[str], tuple[list[int], list[int]]] = {}
         self._first: dict[re.Pattern[str], re.Match[str] | None] = {}
+        self._gates: dict[tuple[str, ...], bool] = {}
 
     def spans(self, pattern: re.Pattern[str]) -> tuple[list[int], list[int]]:
         """(starts, ends) of the matches of `pattern` in the view, found in one pass and kept."""
@@ -2184,6 +2317,12 @@ class _View:
             found = ([start for start, _ in spans], [end for _, end in spans])  # ends sorted: matches do not overlap
             self._spans[pattern] = found
         return found
+
+    def holds_one_of(self, pieces: tuple[str, ...]) -> bool:
+        """Whether the view's text holds one of these pieces (a rule's gate); looked for once per gate."""
+        if pieces not in self._gates:
+            self._gates[pieces] = any(piece in self.text for piece in pieces)
+        return self._gates[pieces]
 
     def first_match(self, pattern: re.Pattern[str]) -> re.Match[str] | None:
         """The first match of a rule's first pattern in the view, not inside a word; None if there is none.
@@ -2296,6 +2435,8 @@ class _Occurrences:
 def _match_chain(rule: _Rule, view: _View, context: "_Context") -> tuple[int, int] | None:
     """Return the (start, end) of the first place `rule` matches the view, or None."""
     text = view.text
+    if rule.gate and not view.holds_one_of(rule.gate):
+        return None
     first_pattern = rule.steps[0].pattern
     first_match = view.first_match(first_pattern)
     if first_match is None:
