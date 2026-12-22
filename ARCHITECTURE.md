@@ -377,6 +377,8 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-84 | `capabilities` shall name what a folder's files give an agent and the chains of capabilities that are risky together, each with the places it was read from, and fail at the level `--fail-on` sets. | `test_cli_repo_views` |
 | FR-85 | `scan-repo` shall write the identities of its findings to a base file that holds no text of the repository, and with `--base` count only findings the base does not have or that are in a file changed since; a base inside the scanned folder or not as written shall be refused. | `test_cli_repo_views` |
 | FR-86 | `scan-repo` shall give a risk score that is unknown for an incomplete scan, with the worst open finding's level as its word, a Markdown report that holds no message of a finding, and further report files with `--report`; it shall never overwrite a file. | `test_cli_repo_views` |
+| FR-87 | `trust` shall also show what a fixed list of the project's build files runs as a side effect of an everyday command (install scripts, a setup.py, a Makefile's commands run at reading, git hooks kept in the folder, risky submodules), without running anything, following a link or entering the folders of installed packages, and shall fail with an error when one of them could not be read. | `test_project_runs`, `test_cli_repo_views` |
+| FR-88 | The test files shall be runnable several at a time on the developer's machine, a file that fails being run again alone and counted as failed only when it fails alone. | `test_run_local` |
 
 ## 10. Non-functional requirements
 

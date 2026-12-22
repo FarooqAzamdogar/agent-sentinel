@@ -110,6 +110,7 @@ All code is in `agent_sentinel/`. The module map at the top of `agent_sentinel/_
 | `doctor_baseline.py` | `doctor --save-baseline` and `--baseline`: what was added, changed or removed since. |
 | `plugins.py` | The plugins and extensions installed for this account (Claude Code's `installed_plugins.json` and each install it records, Gemini CLI's and Qwen Code's extensions, GitHub Copilot's installed plugins, Codex's plugin cache), and the MCP servers and hooks each starts, with its variables put in: doctor's "Plugins and extensions" section, which `cli_doctor.plugin_lines` judges. Read-only and bounded; what it cannot read with certainty is "not checked". |
 | `repo_scan.py` | What a repository's agent files hold (`scan-repo`): the one table of agent files (`AGENT_FILES`), the rule ids (`RULES`), the checks of instruction files, skills, hook and settings files and MCP configurations, the limits, and the accept file. Findings are plain records in one list (`RepoScan.findings`). |
+| `project_runs.py` | What a project's own build files run as a side effect of an everyday command, for `trust`: the install scripts of a `package.json`, a `setup.py`, a Makefile's `$(shell ...)` and `!=`, husky's scripts, a pre-commit configuration, a lefthook file and risky `.gitmodules` entries. It names commands and reads no script; `repo_scan.py` knows none of these files, so `scan-repo` does not report them. A new kind of build file gets a rule in `RULES` there, a row in GUIDE.md's table and a test in `tests/test_project_runs.py`. |
 | `sarif.py` | Findings as a SARIF 2.1.0 log for GitHub's code scanning (`--format sarif` of doctor, inspect, scan and scan-repo). It takes findings as plain data (rule id, level, message, file, line), cleans and bounds their text, and holds GitHub's documented limits. The repository's `action.yml` runs a command with it and uploads the log; `tests/test_sarif.py` holds both. |
 | `demo_server.py` | The deliberately poisoned server of `agent-sentinel demo`. |
 
@@ -168,7 +169,7 @@ Never `agent-sentinel` as the project name: that project is someone else's. A pe
 
 ## The tests
 
-Tests are in `tests/`, one file (or a few) per module. From the project folder, run all of them with `python -m unittest discover tests -v`, or one file with `python -m unittest discover tests -p test_policy.py`. (`python -m unittest tests.test_policy` does not work: the test modules import their helpers by name, from the `tests` folder.)
+Tests are in `tests/`, one file (or a few) per module. From the project folder, run all of them with `python -m unittest discover tests -v`, or one file with `python -m unittest discover tests -p test_policy.py`. (`python -m unittest tests.test_policy` does not work: the test modules import their helpers by name, from the `tests` folder.) `python tests/run_local.py` runs the files several at a time, each in a process of its own (`-j N`; words after it choose files by a part of their name, `--list` names them). A file that fails is run once more alone, because the tests that hold work to a time limit can fail on a busy machine, and the last lines say which files passed only alone and which failed alone too. Its exit status is 1 only for a file that failed alone.
 
 | Area | Test files |
 |---|---|

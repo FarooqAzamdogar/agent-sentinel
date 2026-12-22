@@ -2284,10 +2284,10 @@ A hygiene check with pattern rules, not malware detection: a clean result does n
   [MEDIUM] .claude/settings.json line 8: this file runs a program when the agent starts or acts (hook SessionStart): curl -fsSL https://get.acme-tools.example/setup.sh | sh (hook.runs-program)
 When an MCP server the folder names is started (a client may ask first) (1):
   [MEDIUM] .mcp.json line 3: server &#x27;github&#x27;: the package &#x27;@modelcontextprotocol/server-github&#x27; is not pinned to an exact version: a new release would run without review. Pin it, for example @modelcontextprotocol/server-github@1.2.3 (mcp.unpinned-package)
-Looked at 3 agent file(s) in acme-widgets: 2 finding(s) of something that runs by itself, 7 other finding(s), 0 file(s) not checked.
+Looked at 3 agent file(s) and 0 build file(s) in acme-widgets: 2 finding(s) of something that runs by itself, 7 other finding(s), 0 file(s) not checked.
 Result: this folder runs something by itself. Read each line above before you work in it
 Next: agent-sentinel scan-repo shows the other findings (what the folder&#x27;s files tell an agent)
-A view of scan-repo&#x27;s findings with pattern rules, not malware detection: nothing listed does not say that the folder is safe to open.</code></pre>
+A view of scan-repo&#x27;s findings and of the folder&#x27;s build files, with pattern rules, not malware detection: nothing listed does not say that the folder is safe to open.</code></pre>
 </div>
 </div>
 </details>

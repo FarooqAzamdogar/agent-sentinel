@@ -2,7 +2,7 @@
 
 Written by `python tests/module_map.py --write` from the imports of `agent_sentinel/`; do not edit it by hand. `tests/test_module_map.py` fails when it is out of date, and checks that the modules listed under "Load without the command line" do. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the parts work together. A module loaded by name at run time (`__main__` loads the command it runs so) is not an arrow here.
 
-94 modules in 8 groups. An arrow is a group that imports another when it loads; the number is how many such imports there are.
+95 modules in 8 groups. An arrow is a group that imports another when it loads; the number is how many such imports there are.
 
 ```mermaid
 flowchart TD
@@ -10,7 +10,7 @@ flowchart TD
     hooks["hooks: 8 modules"]
     hosts["hosts: 14 modules"]
     proxy["proxy: 14 modules"]
-    scan["scan: 7 modules"]
+    scan["scan: 8 modules"]
     engine["engine: 12 modules"]
     audit["audit: 2 modules"]
     base["base: 8 modules"]
@@ -22,7 +22,7 @@ flowchart TD
     cli -->|2| hooks
     cli -->|24| hosts
     cli -->|27| proxy
-    cli -->|12| scan
+    cli -->|13| scan
     engine -->|1| audit
     engine -->|23| base
     engine -->|3| proxy
@@ -43,7 +43,7 @@ flowchart TD
     proxy -->|17| engine
     proxy -->|1| hosts
     proxy -->|3| scan
-    scan -->|7| base
+    scan -->|9| base
     scan -->|1| cli
     scan -->|8| engine
     scan -->|5| hosts
@@ -58,7 +58,7 @@ flowchart TD
 | hooks | Hook adapters: each host's events read and answered in its own format | `claude_hooks`, `codex_hooks`, `copilot_hooks`, `cursor_hooks`, `gemini_hooks`, `hook_state`, `qwen_hooks`, `tool_guard` |
 | hosts | Host configuration: finding, wrapping and installing into each host's files | `bridge`, `client_run`, `clients`, `codex_config`, `config_file`, `control_plane`, `copilot_config`, `cursor_config`, `doctor_baseline`, `gemini_config`, `hosts`, `plugins`, `qwen_config`, `wrapping` |
 | proxy | MCP proxy: the protocol, the messages both ways, the server it starts | `arguments_check`, `containment`, `demo_server`, `elicitation`, `launch`, `mcp_protocol`, `mcp_proxy`, `pins`, `proxy_report`, `schema_check`, `server_env`, `server_probe`, `stderr_lines`, `uri_template` |
-| scan | Repository and advisory checks | `advisories`, `fix_hints`, `packs`, `repo_scan`, `sarif`, `templates`, `wallets` |
+| scan | Repository and advisory checks | `advisories`, `fix_hints`, `packs`, `project_runs`, `repo_scan`, `sarif`, `templates`, `wallets` |
 | engine | Decision engine: policy, command reader, secret guard, injection scanner, session and flows | `allow_once`, `approvers`, `commands`, `detector`, `firewall`, `leaks`, `matchers`, `policy`, `session`, `session_limits`, `shortened_options`, `tail_scan` |
 | audit | Audit log and its hash chain | `audit_chain`, `auditlog` |
 | base | Shared foundations: text, JSON, files, folders, errors | `__init__`, `digests`, `errors`, `filelock`, `home`, `jsonutil`, `policy_errors`, `textutil` |
@@ -109,7 +109,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `cli_stop` | cli | cli_common, filelock, home, textutil | - | 0 |
 | `cli_suggest` | cli | auditlog, cli_common, fix_hints, policy, policy_errors, textutil | - | 1 |
 | `cli_test` | cli | cli_check, cli_common, firewall, policy, policy_errors, session, textutil | - | 0 |
-| `cli_trust` | cli | cli_common, detector, repo_scan, textutil | - | 0 |
+| `cli_trust` | cli | cli_common, detector, project_runs, repo_scan, textutil | - | 0 |
 | `cli_unwrap` | cli | bridge, cli_common, cli_wrap, clients, config_file, launch, textutil, wrapping | - | 0 |
 | `cli_validate` | cli | cli_common, policy, textutil | - | 0 |
 | `cli_wrap` | cli | approvers, bridge, cli_common, cli_doctor, clients, config_file, control_plane, home, launch, leaks, mcp_proxy, policy, textutil, wrapping | - | 1 |
@@ -139,7 +139,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `home` | base | errors, filelock | - | 16 |
 | `hook_state` | hooks | digests, filelock, firewall, jsonutil, policy, session | - | 2 |
 | `hosts` | hosts | audit_chain, auditlog, claude_hooks, commands, firewall, hook_state, jsonutil, policy, session, textutil | wrapping | 11 |
-| `jsonutil` | base | errors, policy_errors, textutil | - | 20 |
+| `jsonutil` | base | errors, policy_errors, textutil | - | 21 |
 | `launch` | proxy | advisories, commands, home, leaks, templates, textutil | server_env | 9 |
 | `leaks` | engine | textutil, wallets | - | 11 |
 | `matchers` | engine | commands, policy_errors, templates, textutil | - | 6 |
@@ -150,10 +150,11 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `plugins` | hosts | home, jsonutil | cli_common, cli_doctor, codex_config, copilot_config, repo_scan, wrapping | 1 |
 | `policy` | engine | commands, detector, digests, jsonutil, matchers, policy_errors, session, textutil | cli_hook, mcp_protocol, templates | 32 |
 | `policy_errors` | base | textutil | - | 13 |
+| `project_runs` | scan | jsonutil, repo_scan, textutil | - | 1 |
 | `proxy_report` | proxy | firewall, leaks, policy, textutil | home | 1 |
 | `qwen_config` | hosts | cli_common, hosts, qwen_hooks, textutil | audit_chain, cli_hook, clients, config_file, control_plane, copilot_config, home, launch, leaks, wrapping | 0 |
 | `qwen_hooks` | hooks | claude_hooks, firewall, hosts, policy, session, textutil | - | 1 |
-| `repo_scan` | scan | cli_common, clients, codex_config, commands, control_plane, detector, doctor_baseline, filelock, firewall, home, jsonutil, launch, leaks, server_env, templates, textutil, wrapping | cli_doctor | 3 |
+| `repo_scan` | scan | cli_common, clients, codex_config, commands, control_plane, detector, doctor_baseline, filelock, firewall, home, jsonutil, launch, leaks, server_env, templates, textutil, wrapping | cli_doctor | 4 |
 | `sarif` | scan | leaks, textutil | - | 0 |
 | `schema_check` | proxy | textutil | - | 1 |
 | `server_env` | proxy | - | - | 5 |
@@ -164,7 +165,7 @@ Imported at load / imported inside functions / imported by (how many modules imp
 | `stderr_lines` | proxy | - | - | 9 |
 | `tail_scan` | engine | detector, session, textutil | - | 1 |
 | `templates` | scan | - | - | 11 |
-| `textutil` | base | - | - | 72 |
+| `textutil` | base | - | - | 73 |
 | `tool_guard` | hooks | firewall | - | 0 |
 | `uri_template` | proxy | policy, textutil | - | 1 |
 | `wallets` | scan | - | - | 1 |

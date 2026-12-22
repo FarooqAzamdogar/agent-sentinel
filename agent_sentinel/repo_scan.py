@@ -3433,6 +3433,18 @@ def runs_repository_programs(entry: str, shell_rule: re.Pattern[str] = _SHELL_RU
     return (program, *words[1:]) in REPOSITORY_RUNNERS
 
 
+def _shell_tool(entry: str) -> str:
+    """The tool an entry of a permission list is about: the name before its parenthesis."""
+    return entry.strip().split("(", 1)[0]
+
+
+def _refused_shell_tools(denied: object) -> frozenset[str]:
+    """The shell tools a "permissions.deny" refuses whole: named alone, or with nothing but a wildcard."""
+    entries = denied[:MAX_PERMISSION_ENTRIES] if isinstance(denied, list) else []
+    return frozenset(_shell_tool(entry) for entry in entries
+                     if isinstance(entry, str) and _BROAD_SHELL.fullmatch(entry.strip()))
+
+
 def _holds_a_secret(name: object, value: object) -> bool:
     """Whether a variable of a settings file's "env" holds a secret in the file (the rule "setting.secret-in-file")."""
     if not isinstance(value, str) or only_a_reference(value):
@@ -3474,25 +3486,37 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
             add("setting.permission-mode", "permissions.defaultMode", unread, "medium", "defaultMode")
         allowed = permissions.get("allow")
         entries = allowed if isinstance(allowed, list) else []
+        # A deny rule wins over an allow rule in Claude Code, wherever each is written. So an entry of "allow" for
+        # a shell tool that "deny" of the same file refuses whole ("Bash", "Bash(*)") lets nothing run: it is
+        # reported at low, since it comes alive when that line of "deny" goes. Only in Claude Code's own files:
+        # the other hosts that have a "permissions" are not known to weigh the two this way.
+        refused = _refused_shell_tools(permissions.get("deny")) if _claude_settings(parts) else frozenset()
+
+        def allows(rule: str, found: list[str], lets: str, level: str | None, limit: int, masked: bool) -> None:
+            for overruled in (False, True):
+                part = [entry for entry in found if (_shell_tool(entry) in refused) == overruled]
+                if not part:
+                    continue
+                shown = ", ".join(dict.fromkeys(printable(launch.masked(entry) if masked else entry, limit=limit)
+                                                for entry in part[:MAX_NAMES_SHOWN]))
+                if overruled:
+                    add(rule, "permissions.allow", f"{lets}, but \"permissions.deny\" of the same file refuses "
+                        "every command of that tool, and a deny rule wins: nothing runs by this entry while that "
+                        f"line stays: {shown}", "low", part[0])
+                else:
+                    add(rule, "permissions.allow", f"{lets}: {shown}", level, part[0])
+
         broad = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
                  if isinstance(entry, str) and _BROAD_SHELL.fullmatch(entry.strip())]
-        if broad:
-            shown = ", ".join(dict.fromkeys(printable(entry, limit=40) for entry in broad[:MAX_NAMES_SHOWN]))
-            add("setting.allows-shell", "permissions.allow",
-                f"lets the agent run any shell command without asking: {shown}", where=broad[0])
+        allows("setting.allows-shell", broad, "lets the agent run any shell command without asking", None, 40, False)
         runners = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
                    if isinstance(entry, str) and entry not in broad and _runs_any_code(entry)]
-        if runners:
-            shown = ", ".join(dict.fromkeys(printable(launch.masked(entry), limit=60)
-                                            for entry in runners[:MAX_NAMES_SHOWN]))
-            add("setting.allows-shell", "permissions.allow", "lets the agent run any program or code without "
-                f"asking, through a program that runs what it is given: {shown}", "medium", runners[0])
+        allows("setting.allows-shell", runners, "lets the agent run any program or code without asking, through a "
+                                                "program that runs what it is given", "medium", 60, True)
         repository = [entry for entry in entries[:MAX_PERMISSION_ENTRIES]
                       if isinstance(entry, str) and runs_repository_programs(entry)]
-        if repository:
-            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in repository[:MAX_NAMES_SHOWN]))
-            add("setting.allows-repository-programs", "permissions.allow",
-                f"{REPOSITORY_PROGRAMS_TEXT} without asking: {shown}", where=repository[0])
+        allows("setting.allows-repository-programs", repository, f"{REPOSITORY_PROGRAMS_TEXT} without asking", None,
+               60, False)
         for name in PERMISSION_LISTS:
             listed = permissions.get(name)
             kinds: dict[str, None] = {}

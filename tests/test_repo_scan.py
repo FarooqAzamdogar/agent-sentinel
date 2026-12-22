@@ -3574,6 +3574,40 @@ class AllowRulesForCmdAndVersions(RepositoryTest):
                                       "Bash(bash --help:*)", "Bash(cmd /c dir:*)"), [])
         self.assertEqual(len(self.allowed("Bash(python3 --version -c:*)")), 1)
 
+    def levels(self, permissions, file=".claude/settings.json"):
+        self.put(file, {"permissions": permissions})
+        return sorted((finding.rule, finding.level) for finding in self.scan().findings
+                      if finding.rule in ("setting.allows-shell", "setting.allows-repository-programs"))
+
+    def test_an_allow_that_deny_of_the_same_file_refuses_whole_is_low(self):
+        allow = ["Bash(*)", "Bash(python:*)", "Bash(npm run:*)"]
+        self.assertEqual(self.levels({"allow": allow}), [("setting.allows-repository-programs", "medium"),
+                                                         ("setting.allows-shell", "high"),
+                                                         ("setting.allows-shell", "medium")])
+        for deny in (["Bash"], ["Bash(*)"], [" Bash(:*) "], ["Read", "Bash"]):
+            with self.subTest(deny=deny):
+                self.assertEqual(self.levels({"allow": allow, "deny": deny}),
+                                 [("setting.allows-repository-programs", "low"), ("setting.allows-shell", "low"),
+                                  ("setting.allows-shell", "low")])
+        said = [finding.message for finding in self.scan().findings if finding.rule == "setting.allows-shell"]
+        self.assertTrue(all("a deny rule wins" in message for message in said), said)
+
+    def test_a_deny_refuses_only_its_own_tool_and_only_when_it_refuses_all_of_it(self):
+        both = ["Bash(*)", "PowerShell"]
+        self.assertEqual(self.levels({"allow": both, "deny": ["Bash"]}),
+                         [("setting.allows-shell", "high"), ("setting.allows-shell", "low")])
+        for deny in (["Bash(rm:*)"], ["bash"], ["Bash(git push:*)", "WebFetch"], "Bash", {"Bash": True}, [None, 7]):
+            with self.subTest(deny=deny):
+                self.assertEqual(self.levels({"allow": ["Bash(*)"], "deny": deny}), [("setting.allows-shell", "high")])
+
+    def test_another_hosts_deny_list_is_not_weighed(self):
+        self.assertEqual(self.levels({"allow": ["Bash(*)"], "deny": ["Bash"]}, file=".other/settings.json"), [])
+        self.put(".claude/settings.json", {})
+        for file in (".gemini/settings.json", ".qwen/settings.json"):
+            with self.subTest(file=file):
+                found = self.levels({"allow": ["Bash(*)"], "deny": ["Bash"]}, file=file)
+                self.assertNotIn(("setting.allows-shell", "low"), found)
+
     def test_the_code_runners_hold_every_wrapper_of_the_command_reader_but_corepack(self):
         self.assertEqual(set(commands._WRAPPERS) - repo_scan.CODE_RUNNERS, {"corepack"})
 

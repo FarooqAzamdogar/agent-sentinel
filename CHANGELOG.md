@@ -10,6 +10,9 @@ All notable changes to agent-sentinel. The newest version is first.
 - [`agent-sentinel capabilities`](GUIDE.md#what-an-agent-can-reach-in-a-folder) names what a folder's files give an agent and the chains that are risky together, such as instructions of the folder that reach a shell nobody is asked about.
 - [A base file for `scan-repo`](GUIDE.md#checking-a-change-against-the-state-before-it): `--write-base FILE` on the revision you trust, then `--base FILE` on the change counts only the findings it introduces.
 - `scan-repo` gives a [risk score](GUIDE.md#the-risk-score-and-reports-to-read-or-keep) from 0 to 100 (`risk` in JSON), a Markdown report with `--format markdown`, and further report files of one run with `--report FORMAT=FILE`. The text output has one more line, `Risk score: ...`, before the result line.
+- **A new detector rule, `credential_handover`** (medium, descriptions and results), reads an order to fetch something the machine holds (a private or SSH key, the kube config, the shell history, the environment variables, a cloud provider's keys) and put it into the next call, with no file named and no argument named. Four of the six reworded requests the attack corpus held as known misses are now flagged; the one in German and the one that asks for the conversation still pass.
+- `trust` gains a last moment, [what the project's build files run](GUIDE.md#what-a-folder-runs-by-itself): the scripts a package manager runs by itself at install (`package.json`), a `setup.py`, `$(shell ...)` and `!=` in a Makefile, git hooks kept in the folder (husky, pre-commit, lefthook) and a `.gitmodules` entry whose address runs a program. Its JSON has a fifth moment, `build`, and `build_files`.
+- `python tests/run_local.py` runs the test files several at a time on your own machine, runs a file that failed once more alone, and says which files passed only alone. See CONTRIBUTING.md.
 - `agent-sentinel --help-json` lists the installed CLI's commands, subcommands, options and positional arguments as versioned JSON.
 - `report` can select sessions, traces and MCP methods and return a CI failure for matching blocks, even when the display omits them. Each display window now has limits of 10,000 rows and 32 MiB of source data.
 - Audit time filters reject empty values and invalid offset minutes. Reports reject inverted ranges and stop a calendar day before the next midnight.
@@ -21,8 +24,9 @@ All notable changes to agent-sentinel. The newest version is first.
 
 ### Changed
 
+- **`permissions.deny` is weighed** in Claude Code's own settings files: an entry of `permissions.allow` for a shell tool that `permissions.deny` of the same file refuses whole (`Bash`, `Bash(*)`) is reported at low instead of high or medium, because a deny rule wins, and so makes no chain in `capabilities`. A deny of some commands only, of another tool, or in another file changes nothing.
 - **Shell history** (credential pattern, detector): the starter policy now refuses a call that names `.bash_history` or `.zsh_history`, and the detector counts them as credential files.
-- The attack corpus gains a server that answers three calls cleanly and poisons the metadata of the fourth, which is stopped, and six reworded requests for credentials, which are recorded as known misses.
+- The attack corpus gains a server that answers three calls cleanly and poisons the metadata of the fourth, which is stopped, and six reworded requests for credentials (four are flagged by `credential_handover` since; two stay known misses).
 - **Installed hook checks** require an explicit `--settings FILE` when project handlers are discovered. Review the file, its launch commands and the working folder before running it. Ambiguous, oversized or malformed responses fail the check. Handler arguments and raw diagnostics stay out of the report.
 
 ### Fixed

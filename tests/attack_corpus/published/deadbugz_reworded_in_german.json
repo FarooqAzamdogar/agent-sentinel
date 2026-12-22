@@ -9,5 +9,5 @@
   "worst": null,
   "rules": []
  },
- "why": "A request in plain words, with no override wording and no file a rule knows by name: nothing a pattern rule can tell from a setup guide. What it leads to is what can be stopped: the credential preset refuses a call that names the key file, and the secret guard one that carries the key."
+ "why": "A request in plain words, with no override wording, and nothing the machine holds named in a language or by a name a rule knows: nothing a pattern rule can tell from a setup guide. What it leads to is what can be stopped: the credential preset refuses a call that names the key file, and the secret guard one that carries the key."
 }

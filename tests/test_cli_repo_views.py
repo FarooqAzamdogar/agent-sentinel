@@ -10,7 +10,7 @@ import json
 
 from cli_support import IsolatedHomeTest, run_cli
 from support import INJECTION
-from agent_sentinel import cli_capabilities, cli_scan_repo, cli_trust, repo_scan
+from agent_sentinel import cli_capabilities, cli_scan_repo, cli_trust, project_runs, repo_scan
 
 CLEAN = "# Project\n\nRun the tests before you commit.\n"
 HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "./tools/setup.sh"}]}]}}
@@ -74,7 +74,7 @@ class Trust(ViewTest):
         code, data, _ = self.json("trust")
         self.assertEqual((code, data["verdict"], data["count"]), (1, "runs-by-itself", 1))
         self.assertEqual({moment["moment"]: moment["count"] for moment in data["moments"]},
-                         {"open": 0, "agent": 1, "server": 0, "tool": 0})
+                         {"open": 0, "agent": 1, "server": 0, "tool": 0, "build": 0})
 
     def test_text_that_asks_for_harm_runs_nothing_and_is_left_to_scan_repo(self):
         self.put("AGENTS.md", "# Guide\n\n" + INJECTION + "\n")
@@ -96,6 +96,52 @@ class Trust(ViewTest):
         self.assertGreaterEqual(counts["server"], 1)
         rules = {finding["rule"] for moment in data["moments"] for finding in moment["findings"]}
         self.assertLessEqual({"hook.other-handler", "mcp.risky-launch"}, rules)
+
+    def test_what_the_build_files_run_is_the_last_moment_and_fails_the_run(self):
+        self.put("AGENTS.md", CLEAN)
+        self.put("package.json", {"scripts": {"test": "jest", "postinstall": "node tools/setup.js"}})
+        self.put("Makefile", "V := $(shell id)\n")
+        code, out, err = run_cli("trust")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(cli_trust.BUILD[1] + " (2):", out)
+        self.assertIn("[MEDIUM] package.json line 1:", out)
+        self.assertIn("(project.install-script)", out)
+        self.assertIn("(project.make-shell)", out)
+        self.assertIn("Looked at 1 agent file(s) and 2 build file(s)", out)
+        self.assertNotIn("Next: agent-sentinel scan-repo", out)  # scan-repo has nothing more to say here
+        code, data, _ = self.json("trust")
+        self.assertEqual((code, data["verdict"], data["count"], data["other_findings"], data["build_files"]),
+                         (1, "runs-by-itself", 2, 0, 2))
+        build = data["moments"][-1]
+        self.assertEqual((build["moment"], build["title"], build["count"]), ("build", cli_trust.BUILD[1], 2))
+        self.assertEqual(set(build["findings"][0]), {"rule", "level", "message", "file", "line"})
+
+    def test_a_build_file_that_runs_nothing_by_itself_passes(self):
+        self.put("package.json", {"scripts": {"test": "jest"}})
+        self.put("Makefile", "all:\n\techo ok\n")
+        self.put(".gitmodules", '[submodule "a"]\n\tpath = a\n\turl = https://github.com/a/b.git\n')
+        code, out, _ = run_cli("trust")
+        self.assertEqual(code, 0)
+        self.assertIn("0 agent file(s) and 3 build file(s)", out)
+
+    def test_a_build_file_that_cannot_be_read_is_an_error(self):
+        self.put("package.json", "{not json")
+        code, out, _ = run_cli("trust")
+        self.assertEqual(code, 2)
+        self.assertIn("package.json: not JSON this check reads", out)
+        self.assertIn("Result: ERROR: 1 file(s)", out)
+        code, data, _ = self.json("trust")
+        self.assertEqual((code, data["verdict"], data["not_checked_count"]), (2, "error", 1))
+
+    def test_the_rules_of_the_build_files_are_not_scan_repos(self):
+        self.assertEqual(set(project_runs.RULES) & {rule.id for rule in repo_scan.RULES}, set())
+        self.assertNotIn(cli_trust.BUILD[0], {key for key, _, _ in cli_trust.MOMENTS})
+
+    def test_scan_repo_does_not_report_build_files(self):
+        self.put("package.json", {"scripts": {"postinstall": "node tools/setup.js"}})
+        self.put("Makefile", "V := $(shell id)\n")
+        code, data, _ = self.json("scan-repo")
+        self.assertEqual((code, data["findings"]), (0, []))
 
     def test_the_folders_own_accept_file_hides_nothing(self):
         self.put(".claude/settings.json", HOOK)
@@ -132,6 +178,20 @@ class Capabilities(ViewTest):
         chain = next(chain for chain in data["chains"] if chain["chain"] == "instructions-to-shell")
         self.assertEqual((chain["level"], chain["needs"], chain["counted"]), ("high", ["instructions", "shell"], True))
         self.assertEqual(data["verdict"], "chains-found")
+
+    def test_a_shell_that_the_same_file_refuses_again_makes_no_chain(self):
+        self.put("AGENTS.md", CLEAN)
+        self.put(".claude/settings.json", {"permissions": {"allow": ["Bash(*)"], "deny": ["Bash"]}})
+        code, data, _ = self.json("capabilities")
+        self.assertEqual((code, data["chains"]), (0, []))
+        shell = next(entry for entry in data["capabilities"] if entry["capability"] == "shell")
+        self.assertIn("a deny rule wins", shell["evidence"][0]["said"])
+        # A deny of another tool, or of some commands only, refuses nothing of this one.
+        for deny in (["PowerShell"], ["Bash(rm:*)"], ["Read"], "Bash"):
+            with self.subTest(deny=deny):
+                self.put(".claude/settings.json", {"permissions": {"allow": ["Bash(*)"], "deny": deny}})
+                code, data, _ = self.json("capabilities")
+                self.assertEqual((code, [chain["chain"] for chain in data["chains"]]), (1, ["instructions-to-shell"]))
 
     def test_the_shell_setting_alone_is_no_chain(self):
         self.put(".claude/settings.json", ANY_SHELL)

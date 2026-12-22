@@ -79,6 +79,7 @@ Module map:
     doctor_baseline.py  doctor --save-baseline / --baseline: what was added or changed since
     plugins.py        the plugins and extensions installed for this account, and the servers and hooks they start
     repo_scan.py      what a repository's agent files hold: instructions, skills, hooks, MCP files (scan-repo)
+    project_runs.py   what a project's build files run at install, make and git commit (trust)
     sarif.py          findings as a SARIF 2.1.0 log, for code scanning (--format sarif)
     demo_server.py    the deliberately poisoned server of `agent-sentinel demo`
 """
