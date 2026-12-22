@@ -5277,7 +5277,8 @@ _AGENT_PROGRAMS = {
     # the commands that take the guard out or put another policy in its place count too: hook install and
     # uninstall, wrap and unwrap, and the pins commands that accept, forget or renew what a server was pinned
     # to. "python -m agent_sentinel" is the same program (_as_agent_sentinel). What only reads or tightens
-    # (check, test, validate, explain, scan, scan-repo, doctor, report, audit, stop, pins list/show/diff) is not.
+    # (check, test, validate, explain, scan, scan-repo, trust, capabilities, doctor, report, audit, stop, pins
+    # list/show/diff) is not: what scan-repo writes (--report, --write-base) is a new file, never one that is there.
     "agent-sentinel": _AgentProgram(
         frozenset({("allow-once",), ("resume",), ("hook", "install"), ("hook", "uninstall"), ("wrap",),
                    ("unwrap",), ("pins", "accept"), ("pins", "forget"), ("pins", "renew")}), (),

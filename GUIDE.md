@@ -2053,7 +2053,9 @@ Run `agent-sentinel COMMAND --help` for every option.
 | `validate` | Check a policy file, print a summary, and warn about likely mistakes. `--format json` prints JSON. | `agent-sentinel validate policy.json` |
 | `schema policy` | Print the JSON Schema of the policy file, for an editor. See [Top-level keys](#top-level-keys). | `agent-sentinel schema policy > policy.schema.json` |
 | `scan` | Scan text files (or stdin) for prompt injection. | `agent-sentinel scan --policy policy.json page.html` |
-| `scan-repo` | Check a repository's agent files (instructions, skills, hooks and settings, MCP configurations) before an agent reads them. A hygiene check, not malware detection. `--fail-on LEVEL` sets the level that fails, `--accept-file FILE` names the accepted findings and `--no-accept` reads none, `--format json` prints JSON, `--format sarif` a log for code scanning and `--format gitlab` a [GitLab Code Quality report](#gitlab-code-quality). See [Checking a repository's agent files](#checking-a-repositorys-agent-files). | `agent-sentinel scan-repo --fail-on medium` |
+| `scan-repo` | Check a repository's agent files (instructions, skills, hooks and settings, MCP configurations) before an agent reads them. A hygiene check, not malware detection. `--fail-on LEVEL` sets the level that fails, `--accept-file FILE` names the accepted findings and `--no-accept` reads none, `--format json` prints JSON, `--format sarif` a log for code scanning and `--format gitlab` a [GitLab Code Quality report](#gitlab-code-quality), and `--format markdown` a report to read. `--report FORMAT=FILE` also writes a report of the same run to a new file (json, sarif, gitlab, markdown; may be repeated). `--write-base FILE` writes the identities of the findings, and `--base FILE` counts only what such a file does not have: see [Checking a change against the state before it](#checking-a-change-against-the-state-before-it). See [Checking a repository's agent files](#checking-a-repositorys-agent-files). | `agent-sentinel scan-repo --fail-on medium` |
+| `trust` | Show what a folder would run by itself, before you open it with an editor or an agent: tasks, dev container commands, hooks, MCP servers, git and package manager settings, sorted by the moment each runs. A view of `scan-repo`'s findings that reads no accept file. `--format json` prints JSON. See [What a folder runs by itself](#what-a-folder-runs-by-itself). | `agent-sentinel trust ../cloned-repo` |
+| `capabilities` | Show what the files of a folder give an agent (instructions, commands without asking, programs that start, where data can go) and which of it is risky together, each chain with the files it was read from. `--fail-on LEVEL` (medium, high) sets the level that fails, `--format json` prints JSON. See [What an agent can reach in a folder](#what-an-agent-can-reach-in-a-folder). | `agent-sentinel capabilities --fail-on high` |
 | `report` | Summarize an audit log: whether its hash chain is intact, calls, top reasons for blocks with how to fix each, the last blocks. | `agent-sentinel report audit.jsonl --since 2h --show-args` |
 | `explain` | Explain blocks from the audit log, by reference or the last few. `--format json` prints JSON. | `agent-sentinel explain audit.jsonl --ref 7f3a9c21 --policy policy.json` |
 | `suggest` | Draft exact-name rules from a monitor-mode log, as a diff. Writes only with `--out`. | `agent-sentinel suggest audit.jsonl --policy policy.json` |
@@ -2182,7 +2184,7 @@ Decided then under this policy file: 0; under another: 4; naming no policy: 0.
 
 ### JSON output
 
-`check`, `test`, `validate`, `explain`, `report`, `replay`, `scan`, `inspect`, `audit verify`, `audit coverage`, `doctor` and `scan-repo` print JSON with `--format json`. Each document starts with `"format_version": 1` (`report --follow` gives one document a line, each with it); a later version that changes the meaning of a field it already has will raise the number. The fields of `doctor` and `scan-repo` are described with those commands. It is written as ASCII, so no character of a log or a server reaches the terminal as a control. The exit codes are those of the text output.
+`check`, `test`, `validate`, `explain`, `report`, `replay`, `scan`, `inspect`, `audit verify`, `audit coverage`, `doctor`, `scan-repo`, `trust` and `capabilities` print JSON with `--format json`. Each document starts with `"format_version": 1` (`report --follow` gives one document a line, each with it); a later version that changes the meaning of a field it already has will raise the number. The fields of `doctor` and `scan-repo` are described with those commands. It is written as ASCII, so no character of a log or a server reaches the terminal as a control. The exit codes are those of the text output.
 
 ### Exit codes
 
@@ -2196,7 +2198,7 @@ Every command follows this table:
 | 3 | `check` only: a person would be asked. |
 | 130 | Stopped with Ctrl+C. |
 
-What 1 means: `check` the call is blocked (or, with `--result`, the result withheld); `test` a case failed; `scan` and `scan-repo` a finding at or above the threshold; `inspect` the proxy would remove a tool, or with `--lock` the server differs from the lock; `doctor` a server is not protected, the hooks can be switched off, or something differs from `--baseline`; `pins diff` a change waits, `pins list --older-than` a pin is that old, and `pins accept`, `forget` or `renew` nothing was accepted, forgotten or renewed; `explain` no record matched; `replay` a verdict would change or a call or request could not be replayed; `audit verify` the chain is broken, missing or only partly checked (see `--allow-unchecked`); `audit coverage` a tool call has no record, or a transcript line could not be read. `validate`, `schema`, `report`, `suggest`, `init`, `clients`, `wrap`, `unwrap`, `hook install`, `hook uninstall` and `demo` exit with 0 or 2.
+What 1 means: `check` the call is blocked (or, with `--result`, the result withheld); `test` a case failed; `scan` and `scan-repo` a finding at or above the threshold (with `scan-repo --base`, one the base does not have); `trust` something in the folder runs by itself; `capabilities` a chain (with `--fail-on`, one at or above the level); `inspect` the proxy would remove a tool, or with `--lock` the server differs from the lock; `doctor` a server is not protected, the hooks can be switched off, or something differs from `--baseline`; `pins diff` a change waits, `pins list --older-than` a pin is that old, and `pins accept`, `forget` or `renew` nothing was accepted, forgotten or renewed; `explain` no record matched; `replay` a verdict would change or a call or request could not be replayed; `audit verify` the chain is broken, missing or only partly checked (see `--allow-unchecked`); `audit coverage` a tool call has no record, or a transcript line could not be read. `validate`, `schema`, `report`, `suggest`, `init`, `clients`, `wrap`, `unwrap`, `hook install`, `hook uninstall` and `demo` exit with 0 or 2.
 
 Two commands are run by a client rather than by a person, and answer it in its own terms: `proxy` exits with 2 when it does not start the server, and otherwise with the server's own exit code; `hook HOST` uses the exit codes of its host (Claude Code takes 2 as a refusal), described with each host above.
 
@@ -2588,6 +2590,7 @@ AGENTS.md (instructions)
 .mcp.json (MCP configuration)
   [MEDIUM] mcp.unpinned-package line 3: server 'files': the package 'some-server' is not pinned to an exact version: ...
 Checked 3 agent file(s) in .: 3 finding(s) (1 high, 2 medium), 0 accepted, 0 file(s) not checked.
+Risk score: 90 of 100 (high): do not let an agent work in this folder before each high finding is read.
 Result: FAILED (any finding fails; --fail-on LEVEL sets a level; 3 finding(s) counted)
 Next: read each finding in its file. One you have read and judged harmless (documentation that quotes an attack) can be accepted in .agent-sentinel-accept.json by its rule, file and the file's sha256 (--format json gives it): see agent-sentinel scan-repo --help
 A hygiene check with pattern rules, not malware detection: a clean result does not say that the repository is safe.
@@ -2702,9 +2705,71 @@ What it reports, each finding with a rule id, a level (`low`, `medium`, `high`),
 
 A hook is not wrong in itself. The finding is there so that a person reads the command once, before the agent's host runs it. Hooks are read in the shapes the hosts document: an event's list of handlers, or of groups with a `matcher` and their own `hooks`. Hooks in any other shape make the file "not checked", and the command ends with 2: a shape this check does not know is never counted as clean.
 
-**Exit codes**, as `scan` has them: 0 when nothing is found, 1 when something is, 2 when an agent file or folder could not be checked or the options are wrong. With `--fail-on LEVEL`, 1 only for a finding at or above the level. `--format json` prints `format_version`, `verdict`, `findings` (one record each: `rule`, `level`, `message`, `file`, `line`, `accepted`, `accepted_for`), `files` (each with its `kind` and `sha256`), `not_checked`, `not_entered`, `ignored_chat_logs`, `ignored_chat_logs_count`, `ignored_compiled`, `ignored_compiled_count`, `accept_file`, `accept_file_in_folder`, `accepted_count`, `accepted_by_own_file` and `note`. `--format sarif` prints a SARIF log for code scanning, see [In CI](#in-ci-sarif-and-a-github-action).
+**Exit codes**, as `scan` has them: 0 when nothing is found, 1 when something is, 2 when an agent file or folder could not be checked or the options are wrong. With `--fail-on LEVEL`, 1 only for a finding at or above the level. `--format json` prints `format_version`, `verdict`, `findings` (one record each: `rule`, `level`, `message`, `file`, `line`, `accepted`, `accepted_for`), `files` (each with its `kind` and `sha256`), `not_checked`, `not_entered`, `ignored_chat_logs`, `ignored_chat_logs_count`, `ignored_compiled`, `ignored_compiled_count`, `accept_file`, `accept_file_in_folder`, `accepted_count`, `accepted_by_own_file`, `risk` (`score`, `label`, `advice`), with `--base` also `base`, and `note`. `--format sarif` prints a SARIF log for code scanning, see [In CI](#in-ci-sarif-and-a-github-action).
 
 **Bounds.** It never runs what it finds, looks nothing up on the network, and needs no git. **What it did not read is never clean.** It follows no link out of the folder: a link to a file inside it is read, and a link to a folder is not entered. Since 0.41 every link that leads outside the folder is reported (`file.link-outside`), whatever it is named. A link that stands where agent files are, or is itself named like an agent folder or a folder on the way to one (`.claude`, `.github`, `.cursor`), is listed under "Not checked", because the agent's host reads through it and this check did not. By design it does not enter folders named `.git`, `.hg`, `.svn`, `.jj`, `node_modules` or `site-packages`: an `AGENTS.md` or a skill in an installed package is not checked. It names each such folder and counts them in the summary line, and it enters one all the same where agent files are (`.claude/commands/node_modules/`, a `node_modules` inside a skill). Nothing a folder holds keeps the scan out of it: a virtual environment is entered like any folder, and only its `site-packages` is not. It reads at most 2,000 agent files of at most 1 MiB each and 32 MiB together, and looks at no more than 500,000 folder entries, 40 folders deep. An agent file it did not check (too large, not strict JSON, a link out of the folder, past a limit) is listed under "Not checked", and the command then ends with 2: a file nobody checked is never counted as clean. `.vscode/mcp.json` alone may have comments and trailing commas, as VS Code writes it; every other file is strict JSON. A `//` comment there that holds a character only some readers take for the end of a line (U+2028, U+2029, NEL, a vertical tab, a form feed, a carriage return with no line feed) makes the file unreadable, for `doctor` too: what follows it would be a server entry to one reader and a comment to another. Only a file beside a skill that starts like a binary file (an image, an archive) is counted and not read, and a program there or in a plugin is reported (`file.executable`, and `file.compiled` for compiled code): it is read to its end for its SHA-256 only, at most 64 MiB a program and 512 MiB in all, and at most 50,000 files of plugins are looked at; past a limit the file is "not checked". A `plugin.json`, `mcp.json` or `server.json` is told by its first 16 KiB, at most 5,000 of them in a run; at most 100 entries of a manifest's member that names files, and 1,000 language servers, monitors, commands, plugins of a marketplace and packages of a `server.json`, are read, and past that the file is "not checked".
+
+### The risk score, and reports to read or keep
+
+Every run ends with one number: `Risk score: 90 of 100 (high): ...`, and `risk` in the JSON output. Each finding nobody accepted adds points by its level (low 4, medium 15, high 60), to at most 100. The word beside it is the level of the worst open finding (`none` when there is none): many medium findings raise the number, not the word. A run that could not check a file has no score (`null`, `unknown`), and accepted findings add nothing but are counted in the advice. The score is a summary for a person or a dashboard. It is not the gate: the exit code is still decided by `--fail-on`.
+
+`--format markdown` prints a report to read in a pull request or a wiki: the result, the score, and a table of the findings. It names each finding by its rule's fixed summary, never by its message, so no text of the repository is in it; file names are, escaped so that they draw as text. `--report FORMAT=FILE` writes a further report of the same run (`json`, `sarif`, `gitlab` or `markdown`) and may be given more than once:
+
+```bash
+agent-sentinel scan-repo --fail-on medium --report sarif=scan.sarif --report markdown=scan.md
+```
+
+A report file must be new: `scan-repo` never overwrites a file, and says on stderr where it wrote. A report that cannot be made (a GitLab report of an incomplete scan) is not written and makes the run an error (exit 2); the output and the other reports are still given.
+
+### Checking a change against the state before it
+
+A repository with old findings fails every run, so a pull request that adds nothing is blocked with one that adds a hook. A base file separates the two. On the revision you trust, write what is there already; on the change, count only what is new:
+
+```bash
+# on the pull request's base (exits 1 when it finds something: let the step go on)
+agent-sentinel scan-repo --no-accept --write-base ../base.json
+# on the pull request's head
+agent-sentinel scan-repo --no-accept --base ../base.json --fail-on medium
+```
+
+The second run marks each finding and lists what the change `resolved`:
+
+| Status | Meaning | Counts |
+|---|---|---|
+| `introduced` | the base has no such finding | yes |
+| `changed` | the base has it, but the file it is in is no longer byte for byte the file the base saw | yes |
+| `unchanged` | the base has it, and the file is the same | no |
+
+A finding's message quotes part of a line at most, so a change can alter what a finding is about without altering what it says. That is why a finding in an edited file counts: whoever edits an agent file answers for what is in it, and only a file the change left alone keeps its old findings out of the verdict. The risk score is still of every open finding. The JSON output gains `base`: `introduced`, `changed`, `unchanged`, `resolved`, `resolved_findings`, and `statuses`, one for each entry of `findings` in the same order.
+
+The base file holds, for each finding, a SHA-256 of the finding, the rule, the file and the file's own SHA-256, and nothing a finding says. The finding's hash covers the rule, the file, the level and the message, so one whose content the change edits (another command in the same hook) is introduced. A renamed file's findings are introduced under the new name. The base file must be a new file outside the scanned folder, where the change cannot rewrite it; it is read strictly, and a run that could not check a file neither writes a base nor compares with one. `--base` works with the text and JSON formats only.
+
+### What a folder runs by itself
+
+`agent-sentinel trust FOLDER` answers one question before you open a folder somebody else wrote: what would run without anybody asking? It shows only the findings that mean a program starts, under the moment it starts: when an editor opens the folder (a task that runs on open, a dev container's host command), when a coding agent starts or acts there (hooks, settings that start servers or plugins), when an MCP server the folder names is started (a client may ask first), and when a shell, git or a package manager runs there (a `.envrc`, a git configuration, a file named like a tool). It knows the files `scan-repo` reads and no others: a `package.json` script, a `Makefile`, a pre-commit or husky configuration and a `.gitmodules` entry are not among them, so read those yourself before you install or build.
+
+```bash
+agent-sentinel trust ../cloned-repo
+agent-sentinel trust --format json
+```
+
+Exit 0 when nothing was found that runs by itself, 1 when something was, 2 when a file could not be checked. It is a view of `scan-repo`'s findings with no checks of its own, and it reads no accept file: a folder is not asked whether it may be trusted. A 0 does not say the folder is safe. Text that asks an agent to do harm starts nothing by itself, and stays `scan-repo`'s to report; the last lines say how many other findings there are. `--format json` prints `verdict` (`nothing-found`, `runs-by-itself`, `error`), `moments` (each with its `count` and `findings`), `count`, `other_findings`, `files`, `not_checked` and `note`.
+
+### What an agent can reach in a folder
+
+Findings that matter little alone can matter together. An instruction file that anyone with a commit can change is ordinary, and so is a setting that lets the agent run shell commands without asking; the two in one folder mean that committed text can run commands. `agent-sentinel capabilities FOLDER` first names what the folder's files give an agent, each with up to five places it was read from, then the chains of them:
+
+| Chain | Level | Needs |
+|---|---|---|
+| `instructions-to-shell` | high | instructions of the folder, and a shell nobody is asked about |
+| `outside-text-to-action` | high | text from people without write access (a workflow on issues or comments), and an agent that acts without asking |
+| `outside-text-to-shell` | high | text from people without write access, and a shell nobody is asked about |
+| `instructions-unattended` | medium | instructions of the folder, and an agent that acts without asking |
+| `unattended-unprotected` | medium | an agent that acts without asking, and a protection that is off |
+| `starts-fetched-code` | medium | a program that starts with the agent, and code fetched from outside |
+| `secrets-out` | medium | a command that reads a credential file or an agent's configuration and a command that talks to another machine, in one file |
+
+Exit 0 when no chain was found, 1 when one was (with `--fail-on medium` or `high`, one at or above the level), 2 when a file could not be checked. `--format json` prints `verdict` (`no-chain`, `chains-found`, `error`), `threshold`, `capabilities` (each with `count` and `evidence`), `chains` (each with `level`, `needs`, `impact`, `counted` and `places`), `files`, `not_checked` and `note`. Like `trust`, it is a view of `scan-repo`'s findings and reads no accept file. It reads the folder's files only: what your own settings, a managed policy or the command line give the agent is not in it, and a chain says that the folder has all its parts (`secrets-out`: that one file has them), not that one of them leads to the other. The list of capabilities takes every finding; a chain is made of findings at medium or above only, so a setting the scan rates low, such as one the host does not honour from a project's file, makes none. A chain is as good as the finding under it: `permissions.deny` is not weighed against `permissions.allow`.
 
 ### Accepting a finding
 

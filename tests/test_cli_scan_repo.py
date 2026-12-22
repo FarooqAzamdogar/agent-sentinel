@@ -146,7 +146,9 @@ class TextOutput(CommandTest):
         code, out, err = run_cli("scan-repo")
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
-        self.assertEqual(lines[-4], "Checked 1 agent file(s) in .: 0 finding(s), 0 accepted, 0 file(s) not checked.")
+        # The summary line is one further from the end than it was: the risk score's line follows it.
+        self.assertEqual(lines[-5], "Checked 1 agent file(s) in .: 0 finding(s), 0 accepted, 0 file(s) not checked.")
+        self.assertEqual(lines[-4], "Risk score: 0 of 100 (none): no open finding.")
         self.assertIn("Result: passed", lines[-3])
         self.assertTrue(lines[-2].startswith("Next: check every pull request the same way with the GitHub Action"))
         self.assertEqual(lines[-1], cli_scan_repo.NOTE)
@@ -432,7 +434,7 @@ class JsonOutput(CommandTest):
             "binary_files_not_read", "files", "findings", "folder", "format_version", "ignored_chat_logs",
             "ignored_chat_logs_count", "ignored_compiled", "ignored_compiled_count", "not_checked",
             "not_checked_count", "not_entered", "not_entered_count", "note", "other_registries",
-            "other_registries_count", "threshold", "threshold_from", "unused_accepted", "verdict"])
+            "other_registries_count", "risk", "threshold", "threshold_from", "unused_accepted", "verdict"])
         self.assertEqual((output["other_registries"], output["other_registries_count"]), ([], 0))
         self.assertEqual((output["ignored_chat_logs"], output["ignored_chat_logs_count"]), ([], 0))
         self.assertEqual((output["ignored_compiled"], output["ignored_compiled_count"]), ([], 0))

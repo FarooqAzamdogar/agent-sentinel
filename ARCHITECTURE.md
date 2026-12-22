@@ -331,7 +331,7 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 |---|---|---|
 | FR-18 | Every decision that refuses or asks shall write one audit record, linked into a SHA-256 hash chain (and an HMAC with a key file), so that editing, removing or reordering records is found by `audit verify`. | `test_audit_chain` |
 | FR-19 | `report`, `explain` and `replay` shall summarise a log, explain a block by its reference, and re-decide a log under another policy without running anything. | `test_cli_report`, `test_proxy_report`, `test_cli_replay`, `test_cli_explain` |
-| FR-20 | `scan-repo` shall report risky agent files in a repository (instructions, skills, hooks, MCP configurations, compiled code), as text, JSON, SARIF or a GitLab Code Quality array. An incomplete scan shall withhold the GitLab report and exit 2. | `test_repo_scan`, `test_cli_scan_repo` |
+| FR-20 | `scan-repo` shall report risky agent files in a repository (instructions, skills, hooks, MCP configurations, compiled code), as text, JSON, SARIF, Markdown or a GitLab Code Quality array. An incomplete scan shall withhold the GitLab report and exit 2. | `test_repo_scan`, `test_cli_scan_repo` |
 | FR-21 | `doctor` and `clients` shall report, without changing anything, which servers and hooks are protected. | `test_cli_doctor`, `test_doctor_checks`, `test_clients` |
 | FR-22 | `check`, `test` and `validate` shall let a policy be tried and tested in CI with exit codes. | `test_cli_check`, `test_cli_cases`, `test_policy` |
 | FR-54 | `report --timeline [N]` shall print the last N records the filters choose, oldest first, one line each, reading the log once. | `test_cli_report`, `test_auditlog` |
@@ -373,6 +373,10 @@ Each requirement names where it is tested. "Shall" is a requirement; GUIDE.md gi
 | FR-80 | Hook speed measurements shall use valid isolated Claude Code events. A failed invocation or unexpected response shall invalidate a measurement. | `test_hook_speed` |
 | FR-81 | `report` shall filter by session, trace and MCP method and optionally return a failure status for selected block actions across all matching records, independent of display limits. Each displayed window shall have row and source byte limits. | `test_cli_report`, `test_auditlog` |
 | FR-82 | `--help-json` shall describe registered commands, nested commands and public options from the live parsers without executing any command. | `test_cli_commands` |
+| FR-83 | `trust` shall show the findings of a repository scan that mean a program starts unasked, by the moment it starts, without reading an accept file, and every rule of the scan shall be placed at a moment or among those that start nothing. | `test_cli_repo_views` |
+| FR-84 | `capabilities` shall name what a folder's files give an agent and the chains of capabilities that are risky together, each with the places it was read from, and fail at the level `--fail-on` sets. | `test_cli_repo_views` |
+| FR-85 | `scan-repo` shall write the identities of its findings to a base file that holds no text of the repository, and with `--base` count only findings the base does not have or that are in a file changed since; a base inside the scanned folder or not as written shall be refused. | `test_cli_repo_views` |
+| FR-86 | `scan-repo` shall give a risk score that is unknown for an incomplete scan, with the worst open finding's level as its word, a Markdown report that holds no message of a finding, and further report files with `--report`; it shall never overwrite a file. | `test_cli_repo_views` |
 
 ## 10. Non-functional requirements
 

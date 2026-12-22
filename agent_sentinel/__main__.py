@@ -16,6 +16,8 @@
     agent-sentinel schema policy                        print the policy file's JSON Schema, for an editor
     agent-sentinel scan [FILE ...]                      scan text (or stdin) for prompt injection
     agent-sentinel scan-repo [FOLDER]                   check a repository's agent files (a hygiene check)
+    agent-sentinel trust [FOLDER]                       show what a folder would run by itself
+    agent-sentinel capabilities [FOLDER]                show what an agent can reach there, and what is risky together
     agent-sentinel report AUDIT_LOG                     summarize an audit log
     agent-sentinel explain AUDIT_LOG [--ref REF]        say why calls were blocked, and how to allow them
     agent-sentinel suggest AUDIT_LOG --policy POLICY    draft rules from a monitor-mode log
@@ -45,7 +47,7 @@ from . import __version__, shortened_options, stderr_lines
 # The commands, in the order --help lists them: each is run by the module agent_sentinel/cli_<name>.py.
 _COMMAND_NAMES = (
     "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "allow-once", "stop", "resume", "pins", "check", "test", "validate",
-    "schema", "scan", "scan-repo", "report", "explain", "suggest", "replay", "audit", "demo",
+    "schema", "scan", "scan-repo", "trust", "capabilities", "report", "explain", "suggest", "replay", "audit", "demo",
 )
 
 

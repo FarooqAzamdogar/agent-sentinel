@@ -6,6 +6,10 @@ All notable changes to agent-sentinel. The newest version is first.
 
 ### Added
 
+- [`agent-sentinel trust`](GUIDE.md#what-a-folder-runs-by-itself) shows what a folder would run by itself before you open it: tasks, dev container commands, hooks, MCP servers, git and package manager settings, sorted by the moment each runs.
+- [`agent-sentinel capabilities`](GUIDE.md#what-an-agent-can-reach-in-a-folder) names what a folder's files give an agent and the chains that are risky together, such as instructions of the folder that reach a shell nobody is asked about.
+- [A base file for `scan-repo`](GUIDE.md#checking-a-change-against-the-state-before-it): `--write-base FILE` on the revision you trust, then `--base FILE` on the change counts only the findings it introduces.
+- `scan-repo` gives a [risk score](GUIDE.md#the-risk-score-and-reports-to-read-or-keep) from 0 to 100 (`risk` in JSON), a Markdown report with `--format markdown`, and further report files of one run with `--report FORMAT=FILE`. The text output has one more line, `Risk score: ...`, before the result line.
 - `agent-sentinel --help-json` lists the installed CLI's commands, subcommands, options and positional arguments as versioned JSON.
 - `report` can select sessions, traces and MCP methods and return a CI failure for matching blocks, even when the display omits them. Each display window now has limits of 10,000 rows and 32 MiB of source data.
 - Audit time filters reject empty values and invalid offset minutes. Reports reject inverted ranges and stop a calendar day before the next midnight.
@@ -23,6 +27,7 @@ All notable changes to agent-sentinel. The newest version is first.
 
 ### Fixed
 
+- `scan-repo`'s text output no longer stops with an error on a folder that holds a link leading out of it (`file.link-outside`).
 - Large argument lists avoid redundant decoding and folder lookups. The scanner reuses identical Unicode normalization work and handles ordinary JSON containers directly.
 - The Windows process-limit test runs its single-process server directly, so a virtual environment launcher no longer takes the only slot. The proxy still uses the selected environment and enforces the same limits.
 - The invisible-text timing test now generates varied input from one seeded generator and retains the original repeated character case.

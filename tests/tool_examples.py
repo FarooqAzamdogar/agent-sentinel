@@ -557,6 +557,16 @@ def _scan_repo(lab: Lab) -> Run:
     return lab.cli("scan-repo", "--no-accept", "acme-widgets")
 
 
+def _trust(lab: Lab) -> Run:
+    poisoned_repository(lab)
+    return lab.cli("trust", "acme-widgets")
+
+
+def _capabilities(lab: Lab) -> Run:
+    poisoned_repository(lab)
+    return lab.cli("capabilities", "acme-widgets")
+
+
 def _doctor(lab: Lab) -> Run:
     poisoned_repository(lab)
     return lab.in_process("doctor", "--config", "acme-widgets/.mcp.json")
@@ -1042,6 +1052,16 @@ EXAMPLES: tuple[Example, ...] = (
             "downloaded script as a hook, and whose .mcp.json starts an unpinned package.", FOUND, 1, _scan_repo,
             must_show=(r"text\.instruction_override", r"hook\.runs-program", r"mcp\.unpinned-package"),
             shown_input=("acme-widgets/AGENTS.md", "acme-widgets/AGENTS.md")),
+    Example("trust", "commands", "Shows what a folder would run by itself, before you open it.",
+            "The same cloned repository: its Claude Code settings run a downloaded script as a hook, and its "
+            ".mcp.json starts an unpinned package.", FOUND, 1, _trust,
+            must_show=(r"When a coding agent starts or acts in the folder", r"hook\.runs-program"),
+            shown_input=("acme-widgets/.claude/settings.json", "acme-widgets/.claude/settings.json")),
+    Example("capabilities", "commands", "Shows what an agent working in a folder can reach, and which of it is "
+            "risky together.", "The same cloned repository: instructions the agent reads, a hook that starts with "
+            "it, and code fetched from outside.", FOUND, 1, _capabilities,
+            must_show=(r"What the folder's files give an agent", r"Code fetched from outside starts with the agent"),
+            shown_input=("acme-widgets/.mcp.json", "acme-widgets/.mcp.json")),
     Example("report", "commands", "Summarizes an audit log: calls, blocks, and the most common reasons with how to "
             "fix each.", "The log the proxy session above wrote.", DONE, 0, _report,
             must_show=(r"hash chain intact",), excerpt=(r"^(Integrity|Tool calls|Content checks|[a-z_]+ +\d)",
