@@ -250,7 +250,8 @@ def _print_sarif(scanned: list[_Scanned], blocked: list[_Scanned], threshold: _T
     from . import sarif  # here: only this output needs it
 
     errors = [item.error for item in scanned if item.error]
-    rules = [sarif.Rule(rule, f"The detector's rule {rule}: a pattern of prompt injection in text", RULE_HELP)
+    rules = [sarif.Rule(rule, f"The detector's rule {rule}: a pattern of prompt injection in text", RULE_HELP,
+                        sarif.owasp_tags("text." + rule))
              for rule in dict.fromkeys(finding.rule for item in scanned for finding in item.findings)]
     document = sarif.log("scan", sarif_findings(scanned, show), rules, exit_code=code, successful=not errors,
                          notes=errors, properties={"verdict": "blocked" if blocked else "passed",

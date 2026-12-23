@@ -76,7 +76,7 @@ CAPABILITIES: tuple[Capability, ...] = (
                       "workflow.risky-input", "script.starts-agent")),
     Capability("shell", "The agent may run shell commands or code without asking",
                rules=("setting.allows-shell", "setting.allows-repository-programs", "skill.allowed-tools",
-                      "skill.load-command")),
+                      "skill.load-command", "setting.allows-command")),
     Capability("starts-programs", "Programs of the folder start with the agent",
                rules=("hook.runs-program", "hook.other-handler", "setting.runs-program",
                       "setting.enables-mcp-servers", "mcp.runs-program", "mcp.risky-launch", "plugin.runs-program",

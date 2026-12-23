@@ -138,6 +138,7 @@ class Rule(NamedTuple):
     id: str
     summary: str
     help: str = ""
+    tags: tuple[str, ...] | None = None  # the rule's tags after "security"; None: those of owasp_tags(id)
 
 
 def as_finding(record: Any) -> Finding:
@@ -237,6 +238,80 @@ def _rule_id(text: Any) -> str:
 SECURITY_SEVERITY = {"error": "8.0", "warning": "5.0", "note": "2.0"}
 
 
+# The items of two OWASP lists a rule is about, written into the rule's tags so that an alert can be filtered
+# by them ("external/owasp-mcp/mcp03", "external/owasp-llm/llm01", in the form GitHub's own queries tag a
+# weakness, "external/cwe/cwe-079"). The lists, each read on its own page on 2026-12-23:
+#   OWASP MCP Top 10 (owasp.org/www-project-mcp-top-10; its ids say 2025 and the page calls it a beta):
+#     MCP01 Token Mismanagement & Secret Exposure, MCP02 Privilege Escalation via Scope Creep, MCP03 Tool
+#     Poisoning, MCP04 Software Supply Chain Attacks & Dependency Tampering, MCP05 Command Injection &
+#     Execution, MCP06 Prompt Injection via Contextual Payloads, MCP07 Insufficient Authentication &
+#     Authorization, MCP08 Lack of Audit and Telemetry, MCP09 Shadow MCP Servers, MCP10 Context Injection &
+#     Over-Sharing.
+#   OWASP Top 10 for LLM Applications 2025 (genai.owasp.org/llm-top-10): LLM01 Prompt Injection, LLM02
+#     Sensitive Information Disclosure, LLM03 Supply Chain, LLM05 Improper Output Handling, LLM06 Excessive
+#     Agency (the others are about a model's training and use, which no rule here reads).
+# Which item a rule belongs to is this project's own reading of the two lists, not OWASP's: a rule is given
+# the items a finding of it is evidence for. The first row whose text a rule id starts with counts, so a rule
+# stands before the family it is an exception of; a rule no row names gets no such tag. Ramparts tags its
+# rules the same way (its taxonomy.rs), under a numbering of its own that is not the published one.
+OWASP_ITEMS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # a secret written where an agent, or anyone with the repository, reads it
+    ("mcp.secret-in-file", ("mcp01", "llm02")), ("setting.secret-in-file", ("mcp01", "llm02")),
+    ("npm.secret-in-file", ("mcp01", "llm02")), ("workflow.secret-in-file", ("mcp01", "llm02")),
+    ("doctor.secret-in-config", ("mcp01", "llm02")), ("file.chat-log", ("mcp10", "llm02")),
+    ("workflow.checkout-token", ("mcp01",)), ("script.reads-credentials", ("mcp01", "llm02")),
+    ("setting.allows-secret-path", ("mcp01", "mcp02")), ("command.secret_read", ("mcp01", "llm02")),
+    # what is fetched and from where
+    ("mcp.malicious-package", ("mcp04", "llm03")), ("mcp.vulnerable-package", ("mcp04", "llm03")),
+    ("mcp.typosquat", ("mcp04", "llm03")), ("mcp.unpinned-package", ("mcp04", "llm03")),
+    ("mcp.other-registry", ("mcp04", "llm03")), ("npm.other-registry", ("mcp04", "llm03")),
+    ("package.", ("mcp04", "llm03")), ("marketplace.", ("mcp04", "llm03")), ("plugin.bundle-url", ("mcp04", "llm03")),
+    ("server.", ("mcp04", "llm03")), ("setting.registry-env", ("mcp04", "llm03")), ("project.", ("mcp04", "llm03")),
+    ("skill.bundled-packages", ("mcp04", "llm03")), ("file.campaign-marker", ("mcp04", "llm03")),
+    ("workflow.unpinned-action", ("mcp04", "llm03")), ("doctor.host-advisory", ("mcp04", "llm03")),
+    ("doctor.other-registry", ("mcp04", "llm03")), ("command.install", ("mcp04", "llm03")),
+    ("skill.archive", ("mcp04", "llm03")), ("file.executable", ("mcp04", "llm03")),
+    ("file.compiled", ("mcp04", "llm03")),
+    # the person's question taken away, or more reach than the work needs
+    ("mcp.skips-confirmation", ("mcp02", "llm06")), ("doctor.skips-confirmation", ("mcp02", "llm06")),
+    ("setting.allows-", ("mcp02", "llm06")), ("setting.permission-mode", ("mcp02", "llm06")),
+    ("setting.auto-approve", ("mcp02", "llm06")), ("setting.sandbox", ("mcp02", "llm06")),
+    ("setting.disables-hooks", ("mcp02", "mcp08")), ("skill.allowed-tools", ("mcp02", "llm06")),
+    ("agent.permission-mode", ("mcp02", "llm06")), ("toml.setting", ("mcp02", "llm06")),
+    ("hook.grants-permission", ("mcp02", "llm06")), ("devcontainer.host-access", ("mcp02",)),
+    ("mcp.sandbox-off", ("mcp02",)), ("command.security_downgrade", ("mcp02",)),
+    # text that steers the agent
+    ("text.", ("mcp06", "llm01")), ("setting.remote-instructions", ("mcp06", "llm01")),
+    ("workflow.untrusted-", ("mcp06", "llm01")), ("workflow.", ("mcp07",)), ("file.blank-run", ("mcp06", "llm01")),
+    ("skill.frontmatter-order", ("mcp06", "llm01")),
+    # a skill or a tool that is not what it says
+    ("skill.", ("mcp03",)), ("inspect.", ("mcp03",)), ("doctor.tool-collision", ("mcp03",)),
+    ("doctor.shared-pins", ("mcp03",)),
+    # servers and programs a folder brings and starts
+    ("setting.enables-mcp-servers", ("mcp09",)), ("mcp.remote-server", ("mcp09", "mcp10")),
+    ("plugin.server", ("mcp09",)),
+    ("mcp.runs-program", ("mcp09", "mcp05")), ("agent.remote", ("mcp10",)), ("doctor.plugin-", ("mcp09",)),
+    ("doctor.desktop-extension", ("mcp09",)), ("doctor.baseline-drift", ("mcp09",)),
+    ("doctor.server-unprotected", ("mcp08",)), ("doctor.server-bridge", ("mcp08",)),
+    # a command or a program run
+    ("command.", ("mcp05",)), ("codeblock.", ("mcp05",)), ("hook.", ("mcp05",)), ("script.", ("mcp05",)),
+    ("setting.runs-program", ("mcp05",)), ("setting.task-on-open", ("mcp05",)), ("setting.executable-path", ("mcp05",)),
+    ("git.", ("mcp05",)), ("devcontainer.", ("mcp05",)), ("idea.", ("mcp05",)), ("direnv.", ("mcp05",)),
+    ("npm.runs-program", ("mcp05",)), ("plugin.", ("mcp05",)), ("mcp.", ("mcp05",)), ("env.", ("mcp05",)),
+    ("copilot.", ("mcp05",)), ("file.planted", ("mcp05",)), ("doctor.code-loading-env", ("mcp05",)),
+    ("doctor.repository-programs", ("mcp05",)), ("agent.auth-command", ("mcp05",)),
+    ("setting.redirecting-env", ("mcp05", "mcp10")), ("setting.plugins", ("mcp04", "mcp09")),
+    ("setting.proto-key", ("mcp05",)), ("file.link-outside", ("mcp05",)),
+)
+
+
+def owasp_tags(rule_id: str) -> tuple[str, ...]:
+    """The tags of OWASP_ITEMS for a rule id, () for a rule no row names. `scan` names its rules as the detector
+    does, without a family before a dot: it asks for the tags of "text." and gives them to its rules itself."""
+    items = next((found for prefix, found in OWASP_ITEMS if rule_id.startswith(prefix)), ())
+    return tuple(f"external/owasp-{item[:3]}/{item}" for item in items)
+
+
 def _descriptor(rule_id: str, rule: Rule | None, gravest: str | None = None) -> dict[str, Any]:
     summary = _rule_text(rule.summary if rule is not None else "") or f"agent-sentinel's rule {rule_id}"
     text = _rule_text(rule.help if rule is not None else "") or summary
@@ -248,7 +323,8 @@ def _descriptor(rule_id: str, rule: Rule | None, gravest: str | None = None) -> 
         "helpUri": INFORMATION_URI + "#readme",
     }
     if gravest in SECURITY_SEVERITY:
-        descriptor["properties"] = {"tags": ["security"], "security-severity": SECURITY_SEVERITY[gravest]}
+        tags = rule.tags if rule is not None and rule.tags is not None else owasp_tags(rule_id)
+        descriptor["properties"] = {"tags": ["security", *tags], "security-severity": SECURITY_SEVERITY[gravest]}
     return descriptor
 
 

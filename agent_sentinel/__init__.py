@@ -10,6 +10,7 @@ Module map:
     policy.py         decides allow / ask / block for a call    (uses detector for severities)
     matchers.py       the ways a policy judges one argument's value (pattern, one_of, path, url, ...)
     commands.py       what a Bash or PowerShell command line does, in classes (network, install, ...)
+    command_scripts.py  the shell scripts a command line runs, read with it (a command section's "scripts")
     policy_errors.py  error messages that help fix a policy file
     packs.py          the policy packs of `init --pack`: tool rules for common MCP servers, with their sources
     session.py        what the agent has read this session, for flow rules (memory or file store)
@@ -30,6 +31,7 @@ Module map:
     mcp_protocol.py   what the proxy knows about MCP message shapes and protocol revisions; the closed table
                       of each revision's methods, and the capabilities and extensions the proxy implements
     pins.py           what the proxy remembers of tools, prompts, templates and instructions (pins file v2)
+    definition_change.py  what a changed definition changed, in words: wider, narrower, a claim (pins diff)
     elicitation.py    what an elicitation may ask the user
     server_env.py     the environment the server is started with
     containment.py    keeping the server's processes in check (--contain: job object, process group; --sandbox)
@@ -74,13 +76,18 @@ Module map:
     bridge.py         the stdio bridge (mcp-remote, pinned) wrap --bridge starts for a remote server, declared once
     launch.py         what a server's launch command runs, and what is risky about it (doctor, wrap, pins)
     advisories.py     known-bad MCP packages and popular names, as dated data (goes stale between releases)
+    advisory_file.py  the person's own additions to that list, from a file in agent-sentinel's folder
     control_plane.py  whether the agent can reach agent-sentinel's own files, and what can switch the Claude
                       Code hooks off or get in before them: settings, managed sources, mods, versions (doctor)
     doctor_baseline.py  doctor --save-baseline / --baseline: what was added or changed since
     plugins.py        the plugins and extensions installed for this account, and the servers and hooks they start
     repo_scan.py      what a repository's agent files hold: instructions, skills, hooks, MCP files (scan-repo)
     project_runs.py   what a project's build files run at install, make and git commit (trust)
+    carried_files.py  what an archive, an Office file or a PDF holds that a skill carries (scan-repo)
+    skill_files.py    what a skill's header and files hold beyond their text: its name, claims, hidden and
+                      disguised files, encoded text, the hosts its scripts call (scan-repo)
     sarif.py          findings as a SARIF 2.1.0 log, for code scanning (--format sarif)
+    cyclonedx.py      a folder's agent files, packages and remote servers as a CycloneDX 1.6 bill of materials
     demo_server.py    the deliberately poisoned server of `agent-sentinel demo`
 """
 

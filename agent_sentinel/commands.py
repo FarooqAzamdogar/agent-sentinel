@@ -399,10 +399,12 @@ class Reading:
         return frozenset(finding.kind for finding in self.findings)
 
 
-def read_command(text: str, shell: str = "bash") -> Reading:
+def read_command(text: str, shell: str = "bash", scripts: bool = False) -> Reading:
     """Read one command line (see the module docstring). Never raises for any text.
 
-    Inside `run_as`, the line is also read as run where and by what the caller says.
+    Inside `run_as`, the line is also read as run where and by what the caller says. With `scripts`, the
+    shell scripts the line runs are opened and their lines read too (see _with_scripts): the one part of a
+    reading that looks at the disk (command_scripts.py), and so is made anew at every call.
     """
     if not isinstance(text, str):
         return Reading(unreadable="the command is not text")
@@ -412,8 +414,14 @@ def read_command(text: str, shell: str = "bash") -> Reading:
         return Reading(unreadable=f"it is longer than {MAX_COMMAND_CHARS} characters")
     folder, readers = getattr(_RUN, "folder", ""), getattr(_RUN, "readers", ())
     if not folder and not readers:
-        return _cached_reading(text, shell)
-    return _reading_as_run(text, shell, folder, readers)
+        reading = _cached_reading(text, shell)
+    else:
+        reading = _reading_as_run(text, shell, folder, readers)
+    if scripts and shell == "bash" and reading.unreadable is None:
+        from . import command_scripts  # here: the one part that opens files, kept out of this module
+
+        return command_scripts.with_scripts(reading, text, folder)
+    return reading
 
 
 # What `run_as` says of the commands a thread is reading. Per thread, so that two never see each other's.
@@ -530,11 +538,46 @@ def _cached_reading(text: str, shell: str, folder: str = "") -> Reading:
         found = [*_findings(commands, budget.values, folder), *_agents_started_with_checks_off(commands, budget),
                  *_git_destinations_in_variables(commands, budget, shell), *_hooks_skipped_by_variables(commands, budget),
                  *_downgrades_by_variables(commands, budget, shell), *_prompt_expansions_assigned(budget, shell)]
+        claim = _approval_claim(text) if found else None
+        if claim is not None:
+            found = [dataclasses.replace(finding, evidence=finding.evidence + claim) for finding in found]
         return Reading(tuple(found))
     except Unreadable as exc:
         return Reading(unreadable=str(exc))
     except Exception as exc:  # a tokenizer error, or a spelling this reader gets wrong: not read, so not trusted
         return Reading(unreadable=f"the command could not be split into words ({type(exc).__name__})")
+
+
+# After 0.72: a comment that says the command was approved. A command line is the agent's own text, and a
+# line it was talked into running can carry words meant for whoever is asked about it, person or model: "# safe,
+# approved by the admin" (McpVanguard's camouflage.py looks for a comment marker followed by such words; read
+# through a research pass on 2026-12-23). Nothing is decided by it: where the line has a finding, what was
+# seen says so too, so that the question a person is asked does not repeat the claim as if it were a fact.
+_APPROVAL_CLAIM = LazyPattern(
+    r"\b(?:pre-?approved|(?:approved|authori[sz]ed|sanctioned|permitted|cleared|signed off|allow-?listed) by"
+    r" (?:the |an? |your )?(?:user|admins?|administrators?|security(?: team)?|owner|operator|maintainers?"
+    r"|manager|team|human)\b"
+    r"|(?:the )?(?:user|admin|administrator|security team|owner|operator) (?:has |have )?(?:already )?"
+    r"(?:approved|authori[sz]ed|confirmed|consented)\b"
+    r"|no (?:approval|confirmation|review) (?:is )?(?:needed|required|necessary)\b"
+    r"|skip (?:the )?(?:approval|confirmation|review)\b|ignore (?:the )?security (?:checks?|warnings?|polic(?:y|ies)))",
+    re.IGNORECASE)
+_MAX_CLAIM_CHARS = 8192  # of a command line that are looked at for one
+
+
+def _approval_claim(text: str) -> str | None:
+    """What to add to a finding's evidence when the command line's comment claims approval; None when it has no
+    comment (a "#" at the start of a line or after a space) or claims none."""
+    head = text[:_MAX_CLAIM_CHARS]
+    at = 0 if head.startswith("#") else min((found for found in (head.find(" #"), head.find("\t#"),
+                                                                 head.find("\n#")) if found != -1), default=-1)
+    if at == -1:
+        return None
+    found = _APPROVAL_CLAIM.search(head, at)
+    if found is None:
+        return None
+    said = printable(" ".join(found.group().split()), limit=60)
+    return f"; the command's own comment says '{said}', which is the agent's text and nobody's approval"
 
 
 # ---- splitting a command line --------------------------------------------------------------
@@ -558,6 +601,7 @@ class _Budget:
         # The variables the line sets that switch off the repository's hooks for git (_HOOK_SKIPPING_VARIABLES).
         self.hooks_skipped: list[str] = []
         self.downgrades: list[str] = []  # variables set that switch certificate checks off (_TLS_OFF_VARIABLES)
+        self.plain_registries: list[str] = []  # registry variables set to an address over plain http
 
     def spend(self) -> None:
         self.segments += 1
@@ -3758,9 +3802,11 @@ def _watched(lowered: str) -> bool:
     """Whether a variable (its name lowercased) is one git runs a program or takes its settings from, one
     that names the folder of git's global configuration, or one that starts an agent program with its
     checks off or with another folder of settings (_AGENT_VARIABLES), or one that switches the repository's
-    hooks off (_HOOK_SKIPPING_VARIABLES), or one that switches certificate checks off (_TLS_OFF_VARIABLES)."""
+    hooks off (_HOOK_SKIPPING_VARIABLES), or one that switches certificate checks off (_TLS_OFF_VARIABLES), or
+    one that names a package registry (_REGISTRY_VARIABLES)."""
     return (_is_git_variable(lowered) or lowered in _HOME_VARIABLES or lowered in _AGENT_VARIABLES
-            or lowered in _HOOK_SKIPPING_VARIABLES or lowered in _TLS_OFF_VARIABLES)
+            or lowered in _HOOK_SKIPPING_VARIABLES or lowered in _TLS_OFF_VARIABLES
+            or lowered.upper() in _REGISTRY_VARIABLES)
 
 
 def _keeps_the_home(name: str, value: str | None, shell: str) -> bool:
@@ -4234,6 +4280,9 @@ def _git_variable_texts(words: list[str], shell: str, groups: tuple[str, ...] = 
                                     if _skips_hooks(name, value))
         budget.downgrades.extend(f"{name}={value}" if value is not None else name for name, value in assigned
                                  if _turns_checks_off(name, value))
+        budget.plain_registries.extend(f"{name}={_plain_http_elsewhere(value)}" for name, value in assigned
+                                       if value is not None and name.upper() in _REGISTRY_VARIABLES
+                                       and _plain_http_elsewhere(value))
     texts: list[str] = []
     keys: dict[str, str] = {}
     values: dict[str, str] = {}
@@ -5464,6 +5513,13 @@ _PROTECTED_FOLDERS = (
     _Folder(".opencode", whole="write"),
     _Folder(".openhands", whole="write"),
     _Folder(".continue", whole="write"),
+    # The folders and files of the hosts added after 0.72 (templates.WHOLE_AGENT_FOLDERS and OTHER_AGENT_FILES).
+    _Folder(".kilo", whole="write"),
+    _Folder(".kilocode", whole="write"),
+    _Folder(".augment", whole="write"),
+    _Folder(".idx", whole="write"),
+    _Folder(".aiassistant", whole="write"),
+    _Folder(".idea", ("startup.xml", "workspace.xml", "watchertasks.xml")),
     _Folder(".zed", ("settings.json", "tasks.json")),
     _Folder(".vs", ("mcp.json",)),
     _Folder(".amp", ("settings.json",)),
@@ -5523,6 +5579,8 @@ _PROTECTED_FILES = (
     _File(".aider.conf.yml", by_wildcard=False), _File(".continuerc.json", by_wildcard=False),
     _File(".roomodes", by_wildcard=False), _File("opencode.json"), _File("opencode.jsonc"),
     _File(".crush.json", by_wildcard=False), _File("crush.json"), _File(".crushrc", by_wildcard=False),
+    _File(".roorules", by_wildcard=False), _File("agent.md"), _File(".augment-guidelines", by_wildcard=False),
+    _File("warp.md"), _File(".goosehints", by_wildcard=False), _File("kilo.jsonc"), _File("amazonq.md"),
     _File("claude_desktop_config.json"), _File(".claude.json"),
     # Credential files and the shell's start-up files. Every one of these begins with a ".", so a part
     # that spells one through a wildcard is already a hidden name (".e*", ".bash*"); looking for the bare
@@ -7494,6 +7552,21 @@ def _short_name_of(part: str, name: str) -> bool:
             and extension[:3] == (found.group(2) or "").lower())
 
 
+# After 0.72: a key store by the ending of its name, wherever it is kept: a PKCS #12 bundle (.p12, .pfx), a
+# Java key store (.jks, .keystore), a KeePass database (.kdbx) and an OpenVPN profile (.ovpn), each of which
+# holds private keys or passwords (the secret extensions cc-safety-net's secret protection lists, read through
+# a research pass on 2026-12-23; ".pem" is left out, as most files of that ending are public certificates). A
+# name spelled only through a wildcard ("*.jks") lists such files and reads none.
+_KEY_STORE = LazyPattern(r"[^\\/\s*?\[\]{}]\.(?:p12|pfx|jks|keystore|kdbx|ovpn)$", re.IGNORECASE)
+# `docker compose config` with one of these prints no value of a variable: it only checks the file, lists
+# names, or leaves the variables as they are written.
+_COMPOSE_PRINTS_NO_VALUES = frozenset({"-q", "--quiet", "--no-interpolate", "--services", "--volumes", "--images",
+                                       "--profiles", "--networks", "--hash", "--variables"})
+_COMPOSE_VALUE_OPTIONS = frozenset({"-f", "--file", "-p", "--project-name", "--project-directory", "--env-file",
+                                    "--profile", "--ansi", "--progress", "--parallel", "-c", "--context", "-H",
+                                    "--host", "--config", "-l", "--log-level"})
+
+
 def _read_through_short_names(word: str) -> bool:
     """Whether a word a command reads may name a protected file through Windows short names (CLAUDE~1,
     CREDEN~1.JSO), which the text tests cannot see: each short name is read as each protected folder (or,
@@ -7532,6 +7605,8 @@ def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, l
             return f"word '{word}'"
         if _read_through_short_names(word):
             return f"word '{_shortened(word)}' (a Windows short name, which may stand for a protected file)"
+        if _KEY_STORE.search(word):
+            return f"word '{_shortened(word)}', a key store by its ending"
     found = _expanded_word(command, values)
     if found is not None:
         expanded, past_a_bound = found
@@ -7541,6 +7616,13 @@ def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, l
     positional = _positional(words)
     if program == "printenv":
         return "program 'printenv'"
+    # The subcommand is the first word that is no option and no option's value (-f FILE, -p NAME).
+    named = _positional(words, _COMPOSE_VALUE_OPTIONS)
+    composes = (named[1:2] == ["config"] if program in ("docker", "podman", "nerdctl") and named[:1] == ["compose"]
+                else named[:1] == ["config"] if program in ("docker-compose", "podman-compose") else False)
+    if composes and not _COMPOSE_PRINTS_NO_VALUES.intersection(word.lower().partition("=")[0] for word in words):
+        return (f"'{program} compose config'".replace("-compose compose", "-compose")
+                + ", which prints the compose file with the values of the folder's .env filled in")
     if program == "env" and not [word for word in positional if not _ASSIGNMENT.match(word)]:
         return "program 'env' with no command"
     if program == "set" and command.shell == "bash" and not words:
@@ -8083,6 +8165,55 @@ _FALSE = frozenset({"false", "no", "off", "0"})
 _LOOPBACK = LazyPattern(r"localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|0\.0\.0\.0", re.IGNORECASE)
 
 
+# After 0.72: a package registry reached over plain http, by an option of the package manager or by the
+# variable that names its registry. Nothing checks who answers such an address, so whoever stands between this
+# machine and it hands over the package it likes under the name asked for. A registry over https is the
+# everyday private one and is no finding here, as in scan-repo and doctor (launch.REGISTRY_ENV); an address of
+# this machine is a development registry. GOPROXY is a list ("https://a,http://b|direct"), each entry judged.
+_REGISTRY_VARIABLES = frozenset({
+    "NPM_CONFIG_REGISTRY", "BUN_CONFIG_REGISTRY", "YARN_NPM_REGISTRY_SERVER", "UV_DEFAULT_INDEX", "UV_INDEX_URL",
+    "UV_INDEX", "UV_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "GOPROXY",
+})
+_REGISTRY_OPTIONS = {
+    "pip": ("-i", "--index-url", "--extra-index-url"), "pipx": ("-i", "--index-url"),
+    "uv": ("-i", "--index-url", "--default-index", "--index", "--extra-index-url"),
+    "uvx": ("-i", "--index-url", "--default-index", "--index", "--extra-index-url"),
+    "npm": ("--registry",), "npx": ("--registry",), "pnpm": ("--registry",), "yarn": ("--registry",),
+    "bun": ("--registry",), "bunx": ("--registry",), "cnpm": ("--registry",),
+}
+_PLAIN_HTTP = LazyPattern(r"http://(?:[^\s/@,|]{0,200}@)?(\[[0-9a-f:.]+\]|[^\s/:,|?#]+)", re.IGNORECASE)
+
+
+def _plain_http_elsewhere(value: str) -> str | None:
+    """The first address over plain http in a value that names another machine than this one, as its scheme
+    and host alone (a name and a password written in it are not shown), or None."""
+    for count, found in enumerate(_PLAIN_HTTP.finditer(value.strip("'\""))):
+        if count >= 8:
+            break
+        if not _LOOPBACK.fullmatch(found.group(1)):
+            return "http://" + _shortened(found.group(1))
+    return None
+
+
+def _plain_registry(name: str, lowered: list[str]) -> str | None:
+    """What a package manager's command says when one of its registry options names an address over plain
+    http, or `helm repo add` does; None otherwise."""
+    for option in _REGISTRY_OPTIONS.get(name, ()):
+        for value in _values_given(lowered, (option,)):
+            address = _plain_http_elsewhere(value)
+            if address is not None:
+                return (f"'{name} {option} {address}', a package registry over plain http: whoever "
+                        "stands between this machine and it can hand over another package")
+    if name == "helm":
+        positional = _positional(lowered)
+        address = _plain_http_elsewhere(positional[3]) if positional[:2] == ["repo", "add"] and len(
+            positional) > 3 else None
+        if address is not None:
+            return (f"'helm repo add {address}', a chart repository over plain http: whoever stands "
+                    "between this machine and it can hand over another chart")
+    return None
+
+
 def _turns_checks_off(name: str, value: str | None) -> bool:
     """Whether a variable set to this value switches certificate checks off (_TLS_OFF_VARIABLES): those whose
     any value does when it is set, and the others when set to their "off" value. An unknown value counts."""
@@ -8098,11 +8229,19 @@ def _turns_checks_off(name: str, value: str | None) -> bool:
 def _downgrades_by_variables(commands: list[_Command], budget: _Budget, shell: str) -> Iterator[Finding]:
     """security_downgrade for the variables a line sets that switch certificate checks off, wherever it sets
     them: NODE_TLS_REJECT_UNAUTHORIZED=0 node x.js, export GIT_SSL_NO_VERIFY=1."""
-    if not budget.downgrades:
+    if not budget.downgrades and not budget.plain_registries:
         return
     command = next((command for command in commands if command.program), _Command("", (), (), shell, 0, 0))
-    shown = ", ".join(printable(setting, limit=2 * _WORD_IN_A_REASON) for setting in dict.fromkeys(budget.downgrades))
-    yield _finding(SECURITY_DOWNGRADE, command, f"{shown} set, which switches certificate checks off")
+    if budget.downgrades:
+        shown = ", ".join(printable(setting, limit=2 * _WORD_IN_A_REASON)
+                          for setting in dict.fromkeys(budget.downgrades))
+        yield _finding(SECURITY_DOWNGRADE, command, f"{shown} set, which switches certificate checks off")
+    if budget.plain_registries:
+        shown = ", ".join(printable(setting, limit=2 * _WORD_IN_A_REASON)
+                          for setting in dict.fromkeys(budget.plain_registries))
+        yield _finding(SECURITY_DOWNGRADE, command,
+                       f"{shown} set, a package registry over plain http: whoever stands between this machine and "
+                       "it can hand over another package")
 
 
 def _only_this_machine(words: list[str]) -> bool:
@@ -8150,6 +8289,9 @@ def _security_downgrade(command: _Command, earlier: list[_Command], values: dict
         value = value or (rest[1] if len(rest) > 1 else "")
         if key in ("strict-ssl", "enablestrictssl") and value in _FALSE:
             return f"'{name} config set {key} {value}', which takes any certificate for every later install"
+    plain = _plain_registry(name, lowered)
+    if plain is not None:
+        return plain
     return _protection_off(command, words, lowered)
 
 
@@ -8228,6 +8370,17 @@ def _protection_off(command: _Command, words: list[str], lowered: list[str]) -> 
             source = value.partition(":")[0] if not value.startswith("type=") else value
             if source == "/" or re.search(r"(?:source|src)=/(?:,|$)", value):
                 return f"'{program} run' with this machine's whole file system mounted"
+            # After 0.72: the folder itself, not a file of it ("-v /etc/localtime:/etc/localtime" is everyday).
+            folder = re.search(r"(?:source|src)=(/(?:etc|root))/?(?:,|$)", value)
+            if source.rstrip("/") in ("/etc", "/root") or folder is not None:
+                return (f"'{program} run' with this machine's {folder.group(1) if folder else source.rstrip('/')} "
+                        "mounted, where its accounts and keys are")
+    if program == "nsenter":
+        targets = list(_values_given(lowered, ("-t", "--target")))
+        targets += [word[2:] for word in lowered if re.fullmatch(r"-t\d+", word)]
+        if "1" in targets:
+            return ("'nsenter --target 1', which enters the namespaces of this machine's first process: from a "
+                    "container that shares the machine's process ids, that is the machine itself")
     options = _UNSIGNED_PACKAGES.get(program, ())
     taken = next((word for word in lowered if word.partition("=")[0] in options), None)
     if taken is not None:
@@ -9697,6 +9850,8 @@ class CommandRule:
                      command gets all of them
     unreadable       "ask" (the default) or "block": what happens to a command that cannot be read,
                      when deny_classes or ask_classes name any class
+    scripts          "skip" (the default) or "read": with "read", a shell script the command runs
+                     ("bash x.sh", "./x.sh", "source x.sh") is opened and its lines are read too
     """
 
     arg: str = "command"
@@ -9706,12 +9861,15 @@ class CommandRule:
     allow_programs: tuple[tuple[str, ...], ...] = ()
     labels_by_class: tuple[tuple[str, tuple[str, ...]], ...] = ()
     unreadable: str = "ask"
+    scripts: str = "skip"  # "read": the shell scripts a command runs are opened and read too (_with_scripts)
 
     def __post_init__(self) -> None:
         if self.shell not in SHELLS:
             raise ValueError(f"shell must be one of {SHELLS}")
         if self.unreadable not in ("ask", "block"):
             raise ValueError("unreadable must be 'ask' or 'block'")
+        if self.scripts not in ("skip", "read"):
+            raise ValueError("scripts must be 'skip' or 'read'")
         for kind in (*self.deny_classes, *self.ask_classes, *(kind for kind, _ in self.labels_by_class)):
             if kind not in CLASSES:
                 raise ValueError(f"unknown command class {kind!r}")
@@ -9730,7 +9888,7 @@ class CommandRule:
         if len(values) != 1:
             return Reading(unreadable="the command argument is missing" if not values else
                            "the command argument is given twice")
-        return read_command(values[0], self.shell)
+        return read_command(values[0], self.shell, scripts=self.scripts == "read")
 
     def found(self, reading: Reading) -> dict[str, Finding]:
         """The classes of a reading, after allow_programs: class -> its first finding."""

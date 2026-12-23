@@ -206,6 +206,39 @@ class Suggesting(TempFolderTest):
         self.assertIn('+    "list_issues": {', out)
         self.assertIn("deny_args[0]  (read_file)", out)
 
+    def test_a_tool_seen_too_rarely_is_left_out_when_a_floor_is_set(self):
+        def on(day, tool):
+            record = call(tool)
+            record["time"] = f"2026-11-{day:02d}T10:00:00+00:00"
+            return record
+
+        records = [on(day, "list_issues") for day in (18, 18, 19, 20)] + [on(18, "once_only"), on(18, "same_day"),
+                                                                          on(18, "same_day"), on(18, "same_day")]
+        out = self.suggest(records)  # no floor: all three, as before
+        for tool in ("list_issues", "once_only", "same_day"):
+            self.assertIn(f'+    "{tool}": {{', out)
+        self.assertIn("4 call(s) on 3 day(s)", out)
+        out = self.suggest(records, "--min-calls", "3")
+        self.assertIn('+    "list_issues": {', out)
+        self.assertIn('+    "same_day": {', out)
+        self.assertNotIn('+    "once_only"', out)
+        self.assertIn("seen 1 time(s) on 1 day(s), below what you asked for (--min-calls 3, --min-days 1)", out)
+        out = self.suggest(records, "--min-calls", "3", "--min-days", "2")
+        self.assertIn('+    "list_issues": {', out)
+        self.assertNotIn('+    "same_day"', out)
+        self.assertIn("seen 3 time(s) on 1 day(s)", out)
+        out = self.suggest(records, "--min-days", "9")
+        self.assertIn("Nothing to suggest.", out)
+
+    def test_a_floor_is_a_whole_number_from_one_up(self):
+        log = self.write_log("audit.jsonl", [call("list_issues")])
+        for option, value in (("--min-calls", "0"), ("--min-days", "-2"), ("--min-calls", "many"),
+                              ("--min-days", "99999999")):
+            with self.subTest(option=option, value=value):
+                code, _, err = run_cli("suggest", log, "--policy", self.policy, option, value)
+                self.assertEqual(code, 2)
+                self.assertIn("a whole number from 1 to", err)
+
     def test_a_policy_with_a_mistake_is_an_error(self):
         log = self.write_log("audit.jsonl", [call("x")])
         code, _, err = run_cli("suggest", log, "--policy", self.write("bad.json", '{"tools": []}'))

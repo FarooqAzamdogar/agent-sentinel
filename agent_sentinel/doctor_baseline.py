@@ -72,7 +72,7 @@ MAX_NAME_CHARS = 4096
 SETTINGS_KEYS = (
     "enableAllProjectMcpServers", "disableAllHooks", "enabledMcpjsonServers", "disabledMcpjsonServers",
     "allowedMcpServers", "deniedMcpServers", "statusLine", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport",
-    "otelHeadersHelper", "fileSuggestion", "enabledPlugins", "extraKnownMarketplaces", "sandbox",
+    "gcpAuthRefresh", "otelHeadersHelper", "fileSuggestion", "enabledPlugins", "extraKnownMarketplaces", "sandbox",
 )
 # Server members recorded by name only.
 NAMES_ONLY = ("env", "headers")

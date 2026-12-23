@@ -87,11 +87,17 @@ class TheTableOfAgentFiles(unittest.TestCase):
         for path in control_plane.PROJECT_SETTINGS:
             self.assertEqual(rows[path.as_posix()], repo_scan.HOOKS)
         mcp = sorted(where for where, kind in rows.items() if kind == repo_scan.MCP)
-        # Zed's project settings are read as an MCP configuration for their "context_servers" (_check_zed).
+        # Zed's project settings are read as an MCP configuration for their "context_servers" (_check_zed), and
+        # the MCP files of Kiro CLI, Amazon Q and Junie as the generic shape ("mcpServers"). After 0.72 Roo
+        # Code's file is read so too, Continue's folder of server files, and OpenCode's and Kilo Code's project
+        # configuration for the servers under "mcp" (_check_opencode).
+        others = {*repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP, repo_scan.ZED_SETTINGS,
+                  *repo_scan.KIRO_MCP_FILES, repo_scan.JUNIE_MCP, repo_scan.ROO_MCP, repo_scan.CONTINUE_SERVERS,
+                  *repo_scan.OPENCODE_CONFIGS}
         self.assertEqual(mcp, sorted([".cursor/mcp.json", ".mcp.json", ".vscode/mcp.json", ".github/mcp.json",
-                                      *repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP, repo_scan.ZED_SETTINGS]))
+                                      *others]))
         # each is a file clients.py knows a client for
-        for where in set(mcp) - {*repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP, repo_scan.ZED_SETTINGS}:
+        for where in set(mcp) - others:
             self.assertIsNotNone(clients.client_for_file(self.as_path(where)))
 
     @staticmethod
@@ -110,12 +116,14 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # remain.
         self.assertEqual(beyond_the_templates(), [
             "AGENTS.override.md", ".windsurfrules", "SKILL.md",
-            *(name for name in (*repo_scan.OTHER_HOSTS_HOOKS, *repo_scan.UNWRAPPED_HOOKS)
-              if not name.startswith((".devin/", ".factory/", ".qwen/"))),
-            # Kiro's and Cline's hook folders were here until 0.50, when the templates took both folders whole.
+            # Augment's two settings files were here until the templates took its folder whole (after 0.72), as
+            # they did Kilo Code's, Firebase Studio's and JetBrains AI Assistant's; Kiro's and Cline's hook
+            # folders until 0.50.
             # A .env is no agent configuration: the scan reads it for the names of variables that redirect an
             # agent, and the templates keep it from being read or written through their credential pattern.
             repo_scan.ENV_FILE,
+            # AmazonQ.md, JetBrains AI Assistant's rules and a JetBrains IDE's own project files were here until
+            # the templates took them too (after 0.72).
             ".cursor/mcp.json", ".vscode/mcp.json",
             # GitHub Copilot's project file, joined in 0.14.0, until the templates protect it as well.
             *([".github/mcp.json"] if not re.search(AGENT_CONFIG_PATTERN, "repo/.github/mcp.json", re.IGNORECASE)
@@ -133,8 +141,8 @@ class TheTableOfAgentFiles(unittest.TestCase):
             # gemini-extension.json and qwen-extension.json).
             *(name for name in (*repo_scan.PLUGIN_MANIFESTS, *repo_scan.MARKETPLACES)
               if not re.search(AGENT_CONFIG_PATTERN, "repo/" + name, re.IGNORECASE))])
-        self.assertEqual([name for name in beyond_the_templates() if name.startswith(".augment/")],
-                         [".augment/settings.json", ".augment/settings.local.json"])
+        self.assertEqual([name for name in beyond_the_templates() if name.startswith((".augment/", ".kilo", ".idea/"))],
+                         [])
         pattern = re.compile(AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".claude/settings.json",
                      ".claude/skills/x/SKILL.md", ".cursor/rules/a.mdc", ".github/copilot-instructions.md"):
@@ -220,7 +228,14 @@ class TheTableOfAgentFiles(unittest.TestCase):
             # 0.50: the start-up files of agents agent-sentinel has no hooks for (templates.WHOLE_AGENT_FOLDERS
             # and OTHER_AGENT_FILES). The scan reads Kiro's and Cline's hooks, and names the rest as not read.
             # Zed's project settings were among them until the scan read their servers (ZED_SETTINGS).
-            *(name for name in NEW_IN_0_50 if name != repo_scan.ZED_SETTINGS),
+            # After 0.72 the scan reads Aider's configuration, OpenCode's project file and Roo Code's modes, and
+            # the files of its rules and servers in the folders below; any other file of those folders, and of
+            # the folders the templates took then (.kilo, .kilocode, .augment, .idx), is still named as not read.
+            # Every file of Cline's older rules folder is a rule or a hook now, so the folder is no longer here.
+            *(name for name in NEW_IN_0_50 if name not in (repo_scan.ZED_SETTINGS, repo_scan.AIDER_CONFIG,
+                                                           ".roomodes", repo_scan.CLINE_RULES_FOLDER,
+                                                           *repo_scan.OPENCODE_CONFIGS)),
+            ".kilo/", ".kilocode/", ".augment/", ".idx/", ".aiassistant/",
             ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",
@@ -270,7 +285,8 @@ class TheTableOfAgentFiles(unittest.TestCase):
     def test_the_settings_that_run_a_program_are_the_rest_of_the_baselines_list(self):
         self.assertLessEqual(set(repo_scan.SETTINGS_THAT_RUN_NOTHING), set(doctor_baseline.SETTINGS_KEYS))
         self.assertEqual(repo_scan.PROGRAM_SETTINGS, ("statusLine", "apiKeyHelper", "awsAuthRefresh",
-                                                      "awsCredentialExport", "otelHeadersHelper", "fileSuggestion"))
+                                                      "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper",
+                                                      "fileSuggestion"))
 
     def test_the_shell_tools_are_the_ones_the_claude_code_hook_knows(self):
         from agent_sentinel import claude_hooks
@@ -1913,11 +1929,12 @@ class OtherHostsHookFiles(RepositoryTest):
         self.put(".clinerules/style.md", "Use tabs.\n")  # Cline's rules: not a hook
         scan = self.scan()
         self.assertEqual(scan.not_read, [])
+        # Cline's rules were named as not read from 0.50; after 0.72 they are read as instructions.
         self.assertEqual([(finding.rule, finding.file, finding.level) for finding in scan.findings],
-                         [("file.not-read", ".clinerules/style.md", "low"),  # since 0.50: named, not read
-                          ("hook.runs-program", ".clinerules/hooks/PreToolUse", "medium"),
+                         [("hook.runs-program", ".clinerules/hooks/PreToolUse", "medium"),
                           ("hook.runs-program", ".clinerules/hooks/TaskStart.ps1", "medium")])
-        self.assertIn("a program Cline runs when the agent starts or acts (hook TaskStart)", scan.findings[2].message)
+        self.assertIn("a program Cline runs when the agent starts or acts (hook TaskStart)", scan.findings[1].message)
+        self.assertIn((".clinerules/style.md", "instructions"), [(file, kind) for file, kind, _ in scan.files])
 
     def test_factory_s_switch_is_reported_where_factory_reads_it(self):
         self.put(".factory/settings.local.json", json.dumps({"hooks": {"hooksDisabled": True}}, indent=1))

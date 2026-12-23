@@ -66,7 +66,8 @@ examples:
 MOMENTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("open", "When an editor opens the folder", (
         "setting.task-on-open", "devcontainer.host-command", "devcontainer.runs-program",
-        "setting.executable-path", "mcp.command-input", "setting.auto-approve",
+        "setting.executable-path", "mcp.command-input", "setting.auto-approve", "idea.startup-task",
+        "idea.file-watcher",
     )),
     ("agent", "When a coding agent starts or acts in the folder", (
         "hook.runs-program", "hook.other-handler", "hook.toml-not-read", "hook.grants-permission",
@@ -111,6 +112,12 @@ RUNS_NOTHING: tuple[str, ...] = (
     "server.unhashed-bundle",
     "script.starts-agent", "script.decodes-and-runs", "script.reads-credentials", "script.oversized",
     "skill.bundled-packages", "skill.frontmatter-order", "hook.same-command",
+    "setting.allows-command", "setting.allows-secret-path", "skill.archive", "skill.pdf-action",
+    "skill.name", "skill.yaml-tag", "skill.vendor-claim", "skill.broad-trigger", "skill.encoded-text",
+    "skill.undeclared-host", "skill.hidden-script", "skill.disguised-file", "skill.svg-script",
+    "skill.notebook-hidden", "script.runs-command", "script.hidden-launch", "file.blank-run",
+    "setting.registry-env", "devcontainer.host-access", "package.protection-off", "git.ref-name",
+    "setting.remote-instructions", "file.campaign-marker",
 )
 MOMENT_OF = {rule: key for key, _, rules in MOMENTS for rule in rules}
 BUILD = MOMENTS[-1][:2]  # the key and the title of the build files' moment

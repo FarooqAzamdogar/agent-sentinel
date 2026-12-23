@@ -66,7 +66,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import stderr_lines
+from . import definition_change, stderr_lines
 from .cli_common import EXIT_FAIL, EXIT_OK, CommandError, load_policy, shell_line, shown_path
 from .firewall import Firewall
 from .launch import masked, unhashed_code
@@ -459,6 +459,11 @@ def _print_change(target: Target, old: Pin | None, new: Pin, judge: _Judge) -> N
 def _print_comparison(old: dict[str, Any], new: dict[str, Any]) -> None:
     changed = sorted(key for key in set(old) | set(new) if old.get(key, _MISSING) != new.get(key, _MISSING))
     print(f"  Changed: {', '.join(printable(key, limit=60) for key in changed)}")
+    # In words first (definition_change.py): whether it takes more than it did. It decides nothing.
+    found = definition_change.changes(old, new)
+    print(f"  What the change does: {definition_change.verdict(found)}.")
+    for change in found:
+        print(f"    [{change.kind}] {printable(change.text, limit=400)}")
     before, after = definition_lines(old), definition_lines(new)
     if len(before) > MAX_DIFF_LINES or len(after) > MAX_DIFF_LINES:
         print(f"  (too long to compare line by line: {len(before)} and {len(after)} lines; use pins show)")

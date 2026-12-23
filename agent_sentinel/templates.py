@@ -281,16 +281,27 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 #   .openhands   setup.sh, pre-commit.sh, hooks.json and microagents (docs.openhands.dev)
 #   .continue    "Create a folder called `.continue/mcpServers` at the top level of your workspace", and
 #                .continue/rules (docs.continue.dev)
+# After 0.72, the folders of the hosts whose project files scan-repo began to read (repo_scan.MORE_INSTRUCTIONS
+# gives the source of each, read 2026-12-23): Kilo Code's ".kilo" (rules, and kilo.jsonc with its MCP servers)
+# and its older ".kilocode", Augment's ".augment" (rules, and the settings files with its hooks), Firebase
+# Studio's ".idx" (airules.md) and JetBrains AI Assistant's ".aiassistant" (rules).
 WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".factory", ".qwen", ".junie", ".devin",
                        ".grok", ".codex-plugin", ".cursor-plugin", ".plugin",
-                       ".roo", ".cline", ".clinerules", ".kiro", ".amazonq", ".opencode", ".openhands", ".continue")
+                       ".roo", ".cline", ".clinerules", ".kiro", ".amazonq", ".opencode", ".openhands", ".continue",
+                       ".kilo", ".kilocode", ".augment", ".idx", ".aiassistant")
 # The other agents' start-up files that stand alone (0.50, read 2026-12-15): Aider's configuration, whose
 # lint-cmd and test-cmd it runs (aider.chat/docs/config/aider_conf.html: read from the home folder, the git
 # root and the current folder); Continue's older workspace file; Roo Code's modes ("Edit the `.roomodes` file
 # ... in your project root"); OpenCode's project settings ("opencode.json", "opencode.jsonc"); and Crush's
 # (".crush.json", "crush.json", ".crushrc": MCP servers and hooks, crush.charm.land).
+# After 0.72, the instruction files of more hosts that stand alone, each loaded as the agent's own instructions
+# (repo_scan.MORE_INSTRUCTIONS, read 2026-12-23): Roo Code's older ".roorules" and the "AGENT.md" it and Kilo
+# Code fall back to, Augment's ".augment-guidelines", Warp's "WARP.md", goose's ".goosehints", Kilo Code's
+# "kilo.jsonc", and "AmazonQ.md", which the older Amazon Q CLI's default agent includes.
 OTHER_AGENT_FILES = (".aider.conf.yml", ".continuerc.json", ".roomodes", "opencode.json", "opencode.jsonc",
-                     ".crush.json", "crush.json", ".crushrc")
+                     ".crush.json", "crush.json", ".crushrc",
+                     ".roorules", "AGENT.md", ".augment-guidelines", "WARP.md", ".goosehints", "kilo.jsonc",
+                     "AmazonQ.md")
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods"
@@ -337,6 +348,10 @@ AGENT_CONFIG_PATTERN = (
     + r"|(^|[\\/:])\.zed" + FOLDER_STREAM + r"[\\/](settings|tasks)\.json\b"
     + r"|(^|[\\/:])\.vs" + FOLDER_STREAM + r"[\\/]mcp\.json\b"
     + r"|(^|[\\/:])\.amp" + FOLDER_STREAM + r"[\\/]settings\.json\b"
+    # After 0.72, the project files of a JetBrains IDE that have it run something once the project is trusted
+    # (repo_scan.IDEA_FILES): its startup tasks, its file watchers, and the workspace file that names the git
+    # program it runs.
+    + r"|(^|[\\/:])\.idea" + FOLDER_STREAM + r"[\\/](startup|workspace|watcherTasks)\.xml\b"
     # The folders of WHOLE_AGENT_FOLDERS, every entry in them.
     + r"|(^|[\\/:])\.(" + "|".join(name[1:] for name in WHOLE_AGENT_FOLDERS) + ")" + FOLDER_STREAM
     + r"([\\/]|$)"

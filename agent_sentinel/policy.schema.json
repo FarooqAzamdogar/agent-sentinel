@@ -224,7 +224,8 @@
           "propertyNames": {"$ref": "#/$defs/commandClass"},
           "additionalProperties": {"$ref": "#/$defs/labels"}
         },
-        "unreadable": {"enum": ["ask", "block"]}
+        "unreadable": {"enum": ["ask", "block"]},
+        "scripts": {"enum": ["skip", "read"]}
       }
     },
     "flow": {

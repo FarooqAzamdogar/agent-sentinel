@@ -567,6 +567,31 @@ def _capabilities(lab: Lab) -> Run:
     return lab.cli("capabilities", "acme-widgets")
 
 
+# An OSV record of malware, in the shape the OpenSSF malicious-packages repository publishes; the package and
+# its numbers are made up.
+OSV_RECORD = {
+    "id": "MAL-2026-00000", "summary": "Malicious code in acme-notes-mcp (npm)",
+    "affected": [{"package": {"ecosystem": "npm", "name": "acme-notes-mcp"}, "versions": ["2.3.1", "2.3.2"]}],
+    "references": [{"type": "ADVISORY", "url": "https://advisories.example/MAL-2026-00000"}],
+}
+
+
+def _advisories_import(lab: Lab) -> Run:
+    lab.write("MAL-2026-00000.json", OSV_RECORD)
+    return lab.cli("advisories", "import", "MAL-2026-00000.json", "--out", "advisories.json", "--updated",
+                   "2026-12-23")
+
+
+def _advisories_check(lab: Lab) -> Run:
+    lab.sentinel.mkdir(parents=True, exist_ok=True)
+    (lab.sentinel / "advisories.json").write_text(json.dumps({
+        "format_version": 1, "updated": "2026-12-23",
+        "malicious": [{"ecosystem": "npm", "name": "acme-notes-mcp", "first_bad": "2.3.1", "ids": "MAL-2026-00000",
+                       "summary": "Malicious code in acme-notes-mcp (npm)",
+                       "source": "https://advisories.example/MAL-2026-00000"}]}), encoding="utf-8")
+    return lab.cli("advisories", "check")
+
+
 def _doctor(lab: Lab) -> Run:
     poisoned_repository(lab)
     return lab.in_process("doctor", "--config", "acme-widgets/.mcp.json")
@@ -1062,6 +1087,13 @@ EXAMPLES: tuple[Example, ...] = (
             "it, and code fetched from outside.", FOUND, 1, _capabilities,
             must_show=(r"What the folder's files give an agent", r"Code fetched from outside starts with the agent"),
             shown_input=("acme-widgets/.mcp.json", "acme-widgets/.mcp.json")),
+    Example("advisories import", "commands", "Makes a file of your own advisories from OSV records you downloaded.",
+            "A record of a package reported as malware after the release you run was made.", DONE, 0,
+            _advisories_import, must_show=(r"1 entry of malware", r"\[malware\]    npm acme-notes-mcp: from 2\.3\.1 on"),
+            shown_input=("MAL-2026-00000.json", "MAL-2026-00000.json")),
+    Example("advisories check", "commands", "Says what the built-in advisory list and your own file hold.",
+            "The file made above, put in place in agent-sentinel's folder.", DONE, 0, _advisories_check,
+            must_show=(r"Built-in list: \d+ entries", r"adds 1 entry")),
     Example("report", "commands", "Summarizes an audit log: calls, blocks, and the most common reasons with how to "
             "fix each.", "The log the proxy session above wrote.", DONE, 0, _report,
             must_show=(r"hash chain intact",), excerpt=(r"^(Integrity|Tool calls|Content checks|[a-z_]+ +\d)",

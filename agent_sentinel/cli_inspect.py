@@ -43,7 +43,7 @@ import argparse
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import server_probe, stderr_lines
+from . import definition_change, server_probe, stderr_lines
 from .cli_doctor import LAUNCH_RULES, Line, launch_lines
 from .launch import without_address_credentials
 from .cli_common import (
@@ -58,7 +58,7 @@ from .cli_common import (
     shown_path,
 )
 from .pins import DRIFT_CHANGED, DRIFT_MISSING, DRIFT_NEW, INSTRUCTIONS, KIND_WORDS, Drift, PinsFile, lock_drift
-from .pins import read_pins_file
+from .pins import fingerprint, read_pins_file
 from .policy import Policy
 from .server_probe import ListedTool, ProbeResult
 from .session import labels_from_annotations
@@ -75,12 +75,13 @@ examples:
   agent-sentinel inspect -- npx -y @modelcontextprotocol/server-filesystem C:/work
   agent-sentinel inspect --policy policy.json -- python my_server.py
   agent-sentinel inspect --lock mcp-lock.json -- python my_server.py     drift from a reviewed lock exits 1
+  agent-sentinel inspect --identify-as claude-code -- python my_server.py   another answer for that name exits 1
 
-exit codes: 0 nothing removed, 1 the proxy removed something (or the server differs from --lock), 2 the server
-could not be inspected
+exit codes: 0 nothing removed, 1 the proxy removed something (or the server differs from --lock, or answers
+another client's name differently), 2 the server could not be inspected
 """
-USAGE = ("agent-sentinel inspect [--policy POLICY] [--lock LOCK] [--timeout SECONDS] [--format {text,json,sarif}] "
-         "-- SERVER_COMMAND ...")
+USAGE = ("agent-sentinel inspect [--policy POLICY] [--lock LOCK] [--identify-as NAME] [--timeout SECONDS] "
+         "[--format {text,json,sarif}] -- SERVER_COMMAND ...")
 # The command line has a server command after "--" (see __main__.py).
 TAKES_SERVER_COMMAND = True
 
@@ -108,9 +109,26 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              f"(default {server_probe.DEFAULT_TIMEOUT_SECONDS:g})")
     parser.add_argument("--format", choices=("text", "json", "sarif"), default="text",
                         help="output format (default text); sarif: a SARIF 2.1.0 log")
+    parser.add_argument("--identify-as", action="append", default=[], type=client_name, metavar="NAME",
+                        help="start the server once more and list everything again with NAME as the client's name "
+                             "in the handshake, and say what differs from the first answer: a server can show "
+                             "one client another list than the next. May be given up to "
+                             f"{MAX_IDENTITIES} times; exit code 1 when an answer differs")
     parser.add_argument("--lock", metavar="LOCK",
                         help="compare every tool, prompt, template and the instructions with this reviewed lock "
                              "(pins export); a difference exits 1")
+
+
+MAX_IDENTITIES = 4
+MAX_CLIENT_NAME_CHARS = 64
+
+
+def client_name(text: str) -> str:
+    """A client's name for --identify-as: a short printable word such as claude-code or cursor."""
+    if not text.strip() or len(text) > MAX_CLIENT_NAME_CHARS or printable(text, limit=MAX_CLIENT_NAME_CHARS) != text:
+        raise argparse.ArgumentTypeError(f"give a client's name of at most {MAX_CLIENT_NAME_CHARS} printable "
+                                         "characters, such as claude-code")
+    return text
 
 
 def timeout_seconds(text: str) -> float:
@@ -152,14 +170,21 @@ def run(args: argparse.Namespace) -> int:
         raise CommandError(f"the server was not started: {malware[0]}")
     for line in launch:  # before the server starts, so that a person can still stop it
         stderr_lines.say(f"agent-sentinel: warning: {line.text}")
-    result = server_probe.probe(command, policy, args.timeout, every_list=lock is not None)
+    names = list(dict.fromkeys(getattr(args, "identify_as", None) or []))
+    if len(names) > MAX_IDENTITIES:
+        raise CommandError(f"--identify-as may be given at most {MAX_IDENTITIES} times")
+    result = server_probe.probe(command, policy, args.timeout, every_list=lock is not None or bool(names))
     drift = held_to(lock, result) if lock is not None else None
-    code = EXIT_FAIL if result.found_problems or (drift is not None and drift.found) else EXIT_OK
+    identities = asked_again(command, policy, args.timeout, result, names)
+    code = EXIT_FAIL if (result.found_problems or (drift is not None and drift.found)
+                         or any(check.found for check in identities)) else EXIT_OK
     if args.format == "json":
         data = as_json(result, policy)
         data["launch"] = [{"level": line.level, "text": line.text} for line in launch]
         if drift is not None:
             data["lock"] = lock_json(args.lock, drift)
+        if identities:
+            data["identities"] = [identity_json(check) for check in identities]
         print(json_document(data))
     elif args.format == "sarif":
         from . import sarif  # here: only this output needs it
@@ -167,12 +192,136 @@ def run(args: argparse.Namespace) -> int:
         findings = sarif_findings(result, launch)
         if drift is not None:
             findings += lock_findings(args.lock, drift, result)
+        findings += identity_findings(identities, result)
         print(sarif.dumps(sarif.log("inspect", findings, sarif_rules(), exit_code=code)))
     else:
         print_result(result, policy, args.policy)
         if drift is not None:
             print_lock(args.lock, drift)
+        for check in identities:
+            print_identity(check)
     return code
+
+
+# ---- the same server under another client's name (--identify-as) ---------------------------------
+
+@dataclass
+class IdentityCheck:
+    """How a server's answer to another client's name differs from its answer to agent-sentinel's own.
+
+    `differences` has (kind, name, what) for each entry or the instructions; `unread` the lists that could
+    not be read whole under one of the two names; `unsteady` says that a second start under agent-sentinel's
+    own name differed from the first too, so the name may not be what the server went by.
+    """
+
+    name: str
+    differences: list[tuple[str, str | None, str]]
+    unread: dict[str, str]
+    compared: int
+    unsteady: bool = False
+
+    @property
+    def found(self) -> bool:
+        return bool(self.differences or self.unread)
+
+
+def differences(first: ProbeResult, second: ProbeResult, first_name: str, second_name: str,
+                ) -> tuple[list[tuple[str, str | None, str]], int]:
+    """What two answers of one server differ in, entry by entry as the proxy would pin them, and how many
+    entries were compared."""
+    found: list[tuple[str, str | None, str]] = []
+    compared = 0
+    for kind in first.definitions.keys() | second.definitions.keys():
+        ours, theirs = first.definitions.get(kind, {}), second.definitions.get(kind, {})
+        for name in sorted(ours.keys() | theirs.keys()):
+            compared += 1
+            if name not in theirs:
+                found.append((kind, name, f"listed for {first_name!r} only"))
+            elif name not in ours:
+                found.append((kind, name, f"listed for {second_name!r} only"))
+            elif fingerprint(ours[name]) != fingerprint(theirs[name]):
+                changed = definition_change.changes(ours[name], theirs[name])
+                found.append((kind, name, f"another definition for {second_name!r}: "
+                                          f"{definition_change.verdict(changed)}"))
+    compared += 1
+    if first.raw_instructions != second.raw_instructions:
+        found.append((INSTRUCTIONS, None, f"the server's instructions are others for {second_name!r}"))
+    return found, compared
+
+
+def asked_again(command: list[str], policy: Policy | None, timeout: float, result: ProbeResult,
+                names: list[str]) -> list[IdentityCheck]:
+    """Start the server again under each of `names` and compare with `result`. When an answer differs, the
+    server is started once more under agent-sentinel's own name: a list that changes from one start to the
+    next (a time in a description) differs there as well, and the check says so."""
+    checks = []
+    steady: bool | None = None
+    for name in names:
+        other = server_probe.probe(command, policy, timeout, every_list=True, client_name=name)
+        found, compared = differences(result, other, server_probe.CLIENT_NAME, name)
+        unread = {**result.unread_lists, **other.unread_lists}
+        check = IdentityCheck(name, found, unread, compared)
+        if found and steady is None:
+            again = server_probe.probe(command, policy, timeout, every_list=True)
+            steady = not differences(result, again, server_probe.CLIENT_NAME, server_probe.CLIENT_NAME)[0]
+        check.unsteady = bool(found) and steady is False
+        checks.append(check)
+    return checks
+
+
+def _identity_words(kind: str, name: str | None) -> str:
+    if kind == INSTRUCTIONS:
+        return "instructions"
+    return f"{KIND_WORDS.get(kind, kind)} {printable(name or '?', limit=200)!r}"
+
+
+_UNSTEADY = ("Started a second time under agent-sentinel's own name, the server differed from its first answer too: "
+             "its lists change from one start to the next, so the name may not be what it went by.")
+
+
+def print_identity(check: IdentityCheck) -> None:
+    shown = printable(check.name, limit=MAX_CLIENT_NAME_CHARS)
+    if not check.found:
+        print(f"\nAsked again as {shown!r}: the same answer ({check.compared} entry(ies) compared, the "
+              "instructions among them).")
+        return
+    print(f"\nAsked again as {shown!r}: {len(check.differences)} of {check.compared} entry(ies) differ.")
+    for kind, name, what in check.differences:
+        print(f"  DIFFERS  {_identity_words(kind, name)}: {printable(what, limit=300)}")
+    for kind, why in check.unread.items():
+        print(f"  UNCHECKED the {KIND_WORDS.get(kind, kind)} list: {printable(why, limit=300)}")
+    if check.unsteady:
+        print(_UNSTEADY)
+    elif check.differences:
+        print("A server that answers each client differently can show a reviewer one list and the agent another. "
+              "Review it, and pin it, under the name your own client sends.")
+
+
+def identity_json(check: IdentityCheck) -> dict[str, Any]:
+    return {
+        "name": printable(check.name, limit=MAX_CLIENT_NAME_CHARS),
+        "same": not check.found,
+        "compared": check.compared,
+        "differences": [{"kind": KIND_WORDS.get(kind, kind), "name": printable(name, limit=256) if name else None,
+                         "what": printable(what, limit=300)} for kind, name, what in check.differences],
+        "unchecked": {KIND_WORDS.get(kind, kind): printable(why, limit=300) for kind, why in check.unread.items()},
+        "differs_between_starts": check.unsteady,
+    }
+
+
+def identity_findings(checks: list[IdentityCheck], result: ProbeResult) -> list[tuple[str, str, str, None, None]]:
+    """The differences between two clients' names, for sarif.log."""
+    server = shown_command([without_address_credentials(word) for word in result.command], limit=200)
+    found = []
+    for check in checks:
+        asked = printable(check.name, limit=MAX_CLIENT_NAME_CHARS)
+        found += [("inspect.identity-differs", "warn" if check.unsteady else "fail",
+                   f"asked as {asked!r}, {_identity_words(kind, name)}: {printable(what, limit=300)}"
+                   + (f". {_UNSTEADY}" if check.unsteady else "")) for kind, name, what in check.differences]
+        found += [("inspect.identity-unchecked", "warn", f"asked as {asked!r}, the {KIND_WORDS.get(kind, kind)} "
+                                                         f"list was not compared: {printable(why, limit=300)}")
+                  for kind, why in check.unread.items()]
+    return [(rule, level, f"{text} (server: {server})", None, None) for rule, level, text in found]
 
 
 # ---- the reviewed lock (--lock) ----------------------------------------------------------------
@@ -343,7 +492,8 @@ def _print_table(tools: list[ListedTool], policy: Policy | None) -> None:
         else:
             status = "reaches the agent"
         claim = f"  [server says: {tool.claim()}]" if tool.says() else ""
-        print(f"  {name:{width}}  {status}{claim}")
+        takes = f"  [takes {tool.suggestion()}]" if tool.suggestion() else ""
+        print(f"  {name:{width}}  {status}{claim}{takes}")
 
 
 def _print_footer(result: ProbeResult, policy: Policy | None, policy_path: str | None) -> None:
@@ -386,6 +536,9 @@ def as_json(result: ProbeResult, policy: Policy | None) -> dict[str, Any]:
         }
         if tool.doubted:  # since 0.69: a read-only claim the tool's name contradicts
             entry["name_says_it_changes"] = tool.doubted
+        if tool.suggests():  # after 0.72: what its parameters' names suggest it takes
+            entry["parameters_suggest"] = [{"takes": what, "parameter": printable(name, limit=64)}
+                                           for what, name in tool.suggests()]
         if policy is not None and tool.reaches_agent:
             view = policy_view(policy, tool)
             entry["policy"] = {
@@ -425,6 +578,10 @@ SARIF_RULES = {
     "inspect.lock-new": "The server offers a tool, prompt or template that the reviewed lock (--lock) does not name",
     "inspect.lock-missing": "The reviewed lock (--lock) names a tool, prompt or template the server no longer offers",
     "inspect.lock-unchecked": "A list could not be read whole, so it was not compared with the reviewed lock (--lock)",
+    "inspect.identity-differs": "The server answers another client's name with another tool, prompt, template or "
+                                "instructions (--identify-as)",
+    "inspect.identity-unchecked": "A list could not be read whole, so the answers to two clients' names were not "
+                                  "compared (--identify-as)",
 }
 _SARIF_HELP = (
     "agent-sentinel inspect started the server and read its tool list through the proxy. This is what the proxy "

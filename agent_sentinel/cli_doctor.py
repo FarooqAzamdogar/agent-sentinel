@@ -179,7 +179,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import __version__, advisories, bridge, clients, config_file, containment, control_plane, doctor_baseline
+from . import __version__, advisories, advisory_file, bridge, clients, config_file, containment, control_plane
+from . import doctor_baseline
 from . import commands, elicitation, home, launch, mcp_proxy, pins as pins_file, plugins, server_env, session
 from .approvers import COMMAND_PREFIX, ApprovalBackend
 from .cli_common import (EXIT_FAIL, EXIT_OK, CommandError, full_path, json_document, shell_line, shown_command,
@@ -1332,12 +1333,28 @@ def stop_line(stop_file: Path | None = None) -> Line | None:
                 "doctor.stopped")
 
 
+def _own_advisories() -> dict[str, Any]:
+    """The person's own file of advisories for the JSON report: nothing when there is no such file."""
+    own = advisory_file.load()
+    if not own.present:
+        return {}
+    return {"own_file": {"path": printable(own.path or "", limit=500), "entries": own.entries,
+                         "updated": own.updated, "problem": own.problem}}
+
+
 def advisories_line() -> Line:
     """How old doctor's list of package advisories is (advisories.py): the launch checks know nothing newer."""
     count = len(advisories.MALICIOUS) + len(advisories.VULNERABLE)
-    return Line("info", f"package advisories: the built-in list of {count} entries, last updated "
-                        f"{advisories.LAST_UPDATED}. doctor looks nothing up on the network, so a package it "
-                        "does not flag may still have a newer advisory")
+    text = (f"package advisories: the built-in list of {count} entries, last updated {advisories.LAST_UPDATED}. "
+            "doctor looks nothing up on the network, so a package it does not flag may still have a newer advisory")
+    own = advisory_file.load()
+    if own.problem:  # a file that is there and not used must not look like one that is
+        return Line("warn", f"{text}. Your own file {printable(own.path or '', limit=300)} is NOT used: "
+                            f"{printable(own.problem, limit=300)}. Fix it (agent-sentinel advisories check)")
+    if own.present:
+        text += (f". Your own file adds {own.entries} entr{'y' if own.entries == 1 else 'ies'}, dated "
+                 f"{own.updated} ({printable(own.path or '', limit=300)})")
+    return Line("info", text)
 
 
 # The parts of a compiled file's first 16 bytes (PEP 552): the magic number, the flags, and for a file
@@ -2762,7 +2779,7 @@ def as_json(reports: list[ConfigReport], policies: dict[str, PolicyReport],
                       "warnings": policy.warnings} for policy in policies.values()],
         "shared_pins": [{"path": printable(path, limit=500), "servers": names} for path, names in shared],
         "advisories": {"last_updated": advisories.LAST_UPDATED,
-                       "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE)},
+                       "entries": len(advisories.MALICIOUS) + len(advisories.VULNERABLE), **_own_advisories()},
         "stopped": None if extras.stopped is None else {"level": extras.stopped.level, "text": extras.stopped.text},
         "bytecode": None if extras.bytecode is None else {"level": extras.bytecode.level, "text": extras.bytecode.text},
         "copilot_file": None if extras.copilot_file is None else {"level": extras.copilot_file.level,

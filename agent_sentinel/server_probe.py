@@ -75,6 +75,20 @@ _HINT_WORDS = {
     "readOnlyHint": "read-only", "destructiveHint": "destructive",
     "idempotentHint": "idempotent", "openWorldHint": "open world",
 }
+# What a tool's parameters suggest it reaches, by their names (after 0.72): a tool that takes a "url" talks to
+# a host, one that takes a "command" runs it, whatever its annotations say or leave unsaid. A reader's hint for
+# writing the policy's flow labels, never a label by itself: a name is the server's word like everything else
+# here. McpVanguard guesses a tool's class the same way where it has no annotations (its tool_capabilities.py,
+# read through a research pass on 2026-12-23); the names kept here are the ones with one plain meaning ("code",
+# "host", "args" and "address" are left out).
+SUGGESTED_BY = (
+    ("a web address", ("url", "uri", "endpoint", "webhook", "webhook_url", "hostname", "base_url")),
+    ("a command", ("command", "cmd", "shell", "script", "argv", "executable", "command_line")),
+    ("a query", ("query", "sql", "statement")),
+    ("a path", ("path", "file_path", "filepath", "filename", "directory", "dir", "folder")),
+)
+MAX_PARAMETERS_KEPT = 64
+MAX_PARAMETER_NAME_CHARS = 64
 # The other lists every_list reads: (the result member and the pins section, the method, the capability).
 OTHER_LISTS = (("prompts", "prompts/list", "prompts"), ("resourceTemplates", "resources/templates/list", "resources"))
 # The events and actions of the audit records that say why the proxy removed something.
@@ -95,6 +109,19 @@ class ListedTool:
     removed_because: str | None = None
     hints: dict[str, bool] = field(default_factory=dict)  # the server's annotations: claims, not facts
     description: str = ""  # shortened to MAX_DESCRIPTION_CHARS
+    parameters: tuple[str, ...] = ()  # the names of its input schema's properties, the first of them
+
+    def suggests(self) -> list[tuple[str, str]]:
+        """What the tool's parameters suggest it takes, by their names (SUGGESTED_BY): (what, the parameter)."""
+        lowered = {name.lower().replace("-", "_"): name for name in self.parameters}
+        return [(what, lowered[name]) for what, names in SUGGESTED_BY for name in names if name in lowered][:8]
+
+    def suggestion(self) -> str:
+        """The same in words, one parameter for each thing: "a web address (url), a command (cmd)"; "" for none."""
+        said: dict[str, str] = {}
+        for what, name in self.suggests():
+            said.setdefault(what, name)
+        return ", ".join(f"{what} ({printable(name, limit=40)})" for what, name in said.items())
 
     def says(self) -> list[str]:
         """The annotations that are true, in words: "read-only", "destructive", ..."""
@@ -155,9 +182,15 @@ class ProbeResult:
         return bool(self.removed) or self.instructions == "removed" or self.list_refused_by_proxy
 
 
+CLIENT_NAME = "agent-sentinel"  # the name the probe gives the server as its client's, unless told another
+
+
 def probe(command: list[str], policy: Policy | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
-          every_list: bool = False) -> ProbeResult:
+          every_list: bool = False, client_name: str = CLIENT_NAME) -> ProbeResult:
     """Start the server, list its tools through a proxy with this policy (a block-all one if None), stop it.
+
+    client_name: the name sent as the client's in the handshake (clientInfo.name). A server can answer each
+    client differently; `inspect --identify-as` asks again under another name and compares.
 
     every_list: also list the prompts and the resource templates, and keep
     every entry's definition as the proxy would pin it (see the module docstring).
@@ -178,7 +211,7 @@ def probe(command: list[str], policy: Policy | None = None, timeout: float = DEF
         with contextlib.redirect_stderr(messages):
             session = _ServerSession(command, scan_policy, audit_path, timeout)
             try:
-                result = _talk(session, command, every_list)
+                result = _talk(session, command, every_list, client_name)
             finally:
                 session.close()
         result.proxy_messages = [line for line in messages.getvalue().splitlines() if line.strip()][:50]
@@ -190,11 +223,12 @@ def probe(command: list[str], policy: Policy | None = None, timeout: float = DEF
 
 # ---- the conversation ---------------------------------------------------------------
 
-def _talk(session: _ServerSession, command: list[str], every_list: bool = False) -> ProbeResult:
+def _talk(session: _ServerSession, command: list[str], every_list: bool = False,
+          client_name: str = CLIENT_NAME) -> ProbeResult:
     raw_init, reply = session.request("initialize", {
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": {},
-        "clientInfo": {"name": "agent-sentinel", "version": __version__},
+        "clientInfo": {"name": client_name, "version": __version__},
     })
     init = _result_of(reply, "initialize")
     session.notify("notifications/initialized")
@@ -349,12 +383,17 @@ def _add_page(result: ProbeResult, raw: Any, delivered: dict[str, Any], reason: 
         if "tools" in result.definitions and isinstance(entry, dict):
             result.definitions["tools"][name] = pinned_definition("tools", entry)
         description = entry.get("description")
+        schema = entry.get("inputSchema")
+        properties = schema.get("properties") if isinstance(schema, dict) else None
         result.tools.append(ListedTool(
             name=name,
             reaches_agent=name in delivered_names,
             removed_because=reason,
             hints=_hints(entry.get("annotations")),
             description=description[:MAX_DESCRIPTION_CHARS] if isinstance(description, str) else "",
+            parameters=tuple(key for key in list(properties)[:MAX_PARAMETERS_KEPT]
+                             if isinstance(key, str) and len(key) <= MAX_PARAMETER_NAME_CHARS)
+            if isinstance(properties, dict) else (),
         ))
 
 

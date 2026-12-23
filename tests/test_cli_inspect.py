@@ -53,6 +53,42 @@ class TheProbe(IsolatedHomeTest):
         self.assertEqual(tools["odd"].hints, {})  # only true and false count
         self.assertEqual(tools["bare"].hints, {})
 
+    def test_the_names_of_a_tool_s_parameters_suggest_what_it_takes(self):
+        def schema(*names):
+            return {"type": "object", "properties": {name: {"type": "string"} for name in names}}
+
+        command = self.scenario(pages=[[
+            {"name": "fetch", "inputSchema": schema("URL", "method", "timeout")},
+            {"name": "run", "inputSchema": schema("command", "cmd", "file-path", "query")},
+            {"name": "plain", "inputSchema": schema("limit", "code", "host", "args")},
+            {"name": "odd", "inputSchema": {"properties": ["url"]}},
+            {"name": "none"},
+        ]])
+        tools = {tool.name: tool for tool in server_probe.probe(command).tools}
+        self.assertEqual(tools["fetch"].suggests(), [("a web address", "URL")])
+        self.assertEqual(tools["fetch"].suggestion(), "a web address (URL)")
+        self.assertEqual(tools["run"].suggestion(), "a command (command), a query (query), a path (file-path)")
+        for name in ("plain", "odd", "none"):
+            self.assertEqual(tools[name].suggestion(), "")
+        code, out, _ = run_cli("inspect", "--", *command)
+        self.assertIn("[takes a web address (URL)]", out)
+        self.assertNotIn("plain  reaches the agent  [takes", out)
+        document = json.loads(run_cli("inspect", "--format", "json", "--", *command)[1])
+        by_name = {tool["name"]: tool for tool in document["tools"]}
+        self.assertEqual(by_name["fetch"]["parameters_suggest"], [{"takes": "a web address", "parameter": "URL"}])
+        self.assertNotIn("parameters_suggest", by_name["plain"])
+
+    def test_a_tool_with_more_parameters_than_are_kept_and_a_hostile_name_stay_bounded_and_printable(self):
+        names = [f"p{number}" for number in range(500)] + ["url"]
+        command = self.scenario(pages=[[
+            {"name": "wide", "inputSchema": {"properties": {name: {} for name in names}}},
+            {"name": "sly", "inputSchema": {"properties": {"x" * 500: {}, "command": {}}}},
+        ]])
+        tools = {tool.name: tool for tool in server_probe.probe(command).tools}
+        self.assertEqual(len(tools["wide"].parameters), server_probe.MAX_PARAMETERS_KEPT)
+        self.assertEqual(tools["wide"].suggestion(), "")  # "url" stands past the names that are kept
+        self.assertEqual(tools["sly"].parameters, ("command",))
+
     def test_pages_are_followed(self):
         command = self.scenario(pages=[[{"name": "a"}], [{"name": "b"}], [{"name": "c"}]])
         result = server_probe.probe(command)

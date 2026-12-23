@@ -69,9 +69,12 @@ level of the worst open finding. A run that could not check a file has no
 score. It is a summary for a person or a dashboard, not the
 gate: the exit code is still by --fail-on. --format markdown writes a report a
 person reads in a pull request or a wiki, which names each finding by its
-rule's summary and never by text of the repository. --report FORMAT=FILE,
+rule's summary and never by text of the repository. --format cyclonedx writes
+an inventory in place of a report: the agent files read, each with its
+SHA-256, and the packages and remote servers they name, as a CycloneDX 1.6
+bill of materials (cyclonedx.py). --report FORMAT=FILE,
 which may be given more than once, writes further reports of the same run
-(json, sarif, gitlab, markdown) beside the one --format prints. A file this
+(json, sarif, gitlab, markdown, html, cyclonedx) beside the one --format prints. A file this
 command writes (a report, a base) must be a new one: it never overwrites, and
 it says on stderr where it wrote. A report that cannot be made is not written
 and makes the run an error; the others are still written.
@@ -105,7 +108,7 @@ RISK_ADVICE = {
     "low": "little was found; read it when you can",
     "none": "no open finding",
 }
-REPORT_FORMATS = ("json", "sarif", "gitlab", "markdown", "html")
+REPORT_FORMATS = ("json", "sarif", "gitlab", "markdown", "html", "cyclonedx")
 BASE_VERSION = 1
 MAX_BASE_BYTES = 8 * 1024 * 1024
 MAX_BASE_FINDINGS = 50_000
@@ -169,10 +172,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "when there is one)")
     parser.add_argument("--no-accept", action="store_true",
                         help=f"read no accept file, not even {repo_scan.ACCEPT_FILE} in FOLDER: every finding counts")
-    parser.add_argument("--format", choices=("text", "json", "sarif", "gitlab", "markdown", "html"), default="text",
+    parser.add_argument("--format", choices=("text", "json", "sarif", "gitlab", "markdown", "html", "cyclonedx"),
+                        default="text",
                         help="output format (default text). Use sarif for a SARIF 2.1.0 log, gitlab for a GitLab "
-                             "Code Quality report from the repository root, markdown for a report to read, or "
-                             "html for one page to open in a browser (no script, nothing fetched)")
+                             "Code Quality report from the repository root, markdown for a report to read, "
+                             "html for one page to open in a browser (no script, nothing fetched), or cyclonedx "
+                             "for an inventory of the agent files and of the packages and remote servers they "
+                             "name, as a CycloneDX 1.6 bill of materials")
     parser.add_argument("--build-files", action="store_true",
                         help="also report what the project's build files run as a side effect of an everyday "
                              "command: the install scripts of package.json, composer.json and pdm, setup.py, "
@@ -181,8 +187,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "git hooks kept in the folder, risky submodules (the rules project.*), and what the "
                              "scripts they run do")
     parser.add_argument("--report", action="append", default=[], metavar="FORMAT=FILE",
-                        help="also write a report of this run to a new file FILE, as json, sarif, gitlab or "
-                             "markdown; may be given more than once, each with a FILE of its own")
+                        help="also write a report of this run to a new file FILE, as json, sarif, gitlab, "
+                             "markdown, html or cyclonedx; may be given more than once, each with a FILE of its own")
     parser.add_argument("--write-base", metavar="FILE",
                         help="also write the identities of this run's findings to FILE (a hash, the rule and the "
                              "file of each; no text of the repository), for a later run's --base. FILE must be "
@@ -243,6 +249,10 @@ def run(args: argparse.Namespace) -> int:
             return _sarif_text(scan, args, verdict, by, folder, code)
         if kind == "html":
             return _html(scan, args, verdict, by)
+        if kind == "cyclonedx":
+            from . import cyclonedx  # here: only this output needs it
+
+            return cyclonedx.dumps(cyclonedx.bom(scan, os.path.basename(folder.rstrip("/\\")) or folder))
         return _markdown(scan, args, verdict, by)
 
     # A report that cannot be made (a GitLab report of an incomplete scan) is not written and makes the run

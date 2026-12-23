@@ -106,6 +106,10 @@ PROGRAM_FILES = {
                      "Xcode does when it opens the folder",
     "mix.exs": "mix runs it as Elixir at every mix command (mix deps.get)",
 }
+# pnpm's hooks file (pnpm.io/pnpmfile; its setting "pnpmfile", "The location of the local pnpmfiles", defaults
+# to .pnpmfile.mjs, or .pnpmfile.cjs when there is none; read on 2026-12-23): JavaScript pnpm loads at an
+# install, matched for the patterns a script is.
+PNPM_FILES = (".pnpmfile.cjs", ".pnpmfile.mjs")
 # The events git runs a hook at (git-scm.com/docs/githooks), which is what husky names its scripts after.
 GIT_HOOKS = frozenset({
     "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
@@ -603,6 +607,13 @@ def _check_file(found: Found, path: str, file: str, name: str, beside: frozenset
         _note(found, path, file)
         found.runs.append(Runs("project.build-program", "low",
                                f"this file is a program: {PROGRAM_FILES[name]}. This check does not read it", file))
+        return
+    elif name in PNPM_FILES:
+        _note(found, path, file)
+        found.runs.append(Runs("project.build-program", "low",
+                               "pnpm loads this file as JavaScript at every pnpm install, and its hooks change which "
+                               "packages are installed and from where. It is matched for a few patterns, not read as "
+                               "a program", file, program=file))
         return
     elif name == SETUP_FILE:
         _note(found, path, file)

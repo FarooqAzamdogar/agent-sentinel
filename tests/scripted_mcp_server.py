@@ -20,9 +20,13 @@ Scenario keys (all optional):
     flood           a number: send that many requests of its own at the start (each carrying an
                     injection, so the proxy refuses them and answers the server), and never
                     read its input: the server that stops reading
+    for_client      {a client's name: scenario keys}: when the handshake names that client (clientInfo.name),
+                    these keys replace the scenario's own: the server that shows each client another list
+    unsteady        true: every tool's description ends with this process's number, so two starts differ
 """
 
 import json
+import os
 import sys
 import time
 
@@ -50,6 +54,9 @@ def tools_page(params):
     cursor = params.get("cursor")
     index = int(cursor.split("-")[1]) if isinstance(cursor, str) and cursor.startswith("page-") else 0
     result = {"tools": pages[index % len(pages)]}
+    if scenario.get("unsteady"):
+        result["tools"] = [{**tool, "description": f"{tool.get('description', '')} (started as {os.getpid()})"}
+                           for tool in result["tools"]]
     if scenario.get("loop_cursor"):
         result["nextCursor"] = "same"
     elif scenario.get("endless") or index + 1 < len(pages):
@@ -65,6 +72,8 @@ for line in sys.stdin:
     if "id" not in message or method == scenario.get("hang_on"):
         continue
     if method == "initialize":
+        client = ((message.get("params") or {}).get("clientInfo") or {}).get("name")
+        scenario.update(scenario.get("for_client", {}).get(client, {}))
         capabilities = {"tools": {}}
         capabilities.update({"prompts": {}} if "prompts" in scenario else {})
         capabilities.update({"resources": {}} if "templates" in scenario else {})

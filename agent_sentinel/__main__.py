@@ -48,6 +48,7 @@ from . import __version__, shortened_options, stderr_lines
 _COMMAND_NAMES = (
     "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "allow-once", "stop", "resume", "pins", "check", "test", "validate",
     "schema", "scan", "scan-repo", "trust", "capabilities", "report", "explain", "suggest", "replay", "audit", "demo",
+    "advisories",
 )
 
 

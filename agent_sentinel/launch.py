@@ -75,7 +75,7 @@ import string
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
-from . import advisories, commands, home
+from . import advisories, advisory_file, commands, home
 from .advisories import NPM, PYPI
 from .leaks import redact
 from .templates import CREDENTIAL_PATTERN, THIS_MACHINE_NAMES
@@ -1269,10 +1269,11 @@ def _same_package(ref: PackageRef, advisory: advisories.Advisory) -> bool:
 
 
 def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
-    """("fail" or "warn", what to say) for each advisory of advisories.py that concerns this package."""
+    """("fail" or "warn", what to say) for each advisory of advisories.py that concerns this package, and of
+    the person's own file of advisories (advisory_file.py)."""
     found = []
     shown = _quoted(ref.written, 200)
-    for advisory in advisories.MALICIOUS:
+    for advisory in advisory_file.malicious():
         if not _same_package(ref, advisory):
             continue
         before = version_before(ref.version, advisory.first_bad, ref.ecosystem) if ref.version else None
@@ -1284,7 +1285,7 @@ def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
             found.append(("fail", f"{shown} {how}: {advisory.summary} ({advisory.ids}; {advisory.source}). "
                                   "Remove this server, and treat what it could reach as exposed"))
     uncompared = False
-    for advisory in advisories.VULNERABLE:
+    for advisory in advisory_file.vulnerable():
         if not _same_package(ref, advisory):
             continue
         fixed, about = advisory.fixed, f"{advisory.summary} ({advisory.ids}; {advisory.source})"
@@ -1313,7 +1314,7 @@ def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
 def _but_not(advisory: advisories.Advisory, to: str = "") -> str:
     """What "FIXED or later" must leave out: a release line of the same package that ended without the fix and is
     numbered above it (another entry, with `last_affected`), which "or later" would name. Empty when there is none."""
-    for other in advisories.VULNERABLE:
+    for other in advisory_file.vulnerable():
         if (other.last_affected and (other.ecosystem, other.name) == (advisory.ecosystem, advisory.name)
                 and version_before(advisory.fixed or "", other.last_affected, advisory.ecosystem)):
             return (f", but not {to}{other.introduced} to {other.last_affected}: those releases are numbered above "
@@ -1396,7 +1397,39 @@ def typosquat_of(ref: PackageRef) -> str | None:
     popular = advisories.POPULAR.get(ref.ecosystem, ())
     if ref.name in popular or ref.name in advisories.LOOKALIKES_OK.get(ref.ecosystem, frozenset()):
         return None
-    return next((name for name in popular if within_one_edit(ref.name, name) or squats_scope(ref.name, name)), None)
+    found = next((name for name in popular if within_one_edit(ref.name, name) or squats_scope(ref.name, name)), None)
+    if found is None and ref.ecosystem == advisories.NPM:
+        scope = scope_imitated(ref.name)
+        found = scope + "/" if scope is not None else None
+    return found
+
+
+# The scopes of well-known publishers on npm. A package under a scope one edit away from one of them imitates
+# the publisher itself, whatever the package is called: Aguara's rule AGENTCFG_NPX_CREDENTIAL_SCOPE_001 reports
+# "one visual substitution in @modelcontextprotocol, @anthropic-ai or @openai" (its rule list, read through a
+# research pass on 2026-12-23). The scopes of advisories.POPULAR count too. A scope of fewer than
+# MIN_SCOPE_CHARS letters has too many honest neighbours to be judged this way.
+KNOWN_SCOPES = frozenset({
+    "@modelcontextprotocol", "@anthropic-ai", "@openai", "@google", "@google-cloud", "@microsoft", "@github",
+    "@cloudflare", "@sentry", "@vercel", "@docker", "@hashicorp", "@atlassian", "@shopify", "@salesforce",
+    "@elastic", "@mongodb-js", "@datadog", "@gitlab", "@playwright", "@stripe", "@supabase", "@upstash",
+    "@notionhq", "@browsermcp", "@aws-sdk",
+})
+MIN_SCOPE_CHARS = 6
+
+
+def scope_imitated(name: str) -> str | None:
+    """The well-known npm scope (KNOWN_SCOPES, and the scopes of the popular packages) that a package's own
+    scope is one edit away from; None for an unscoped name, a known scope and any other."""
+    scope, slash, _ = name.lower().partition("/")
+    if not slash or not scope.startswith("@"):
+        return None
+    known = KNOWN_SCOPES | {popular.partition("/")[0] for popular in advisories.POPULAR.get(advisories.NPM, ())
+                            if popular.startswith("@")}
+    if scope in known:
+        return None
+    return next((other for other in sorted(known)
+                 if len(other) > MIN_SCOPE_CHARS and within_one_edit(scope, other)), None)
 
 
 def squats_scope(name: str, popular: str) -> bool:
@@ -1412,6 +1445,8 @@ def squat_phrase(name: str, popular: str) -> str:
     """How a typosquat's name imitates the popular one (typosquat_of), as doctor and scan-repo say it."""
     if squats_scope(name, popular):
         return f"the popular {popular!r} without its scope"
+    if popular.endswith("/"):  # a scope imitated (scope_imitated)
+        return f"under a scope one letter away from the well-known {popular[:-1]!r}"
     return f"one letter away from the popular {popular!r}"
 
 
@@ -1599,7 +1634,10 @@ def skipped_questions(entry: object) -> list[tuple[str, str]]:
         value = entry.get(key)
         if value is None or value is False or value == []:
             continue
-        if isinstance(value, list):
+        if isinstance(value, list) and "*" in value:  # Kiro CLI: "use "*" to auto-approve all tools"
+            found.append(("high", f"\"{key}\" holds \"*\": the client may run every tool of this server "
+                                  "without asking"))
+        elif isinstance(value, list):
             names = [printable(str(name), limit=60) for name in value[:MAX_NAMES_QUOTED]]
             more = f" and {len(value) - MAX_NAMES_QUOTED} more" if len(value) > MAX_NAMES_QUOTED else ""
             found.append(("medium", f"\"{key}\" lets these tools run without asking: {', '.join(names)}{more}"))

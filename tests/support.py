@@ -35,6 +35,24 @@ for _name in ("QWEN_CODE_SAFE_MODE", "QWEN_CODE_SIMPLE"):
 
 from agent_sentinel import Policy  # noqa: E402
 from agent_sentinel.auditlog import META_EVENTS  # noqa: E402
+from agent_sentinel import advisory_file as _advisory_file  # noqa: E402
+
+# A person's own advisories file (advisory_file.py) is read from agent-sentinel's folder in their home folder,
+# and adds entries to what the launch checks count. No test may read the real one: here only a file below the
+# system's temporary folder counts, which is where a test makes its own.
+_default_advisories = _advisory_file.default_path
+
+
+def _advisories_of_a_test():
+    import tempfile
+
+    path = _default_advisories()
+    temporary = os.path.realpath(tempfile.gettempdir())
+    inside = path is not None and os.path.realpath(str(path)).startswith(temporary + os.sep)
+    return path if inside else None
+
+
+_advisory_file.default_path = _advisories_of_a_test
 
 EXAMPLE_POLICY_PATH = ROOT / "policy.example.json"
 POLICY = Policy.from_file(EXAMPLE_POLICY_PATH)

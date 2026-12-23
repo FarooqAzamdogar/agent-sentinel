@@ -27,6 +27,15 @@ What it will not do, by design:
 
 Each proposed rule has max_calls_per_minute set to twice the busiest minute
 seen in the log (at least MIN_LIMIT), unless --no-limits is given.
+
+How much the log must show before a rule is proposed is yours to set (after
+0.72): --min-calls N and --min-days N leave out a tool the log shows fewer
+than N times, or on fewer than N days (in UTC), and list it with what was
+seen. One call on one afternoon is thin ground for a standing rule; a tool
+an agent was talked into calling once looks exactly like that. Both are 1
+unless given, which is what this command did before. Pipelock's
+learn-and-lock guide sets such floors for the rules it learns (20 events
+over 5 sessions; read through a research pass on 2026-12-23).
 """
 
 from __future__ import annotations
@@ -38,7 +47,7 @@ import json
 import os
 from collections import Counter, deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from . import auditlog, fix_hints
@@ -82,6 +91,8 @@ MAX_KEPT_NAME_CHARS = 256
 MAX_ARG_NAMES = 20
 MAX_ARG_NAME_CHARS = 100
 MAX_PEAK = 100_000  # calls in one minute; the window holds at most this many times
+MAX_DAYS = 400  # days of one tool that are told apart
+MAX_FLOOR = 1_000_000  # the most --min-calls and --min-days take
 SHOWN_ARG_NAMES = 8
 SHOWN_HELD = 20
 # Records of these events that were blocked make their tool one to review by hand.
@@ -101,6 +112,7 @@ class _Seen:
     arguments: dict[str, set[str]] = field(default_factory=dict)  # name -> kinds of value seen
     recent: deque = field(default_factory=deque)  # times in the last WINDOW_SECONDS, for the peak
     peak: int = 0
+    days: set[str] = field(default_factory=set)  # the days (UTC) it was called on, at most MAX_DAYS of them
 
     def add(self, record: dict[str, Any]) -> None:
         self.calls += 1
@@ -114,6 +126,8 @@ class _Seen:
         when = record_time(record)
         if when is not None:
             self._count_minute(when)
+            if len(self.days) < MAX_DAYS:
+                self.days.add(when.astimezone(timezone.utc).strftime("%Y-%m-%d"))
 
     def _count_minute(self, when: datetime) -> None:
         # A sliding window over the log's order, which is the order of time (give or take
@@ -148,6 +162,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--server", action="append", default=[], metavar="NAME",
                         help="only the calls of this server (proxy --name), for a log several servers share")
     parser.add_argument("--no-limits", action="store_true", help="do not propose max_calls_per_minute")
+    parser.add_argument("--min-calls", type=_floor, default=1, metavar="N",
+                        help="propose a rule only for a tool the log shows at least N times (default 1)")
+    parser.add_argument("--min-days", type=_floor, default=1, metavar="N",
+                        help="propose a rule only for a tool the log shows on at least N days, in UTC (default 1)")
+
+
+def _floor(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= MAX_FLOOR:
+        raise argparse.ArgumentTypeError(f"a whole number from 1 to {MAX_FLOOR}")
+    return value
 
 
 def run(args: argparse.Namespace) -> int:
@@ -163,7 +191,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"WARNING: {log.unreadable} line(s) of the log could not be read and are not counted.")
     print(f"{log.calls_blocked} blocked call(s) in the log; {sum(s.calls for s in log.by_default.values())} "
           f"of them blocked only by the default, to {len(log.by_default)} tool(s).")
-    proposed, left_out = choose(log, policy)
+    proposed, left_out = choose(log, policy, getattr(args, "min_calls", 1), getattr(args, "min_days", 1))
     if policy.default == "allow":
         proposed = []
         print('\nThe policy\'s default is "allow" now, so these tools need no rule to be called.')
@@ -256,11 +284,17 @@ def _add_held(log: _Log, record: dict[str, Any]) -> None:
 
 # ---- deciding ---------------------------------------------------------------------------------
 
-def choose(log: _Log, policy: Policy) -> tuple[list[str], list[tuple[str, str]]]:
-    """(tools to propose a rule for, [(tool, why it is left out)]), each sorted by name."""
+def choose(log: _Log, policy: Policy, min_calls: int = 1,
+           min_days: int = 1) -> tuple[list[str], list[tuple[str, str]]]:
+    """(tools to propose a rule for, [(tool, why it is left out)]), each sorted by name. A tool the log shows
+    fewer than `min_calls` times, or on fewer than `min_days` days, is left out with what was seen."""
     proposed, left_out = [], []
     for tool in sorted(log.by_default):
         why = why_left_out(tool, policy, log.flagged)
+        seen = log.by_default[tool]
+        if why is None and (seen.calls < min_calls or len(seen.days) < min_days):
+            why = (f"seen {seen.calls} time(s) on {len(seen.days)} day(s), below what you asked for (--min-calls "
+                   f"{min_calls}, --min-days {min_days}): let the log grow, or allow it by hand")
         if why is None:
             proposed.append(tool)
         else:
@@ -354,7 +388,8 @@ def _print_proposed(tools: list[str], log: _Log) -> None:
             named[SHOWN_ARG_NAMES:] = [f"... (+{len(named) - SHOWN_ARG_NAMES} more)"]
         arguments = ", ".join(named) or "none logged"
         busiest = f"; busiest minute {seen.peak} call(s)" if seen.peak else ""
-        print(f"  {tool:30} {seen.calls} call(s){busiest}; arguments: {arguments}")
+        days = f" on {len(seen.days)} day(s)" if seen.days else ""
+        print(f"  {tool:30} {seen.calls} call(s){days}{busiest}; arguments: {arguments}")
     if log.too_many_tools:
         print(f"  ... and {log.too_many_tools} call(s) to more tools than are tracked ({MAX_TOOLS})")
 

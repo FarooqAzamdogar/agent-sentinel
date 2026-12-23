@@ -296,7 +296,8 @@ MAX_SAME_ARGS = 8
 MAX_RESET_BY = 32
 MAX_WITHIN_SECONDS = 7 * 24 * 3600
 DEFAULT_WITHIN_SECONDS = 3600
-_COMMAND_KEYS = ("arg", "shell", "deny_classes", "ask_classes", "allow_programs", "labels_by_class", "unreadable")
+_COMMAND_KEYS = ("arg", "shell", "deny_classes", "ask_classes", "allow_programs", "labels_by_class", "unreadable",
+                 "scripts")
 MAX_ALLOW_PROGRAMS = 100
 
 # Tool names that suggest a tool sends something out (a request, a search query, a post): such a
@@ -2927,6 +2928,8 @@ def _command_rule(spec: Any, where: str) -> CommandRule:
                           "keep it in one")
     unreadable = spec.get("unreadable", "ask")
     _expect_choice(unreadable, f"{where}.unreadable", ("ask", "block"))
+    scripts = spec.get("scripts", "skip")
+    _expect_choice(scripts, f"{where}.scripts", ("skip", "read"))
     return CommandRule(
         arg=arg,
         shell=shell,
@@ -2935,6 +2938,7 @@ def _command_rule(spec: Any, where: str) -> CommandRule:
         allow_programs=_allow_programs(spec.get("allow_programs", []), f"{where}.allow_programs"),
         labels_by_class=_labels_by_class(spec.get("labels_by_class", {}), f"{where}.labels_by_class"),
         unreadable=unreadable,
+        scripts=scripts,
     )
 
 

@@ -182,6 +182,39 @@ class TheLog(TempFolderTest):
         for level, low, high in (("error", 7.0, 8.9), ("warning", 4.0, 6.9), ("note", 0.1, 3.9)):
             self.assertTrue(low <= float(sarif.SECURITY_SEVERITY[level]) <= high, level)
 
+    def test_a_rule_is_tagged_with_the_owasp_items_it_is_about(self):
+        run = self.log([("text.instruction_override", "high", "one"), ("mcp.typosquat", "medium", "two"),
+                        ("skill.name", "low", "three"), ("setting.allows-shell", "high", "four"),
+                        ("made.up", "low", "five")],
+                       rules=[sarif.Rule("made.up", "A rule of the caller's own", "", ("external/owasp-mcp/mcp08",))])
+        tags = {rule["id"]: rule["properties"]["tags"] for rule in run["tool"]["driver"]["rules"]}
+        self.assertEqual(tags, {
+            "text.instruction_override": ["security", "external/owasp-mcp/mcp06", "external/owasp-llm/llm01"],
+            "mcp.typosquat": ["security", "external/owasp-mcp/mcp04", "external/owasp-llm/llm03"],
+            "skill.name": ["security", "external/owasp-mcp/mcp03"],
+            "setting.allows-shell": ["security", "external/owasp-mcp/mcp02", "external/owasp-llm/llm06"],
+            "made.up": ["security", "external/owasp-mcp/mcp08"]})
+        self.assertEqual(sarif.owasp_tags("unknown.rule"), ())
+
+    def test_the_first_row_a_rule_starts_with_counts_and_every_item_named_is_one_of_the_two_lists(self):
+        self.assertEqual(sarif.owasp_tags("mcp.secret-in-file"), ("external/owasp-mcp/mcp01", "external/owasp-llm/llm02"))
+        self.assertEqual(sarif.owasp_tags("mcp.code-loading-env"), ("external/owasp-mcp/mcp05",))
+        self.assertEqual(sarif.owasp_tags("workflow.untrusted-text"), ("external/owasp-mcp/mcp06", "external/owasp-llm/llm01"))
+        self.assertEqual(sarif.owasp_tags("workflow.outside-trigger"), ("external/owasp-mcp/mcp07",))
+        known = {f"mcp{number:02}" for number in range(1, 11)} | {"llm01", "llm02", "llm03", "llm05", "llm06"}
+        prefixes = [prefix for prefix, _ in sarif.OWASP_ITEMS]
+        self.assertEqual(len(prefixes), len(set(prefixes)))
+        for at, (prefix, items) in enumerate(sarif.OWASP_ITEMS):
+            self.assertLessEqual(set(items), known, prefix)
+            # no row is shadowed by an earlier, shorter one
+            self.assertFalse([earlier for earlier in prefixes[:at] if prefix.startswith(earlier)], prefix)
+
+    def test_every_rule_of_scan_repo_but_the_one_for_a_file_it_did_not_read_has_an_item(self):
+        from agent_sentinel import repo_scan
+
+        untagged = [rule.id for rule in repo_scan.RULES if not sarif.owasp_tags(rule.id.replace("*", "x"))]
+        self.assertEqual(untagged, ["file.not-read"])
+
     def test_a_file_in_the_folder_is_a_relative_uri_with_forward_slashes_and_escapes(self):
         self.write("docs/my notes/a#b.md", "x")
         inside = str(self.folder / "docs" / "my notes" / "a#b.md")
@@ -595,7 +628,7 @@ class ScanRepoAsSarif(IsolatedHomeTest):
                 self.assertTrue(repo_scan.rule_of(name).summary)
 
     def test_the_help_names_the_format(self):
-        self.assertIn("{text,json,sarif,gitlab,markdown,html}", run_cli("scan-repo", "--help")[1])
+        self.assertIn("{text,json,sarif,gitlab,markdown,html,cyclonedx}", run_cli("scan-repo", "--help")[1])
 
 
 class DoctorAsSarif(DoctorTest):

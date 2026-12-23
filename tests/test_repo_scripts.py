@@ -89,8 +89,11 @@ class AScriptAHookRuns(ScriptTest):
         lines = {finding.rule: finding.line for finding in scan.findings if finding.rule.startswith("script.")}
         self.assertEqual(lines, {"script.decodes-and-runs": 2, "script.starts-agent": 7})
 
-    def test_a_shell_script_is_left_to_the_command_reader(self):
-        self.assertEqual(self.hook_script("#!/bin/sh\nclaude --dangerously-skip-permissions -p x\n", "tools/hook.sh"), [])
+    def test_a_shell_script_is_read_line_by_line_with_the_command_reader(self):
+        # The patterns of this file are for JavaScript and Python: a shell script's lines go to the command reader.
+        self.assertEqual(self.hook_script("#!/bin/sh\nclaude --dangerously-skip-permissions -p x\n", "tools/hook.sh"),
+                         [("script.runs-command", "medium", "tools/hook.sh")])
+        self.assertEqual(self.hook_script("#!/bin/sh\necho checked\nexit 0\n", "tools/hook.sh"), [])
 
     def test_the_findings_say_how_the_script_comes_to_run_and_are_rules_of_the_scan(self):
         self.hook_script("eval(atob(a));\n")
