@@ -87,10 +87,11 @@ class TheTableOfAgentFiles(unittest.TestCase):
         for path in control_plane.PROJECT_SETTINGS:
             self.assertEqual(rows[path.as_posix()], repo_scan.HOOKS)
         mcp = sorted(where for where, kind in rows.items() if kind == repo_scan.MCP)
+        # Zed's project settings are read as an MCP configuration for their "context_servers" (_check_zed).
         self.assertEqual(mcp, sorted([".cursor/mcp.json", ".mcp.json", ".vscode/mcp.json", ".github/mcp.json",
-                                      *repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP]))
+                                      *repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP, repo_scan.ZED_SETTINGS]))
         # each is a file clients.py knows a client for
-        for where in set(mcp) - {*repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP}:
+        for where in set(mcp) - {*repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP, repo_scan.ZED_SETTINGS}:
             self.assertIsNotNone(clients.client_for_file(self.as_path(where)))
 
     @staticmethod
@@ -112,6 +113,9 @@ class TheTableOfAgentFiles(unittest.TestCase):
             *(name for name in (*repo_scan.OTHER_HOSTS_HOOKS, *repo_scan.UNWRAPPED_HOOKS)
               if not name.startswith((".devin/", ".factory/", ".qwen/"))),
             # Kiro's and Cline's hook folders were here until 0.50, when the templates took both folders whole.
+            # A .env is no agent configuration: the scan reads it for the names of variables that redirect an
+            # agent, and the templates keep it from being read or written through their credential pattern.
+            repo_scan.ENV_FILE,
             ".cursor/mcp.json", ".vscode/mcp.json",
             # GitHub Copilot's project file, joined in 0.14.0, until the templates protect it as well.
             *([".github/mcp.json"] if not re.search(AGENT_CONFIG_PATTERN, "repo/.github/mcp.json", re.IGNORECASE)
@@ -215,7 +219,8 @@ class TheTableOfAgentFiles(unittest.TestCase):
             ".agents/", ".claude-plugin/", ".claude/dev-mods", ".claude/hooks", ".claude/plugins",
             # 0.50: the start-up files of agents agent-sentinel has no hooks for (templates.WHOLE_AGENT_FOLDERS
             # and OTHER_AGENT_FILES). The scan reads Kiro's and Cline's hooks, and names the rest as not read.
-            *NEW_IN_0_50,
+            # Zed's project settings were among them until the scan read their servers (ZED_SETTINGS).
+            *(name for name in NEW_IN_0_50 if name != repo_scan.ZED_SETTINGS),
             ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",

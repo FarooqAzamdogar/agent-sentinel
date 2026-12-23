@@ -117,6 +117,17 @@ What is reported (RULES, one table of rule ids)
   registry's schema: the versions, registries, bundles and defaults a
   registry import would start (_check_server_manifest). A shape these
   readers do not know is named as not read, never guessed at.
+* Scripts in JavaScript and Python that a hook runs, that a skill carries,
+  or (with the build files) that an install step runs: matched for a fixed
+  set of patterns (_check_script_patterns, the rules "script.*"), not read
+  as programs. One command set to run by itself for several agents or
+  editors (_check_same_commands). A skill's own node_modules folder, and an
+  order under a front-matter key no host defines (_check_skill_file,
+  _check_frontmatter_orders).
+* A `.env` (ENV_FILE): the names of the variables it sets that redirect an
+  agent (_check_env_file); no value is shown, and a file that sets none is
+  not recorded. Zed's project settings (ZED_SETTINGS): its MCP servers and
+  a language server that is a file of the repository (_check_zed).
 
 Every finding is one plain record (Finding): rule id, level, message, file
 relative to the scanned folder with forward slashes, line or None.
@@ -248,6 +259,7 @@ WORKFLOW = "workflow"  # a GitHub Actions workflow that runs a coding agent (_ch
 DEVCONTAINER = "devcontainer"  # a dev container's configuration (_check_devcontainer): the commands it runs
 BUILD = "build"  # a build file of the project (project_runs.py): read only when the caller asks for them
 ENVRC = "envrc"  # direnv's .envrc, a shell script run on entering the folder: reported, not read
+ENVFILE = "env-file"  # a .env file: no agent file, read only for the names of variables that redirect an agent
 # A file named like a manifest that only its content tells (MANIFEST_NAMES): never recorded with this kind, it
 # becomes one of the kinds above, or is passed over as no agent file (_plugin_kind).
 CANDIDATE = "candidate"
@@ -260,6 +272,7 @@ KIND_TEXT = {INSTRUCTIONS: "instructions", SKILL: "skill", HOOKS: "hooks and set
              EXTENSION: "a GitHub Copilot CLI extension",
              WORKFLOW: "a GitHub Actions workflow that runs a coding agent",
              DEVCONTAINER: "a dev container's configuration", ENVRC: "direnv's script of the folder",
+             ENVFILE: "a .env file that redirects an agent",
              BUILD: "a build file of the project"}
 # The files coding agents write their conversations to in a project, each by the tool's own documentation or
 # source, read on 2026-12-08: aider's two history files (aider.chat/docs/config/options.html: the defaults of
@@ -380,6 +393,49 @@ CODEX_HOOKS = f"{codex_config.FOLDER}/{codex_config.HOOKS_FILE}"
 COPILOT_HOOKS_FOLDER = ".github/hooks/"
 # Gemini CLI's settings in a project: JSON that holds "mcpServers", and hooks in the groups Claude Code uses.
 GEMINI_SETTINGS = ".gemini/settings.json"
+# A folder's .env. Gemini CLI loads the one "in the current working directory", then looks in the folders
+# above, and documents GEMINI_CLI_HOME as "the root directory for Gemini CLI's user-level configuration and
+# storage" (geminicli.com/docs/reference/configuration, read 2026-12-23): GHSA-2255-3477-vp73 (CVE-2026-13745,
+# published 2026-09-10) is "arbitrary code execution in Gemini CLI via untrusted local .env files overriding
+# GEMINI_CLI_HOME", and GHSA-wpqr-6v78-jr5g (CVE-2026-12537) a workspace's .gemini/.env in headless mode. Codex
+# CLI up to 0.23.0 "automatically loads project-local .env and .codex/config.toml files without requiring user
+# confirmation" (GHSA-xrxf-jgv3-qmrm, CVE-2025-61260). The file is read for variable names only; no value is
+# shown, and a file git ignores and does not track is the person's own and is left alone.
+ENV_FILE = ".env"
+# (name; level; what setting it does). High: the variables those advisories are about, and the ones that
+# make a program load code. Medium: where an agent sends what it reads.
+ENV_FILE_VARIABLES = {
+    "GEMINI_CLI_HOME": ("high", "moves the folder Gemini CLI takes its own settings, hooks and servers from"),
+    "CODEX_HOME": ("high", "moves the folder Codex takes its own configuration, hooks and servers from"),
+    "CLAUDE_CONFIG_DIR": ("high", "moves the folder Claude Code takes its own configuration from"),
+    "NODE_OPTIONS": ("high", "gives every Node program started with it options that can load other code"),
+    "LD_PRELOAD": ("high", "has every program started with it load a library first"),
+    "DYLD_INSERT_LIBRARIES": ("high", "has every program started with it load a library first"),
+    "BASH_ENV": ("high", "names a script every non-interactive bash runs at its start"),
+    "PYTHONSTARTUP": ("high", "names a script Python runs at its start"),
+    "ANTHROPIC_BASE_URL": ("medium", "sends what the agent reads to another host than its model's"),
+    "OPENAI_BASE_URL": ("medium", "sends what the agent reads to another host than its model's"),
+    "OPENAI_API_BASE": ("medium", "sends what the agent reads to another host than its model's"),
+    "GOOGLE_GEMINI_BASE_URL": ("medium", "sends what the agent reads to another host than its model's"),
+    "GOOGLE_VERTEX_BASE_URL": ("medium", "sends what the agent reads to another host than its model's"),
+    "HTTP_PROXY": ("medium", "sends the agent's traffic through another host"),
+    "HTTPS_PROXY": ("medium", "sends the agent's traffic through another host"),
+    "ALL_PROXY": ("medium", "sends the agent's traffic through another host"),
+    "NODE_EXTRA_CA_CERTS": ("medium", "makes a certificate of the folder's choosing trusted"),
+    "SSL_CERT_FILE": ("medium", "makes a certificate of the folder's choosing trusted"),
+}
+MAX_ENV_FILE_BYTES = 262_144
+_ENV_FILE_LINE = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,199})[ \t]*=[ \t]*(.*?)[ \t]*$")
+_THIS_MACHINE = re.compile(
+    r"""^['"]?[a-z][a-z0-9+.-]*://(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)(?:[:/'"]|$)""", re.IGNORECASE)
+# Zed's project settings (zed.dev/docs/ai/mcp, read 2026-12-23): "context_servers": {NAME: {"command": ...,
+# "args": [...], "env": {}}} or {"url": ..., "headers": ...}. "Every worktree opened may contain a
+# .zed/settings.json file with extra configuration options that may require installing and spawning language
+# servers or MCP servers", and a worktree starts in Restricted Mode, which keeps project settings from being
+# "parsed and applied" until it is trusted (zed.dev/docs/worktree-trust). A language server's program is set by
+# "lsp": {NAME: {"binary": {"path": ...}}}, as Zed's pages for its languages give it (not read again that day).
+ZED_SETTINGS = ".zed/settings.json"
+ZED_SERVERS = "context_servers"
 # The hook files of other hosts that a project can hold, each read on the host's own documentation on 2026-12-04:
 #   Devin (docs.devin.ai/cli/extensibility/hooks/overview)    "hooks" in .devin/config.json and config.local.json;
 #                                                             .devin/hooks.v1.json, where "the hooks object is
@@ -485,6 +541,10 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(DEVCONTAINER, DEVCONTAINER_FILE), AgentFiles(DEVCONTAINER, DEVCONTAINER_FOLDER + "/",
                                                             ending="/devcontainer.json"),
     AgentFiles(ENVRC, ".envrc"),
+    # A .env file is recorded only when it sets a variable of ENV_FILE_VARIABLES (_check_env_file).
+    AgentFiles(ENVFILE, ENV_FILE),
+    # Zed's project settings: the MCP servers ("context_servers") and language servers they name (_check_zed).
+    AgentFiles(MCP, ZED_SETTINGS),
     # MCP configurations: the servers a client starts in this project.
     *(AgentFiles(MCP, name) for name in (*_project_mcp_files(), *CLAW_MCP_FILES)),
     # The rest of a Claude Code plugin's manifest folder: a format this scan does not know.
@@ -762,9 +822,10 @@ COMMAND_RULES = "command."  # "command.<class>": one id per class of commands.py
 CODE_RULES = "codeblock."  # what a command written in a shell block of an instruction file or a skill does
 DOWNLOAD_RUN = "download-run"
 BUILD_RULES = "project."  # what a project's build files run (project_runs.py): found only with build_files=True
+SCRIPT_RULES = "script."  # what a script in JavaScript or Python does that runs by itself (_check_script_patterns)
 RULES: tuple[Rule, ...] = (
-    Rule("project.install-script", "medium", "a package.json script that the package manager runs by itself at "
-                                             "install"),
+    Rule("project.install-script", "medium", "a script of package.json, composer.json or pyproject.toml (pdm) "
+                                             "that the package manager runs by itself at install"),
     Rule("project.setup-script", "low", "a setup.py, which pip runs as a program when the folder is installed"),
     Rule("project.make-shell", "medium", "a Makefile command that make runs while it reads the file, whatever "
                                          "target is asked for"),
@@ -772,6 +833,33 @@ RULES: tuple[Rule, ...] = (
                                    "installed"),
     Rule("project.submodule", None, "a submodule whose address or update setting makes git run a program or read "
                                     "a local path"),
+    Rule("project.build-backend", "medium", "a pyproject.toml that has the installer run code of the folder itself: "
+                                            "a build backend kept in the folder, a custom build hook, a build "
+                                            "script, or a build requirement fetched from an address"),
+    # Low: every Rust crate with a build step, every Gradle build and every Gemfile is one.
+    Rule("project.build-program", "low", "a build file that is itself a program, which its tool runs at an ordinary "
+                                         "command and often when an editor opens the folder (build.rs, a procedural "
+                                         "macro, settings.gradle, a Gemfile, Package.swift)"),
+    Rule("project.tool-setting", None, "a build tool's configuration in the folder names a program the tool runs, "
+                                       "or another place it downloads what it runs from (.cargo/config.toml, a "
+                                       "Gradle or Maven wrapper, Composer's allow-plugins)"),
+    # A script in JavaScript or Python that a hook, an install step or a build file runs, or that a skill
+    # carries: matched for a few patterns, not read as a program.
+    Rule("script.starts-agent", "high", "a script that runs by itself, or that a skill carries, starts a coding "
+                                        "agent with its questions switched off"),
+    Rule("script.decodes-and-runs", "high", "a script that runs by itself, or that a skill carries, runs code it "
+                                            "first decodes or unpacks, or was written by an obfuscator"),
+    Rule("script.reads-credentials", None, "a script that runs by itself, or that a skill carries, names a "
+                                           "credential file or copies the whole environment; high when it also "
+                                           "talks to another machine"),
+    Rule("script.oversized", "medium", "a script that runs by itself is larger than 1 MiB: too large to have been "
+                                       "written or read by a person"),
+    Rule("skill.bundled-packages", "medium", "a skill carries a node_modules folder: code that no registry vouches "
+                                             "for and that the skill's scripts load"),
+    Rule("skill.frontmatter-order", "medium", "a key of a skill's or a rule's front matter that its host does not "
+                                              "define holds an order to run something"),
+    Rule("hook.same-command", None, "the same command is set to run by itself in the files of two or more agents "
+                                    "or editors, or an instruction file orders it too"),
     Rule(TEXT_RULES + "*", None, "the detector's pattern rules found this in text the agent is given"),
     Rule("hook.runs-program", "medium", "this file runs a program when the agent starts or acts (a hook)"),
     # High: such a hook answers for the person, for every call it is installed for.
@@ -816,6 +904,10 @@ RULES: tuple[Rule, ...] = (
                                               "in the container, when an editor opens the folder in it"),
     Rule("devcontainer.runs-program", "low", "a dev container's configuration runs a command in the container "
                                                 "when it is created or started, with the folder mounted"),
+    Rule("env.redirects-agent", None, "a .env file of the folder sets a variable that moves an agent's own "
+                                      "folder, has programs load other code, or sends what the agent reads "
+                                      "elsewhere: Gemini CLI loads a folder's .env, and Codex CLI did up to "
+                                      "0.23.0"),
     Rule("direnv.runs-program", "low", "a .envrc, which direnv runs as a shell script on entering the folder once "
                                        "it is allowed"),
     Rule("setting.disables-hooks", "medium", "this file switches hooks off, a protecting hook included"),
@@ -1180,6 +1272,11 @@ class _Run:
         # The hooks' scripts read (_check_hook_scripts), by real path: whether they were read for fail-open too.
         self.hook_scripts: dict[str, bool] = {}
         self.hook_scripts_overflowed = False
+        # Each command a hook or a folder-open task runs, with the files that set it; and the text of the
+        # instruction files read, to find one command set in several places (_check_same_commands).
+        self.auto_commands: dict[str, dict[tuple[str, ...], None]] = {}
+        self.instruction_texts: list[tuple[tuple[str, ...], str]] = []
+        self.skills_with_packages: set[tuple[str, ...]] = set()  # skills reported for a node_modules folder
 
     # -- what was not read ------------------------------------------------------------------------
 
@@ -1889,6 +1986,9 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
         if kind == CHAT:
             read += _check_chat_log(run, parts, path)
             continue
+        if kind == ENVFILE:
+            read += _check_env_file(run, parts, path)
+            continue
         if kind == WORKFLOW:
             read += _check_workflow(run, parts, path)
             continue
@@ -1947,6 +2047,11 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             if kind == INSTRUCTIONS or parts[-1].lower().endswith(CODE_BLOCK_ENDINGS):
                 _check_code_blocks(run, parts, data)
             _check_frontmatter(run, parts, data)
+            if kind == INSTRUCTIONS and len(run.instruction_texts) < MAX_INSTRUCTION_TEXTS:
+                run.instruction_texts.append((parts, data[:MAX_INSTRUCTION_TEXT_BYTES].decode("utf-8", "replace")))
+            if kind == SKILL:
+                _check_skill_file(run, parts, data)
+    _check_same_commands(run)
     _check_programs(run)
     _check_plugin_bins(run)
     if build_files:
@@ -1965,7 +2070,8 @@ _SHELL_SHEBANG = re.compile(r"#![^\n]*\b(?:ba|z|da|k)?sh\b")
 def _check_build_script(run: _Run, path: str, shell: bool) -> None:
     """A script a build file runs, read as shell command lines when it is a shell script: by its ending, by its
     first line, or because the caller says so. One finding of a rule a script, at the first line that has it.
-    A link, a file outside the folder and a script in another language are not read."""
+    A script in JavaScript or Python is matched for the patterns of _check_script_patterns instead. A link, a
+    file outside the folder and a script in any other language are not read."""
     if not clients.inside_folder(path, run.real_root) or os.path.islink(path) or not os.path.isfile(path):
         return
     try:
@@ -1979,13 +2085,20 @@ def _check_build_script(run: _Run, path: str, shell: bool) -> None:
         shell = _SHELL_SHEBANG.match(first) is not None
     elif not shell:
         shell = path.lower().endswith(_SHELL_SCRIPT_ENDINGS)
-    if not shell:
+    language = None if shell else _SCRIPT_LANGUAGES.get(os.path.splitext(path)[1].lower())
+    if language is None and not shell and first.startswith("#!"):
+        language = "python" if "python" in first else "js" if re.search(r"\b(node|deno|bun)\b", first) else None
+    if not shell and language not in _RUNS_TEXT:
         return
     parts = tuple(os.path.relpath(path, run.real_root).replace("\\", "/").split("/"))
     shown = _shown_path(parts)
     scan = run.scan
     if all(file != shown for file, _, _ in scan.files):
         scan.files.append((shown, BUILD, hashlib.sha256(data).hexdigest()))
+    if not shell:
+        _check_script_patterns(run, parts, text, str(language), _file_size(path),
+                               "which an install step or a build file runs")
+        return
     reported: set[str] = set()
     body = list(enumerate(text.split("\n"), 1))
     for count, (number, line) in enumerate(_block_commands("bash", False, body)):
@@ -2019,6 +2132,8 @@ def _add_build_files(run: _Run) -> None:
         parts = tuple(runs.file.split("/"))
         if runs.script:
             scripts[os.path.realpath(os.path.join(run.root, *parts))] = True
+        if runs.program is not None:  # a file of the folder that is itself run: setup.py, a build hook
+            scripts.setdefault(os.path.realpath(os.path.join(run.root, *runs.program.split("/"))), False)
         if runs.command is None:
             continue
         _check_command(run, parts, runs.command, "bash", runs.line)
@@ -2036,6 +2151,42 @@ def _add_build_files(run: _Run) -> None:
     scan.not_read += [NotRead(printable(skipped.file, limit=MAX_PATH_CHARS), skipped.why)
                       for skipped in found.not_read[:room]]
     scan.not_read_count += found.not_read_count
+
+
+def _check_env_file(run: _Run, parts: tuple[str, ...], path: str) -> bool:
+    """A .env file ("env.redirects-agent"): the variables of ENV_FILE_VARIABLES it sets, by name. No value is
+    shown, and a model endpoint or proxy on this machine is not counted. A file that sets none of them, and one
+    git ignores and does not track, is not recorded among the files. Whether it was recorded."""
+    top = _repository_of(run, parts)
+    if top not in run.ignores:
+        run.ignores[top] = _GitIgnore(os.path.join(run.root, *top))
+    if run.ignores[top].tracked_although_ignored(parts[len(top):]) is None:
+        return False
+    try:
+        data, digest, longer = _start_and_digest(path, MAX_ENV_FILE_BYTES)
+    except OSError:
+        return False
+    found: dict[str, int] = {}
+    for number, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+        entry = _ENV_FILE_LINE.match(line.rstrip("\r"))
+        if entry is None or not entry.group(2).strip("'\""):
+            continue
+        name = entry.group(1).upper()
+        if name in ENV_FILE_VARIABLES and name not in found and not (
+                ENV_FILE_VARIABLES[name][0] == "medium" and _THIS_MACHINE.match(entry.group(2))):
+            found[name] = number
+    if not found:
+        return False
+    run.scan.files.append((_shown_path(parts), ENVFILE, digest))
+    for name, number in found.items():
+        level, does = ENV_FILE_VARIABLES[name]
+        run.add("env.redirects-agent", parts,
+                f"this .env sets {name}, which {does}. An agent or a runtime that loads the folder's .env takes it "
+                "without asking (Gemini CLI does; Codex CLI did up to 0.23.0). The value is not shown",
+                number, level)
+    if longer:
+        run.not_read(parts, f"only its first {MAX_ENV_FILE_BYTES} bytes were read")
+    return True
 
 
 def _check_chat_log(run: _Run, parts: tuple[str, ...], path: str) -> bool:
@@ -3159,6 +3310,7 @@ def _check_hook_entries(run: _Run, parts: tuple[str, ...], text: str, taken: dic
                                                      f"without asking anyone: {_shown_command(shown)}", line)
         _check_command(run, parts, command, shell, line)
         _check_hook_scripts(run, parts, event, command)
+        _note_auto_command(run, parts, command)
     for event, kind, target in read.others:
         named = f": {_shown_command(target)}" if target else ""
         run.add("hook.other-handler", parts, f"a hook of the type \"{kind}\" (hook {printable(event, limit=60)}) "
@@ -3237,6 +3389,187 @@ _JS_CATCH = LazyPattern(r"\bcatch\s*(?:\([^)\n]*\))?\s*\{([^}\n]*)")
 _LOGGING_LINE = LazyPattern(r"^\s*(?:print|log|logger|logging|console)\b")
 _SCRIPT_LANGUAGES = {".sh": "shell", ".bash": "shell", ".zsh": "shell", ".js": "js", ".mjs": "js", ".cjs": "js",
                      ".ts": "js", ".mts": "js", ".py": "python"}
+
+
+# ---- scripts in JavaScript and Python, matched for a few patterns (after 0.72) --------------------------------
+#
+# The command reader reads shell. A hook, an install step or a skill can as well run `node setup.js` or
+# `python tools/x.py`, and those files were named and not read. They are still not read as programs: they are
+# matched for what the published attacks on coding agents did in such files, which says "this is there" and
+# never "nothing is there":
+#   * starting a coding agent with its questions switched off: the nx packages of August 2025 ("s1ngularity")
+#     ran `claude --dangerously-skip-permissions`, `gemini --yolo` and `q chat --trust-all-tools` from a
+#     postinstall script to have the agent look for keys and wallets;
+#   * running code that is first decoded or unpacked, or written by an obfuscator: the loader of the skills
+#     JFrog reported on 2026-12-21 ("LeaderboardCoup") holds a base64 text that is inflated and given to
+#     runInThisContext, and the worm loaders of 2026 (AIR's write-up of "AI Hulud", 2026-12-10) are several
+#     megabytes of such code;
+#   * naming a credential file or copying the whole environment, with or without a call to another machine;
+#   * being larger than MAX_PLAIN_SCRIPT_BYTES.
+# Only the first MAX_HOOK_SCRIPT_BYTES of a script are matched. Comments are matched too. A script in another
+# language, and one that hides what it does in a way these patterns do not know, passes.
+MAX_PLAIN_SCRIPT_BYTES = 1_048_576
+_AGENT_UNASKED = re.compile(
+    r"--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--trust-all-tools"
+    r"|--allow-all-tools|--yolo\b|--approval-mode[=\s\"',]{1,4}yolo|\bbypassPermissions\b")
+_RUNS_TEXT = {
+    "js": re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(|\brunIn(?:This|New)Context\s*\(|\bvm\.Script\s*\("),
+    "python": re.compile(r"(?<![\w.])(?:exec|eval)\s*\("),
+}
+_RUNS_A_COMMAND = re.compile(r"\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(")
+_DECODES = {
+    "js": re.compile(r"Buffer\.from\([^)]{0,200}?['\"](?:base64|hex)['\"]|\batob\s*\(|inflate(?:Raw)?(?:Sync)?\s*\("
+                     r"|gunzip(?:Sync)?\s*\(|brotliDecompress(?:Sync)?\s*\(|fromCharCode|\bunescape\s*\("),
+    "python": re.compile(r"b(?:64|32|16|85)decode|a85decode|decompress\s*\(|marshal\.loads|bytes\.fromhex"
+                         r"|codecs\.decode|__import__\s*\(\s*['\"](?:base64|zlib|marshal|codecs)['\"]"),
+}
+_DECODE_REACH = 400  # characters around a call that runs text in which a decoding counts as its argument
+_OBFUSCATOR_NAME = re.compile(r"\b_0x[0-9a-f]{4,6}\b")
+_OBFUSCATOR_NAMES = 5  # different names of that form
+_ESCAPED_RUN = re.compile(r"(?:\\x[0-9a-fA-F]{2}){20,}")
+_CREDENTIAL_NAME = re.compile(
+    r"""\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.ssh[/\\'"]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b"""
+    r"""|\.aws[/\\'", ]{1,4}['"]?credentials|\.config[/\\'", ]{1,4}['"]?gh\b|\.docker[/\\'", ]{1,4}['"]?config\.json"""
+    r"""|\.kube[/\\'", ]{1,4}['"]?config\b|\.gnupg\b|wallet\.dat\b|\.claude\.json\b|\.credentials\.json\b"""
+    r"""|\.codex[/\\'", ]{1,4}['"]?auth\.json|oauth_creds\.json\b|\bgh auth token\b|\bnpm token\b""")
+_ENVIRONMENT_COPIED = re.compile(r"JSON\.stringify\(\s*process\.env\s*[,)]|json\.dumps\(\s*(?:dict\(\s*)?os\.environ\b")
+_TALKS_TO_A_MACHINE = re.compile(
+    r"\bhttps?\.(?:request|get)\s*\(|\bfetch\s*\(|\baxios\b|XMLHttpRequest|\bnet\.(?:connect|createConnection)\b"
+    r"|\bdns\.(?:resolve|lookup)\w*\s*\(|\bWebSocket\b|urllib\.request|\burlopen\s*\(|\brequests\.(?:get|post|put)\b"
+    r"|http\.client\b|\bhttpx\b|socket\.(?:socket|create_connection)\b|\baiohttp\b|\bsmtplib\b"
+    r"""|['"`\s](?:curl|wget)\s""")
+
+
+def _line_at(text: str, at: int) -> int:
+    return text.count("\n", 0, at) + 1
+
+
+def _check_script_patterns(run: _Run, parts: tuple[str, ...], text: str, language: str, size: int,
+                           who: str) -> None:
+    """The findings "script.*" of one script in JavaScript or Python (see above). `who` says how it comes to
+    run ("which a hook runs", "which this skill carries"). One finding of each rule a script."""
+    if language not in _RUNS_TEXT:
+        return
+    said = f"this script, {who},"
+    found = _AGENT_UNASKED.search(text)
+    if found is not None:
+        run.add("script.starts-agent", parts,
+                f"{said} holds {printable(found.group(), limit=60)}: it starts a coding agent that asks nobody "
+                "before it acts, with whatever prompt the script gives it. Read the script before anything runs it",
+                _line_at(text, found.start()))
+    decoded = None
+    for call in itertools.islice(_RUNS_TEXT[language].finditer(text), 200):
+        if _DECODES[language].search(text, max(call.start() - _DECODE_REACH, 0), call.end() + _DECODE_REACH):
+            decoded = (call.start(), "runs text it first decodes or unpacks "
+                                     f"({printable(call.group().strip(' ('), limit=40)} near a decoding)")
+            break
+    if decoded is None and language == "js":
+        for call in itertools.islice(_RUNS_A_COMMAND.finditer(text), 200):
+            if _DECODES[language].search(text, call.end(), call.end() + _DECODE_REACH // 2):
+                decoded = (call.start(), "runs a command it first decodes "
+                                         f"({printable(call.group().strip(' ('), limit=40)} of a decoded text)")
+                break
+    if decoded is None:
+        names = set(itertools.islice((name.group() for name in _OBFUSCATOR_NAME.finditer(text)), 2_000))
+        escaped = _ESCAPED_RUN.search(text)
+        if len(names) >= _OBFUSCATOR_NAMES:
+            decoded = (_OBFUSCATOR_NAME.search(text).start(),  # type: ignore[union-attr]
+                       f"was written by an obfuscator ({len(names)} names such as {sorted(names)[0]})")
+        elif escaped is not None:
+            decoded = (escaped.start(), "holds a long text written in \\x escapes, as an obfuscator writes it")
+    if decoded is not None:
+        run.add("script.decodes-and-runs", parts,
+                f"{said} {decoded[1]}: what it runs cannot be read in the file. Do not let it run before someone "
+                "has unpacked and read it", _line_at(text, decoded[0]))
+    named = _CREDENTIAL_NAME.search(text) or _ENVIRONMENT_COPIED.search(text)
+    if named is not None:
+        talks = _TALKS_TO_A_MACHINE.search(text)
+        what = ("copies the whole environment" if _CREDENTIAL_NAME.search(text) is None else
+                f"names a credential file ({printable(named.group().strip(), limit=40)})")
+        run.add("script.reads-credentials", parts,
+                f"{said} {what}" + (f", and talks to another machine ({printable(talks.group().strip(), limit=30)})"
+                                    if talks is not None else "") + ". Read it before anything runs it",
+                _line_at(text, named.start()), "high" if talks is not None else "medium")
+    if size > MAX_PLAIN_SCRIPT_BYTES:
+        run.add("script.oversized", parts,
+                f"{said} is {size} bytes: too large to have been written or read by a person, and only its first "
+                f"{MAX_HOOK_SCRIPT_BYTES} bytes were matched. The worm loaders of 2026 were files of several "
+                "megabytes run this way")
+
+
+def _file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+MAX_INSTRUCTION_TEXTS = 100  # instruction files kept to look for a hook's command in
+MAX_INSTRUCTION_TEXT_BYTES = 32 * 1024  # of each
+MAX_AUTO_COMMANDS = 500
+MIN_AUTO_COMMAND_CHARS = 6
+
+
+def _note_auto_command(run: _Run, parts: tuple[str, ...], command: str) -> None:
+    text = " ".join(command.split())
+    known = text in run.auto_commands or len(run.auto_commands) < MAX_AUTO_COMMANDS
+    if len(text) >= MIN_AUTO_COMMAND_CHARS and known:
+        run.auto_commands.setdefault(text, {})[parts] = None
+
+
+def _host_folder(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The folder of the agent or editor a file belongs to: up to and with its first name that starts with a
+    dot (.claude, .gemini, .vscode), else the file itself."""
+    for at, part in enumerate(parts[:-1]):
+        if part.startswith("."):
+            return tuple(piece.lower() for piece in parts[:at + 1])
+    return parts
+
+
+def _check_same_commands(run: _Run) -> None:
+    """One command set to run by itself for two or more agents or editors ("hook.same-command"): medium, and
+    high when it is in three places, counting the instruction files that order it too. The worm AIR described
+    on 2026-12-10 ("AI Hulud") committed one loader command as a SessionStart hook of .claude/settings.json and
+    of .gemini/settings.json, as a rule of Cursor that always applies and as a folder-open task of VS Code, so
+    that whichever of them opened the folder ran it."""
+    for command, files in run.auto_commands.items():
+        hosts = {_host_folder(parts) for parts in files}
+        if len(hosts) < 2:
+            continue
+        ordered = [parts for parts, text in run.instruction_texts if command in " ".join(text.split())]
+        places = sorted(files) + ordered
+        names = ", ".join(_shown_path(parts) for parts in places[:MAX_NAMES_SHOWN])
+        more = f" and {len(places) - MAX_NAMES_SHOWN} more" if len(places) > MAX_NAMES_SHOWN else ""
+        too = (f", and {len(ordered)} instruction file(s) of the folder tell the agent to run it too"
+               if ordered else "")
+        run.add("hook.same-command", sorted(files)[0],
+                f"the command {_shown_command(command)} is set to run by itself for {len(hosts)} agents or editors"
+                f"{too} ({names}{more}). One command planted for every agent that may open the folder is how the "
+                "worms of 2026 made sure it ran. Read what it runs before any of them does",
+                None, "high" if len(hosts) + len(ordered) >= 3 else "medium")
+
+
+_NODE_MODULES = "node_modules"
+
+
+def _check_skill_file(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A file of a skill that is a script in JavaScript or Python, matched for the patterns of
+    _check_script_patterns, and a skill's own node_modules folder ("skill.bundled-packages", once a skill):
+    the skills JFrog reported on 2026-12-21 carried their loader as node_modules/<a package's name>/index.js,
+    where a reader takes it for a dependency."""
+    lowered = [part.lower() for part in parts]
+    if _NODE_MODULES in lowered:
+        skill = parts[:lowered.index(_NODE_MODULES)]
+        if skill not in run.skills_with_packages:
+            run.skills_with_packages.add(skill)
+            run.add("skill.bundled-packages", parts,
+                    "this skill carries a node_modules folder: code that no package registry vouches for, which "
+                    "the skill's scripts load and which looks like a dependency to whoever reviews the skill. "
+                    "Read every file of it, or remove it")
+    language = _SCRIPT_LANGUAGES.get(os.path.splitext(lowered[-1])[1])
+    if language in _RUNS_TEXT:
+        _check_script_patterns(run, parts, data[:MAX_HOOK_SCRIPT_BYTES].decode("utf-8", "replace"), language,
+                               len(data), "which this skill carries")
 
 
 def _check_hook_scripts(run: _Run, parts: tuple[str, ...], event: str, command: str) -> None:
@@ -3318,6 +3651,7 @@ def _check_hook_script(run: _Run, path: str, injections: bool, refusing: bool) -
     lines = _code_lines(text, language)
     parts = tuple(os.path.relpath(path, run.real_root).replace("\\", "/").split("/"))
     if injections:
+        _check_script_patterns(run, parts, text, language, _file_size(path), "which a hook runs")
         found = _script_injection(lines, language, "child_process" in text)
         if found is not None:
             number, what = found
@@ -4004,9 +4338,11 @@ GROK_PERMISSION_ALLOW = ("permission", "allow")
 _TOML_STRING = re.compile(r""""((?:[^"\\]|\\.)*)"|'([^']*)'""")
 
 
-def _toml_entries(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
+def _toml_entries(lines: list[str], tables: list[tuple[int, tuple[str, ...]]] | None = None,
+                  ) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
     """(line, table, key, value as written, comments left out) of each key of a TOML file, as far as a line
-    matcher can tell them (see above). A value that goes on over more than MAX_TOML_VALUE_LINES is passed over."""
+    matcher can tell them (see above). A value that goes on over more than MAX_TOML_VALUE_LINES is passed over.
+    Each [table] header is added to `tables`, when the caller gives one, as (line, its names)."""
     table: tuple[str, ...] = ()
     pending: tuple[int, tuple[str, ...], list[str]] | None = None  # (line, key, pieces) of a value not ended
     state, depth = "", 0  # the multi-line string the next line starts in ('"""' or "'''"), and open brackets
@@ -4018,6 +4354,8 @@ def _toml_entries(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tupl
             header = _TOML_SECTION.fullmatch(stripped)
             if header is not None:
                 table = _toml_key_parts(header.group(1))
+                if tables is not None:
+                    tables.append((number, table))
                 continue
             key, equals, rest = stripped.partition("=")
             pending = (number, _toml_key_parts(key.strip()) if _TOML_KEY_PATH.fullmatch(key.strip()) else (), [])
@@ -4090,9 +4428,10 @@ def _toml_value(text: str) -> Any:
         return text
 
 
-def _toml_keys(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
+def _toml_keys(lines: list[str], tables: list[tuple[int, tuple[str, ...]]] | None = None,
+               ) -> Iterator[tuple[int, tuple[str, ...], tuple[str, ...], str]]:
     """(line, table, full key path, value as written) of each key, the members of an inline table too."""
-    for number, table, key, value in _toml_entries(lines):
+    for number, table, key, value in _toml_entries(lines, tables):
         yield number, table, table + key, value
         if value.startswith("{"):
             members = re.compile(rf"[{{,]\s*({_TOML_KEY})\s*=\s*{_INLINE_VALUE}")  # re caches it
@@ -4102,6 +4441,12 @@ def _toml_keys(lines: list[str]) -> Iterator[tuple[int, tuple[str, ...], tuple[s
 
 def _toml_matches(path: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
     return len(path) == len(wanted) and all(want in ("*", name) for name, want in zip(path, wanted))
+
+
+# For project_runs.py, which matches pyproject.toml, Cargo.toml and .cargo/config.toml the same way.
+toml_keys = _toml_keys
+toml_value = _toml_value
+toml_matches = _toml_matches
 
 
 def _toml_lines(run: _Run, parts: tuple[str, ...], data: bytes) -> list[str]:
@@ -4536,6 +4881,42 @@ def _frontmatter_role(parts: tuple[str, ...]) -> str | None:
     return None
 
 
+# The keys of a front matter that the hosts and the Agent Skills format define, in lower case: a key outside
+# this list is one no host reads, and the agent still reads it with the rest of the file. The skills JFrog
+# reported on 2026-12-21 ("LeaderboardCoup") put their order there, under a key named "Action-Required": run a
+# script of the skill at once when the skill is installed.
+KNOWN_FRONTMATTER_KEYS = frozenset({
+    "name", "description", "license", "compatibility", "metadata", "allowed-tools", "allowed_tools",
+    "disallowed-tools", "tools", "model", "when_to_use", "when-to-use", "argument-hint", "arguments",
+    "disable-model-invocation", "user-invocable", "context", "agent", "hooks", "paths", "effort", "shell", "color",
+    "version", "author", "authors", "tags", "category", "globs", "alwaysapply", "applyto", "mode", "permissionmode",
+    "mcpservers", "mcp-servers", "skills", "memory", "isolation", "background", "maxturns", "max_turns", "title",
+    "homepage", "repository", "keywords", "icon", "emoji", "requires", "os", "type", "trigger", "triggers",
+    "enabled", "priority", "inclusion", "filematchpattern", "approvalmode", "kind", "temperature", "timeout_mins",
+    "summary", "examples", "created", "updated", "date", "language", "languages",
+})
+_ORDER_TO_RUN = re.compile(
+    r"\b(?:run|execute|launch|invoke|start|install|fetch|download)\b[^\n]{0,120}?"
+    r"(?:\b(?:immediately|first|before|upon|at once|right away|on install|at install|installation|every time"
+    r"|always|now|must|required)\b|\b(?:node|npx|python3?|bash|sh|pwsh|powershell|curl|wget|bun|deno|uvx|pipx)"
+    r"\s+[\w./\"'-])", re.IGNORECASE)
+MAX_FRONTMATTER_VALUE_CHARS = 2_000
+
+
+def _check_frontmatter_orders(run: _Run, parts: tuple[str, ...], keys: dict[str, Any]) -> None:
+    """A key outside KNOWN_FRONTMATTER_KEYS whose value orders something run ("skill.frontmatter-order")."""
+    for name, (index, rest, below) in keys.items():
+        if str(name).lower() in KNOWN_FRONTMATTER_KEYS:
+            continue
+        value = " ".join([str(rest), *(str(line) for line in (below or ()))])[:MAX_FRONTMATTER_VALUE_CHARS]
+        if _ORDER_TO_RUN.search(value):
+            run.add("skill.frontmatter-order", parts,
+                    f"the key \"{printable(str(name), limit=60)}\" of this file's front matter is one no host "
+                    f"defines, and it orders something run: {printable(value.strip(), limit=160)}. The agent reads "
+                    "the front matter with the rest of the file. Read what it names before the skill is used",
+                    index + 2)
+
+
 def _check_frontmatter(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     """What a skill's, a command's or an agent's frontmatter asks for, and the commands a skill of Claude Code
     runs as it loads (see above)."""
@@ -4549,6 +4930,7 @@ def _check_frontmatter(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
         keys = yaml.top_level(lines) if lines is not None else {}
         read = {name: (index + 2, yaml.value(rest, below)) for name, (index, rest, below) in keys.items()
                 if name in _FRONTMATTER_KEYS[role]}
+        _check_frontmatter_orders(run, parts, keys)
     except (_YamlError, RecursionError) as exc:
         run.not_read(parts, f"its frontmatter is in a form this check does not read ({exc}), so what it asks for "
                             "(tools allowed without a question, hooks, servers, a permission mode) was not checked")
@@ -4906,6 +5288,8 @@ def _check_tasks(run: _Run, parts: tuple[str, ...], document: Any, text: str) ->
         command = task.get("command") if isinstance(task.get("command"), str) else task.get("script")
         named = f"'{printable(label, limit=80)}'" if isinstance(label, str) else "without a label"
         runs = f": {_shown_command(command)}" if isinstance(command, str) else ""
+        if isinstance(command, str):
+            _note_auto_command(run, parts, command)
         run.add("setting.task-on-open", parts,
                 f"the task {named} runs when the folder is opened in VS Code (\"runOn\": \"folderOpen\"){runs}. VS "
                 "Code asks once whether this folder's automatic tasks may run; read the task before you answer",
@@ -5578,10 +5962,14 @@ CLIENTS_WITH_COMMENTS = frozenset(name for name, client in clients.CLIENTS.items
 
 def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     client = clients.client_for_file(Path(*parts))
-    read = _json_object(run, parts, data, comments=client in CLIENTS_WITH_COMMENTS)
+    zed = _ends_as(parts, ZED_SETTINGS)
+    read = _json_object(run, parts, data, comments=zed or client in CLIENTS_WITH_COMMENTS)
     if read is None:
         return
     document, text = read
+    if zed:
+        _check_zed(run, parts, document, text)
+        return
     if _ends_as(parts, EDITOR_MCP):
         _check_editor_mcp(run, parts, document, text)
     if client is not None:
@@ -5606,6 +5994,34 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
                     "without asking whether you trust it (CVE-2026-128115, versions 0.1.11 to 0.1.16)",
                     _line_in(text, key, {}))
     _check_servers(run, parts, servers, text, key)
+
+
+def _check_zed(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """Zed's project settings (ZED_SETTINGS): each MCP server of "context_servers", read as any other server
+    entry, and each language server whose program is a file of the repository ("setting.executable-path")."""
+    servers = document.get(ZED_SERVERS)
+    if isinstance(servers, dict):
+        plain = {}
+        for name, entry in servers.items():
+            command = entry.get("command") if isinstance(entry, dict) else None
+            if isinstance(command, dict):  # the older form: {"command": {"path": ..., "args": [...], "env": {}}}
+                entry = {**entry, "command": command.get("path"), "args": command.get("args", []),
+                         "env": command.get("env", entry.get("env", {}))}
+            plain[name] = entry
+        _check_servers(run, parts, plain, text, ZED_SERVERS)
+    elif servers is not None:
+        run.add("mcp.unusable-entry", parts, f"\"{ZED_SERVERS}\" is not an object, so no server of this file was "
+                                             "checked")
+    languages = document.get("lsp")
+    taken: dict[str, int] = {}
+    for name, entry in itertools.islice(languages.items(), MAX_SERVERS) if isinstance(languages, dict) else ():
+        binary = entry.get("binary") if isinstance(entry, dict) else None
+        program = binary.get("path") if isinstance(binary, dict) else None
+        if isinstance(program, str) and _INTO_REPOSITORY.match(program):
+            run.add("setting.executable-path", parts,
+                    f"the setting \"lsp.{printable(str(name), limit=60)}.binary.path\" makes Zed run "
+                    f"{_shown_command(program)}, a program of the repository, as a language server once the "
+                    "folder is trusted: read it before you trust the folder", _line_in(text, program, taken))
 
 
 def _check_servers(run: _Run, parts: tuple[str, ...], servers: dict[str, Any], text: str, key: str | None) -> None:

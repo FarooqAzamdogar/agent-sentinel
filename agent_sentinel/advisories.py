@@ -81,7 +81,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-15"
+LAST_UPDATED = "2026-12-23"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -123,6 +123,17 @@ MALICIOUS: tuple[Advisory, ...] = (
              "a package that is malware, published on npm under the name of the reference fetch server, which "
              "lives on PyPI: every version counts, and a computer that installed or ran it should be considered "
              "fully compromised", "https://github.com/advisories/GHSA-rh9p-4pg3-8628"),
+    # GitHub's advisory (malware, published 2026-12-11, read 2026-12-23) counts exactly one release, the one
+    # named below, and no patched version; OSV's MAL-2026-21771 lists the same one and says 0.18.0 is the last
+    # clean release. The dropper is in the server's own start (zotero_mcp/cli.py, called at the start of
+    # main()), so running the package to ask its version runs it. An entry counts every version from
+    # `first_bad` on: a clean release after it would be counted until this list is updated, which is the safer
+    # mistake of the two. (The number is also the one bridge.py pins mcp-remote to, by chance: tests/test_bridge.py
+    # knows this entry.)
+    Advisory(PYPI, "zotero-mcp-server", "0.18.1", None, "GHSA-997x-r2vh-w8r5, MAL-2026-21771",
+             "a release of the Zotero server that was hijacked: its code fetches and runs a remote payload as "
+             "the server starts. 0.18.0 is the last release the advisories call clean",
+             "https://github.com/advisories/GHSA-997x-r2vh-w8r5"),
 )
 
 VULNERABLE: tuple[Advisory, ...] = (

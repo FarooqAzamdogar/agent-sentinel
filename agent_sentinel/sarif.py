@@ -164,10 +164,14 @@ def log(command: str, findings: Iterable[Any], rules: Iterable[Rule] = (), *, ba
     known = {rule.id: rule for rule in (Rule(*rule) for rule in rules)}
     kept, left_out = _kept(as_finding(record) for record in findings)
     results, used, seen = [], {}, {}
+    gravest: dict[str, str] = {}  # the gravest level among each rule's findings: its descriptor's severity
     for finding in kept:
         rule_id = _rule_id(finding.rule)
         used.setdefault(rule_id, len(used))
         results.append(_result(finding, rule_id, used[rule_id], base, homes, seen))
+        level = _level(finding.level)
+        if _GRAVEST_FIRST.get(level, 3) < _GRAVEST_FIRST.get(gravest.get(rule_id, ""), 3):
+            gravest[rule_id] = level
     notifications = [_notification(_shown(note, homes), "note") for note in list(notes)[:MAX_NOTES]]
     if len(notes) > MAX_NOTES:
         notifications.append(_notification(f"{len(notes) - MAX_NOTES} more notes were left out.", "warning"))
@@ -185,7 +189,7 @@ def log(command: str, findings: Iterable[Any], rules: Iterable[Rule] = (), *, ba
             "version": __version__,
             "semanticVersion": __version__,
             "informationUri": INFORMATION_URI,
-            "rules": [_descriptor(rule_id, known.get(rule_id)) for rule_id in used],
+            "rules": [_descriptor(rule_id, known.get(rule_id), gravest.get(rule_id)) for rule_id in used],
         }},
         "automationDetails": {"id": f"{TOOL_NAME}/{_rule_id(command)}/"},
         "invocations": [invocation],
@@ -225,16 +229,27 @@ def _rule_id(text: Any) -> str:
     return shown.strip()[:GITHUB_MAX_RULE_NAME_CHARS] or "unknown"
 
 
-def _descriptor(rule_id: str, rule: Rule | None) -> dict[str, Any]:
+# GitHub's code scanning takes a rule's severity from "security-severity" in its properties, a number from 0.0
+# to 10.0 written as text, for a rule tagged "security": over 9.0 is shown as critical, 7.0 to 8.9 as high, 4.0
+# to 6.9 as medium and the rest as low. Without it every alert of an "error" result is plain "Error", and the
+# alerts cannot be sorted or filtered by how grave they are. A rule gets the number of the gravest of its
+# findings in this log: a rule has no level of its own where each finding brings one.
+SECURITY_SEVERITY = {"error": "8.0", "warning": "5.0", "note": "2.0"}
+
+
+def _descriptor(rule_id: str, rule: Rule | None, gravest: str | None = None) -> dict[str, Any]:
     summary = _rule_text(rule.summary if rule is not None else "") or f"agent-sentinel's rule {rule_id}"
     text = _rule_text(rule.help if rule is not None else "") or summary
-    return {
+    descriptor: dict[str, Any] = {
         "id": rule_id,
         "shortDescription": {"text": summary},
         "fullDescription": {"text": summary},
         "help": {"text": text},
         "helpUri": INFORMATION_URI + "#readme",
     }
+    if gravest in SECURITY_SEVERITY:
+        descriptor["properties"] = {"tags": ["security"], "security-severity": SECURITY_SEVERITY[gravest]}
+    return descriptor
 
 
 def _rule_text(text: Any) -> str:

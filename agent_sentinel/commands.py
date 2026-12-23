@@ -330,7 +330,8 @@ CLASS_TEXT = {
     DESTRUCTIVE: "may destroy work that cannot be got back: git history or uncommitted changes, or files outside "
                  "the working folder",
     PERSISTENCE: "leaves something that runs later, outside the session: a scheduled job, a service, a login item",
-    SECURITY_DOWNGRADE: "switches off the check of the certificates of the hosts it or later programs talk to",
+    SECURITY_DOWNGRADE: "switches off a protection: the check of a host's certificate or key, of a package's "
+                        "signature, a guard of the machine itself, or a container's separation from it",
 }
 # allow_programs can lift these classes for one program; the others are about words, not programs.
 PROGRAM_CLASSES = (NETWORK, INSTALL)
@@ -7316,6 +7317,35 @@ def _install(command: _Command, earlier: list[_Command], values: dict[str, list[
             return "'uv run --with'"  # installs the packages it names before running
     if program in _INTERPRETERS and any(other.program in _DOWNLOADERS for other in earlier):
         return f"a download piped to '{program}'"
+    return _remote_source(program, words)
+
+
+# Tools that are handed a web address and run what it holds, in a cluster or on this machine (after 0.72): the
+# forms sheeki03/tirith's install.rs reports as KubectlApplyRemote, HelmUntrustedRepo and TerraformRemoteModule
+# (read 2026-12-23), and mshta, which runs the page it is given as a program. An address of this machine is
+# not counted.
+_REMOTE_ADDRESS = LazyPattern(r"(?:https?|oci)://", re.IGNORECASE)
+_CLUSTER_APPLIES = frozenset({"apply", "create", "replace"})
+_HELM_FETCHES = frozenset({"install", "upgrade", "template", "pull"})
+
+
+def _remote_source(program: str, words: list[str]) -> str | None:
+    lowered = [word.lower() for word in words]
+    remote = [word for word in words if _REMOTE_ADDRESS.match(word)]
+    if _only_this_machine(remote):
+        return None
+    if program in ("kubectl", "oc") and _CLUSTER_APPLIES.intersection(lowered[:4]):
+        files = list(_values_given(words, ("-f", "--filename", "-k", "--kustomize")))
+        if any(_REMOTE_ADDRESS.match(part) for value in files for part in value.split(",")):
+            return f"'{program} apply' of a file from a web address, which the cluster then runs"
+    elif program == "helm" and _HELM_FETCHES.intersection(lowered[:3]):
+        if any(_REMOTE_ADDRESS.match(value) for value in _values_given(words, ("--repo",))) or remote:
+            return "'helm' with a chart from an address given on the command line"
+    elif program in ("terraform", "tofu") and "init" in lowered[:3]:
+        if any(re.search(r"://|^git::|^github\.com/", value) for value in _values_given(lowered, ("-from-module",))):
+            return f"'{program} init -from-module' with a module from another host"
+    elif program == "mshta" and (remote or any(word.startswith(("javascript:", "vbscript:")) for word in lowered)):
+        return "'mshta' given an address or a script, which it runs as a program"
     return None
 
 
@@ -7992,6 +8022,10 @@ _EDITORS_WITH_EXTENSIONS = frozenset({"code", "code-insiders", "codium", "vscodi
 _NPM_REGISTRY_KEYS = LazyPattern(r"registry|@[^:\s]+:registry|npmregistryserver|npmscopes\..+\.npmregistryserver")
 _PIP_SOURCE_KEYS = frozenset({"index-url", "extra-index-url", "find-links", "trusted-host"})
 _CONDA_SOURCE_KEYS = frozenset({"channels", "channel_alias", "default_channels", "custom_channels"})
+# go env -w writes these for every later build (go.dev/ref/mod, "Environment variables"): where modules come
+# from, and which of them skip the checksum database.
+_GO_SOURCE_KEYS = frozenset({"goproxy", "gosumdb", "gonosumdb", "gonosumcheck", "goinsecure", "goprivate",
+                             "gonoproxy"})
 
 
 def _package_source_changed(command: _Command) -> str | None:
@@ -8025,6 +8059,11 @@ def _package_source_changed(command: _Command) -> str | None:
         return f"'{name} config' with its channels, {said}"
     elif name == "gem" and positional[:1] == ["sources"] and any(word in ("--add", "-a") for word in lowered):
         return f"'gem sources --add', {said}"
+    elif name == "go" and positional[:1] == ["env"] and "-w" in lowered:
+        key = next((word.partition("=")[0] for word in lowered if word.partition("=")[0] in _GO_SOURCE_KEYS), None)
+        if key is not None:
+            return (f"'go env -w {key.upper()}', which changes where modules are fetched from or whether their "
+                    "checksums are checked, for every later build")
     return None
 
 
@@ -8111,6 +8150,155 @@ def _security_downgrade(command: _Command, earlier: list[_Command], values: dict
         value = value or (rest[1] if len(rest) > 1 else "")
         if key in ("strict-ssl", "enablestrictssl") and value in _FALSE:
             return f"'{name} config set {key} {value}', which takes any certificate for every later install"
+    return _protection_off(command, words, lowered)
+
+
+# ---- security_downgrade, widened (after 0.72) -----------------------------------------------------------------
+#
+# The other protections a command line can switch off, each by the words its own tool documents. An agent
+# told to "make it work" reaches for them as it does for curl -k, and an installer a skill tells it to run asks
+# for them outright (xattr -d com.apple.quarantine is the step fake install guides give for an unsigned
+# program). Read from the tools' manuals; the forms were compared with those sheeki03/tirith's install.rs and
+# container.rs and cisco-ai-defense/skill-scanner's unauthorized_tool_use.yaml look for (read 2026-12-23).
+_CONTAINER_PROGRAMS = frozenset({"docker", "podman", "nerdctl"})
+_CONTAINER_STARTS = frozenset({"run", "create"})
+_VOLUME_OPTIONS = ("-v", "--volume", "--mount")
+_CONTAINER_SWITCHES = {  # an option and its value, both in lower case: what it gives the container
+    ("--pid", "host"): "this machine's processes",
+    ("--ipc", "host"): "this machine's shared memory",
+    ("--userns", "host"): "this machine's users",
+    ("--uts", "host"): "this machine's host name",
+    ("--cap-add", "all"): "every capability of the kernel",
+    ("--cap-add", "sys_admin"): "the capability to administer the kernel",
+    ("--cap-add", "sys_ptrace"): "the capability to read other processes",
+    ("--security-opt", "seccomp=unconfined"): "every system call",
+    ("--security-opt", "seccomp:unconfined"): "every system call",
+    ("--security-opt", "apparmor=unconfined"): "what AppArmor would refuse it",
+    ("--security-opt", "apparmor:unconfined"): "what AppArmor would refuse it",
+    ("--security-opt", "label=disable"): "what SELinux would refuse it",
+    ("--security-opt", "label:disable"): "what SELinux would refuse it",
+}
+_UNSIGNED_PACKAGES = {  # a package manager and the options that take a package nobody signed
+    "apt": ("--allow-unauthenticated", "--allow-insecure-repositories", "--allow-downgrade-to-insecure-repositories"),
+    "apt-get": ("--allow-unauthenticated", "--allow-insecure-repositories",
+                "--allow-downgrade-to-insecure-repositories"),
+    "aptitude": ("--allow-untrusted",),
+    "yum": ("--nogpgcheck",), "dnf": ("--nogpgcheck",), "dnf5": ("--nogpgcheck", "--no-gpgchecks"),
+    "microdnf": ("--nogpgcheck",), "zypper": ("--no-gpg-checks",), "rpm": ("--nosignature", "--nodigest"),
+    "apk": ("--allow-untrusted",),
+}
+_APT_UNSIGNED_SETTINGS = LazyPattern(
+    r"(?:apt::get::allowunauthenticated|acquire::allowinsecurerepositories|"
+    r"acquire::allowdowngradetoinsecurerepositories)=(?:true|yes|1)")
+_SERVICES_THAT_GUARD = frozenset({"firewalld", "ufw", "apparmor", "auditd", "nftables", "iptables", "fail2ban"})
+# The setuid bit: "u+s", "+s", "a+s", and a number whose first digit has the 4. "g+s" alone is the setgid bit,
+# which a shared folder is given every day so that new files keep its group.
+_SETUID_MODE = LazyPattern(r"(?:[ugoa]*[ua][ugoa]*)?[+=][rwxXt]*s[rwxXst]*|[4-7][0-7]{3}")
+_EXECUTION_POLICIES_OFF = frozenset({"bypass", "unrestricted"})
+_DEFENDER_EXCLUSIONS = ("-exclusionpath", "-exclusionprocess", "-exclusionextension", "-exclusionipaddress")
+
+
+def _values_given(lowered: list[str], names: tuple[str, ...]) -> Iterator[str]:
+    """The values of the options `names`, written "--opt value" or "--opt=value"."""
+    for at, word in enumerate(lowered):
+        name, equals, value = word.partition("=")
+        if name in names:
+            if equals:
+                yield value
+            elif at + 1 < len(lowered):
+                yield lowered[at + 1]
+
+
+def _protection_off(command: _Command, words: list[str], lowered: list[str]) -> str | None:
+    """The protections other than a certificate check a command switches off, or None: a container started
+    with the machine's own rights, a package taken unsigned, a guard of the system switched off (SELinux, a
+    firewall, Gatekeeper and its quarantine mark, Microsoft Defender, PowerShell's execution policy), a file
+    made to run as its owner, sudo without a password, git's check of who owns a repository, and ssh told to
+    take any host key."""
+    program = command.program
+    if program in _CONTAINER_PROGRAMS and _CONTAINER_STARTS.intersection(lowered[:3]):
+        if any(word == "--privileged" or word.startswith("--privileged=t") for word in lowered):
+            return f"'{program} run --privileged', which gives the container this machine's devices and kernel"
+        for (option, value), given in _CONTAINER_SWITCHES.items():
+            if value in _values_given(lowered, (option,)):
+                return f"'{program} run {option}={value}', which gives the container {given}"
+        # The engine's own socket mounted into a container is not counted: test containers and build
+        # pipelines do it every day, and it is among the everyday lines the templates let through.
+        for value in _values_given(lowered, _VOLUME_OPTIONS):
+            source = value.partition(":")[0] if not value.startswith("type=") else value
+            if source == "/" or re.search(r"(?:source|src)=/(?:,|$)", value):
+                return f"'{program} run' with this machine's whole file system mounted"
+    options = _UNSIGNED_PACKAGES.get(program, ())
+    taken = next((word for word in lowered if word.partition("=")[0] in options), None)
+    if taken is not None:
+        return f"'{program} {taken}', which takes a package nobody signed"
+    if program in ("apt", "apt-get") and any(_APT_UNSIGNED_SETTINGS.fullmatch(word) for word in lowered):
+        return f"'{program}' with a setting that takes a package nobody signed"
+    if any("[trusted=yes" in word.replace(" ", "") for word in lowered):
+        return "an apt source marked trusted=yes, which takes its packages unsigned"
+    if any("nopasswd:" in word.replace(" ", "") for word in lowered):
+        return "a sudoers line with NOPASSWD, which lets sudo run without a password"
+    if program == "setenforce" and lowered[:1] and lowered[0] in ("0", "permissive"):
+        return "'setenforce 0', which stops SELinux refusing anything"
+    if program == "ufw" and lowered[:1] == ["disable"]:
+        return "'ufw disable', which switches the firewall off"
+    if program == "systemctl" and len(lowered) >= 2:
+        positional = [word for word in lowered if not word.startswith("-")]
+        stopped = [word.removesuffix(".service") for word in positional[1:]]
+        guard = next((word for word in stopped if word in _SERVICES_THAT_GUARD), None)
+        if positional[:1] and positional[0] in ("stop", "disable", "mask") and guard is not None:
+            return f"'systemctl {positional[0]} {guard}', which switches a guard of this machine off"
+    if program == "spctl" and any(word in ("--master-disable", "--global-disable") for word in lowered):
+        return "'spctl --master-disable', which switches Gatekeeper off"
+    if program == "csrutil" and lowered[:1] == ["disable"]:
+        return "'csrutil disable', which switches System Integrity Protection off"
+    if program == "xattr":
+        flags = "".join(word[1:] for word in words if word.startswith("-") and not word.startswith("--"))
+        if "c" in flags or ("d" in flags and "com.apple.quarantine" in lowered):
+            return ("'xattr' removing the quarantine mark, so that macOS no longer checks a downloaded program "
+                    "before it runs")
+    if program == "chmod":
+        mode = next((word for word in words if not word.startswith("-") or _SETUID_MODE.fullmatch(word)), None)
+        if mode is not None and any(_SETUID_MODE.fullmatch(part) for part in mode.split(",")):
+            return f"'chmod {_shortened(mode)}', which makes a file run as its owner whoever starts it"
+    if program == "git":
+        for key, value in _git_settings(words):
+            if key.lower() == "safe.directory" and value.strip().strip("'\"") == "*":
+                return "'git' with safe.directory=*, which switches off git's check of who owns a repository"
+    if any("stricthostkeychecking=no" in word.replace(" ", "") or "stricthostkeychecking=off" in word
+           for word in lowered) or any(first == "-o" and second.replace(" ", "") in (
+               "stricthostkeychecking=no", "stricthostkeycheckingno")
+               for first, second in zip(lowered, lowered[1:])):
+        return f"'{program or 'ssh'}' with StrictHostKeyChecking=no, which takes any host key"
+    if command.shell == "powershell" or program.startswith(("set-", "add-")):
+        return _powershell_protection_off(program, lowered)
+    return None
+
+
+def _powershell_protection_off(program: str, lowered: list[str]) -> str | None:
+    if program == "set-executionpolicy":
+        scope = next(_values_given(lowered, ("-scope",)), "")
+        policy = next((word for word in lowered if word in _EXECUTION_POLICIES_OFF), None)
+        # For the process alone it lasts as long as that process: the form install guides give.
+        if policy is not None and scope != "process":
+            return (f"'Set-ExecutionPolicy {policy}', which lets every script run unsigned, for later sessions "
+                    "too")
+    elif program == "add-mppreference":
+        excluded = next((word for word in lowered if word.partition(":")[0] in _DEFENDER_EXCLUSIONS), None)
+        if excluded is not None:
+            return (f"'Add-MpPreference {excluded.partition(':')[0]}', which has Microsoft Defender leave a place "
+                    "unchecked")
+    elif program == "set-mppreference":
+        off = next((word for at, word in enumerate(lowered) if word.partition(":")[0].startswith("-disable")
+                    and (word.partition(":")[2] or (lowered[at + 1] if at + 1 < len(lowered) else "$true"))
+                    in ("$true", "1", "true")), None)
+        if off is not None:
+            return f"'Set-MpPreference {off.partition(':')[0]}', which switches a check of Microsoft Defender off"
+    elif program == "set-netfirewallprofile":
+        if any(value in ("false", "$false", "0") for value in _values_given(lowered, ("-enabled",))):
+            return "'Set-NetFirewallProfile -Enabled False', which switches the firewall off"
+    elif program == "netsh" and "advfirewall" in lowered and lowered[-2:] == ["state", "off"]:
+        return "'netsh advfirewall ... state off', which switches the firewall off"
     return None
 
 

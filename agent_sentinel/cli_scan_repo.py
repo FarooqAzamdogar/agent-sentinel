@@ -175,8 +175,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "html for one page to open in a browser (no script, nothing fetched)")
     parser.add_argument("--build-files", action="store_true",
                         help="also report what the project's build files run as a side effect of an everyday "
-                             "command: package.json install scripts, setup.py, $(shell ...) in a Makefile, git "
-                             "hooks kept in the folder, risky submodules (the rules project.*)")
+                             "command: the install scripts of package.json, composer.json and pdm, setup.py, "
+                             "a build backend or hook of the folder in pyproject.toml, build.rs, settings.gradle, a "
+                             "Gemfile, .cargo/config.toml, a Gradle or Maven wrapper, $(shell ...) in a Makefile, "
+                             "git hooks kept in the folder, risky submodules (the rules project.*), and what the "
+                             "scripts they run do")
     parser.add_argument("--report", action="append", default=[], metavar="FORMAT=FILE",
                         help="also write a report of this run to a new file FILE, as json, sarif, gitlab or "
                              "markdown; may be given more than once, each with a FILE of its own")

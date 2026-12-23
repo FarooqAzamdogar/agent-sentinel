@@ -304,9 +304,13 @@ _NO_DRAFT_FOR_CLASS = {
         "item): what an attacker who took over the agent would do to stay. Set it up yourself if you want it."
     ),
     "security_downgrade": (
-        "The command switches off the check of a host's certificate (curl -k, NODE_TLS_REJECT_UNAUTHORIZED=0, "
-        "http.sslVerify=false): a host that impersonates the real one is then taken. Give the program the right "
-        "certificate authority instead, or run it yourself against a host you trust."
+        "The command switches off a protection: the check of a host's certificate or key (curl -k, "
+        "NODE_TLS_REJECT_UNAUTHORIZED=0, http.sslVerify=false, StrictHostKeyChecking=no), of a package's signature "
+        "(--allow-unauthenticated, --nogpgcheck), a guard of the machine (setenforce 0, spctl --master-disable, a "
+        "Defender exclusion, the setuid bit) or a container's separation from it (docker run --privileged). What "
+        "the protection would have refused is then taken. Fix what it objects to instead (the right certificate "
+        "authority, a signed package, the one capability the container needs), or run the command yourself where "
+        "you trust what it touches."
     ),
 }
 _NO_DRAFT_FOR_ANY_CLASS = "The command is in a class that is about what it does, not which program it runs."

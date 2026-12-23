@@ -171,6 +171,17 @@ class TheLog(TempFolderTest):
         self.assertEqual([result["ruleIndex"] for result in run["results"]], [0, 1, 0])
         self.assertEqual(run["tool"]["driver"]["rules"][0]["shortDescription"]["text"], "agent-sentinel's rule b")
 
+    def test_each_rule_carries_the_severity_of_its_gravest_finding_for_code_scanning(self):
+        run = self.log([("a", "low", "one"), ("a", "high", "two"), ("b", "medium", "three"), ("c", "low", "four"),
+                        ("a", "medium", "five")])
+        rules = {rule["id"]: rule["properties"] for rule in run["tool"]["driver"]["rules"]}
+        self.assertEqual(rules, {"a": {"tags": ["security"], "security-severity": "8.0"},
+                                 "b": {"tags": ["security"], "security-severity": "5.0"},
+                                 "c": {"tags": ["security"], "security-severity": "2.0"}})
+        # GitHub reads the number as text and takes 7.0 to 8.9 for high, 4.0 to 6.9 for medium, below for low.
+        for level, low, high in (("error", 7.0, 8.9), ("warning", 4.0, 6.9), ("note", 0.1, 3.9)):
+            self.assertTrue(low <= float(sarif.SECURITY_SEVERITY[level]) <= high, level)
+
     def test_a_file_in_the_folder_is_a_relative_uri_with_forward_slashes_and_escapes(self):
         self.write("docs/my notes/a#b.md", "x")
         inside = str(self.folder / "docs" / "my notes" / "a#b.md")

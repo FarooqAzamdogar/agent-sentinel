@@ -14,7 +14,9 @@ It is a view of `scan-repo --build-files`' findings (repo_scan.scan_repository
 with build_files=True), with no checks of its own and no accept file: a folder
 is not asked whether it may be trusted. The build files are what the project
 runs as a side effect of an everyday command (project_runs.py): the scripts a
-package manager runs at install, a setup.py,
+package manager runs at install, a setup.py, a build backend or hook of the
+folder that pip runs, build files that are programs (build.rs, settings.gradle,
+a Gemfile), tool settings that name a program (.cargo/config.toml, a wrapper),
 a Makefile's commands that run while make reads it, git hooks kept in the
 folder, and a submodule whose address runs a program. Nothing the folder names
 is run, and no link is followed out of it.
@@ -41,10 +43,12 @@ HELP = "show what a folder would run by itself, before you open it with an edito
 DESCRIPTION = (
     "List the files of a folder that make a program run without anybody asking, sorted by the moment it runs: "
     "when an editor opens the folder, when a coding agent starts in it, when an MCP server it names is started, "
-    "when a shell, git or a package manager runs there, and when its packages are installed, make reads its "
-    "Makefile or git runs hooks it keeps (package.json install scripts, setup.py, $(shell ...) in a Makefile, "
-    "husky, pre-commit, lefthook, risky submodules). The scripts those name are not read, and what a person "
-    "asks for by name (npm test, make) is not listed. Nothing the folder names is run. " + NOTE
+    "when a shell, git or a package manager runs there, and when its packages are installed or built, make "
+    "reads its Makefile or git runs hooks it keeps (the install scripts of package.json, composer.json and pdm, "
+    "setup.py, a build backend of the folder, build.rs, settings.gradle, .cargo/config.toml, a Gradle or Maven "
+    "wrapper, $(shell ...) in a Makefile, husky, pre-commit, lefthook, risky submodules). The shell scripts "
+    "those name are read as commands, and scripts in JavaScript and Python are matched for a few patterns; what "
+    "a person asks for by name (npm test, make) is not listed. Nothing the folder names is run. " + NOTE
 )
 EPILOG = """\
 exit codes:
@@ -68,7 +72,7 @@ MOMENTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "hook.runs-program", "hook.other-handler", "hook.toml-not-read", "hook.grants-permission",
         "setting.runs-program", "setting.enables-mcp-servers", "setting.plugins", "setting.redirecting-env",
         "toml.setting", "plugin.runs-program", "plugin.server", "plugin.bundle-url", "marketplace.runs-program",
-        "skill.load-command", "copilot.extension", "agent.auth-command",
+        "skill.load-command", "copilot.extension", "agent.auth-command", "env.redirects-agent",
     )),
     ("server", "When an MCP server the folder names is started (a client may ask first)", (
         "mcp.runs-program", "mcp.risky-launch", "mcp.malicious-package", "mcp.vulnerable-package",
@@ -81,9 +85,10 @@ MOMENTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "file.planted-module",
     )),
     # What the project's build files run (project_runs.py): scan-repo finds these only with --build-files.
-    ("build", "When the folder's packages are installed, make reads its Makefile, or git runs hooks it keeps", (
-        "project.install-script", "project.setup-script", "project.make-shell", "project.git-hook",
-        "project.submodule",
+    ("build", "When the folder's packages are installed or built, make reads its Makefile, or git runs hooks it "
+              "keeps", (
+        "project.install-script", "project.setup-script", "project.build-backend", "project.build-program",
+        "project.tool-setting", "project.make-shell", "project.git-hook", "project.submodule",
     )),
 )
 # Every other rule of scan-repo, written out: what it reports starts no program by itself. It tells an agent
@@ -104,6 +109,8 @@ RUNS_NOTHING: tuple[str, ...] = (
     "npm.secret-in-file", "npm.other-registry", "skill.allowed-tools", "agent.permission-mode", "agent.remote",
     "plugin.path-escape", "marketplace.unpinned", "marketplace.plain-http", "server.plain-http",
     "server.unhashed-bundle",
+    "script.starts-agent", "script.decodes-and-runs", "script.reads-credentials", "script.oversized",
+    "skill.bundled-packages", "skill.frontmatter-order", "hook.same-command",
 )
 MOMENT_OF = {rule: key for key, _, rules in MOMENTS for rule in rules}
 BUILD = MOMENTS[-1][:2]  # the key and the title of the build files' moment
@@ -124,7 +131,8 @@ def runs_by_itself(scan: repo_scan.RepoScan) -> dict[str, list[repo_scan.Finding
         moment = MOMENT_OF.get(finding.rule)
         # What the command reader says of a build file's command, or of a script it runs, belongs to the moment
         # that command runs at: it is the reason to read the line above it.
-        if moment is None and finding.rule.startswith(repo_scan.COMMAND_RULES) and finding.file in build:
+        if moment is None and finding.rule.startswith((repo_scan.COMMAND_RULES, repo_scan.SCRIPT_RULES)) \
+                and finding.file in build:
             moment = BUILD[0]
         if moment is not None:
             found[moment].append(finding)

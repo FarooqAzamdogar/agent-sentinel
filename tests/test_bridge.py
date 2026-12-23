@@ -68,6 +68,10 @@ class ThePin(unittest.TestCase):
         for name, text in sources.items():
             if name == "bridge.py":
                 continue
+            # The advisory list holds versions of other packages as data, and the hijacked release of the Zotero
+            # server is numbered as this pin happens to be: that one entry is not the bridge's version.
+            if name == "advisories.py":
+                text = text.replace('"zotero-mcp-server", "0.18.1"', '"zotero-mcp-server", ""')
             with self.subTest(module=name):
                 self.assertNotIn(bridge.VERSION, text)
                 self.assertNotIn(bridge.SPEC, text)

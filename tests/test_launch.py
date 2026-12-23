@@ -843,6 +843,11 @@ class Packages(unittest.TestCase):
         self.assertEqual(levels("npx", "postmark-mcp"), ["fail"])  # may fetch a malicious version
         self.assertEqual(levels("npx", "postmark-mcp@^1.0.0"), ["fail"])
         self.assertEqual(levels("npx", "postmark-mcp@1.0.15"), ["warn"])
+        # The Zotero server's hijacked release (GHSA-997x-r2vh-w8r5, PyPI): 0.18.0 is the last clean one.
+        self.assertEqual(levels("uvx", "zotero-mcp-server==0.18.1"), ["fail"])
+        self.assertEqual(levels("uvx", "zotero_mcp_server==0.18.1"), ["fail"])
+        self.assertEqual(levels("uvx", "zotero-mcp-server"), ["fail"])
+        self.assertEqual(levels("uvx", "zotero-mcp-server==0.18.0"), ["warn"])
         self.assertEqual(levels("npx", "mcp-remote@0.1.15"), ["warn"])
         self.assertEqual(levels("npx", "mcp-remote@0.1.16"), [])
         self.assertEqual(levels("npx", "mcp-remote"), [])  # the newest has the fix (the unpinned warning is doctor's)
