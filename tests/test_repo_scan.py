@@ -91,9 +91,12 @@ class TheTableOfAgentFiles(unittest.TestCase):
         # the MCP files of Kiro CLI, Amazon Q and Junie as the generic shape ("mcpServers"). After 0.72 Roo
         # Code's file is read so too, Continue's folder of server files, and OpenCode's and Kilo Code's project
         # configuration for the servers under "mcp" (_check_opencode).
+        # In the second round after 0.72: Firebase Studio's file, Crush's older configuration (its "mcp") and
+        # Amp's settings (their "amp.mcpServers").
         others = {*repo_scan.CLAW_MCP_FILES, repo_scan.ANTIGRAVITY_MCP, repo_scan.ZED_SETTINGS,
                   *repo_scan.KIRO_MCP_FILES, repo_scan.JUNIE_MCP, repo_scan.ROO_MCP, repo_scan.CONTINUE_SERVERS,
-                  *repo_scan.OPENCODE_CONFIGS}
+                  *repo_scan.OPENCODE_CONFIGS, repo_scan.FIREBASE_MCP, *repo_scan.CRUSH_CONFIGS,
+                  *repo_scan.AMP_SETTINGS}
         self.assertEqual(mcp, sorted([".cursor/mcp.json", ".mcp.json", ".vscode/mcp.json", ".github/mcp.json",
                                       *others]))
         # each is a file clients.py knows a client for
@@ -232,10 +235,14 @@ class TheTableOfAgentFiles(unittest.TestCase):
             # the files of its rules and servers in the folders below; any other file of those folders, and of
             # the folders the templates took then (.kilo, .kilocode, .augment, .idx), is still named as not read.
             # Every file of Cline's older rules folder is a rule or a hook now, so the folder is no longer here.
+            # In the second round after 0.72 the scan reads Crush's configuration files and Amp's settings too;
+            # the folders the templates took then (.crush, .prompts, .trae) are read for what the scan knows in
+            # them, and any other file there is named as not read.
             *(name for name in NEW_IN_0_50 if name not in (repo_scan.ZED_SETTINGS, repo_scan.AIDER_CONFIG,
                                                            ".roomodes", repo_scan.CLINE_RULES_FOLDER,
-                                                           *repo_scan.OPENCODE_CONFIGS)),
-            ".kilo/", ".kilocode/", ".augment/", ".idx/", ".aiassistant/",
+                                                           *repo_scan.OPENCODE_CONFIGS, *repo_scan.CRUSH_CONFIGS,
+                                                           *repo_scan.CRUSH_SCRIPTS, repo_scan.AMP_SETTINGS[0])),
+            ".kilo/", ".kilocode/", ".augment/", ".idx/", ".aiassistant/", ".crush/", ".prompts/", ".trae/",
             ".codex/requirements.toml", ".copilot/config.json", ".copilot/hooks", ".copilot/settings.json", ".cursor/cli.json", ".gemini/",
             ".github/copilot", ".vscode/launch.json", ".vscode/settings.json", ".vscode/tasks.json", ".windsurf/",
             "mcp_config.json", ".factory/", ".qwen/", ".junie/", ".devin/", "QWEN.md",
@@ -1288,8 +1295,11 @@ class HookAndSettingsFiles(RepositoryTest):
         }, indent=1))
         found = self.scan().findings
         settings = {(finding.rule, finding.level) for finding in found if finding.rule.startswith("setting.")}
+        # "setting.no-deny-list" since the second round after 0.72: the file allows any shell command and has
+        # neither a "deny" nor an "ask" list.
         self.assertEqual(sorted(settings), [
             ("setting.allows-shell", "high"), ("setting.enables-mcp-servers", "medium"),
+            ("setting.no-deny-list", "low"),
             ("setting.permission-mode", "low"), ("setting.plugins", "medium"), ("setting.redirecting-env", "high"),
             ("setting.runs-program", "medium"), ("setting.secret-in-file", "medium")])
         said = "\n".join(finding.message for finding in found)

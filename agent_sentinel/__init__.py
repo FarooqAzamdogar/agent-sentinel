@@ -11,6 +11,7 @@ Module map:
     matchers.py       the ways a policy judges one argument's value (pattern, one_of, path, url, ...)
     commands.py       what a Bash or PowerShell command line does, in classes (network, install, ...)
     command_scripts.py  the shell scripts a command line runs, read with it (a command section's "scripts")
+    staged_files.py   the credential files a `git add` of everything would stage (a command section's "staging")
     policy_errors.py  error messages that help fix a policy file
     packs.py          the policy packs of `init --pack`: tool rules for common MCP servers, with their sources
     session.py        what the agent has read this session, for flow rules (memory or file store)
@@ -46,6 +47,7 @@ Module map:
                       elicitations, settings changes); claude_sdk_hooks() for the Agent SDK
     hook_state.py     rate-limit counts per session, in a file (hook mode)
     allow_once.py     allow-once codes: a call nobody could be asked about, allowed once by a person (every host)
+    withheld_results.py  a tool result the proxy withheld, kept for a person to read and release (release)
 
   The other hosts (agents that run hooks)
     hosts.py          the table of hosts, and what their hook adapters share: one judgement for all of them
@@ -83,7 +85,10 @@ Module map:
     plugins.py        the plugins and extensions installed for this account, and the servers and hooks they start
     repo_scan.py      what a repository's agent files hold: instructions, skills, hooks, MCP files (scan-repo)
     project_runs.py   what a project's build files run at install, make and git commit (trust)
+    dependency_names.py  a project's dependencies named one letter away from another package (scan-repo)
     carried_files.py  what an archive, an Office file or a PDF holds that a skill carries (scan-repo)
+    other_archives.py  what a 7z or a rar archive holds, read from its bytes (carried_files)
+    pdf_text.py       the text a PDF draws, and which of it a reader does not see (carried_files)
     skill_files.py    what a skill's header and files hold beyond their text: its name, claims, hidden and
                       disguised files, encoded text, the hosts its scripts call (scan-repo)
     sarif.py          findings as a SARIF 2.1.0 log, for code scanning (--format sarif)

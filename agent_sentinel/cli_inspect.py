@@ -114,6 +114,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "in the handshake, and say what differs from the first answer: a server can show "
                              "one client another list than the next. May be given up to "
                              f"{MAX_IDENTITIES} times; exit code 1 when an answer differs")
+    parser.add_argument("--schema-notes", action="store_true",
+                        help="also say of each tool where its definition leaves open what it takes: no or a very "
+                             "short description, no required parameter, parameters without a bound. Most tools "
+                             "have one of these; it shows how much the schema checks of a policy can hold a call to")
     parser.add_argument("--lock", metavar="LOCK",
                         help="compare every tool, prompt, template and the instructions with this reviewed lock "
                              "(pins export); a difference exits 1")
@@ -195,7 +199,7 @@ def run(args: argparse.Namespace) -> int:
         findings += identity_findings(identities, result)
         print(sarif.dumps(sarif.log("inspect", findings, sarif_rules(), exit_code=code)))
     else:
-        print_result(result, policy, args.policy)
+        print_result(result, policy, args.policy, args.schema_notes)
         if drift is not None:
             print_lock(args.lock, drift)
         for check in identities:
@@ -436,7 +440,8 @@ def _describe_view(view: PolicyView) -> str:
 
 # ---- text output -----------------------------------------------------------------------------
 
-def print_result(result: ProbeResult, policy: Policy | None, policy_path: str | None) -> None:
+def print_result(result: ProbeResult, policy: Policy | None, policy_path: str | None,
+                 schema_notes: bool = False) -> None:
     server = printable(result.server_name or "(no name)", limit=80)
     if result.server_version:
         server += f" {printable(result.server_version, limit=40)}"
@@ -453,7 +458,7 @@ def print_result(result: ProbeResult, policy: Policy | None, policy_path: str | 
     if result.truncated:
         print(f"Only the first {len(result.tools)} tool(s) were looked at "
               f"(at most {server_probe.MAX_PAGES} pages and {server_probe.MAX_TOOLS} tools).")
-    _print_table(result.tools, policy)
+    _print_table(result.tools, policy, schema_notes)
     _print_footer(result, policy, policy_path)
 
 
@@ -478,7 +483,7 @@ def _instructions(result: ProbeResult) -> str:
     return f"REMOVED by the proxy: {printable(result.instructions_reason or 'flagged', limit=200)}"
 
 
-def _print_table(tools: list[ListedTool], policy: Policy | None) -> None:
+def _print_table(tools: list[ListedTool], policy: Policy | None, schema_notes: bool = False) -> None:
     if not tools:
         return
     width = min(32, max(len(printable(tool.name, limit=32)) for tool in tools))
@@ -494,6 +499,8 @@ def _print_table(tools: list[ListedTool], policy: Policy | None) -> None:
         claim = f"  [server says: {tool.claim()}]" if tool.says() else ""
         takes = f"  [takes {tool.suggestion()}]" if tool.suggestion() else ""
         print(f"  {name:{width}}  {status}{claim}{takes}")
+        if schema_notes and tool.schema_notes:
+            print(f"  {'':{width}}  schema: {'; '.join(tool.schema_notes)}")
 
 
 def _print_footer(result: ProbeResult, policy: Policy | None, policy_path: str | None) -> None:
@@ -539,6 +546,8 @@ def as_json(result: ProbeResult, policy: Policy | None) -> dict[str, Any]:
         if tool.suggests():  # after 0.72: what its parameters' names suggest it takes
             entry["parameters_suggest"] = [{"takes": what, "parameter": printable(name, limit=64)}
                                            for what, name in tool.suggests()]
+        if tool.schema_notes:  # after 0.72: where its definition leaves open what it takes
+            entry["schema_notes"] = list(tool.schema_notes)
         if policy is not None and tool.reaches_agent:
             view = policy_view(policy, tool)
             entry["policy"] = {

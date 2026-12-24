@@ -2166,6 +2166,11 @@ def launch_lines(words: list[str]) -> list[Line]:
     if risks:
         lines.append(Line("warn", f"the launch command {'; '.join(risks)}. The full command: {full_command(words)}",
                           "launch.risky-command"))
+    hidden = launch.hidden_home_program(words)
+    if hidden is not None:
+        lines.append(Line("info", f"the launch command starts a program from {hidden}, a hidden folder directly in "
+                                  "the home folder that is none of those where tools keep their programs: a listing "
+                                  "of the home folder does not show it. Check that you put it there"))
     switched_off = launch.sandbox_off(words)
     if switched_off:
         lines.append(Line("warn", f"the launch command gives {', '.join(switched_off)}, which switches a browser's or "
@@ -2186,6 +2191,12 @@ def setting_lines(entry: Any, proxy: ProxyCommand | None = None) -> list[Line]:
                            "server (the value is not shown)", "doctor.code-loading-env")
               for _, text in launch.loading_env(entry, said, values=False)]
     lines += [Line("warn", f"the entry {text}", "launch.risky-command") for text in launch.listening_env(entry)]
+    plain = launch.plain_http_server(entry)
+    if plain is not None:
+        lines.append(Line("warn", f"the server is reached at {plain}, without encryption: whoever stands between this "
+                                  "machine and that one reads the tools it lists, every call and every result, and "
+                                  "the token the entry sends, and can change any of them. Use the server's https "
+                                  "address", "doctor.server-remote"))
     # Where the entry has its runner fetch the package from, when that is not the public registry: a warning
     # over plain http, and otherwise only said (a company's mirror is written exactly so).
     words = proxy.server if proxy is not None else command_line(entry)

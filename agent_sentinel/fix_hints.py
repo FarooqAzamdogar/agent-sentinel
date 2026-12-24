@@ -38,6 +38,8 @@ from .policy import (
     MCP_PROMPTS_SECTION,
     RESULT_BYTES_LIMIT,
     RESULT_SESSION_BYTES_LIMIT,
+    OPAQUE_RESULT_BYTES_LIMIT,
+    LABEL_CALLS_LIMIT,
     SAMPLING_REQUESTS_LIMIT,
     SAMPLING_TOKENS_LIMIT,
     SESSION_CALLS_LIMIT,
@@ -95,6 +97,7 @@ _TOOL_COMMAND = re.compile(r"tools\.(.+)\.command\.(" + "|".join((*COMMAND_CLASS
 _FIXED_KINDS = {
     RULE_DEFAULT: "default",
     "limits.max_calls_per_minute": "limit_global",
+    LABEL_CALLS_LIMIT: "limit_global",  # a refusal names the label after it (classify)
     "limits.lock_session_after": "session_locked",  # the setting; its refusals carry RULE_SESSION_LOCKED
     SESSION_CALLS_LIMIT: "session_limit",
     SINK_BYTES_LIMIT: "session_limit",
@@ -131,6 +134,7 @@ _FIXED_KINDS = {
     SAMPLING_REQUESTS_LIMIT: "sampling_limit",
     RESULT_BYTES_LIMIT: "result_limit",
     RESULT_SESSION_BYTES_LIMIT: "result_budget",
+    OPAQUE_RESULT_BYTES_LIMIT: "result_budget",
     RULE_PROTOCOL_METHOD: "method_table",
     arguments_check.RULE_KEY_VARIANT: "ambiguous_args",
     arguments_check.RULE_UNSAFE_INTEGER: "ambiguous_args",
@@ -371,6 +375,8 @@ def classify(rule: Any) -> RuleId:
         return RuleId(kind, text, tool_rule=tool_rule)
     if rule.startswith("tools.") and len(rule) > len("tools."):
         return RuleId("tool", text, tool_rule=rule[len("tools."):])
+    if rule.startswith("limits.max_calls_per_minute_by_label."):
+        return RuleId("limit_global", text)  # a limit of the limits section: the hint says to raise it there
     return RuleId("unknown", text)
 
 

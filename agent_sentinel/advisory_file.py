@@ -13,7 +13,9 @@ malicious-packages repository, which publish one JSON record an advisory).
                      "ids": "CVE-2026-0001", "summary": "what is wrong", "source": "https://..."}]}
 
 The entries mean what the rows of advisories.py mean (MALICIOUS and VULNERABLE there), and launch.py matches
-them the same way. What holds for the file:
+them the same way. An entry of "malicious" may give "only", a list of versions (at most MAX_ONLY_VERSIONS):
+then exactly those versions count, as for a package that was taken over for a time and has had clean
+releases since, and "first_bad" is not needed. What holds for the file:
 
   * It can only add. No entry of the built-in list is removed or changed by it, and a package it does not
     name is judged as before.
@@ -50,7 +52,8 @@ MAX_SUMMARY_CHARS = 400
 MAX_SOURCE_CHARS = 300
 ECOSYSTEMS = {"npm": NPM, "pypi": PYPI}
 _TOP_KEYS = frozenset({"format_version", "updated", "malicious", "vulnerable"})
-_MALICIOUS_KEYS = frozenset({"ecosystem", "name", "first_bad", "ids", "summary", "source"})
+_MALICIOUS_KEYS = frozenset({"ecosystem", "name", "first_bad", "only", "ids", "summary", "source"})
+MAX_ONLY_VERSIONS = 50
 _VULNERABLE_KEYS = frozenset({"ecosystem", "name", "fixed", "introduced", "last_affected", "ids", "summary", "source"})
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+!_-]{0,63}")
@@ -123,8 +126,13 @@ def _entry(entry: Any, malicious: bool, where: str) -> Advisory:
     if not source.startswith("https://"):
         raise AdvisoryFileError(f"{where}: \"source\" must be an https address where the advisory can be read")
     if malicious:
-        return Advisory(ecosystem, name, _version(entry, "first_bad", where) or EVERY_VERSION, None, ids, summary,
-                        source)
+        only = entry.get("only")
+        if only is not None and (not isinstance(only, list) or not 0 < len(only) <= MAX_ONLY_VERSIONS or not all(
+                isinstance(version, str) and _VERSION.fullmatch(version) for version in only)):
+            raise AdvisoryFileError(f"{where}: \"only\" must be a list of 1 to {MAX_ONLY_VERSIONS} versions such "
+                                    "as 1.2.3, or left out")
+        first = _version(entry, "first_bad", where) or (min(only, key=_numbers) if only else EVERY_VERSION)
+        return Advisory(ecosystem, name, first, None, ids, summary, source, only=tuple(only or ()))
     return Advisory(ecosystem, name, None, _version(entry, "fixed", where, required=True), ids, summary, source,
                     _version(entry, "introduced", where), _version(entry, "last_affected", where))
 

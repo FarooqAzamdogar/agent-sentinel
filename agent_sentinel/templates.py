@@ -212,6 +212,14 @@ CREDENTIAL_PATTERN = (
     + r"|" + _GRADLE_FOLDER + _FOLDER_END + r"[\\/](enterprise|develocity)[\\/]" + _spelled("keys.properties")
     + r"\b))"
     + _EXAMPLE_FILE
+    # Since the release after 0.72, the files that are a store of keys by their ending alone, as the command
+    # reader has counted them (commands._KEY_STORE; the list is that of another guard's documentation, see
+    # there): a PKCS #12 file (.p12, .pfx), a Java key store (.jks, .keystore), a KeePass database (.kdbx) and
+    # an OpenVPN profile (.ovpn). Not "debug.keystore", which every Android SDK makes with a password that is
+    # public. As the reader has it, the ending must be a name's own and its last: "*.jks" (a listing) and
+    # "notes.p12.md" are none, nor is the name with an example ending. The alternative starts with a dot, so
+    # a long text is passed over quickly for it.
+    + r"|\.(?<![\s\\/*?\[\]{}]\.)(p12|pfx|jks|kdbx|ovpn|keystore(?<!debug\.keystore))\b(?!\.\w)"
     # Since 0.14's fix pass, each folder and file above that has a Windows short name is named by it too
     # (_spelled, _short_name), and a folder with the dots and blanks after it that Windows drops (_FOLDER_END).
 )
@@ -285,10 +293,15 @@ BASELINE_DENY_ARGS: tuple[dict[str, Any], ...] = (
 # gives the source of each, read 2026-12-23): Kilo Code's ".kilo" (rules, and kilo.jsonc with its MCP servers)
 # and its older ".kilocode", Augment's ".augment" (rules, and the settings files with its hooks), Firebase
 # Studio's ".idx" (airules.md) and JetBrains AI Assistant's ".aiassistant" (rules).
+# And, read 2026-12-24 (repo_scan.YET_MORE_INSTRUCTIONS gives the source of each): Crush's ".crush" (the plugins
+# it runs at each start, and skills), Eclipse Theia's ".prompts" (prompt templates that replace an agent's own
+# prompt, custom agents and skills) and Trae's ".trae" (rules; named by a catalogue of IDE flaws, the vendor's
+# own page could not be read).
 WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".factory", ".qwen", ".junie", ".devin",
                        ".grok", ".codex-plugin", ".cursor-plugin", ".plugin",
                        ".roo", ".cline", ".clinerules", ".kiro", ".amazonq", ".opencode", ".openhands", ".continue",
-                       ".kilo", ".kilocode", ".augment", ".idx", ".aiassistant")
+                       ".kilo", ".kilocode", ".augment", ".idx", ".aiassistant",
+                       ".crush", ".prompts", ".trae")
 # The other agents' start-up files that stand alone (0.50, read 2026-12-15): Aider's configuration, whose
 # lint-cmd and test-cmd it runs (aider.chat/docs/config/aider_conf.html: read from the home folder, the git
 # root and the current folder); Continue's older workspace file; Roo Code's modes ("Edit the `.roomodes` file
@@ -298,10 +311,15 @@ WHOLE_AGENT_FOLDERS = (".gemini", ".windsurf", ".agents", ".claude-plugin", ".fa
 # (repo_scan.MORE_INSTRUCTIONS, read 2026-12-23): Roo Code's older ".roorules" and the "AGENT.md" it and Kilo
 # Code fall back to, Augment's ".augment-guidelines", Warp's "WARP.md", goose's ".goosehints", Kilo Code's
 # "kilo.jsonc", and "AmazonQ.md", which the older Amazon Q CLI's default agent includes.
+# And, read 2026-12-24: Zed's ".rules" ("Project `.rules` files remain supported as compatibility project
+# instruction files"), and Crush's context files "CRUSH.md" and "CRUSH.local.md". Crush's "crushrc" (the name
+# without the dot, which it reads beside ".crushrc": a Bash script it runs as its configuration) is named in
+# the pattern by itself, as the last part of a path, so that "crushrc.md" stays an ordinary file.
 OTHER_AGENT_FILES = (".aider.conf.yml", ".continuerc.json", ".roomodes", "opencode.json", "opencode.jsonc",
                      ".crush.json", "crush.json", ".crushrc",
                      ".roorules", "AGENT.md", ".augment-guidelines", "WARP.md", ".goosehints", "kilo.jsonc",
-                     "AmazonQ.md")
+                     "AmazonQ.md",
+                     ".rules", "CRUSH.md", "CRUSH.local.md")
 AGENT_CONFIG_PATTERN = (
     r"(^|[\\/:])\.claude" + FOLDER_STREAM
     + r"[\\/](settings(\.local)?\.json|hooks|agents|skills|commands|rules|plugins|dev-mods"
@@ -343,11 +361,14 @@ AGENT_CONFIG_PATTERN = (
     # The files of OTHER_AGENT_FILES, and (0.50) the entries of three folders that hold ordinary files too: Zed's
     # project settings and tasks ("tasks can be configured to run automatically", zed.dev/docs/tasks), Visual
     # Studio's MCP servers ("<SOLUTIONDIR>\.vs\mcp.json", learn.microsoft.com) and Amp's settings
-    # (".amp/settings.json", which names MCP servers; ampcode.com), all read 2026-12-15.
+    # (".amp/settings.json", which names MCP servers; ampcode.com), all read 2026-12-15. Since the release after
+    # 0.72 also Amp's ".amp/settings.jsonc" and its ".amp/plugins" ("Plugins run code in your environment",
+    # ampcode.com/docs/customize/plugins, read 2026-12-24).
     + r"|(^|[\\/:])(" + "|".join(name.replace(".", r"\.") for name in OTHER_AGENT_FILES) + r")\b"
+    + r"|(^|[\\/:])crushrc([\\/]|$)"
     + r"|(^|[\\/:])\.zed" + FOLDER_STREAM + r"[\\/](settings|tasks)\.json\b"
     + r"|(^|[\\/:])\.vs" + FOLDER_STREAM + r"[\\/]mcp\.json\b"
-    + r"|(^|[\\/:])\.amp" + FOLDER_STREAM + r"[\\/]settings\.json\b"
+    + r"|(^|[\\/:])\.amp" + FOLDER_STREAM + r"[\\/](settings\.json(c)?|plugins)\b"
     # After 0.72, the project files of a JetBrains IDE that have it run something once the project is trusted
     # (repo_scan.IDEA_FILES): its startup tasks, its file watchers, and the workspace file that names the git
     # program it runs.

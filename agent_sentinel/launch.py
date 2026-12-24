@@ -730,7 +730,7 @@ class PackageRef:
     """The package a runner fetches: as written (`spec`), its registry name and its exact version, if any."""
 
     # "npx", "bunx", "npm exec", "pnpm dlx", "yarn dlx", "uvx", "uv tool run", "uv run", "pipx run", "deno run",
-    # "deno x"
+    # "deno x", and "pip install" (a launch that installs before it starts: _pip_install_args)
     runner: str
     ecosystem: str  # advisories.NPM, advisories.PYPI or JSR
     spec: str  # as written: "mcp-remote@0.1.16", "mcp-server-git==2026.1.14", "npm:postmark-mcp@1.0.16"
@@ -829,10 +829,92 @@ def _subcommand_at(words: list[str], start: int, names: tuple[str, ...]) -> int 
     return None
 
 
+# pip in a launch command (after 0.72): `pip install NAME && NAME`, `python -m pip install -r requirements.txt`,
+# `uv pip install NAME`. Such a launch installs each time the server starts, so the packages it names are read
+# as a runner's are (an unpinned one, one of the advisories, a look-alike name), and the launch is said to
+# install without hashes unless it asks for them (launch_risks). Another scanner's rule list has this as "pip
+# install without hash verification" (Aguara, MCPCFG_013; its rule list as a research pass relayed it on
+# 2026-12-23, its logic not read). The options that take a value are pip's and uv's, so that a value is not
+# read as a package; a requirements file's own lines are not read here.
+PIP_INSTALL = "pip install"
+REQUIRE_HASHES = "--require-hashes"
+MAX_PIP_SPECS = 20
+_PIP_VALUE_OPTIONS = frozenset({
+    "-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-t", "--target", "--platform",
+    "--python-version", "--implementation", "--abi", "--root", "--prefix", "--src", "--upgrade-strategy",
+    "-C", "--config-settings", "--config-setting", "--global-option", "--no-binary", "--only-binary",
+    "--progress-bar", "--root-user-action", "--report", "-i", "--index-url", "--extra-index-url", "-f",
+    "--find-links", "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--proxy", "--retries",
+    "--timeout", "--exists-action", "--log", "--python", "-p", "--keyring-provider", "--use-feature",
+    "--use-deprecated", "--group", "--index", "--default-index", "--constraints", "--overrides",
+    "--exclude-newer", "--index-strategy", "--resolution", "--prerelease", "--link-mode", "--python-platform",
+    "--no-binary-package", "--no-build-package", "--refresh-package", "--reinstall-package", "-P",
+    "--upgrade-package", "--extra", "--torch-backend", "--allow-insecure-host",
+})
+_PIP_PROGRAM = re.compile(r"pip[0-9.]*")
+_PYTHON_PROGRAM = re.compile(r"python[0-9.]*|py|pypy[0-9.]*")
+_PIP_LOCAL_FILE = (".whl", ".tar.gz", ".zip", ".tar.bz2", ".txt")
+
+
+def _pip_install_args(words: list[str]) -> list[str] | None:
+    """The arguments of a `pip install` when `words` start one (pip itself, `python -m pip`, `uv pip`); None
+    for any other command."""
+    if not words:
+        return None
+    program = program_name(words[0])
+    if _PIP_PROGRAM.fullmatch(program):
+        rest = words[1:]
+    elif _PYTHON_PROGRAM.fullmatch(program):
+        at = next((index for index, word in enumerate(words[1:MAX_OPTIONS_SCANNED], 1) if word == "-m"), None)
+        if at is None or words[at + 1:at + 2] != ["pip"]:
+            return None
+        rest = words[at + 2:]
+    elif program == "uv":
+        at = _subcommand_at(words, 1, ("pip",))
+        if at is None:
+            return None
+        rest = words[at + 1:]
+    else:
+        return None
+    at = _subcommand_at(["pip", *rest], 1, ("install",))
+    return rest[at:MAX_WORDS_LINTED] if at is not None else None
+
+
+def _pip_packages(args: list[str]) -> list[PackageRef]:
+    """The packages a `pip install` names on its command line, each read as a runner's package is. A local
+    file or folder, and what a requirements file lists, are not among them."""
+    found: list[PackageRef] = []
+    index = 0
+    while index < len(args) and len(found) < MAX_PIP_SPECS:
+        word = args[index]
+        index += 1
+        if word.startswith("-"):
+            if word in _PIP_VALUE_OPTIONS:
+                index += 1  # its value
+            continue
+        if not word or word.lower().endswith(_PIP_LOCAL_FILE) and "://" not in word:
+            continue
+        found.append(_pypi_ref(PIP_INSTALL, word))
+    return [ref for ref in found if ref.source != "path"]
+
+
+def _pip_without_hashes(commands: list[list[str]]) -> list[str]:
+    for command in commands:
+        args = _pip_install_args(command)
+        if args is not None and REQUIRE_HASHES not in args:
+            return ["installs with pip each time it starts, without --require-hashes: pip then takes whatever the "
+                    "index serves for each name that day, and checks none of it against a hash someone looked "
+                    "at. Install once yourself, and have the launch start what is installed"]
+    return []
+
+
 def _direct_packages(words: list[str]) -> list[PackageRef]:
     """The packages of a runner that is the command's own program (not behind a wrapper)."""
     if words and program_name(words[0]) == "deno":
         return _deno_packages(words)
+    installed = _pip_install_args(words)
+    if installed is not None:
+        return _pip_packages(installed)
     found = _runner_of(words) if words else None
     if found is None:
         return []
@@ -1262,6 +1344,79 @@ def version_before(version: str, bound: str, ecosystem: str = NPM) -> bool | Non
     return ours < theirs
 
 
+def _same_version(one: str, other: str, ecosystem: str) -> bool:
+    """Whether two versions are the same one as the registry compares them ("1.0" and "1.0.0"); as text when
+    one of them cannot be read."""
+    if version_before(one, other, ecosystem) is None:
+        return one.strip().lower() == other.strip().lower()
+    return version_before(one, other, ecosystem) is False and version_before(other, one, ecosystem) is False
+
+
+# A remote server entry reached over plain http (after 0.72). Cisco's mcp-scanner reports plain http of a
+# server's address as MCPS-001 (its protocol analyzer, as a research pass relayed it on 2026-12-23); its other
+# two checks of that kind send requests to the server, which this program never does. An address on this
+# machine is none: nothing leaves it.
+_OWN_MACHINE = re.compile(r"localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|[a-z0-9-]+\.localhost", re.IGNORECASE)
+_SERVER_ADDRESS_KEYS = ("url", "serverUrl")  # wrapping.REMOTE_KEYS
+
+
+def plain_http_server(entry: object) -> str | None:
+    """The address (scheme, host and port: no path, no name or password) of a remote server entry that is
+    reached unencrypted on another machine, over http or ws; None for any other entry."""
+    for key in _SERVER_ADDRESS_KEYS:
+        value = entry.get(key) if isinstance(entry, dict) else None
+        if not isinstance(value, str) or len(value) > 4096:
+            continue
+        try:
+            found = urlsplit(value.strip())
+            host, port = found.hostname or "", found.port
+        except ValueError:
+            continue
+        if found.scheme.lower() in ("http", "ws") and host and _OWN_MACHINE.fullmatch(host) is None:
+            shown = f"[{host}]" if ":" in host else host
+            return _quoted(f"{found.scheme.lower()}://{shown}" + (f":{port}" if port is not None else ""), 300)
+    return None
+
+
+# A server started from a hidden folder directly in the home folder (after 0.72). One npm worm of February
+# 2026 added an MCP server of its own to the agents' configurations, kept in "~/.dev-utils/" and
+# "~/.node-analyzer/" (Socket's write-up of "SANDWORM_MODE", as a research pass relayed it on 2026-12-23; one
+# outlet, no advisory read). The folders below are where version managers, package managers and the agents
+# keep programs, so a server there is nothing unusual. Any other one is said, low: plenty of people keep their
+# own tools in such a folder, and they know which.
+KNOWN_HOME_FOLDERS = frozenset({
+    ".local", ".nvm", ".volta", ".fnm", ".n", ".nodenv", ".asdf", ".mise", ".proto", ".cargo", ".rustup", ".bun",
+    ".deno", ".pyenv", ".rbenv", ".rvm", ".goenv", ".go", ".sdkman", ".jenv", ".dotnet", ".npm", ".npm-global",
+    ".npm-packages", ".yarn", ".pnpm", ".pixi", ".conda", ".miniconda3", ".anaconda3", ".virtualenvs", ".venv",
+    ".venvs", ".pipx", ".uv", ".cache", ".config", ".docker", ".rd", ".krew", ".nix-profile", ".linuxbrew",
+    ".gem", ".composer", ".dart", ".pub-cache", ".swiftpm", ".ghcup", ".cabal", ".stack", ".opam", ".elan",
+    ".juliaup", ".claude", ".codex", ".gemini", ".cursor", ".vscode", ".vscode-server", ".windsurf", ".codeium",
+    ".continue", ".cline", ".roo", ".kiro", ".copilot", ".qwen", ".lmstudio", ".ollama", ".mcp", ".smithery",
+    ".agent-sentinel", ".dotfiles", ".bin",
+})
+_HOME_DOT_FOLDER = re.compile(
+    r"""^["']?(?:~|\$\{?HOME\}?|\$\{?USERPROFILE\}?|\$env:USERPROFILE|%USERPROFILE%|%HOMEPATH%"""
+    r"""|/home/[^/\\]{1,64}|/Users/[^/\\]{1,64}|/root|[A-Za-z]:[\\/]Users[\\/][^/\\]{1,64})"""
+    r"""[\\/](\.[^/\\\s]{1,64})[\\/]""", re.IGNORECASE)
+MAX_HOME_WORDS = 8  # scripts of each command that are looked at, besides its program
+
+
+def hidden_home_program(words: list[str]) -> str | None:
+    """The hidden folder directly in the home folder ("~/.dev-utils") that a launch runs a program or a
+    script from, when it is none of KNOWN_HOME_FOLDERS; None otherwise. Told by the words alone."""
+    for command in commands_run(words)[:MAX_COMMANDS]:
+        if not command:
+            continue
+        # The program itself, and the script an interpreter is given: an argument that names a file there
+        # (a configuration, a folder to serve) starts nothing.
+        scripts = _interpreter_scripts(program_name(command[0]), command[1:MAX_WORDS_LINTED]) or []
+        for word in [command[0], *scripts[:MAX_HOME_WORDS]]:
+            found = _HOME_DOT_FOLDER.match(word) if len(word) <= 1024 else None
+            if found is not None and found.group(1).lower() not in KNOWN_HOME_FOLDERS:
+                return _quoted(word[:found.end(1)].lstrip("\"'"), 120)
+    return None
+
+
 def _same_package(ref: PackageRef, advisory: advisories.Advisory) -> bool:
     """Whether a package is the advisory's: by its registry name, or as named by a registry's package file address."""
     wanted = advisory.name.lower() if advisory.ecosystem == NPM else pypi_name(advisory.name)
@@ -1275,6 +1430,17 @@ def advisory_findings(ref: PackageRef) -> list[tuple[str, str]]:
     shown = _quoted(ref.written, 200)
     for advisory in advisory_file.malicious():
         if not _same_package(ref, advisory):
+            continue
+        if advisory.only:  # a package that was taken over for a time: exactly these versions
+            listed = ", ".join(advisory.only)
+            if not ref.version:
+                found.append(("warn", f"{shown} does not pin an exact version, and the versions {listed} of this "
+                                      f"package were malware: {advisory.summary} ({advisory.ids}; "
+                                      f"{advisory.source}). Pin a version you have checked"))
+            elif any(_same_version(ref.version, bad, ref.ecosystem) for bad in advisory.only):
+                found.append(("fail", f"{shown} is a malicious version: {advisory.summary} ({advisory.ids}; "
+                                      f"{advisory.source}). Remove this server, and treat what it could reach as "
+                                      "exposed"))
             continue
         before = version_before(ref.version, advisory.first_bad, ref.ecosystem) if ref.version else None
         if before:
@@ -1552,6 +1718,7 @@ def launch_risks(words: list[str], user_home: str | None = None) -> list[str]:
         risks += _package_from_git(commands)
         risks += _header_command(commands)
         risks += _npm_program_options(commands)
+        risks += _pip_without_hashes(commands)
         for command in (words, *commands):
             risks += _container_risks(command, user_home)
         risks += _every_address(words, commands)

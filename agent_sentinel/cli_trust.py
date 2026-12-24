@@ -90,6 +90,7 @@ MOMENTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
               "keeps", (
         "project.install-script", "project.setup-script", "project.build-backend", "project.build-program",
         "project.tool-setting", "project.make-shell", "project.git-hook", "project.submodule",
+        "project.lookalike-dependency",
     )),
 )
 # Every other rule of scan-repo, written out: what it reports starts no program by itself. It tells an agent
@@ -118,6 +119,8 @@ RUNS_NOTHING: tuple[str, ...] = (
     "skill.notebook-hidden", "script.runs-command", "script.hidden-launch", "file.blank-run",
     "setting.registry-env", "devcontainer.host-access", "package.protection-off", "git.ref-name",
     "setting.remote-instructions", "file.campaign-marker",
+    "mcp.plain-http", "mcp.hidden-folder", "script.chain-read", "skill.many-files", "skill.large-file",
+    "setting.permission-conflict", "setting.no-deny-list",
 )
 MOMENT_OF = {rule: key for key, _, rules in MOMENTS for rule in rules}
 BUILD = MOMENTS[-1][:2]  # the key and the title of the build files' moment

@@ -125,6 +125,7 @@ class OtherBuildFiles(BuildFilesTest):
         self.write("pyproject.toml", '[build-system]\nbackend-path = ["."]\n')
         self.write("Gemfile", "")
         self.write(".mvn/extensions.xml", "")
+        self.write("requirements.txt", "requests==2.31.0\nreqeusts==2.31.0\n")
         self.assertEqual({runs.rule for runs in self.found().runs}, set(project_runs.RULES))
 
 
@@ -404,7 +405,9 @@ class BuildFilesThatArePrograms(BuildFilesTest):
         self.assertEqual(set(project_runs.RULES), {"project.install-script", "project.setup-script",
                                                    "project.build-backend", "project.build-program",
                                                    "project.tool-setting", "project.make-shell", "project.git-hook",
-                                                   "project.submodule"})
+                                                   "project.submodule",
+                                                   # the second round after 0.72 (dependency_names.py)
+                                                   "project.lookalike-dependency"})
 
 
 if __name__ == "__main__":

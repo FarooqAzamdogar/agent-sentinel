@@ -227,7 +227,8 @@ class WhatAnAllowEntryLetsRun(HostTest):
 
     def test_an_entry_that_allows_every_command_is_reported_once_as_that(self):
         found = self.allow("Bash(*)", "Bash(sudo:*)")
-        self.assertEqual({rule for rule, _, _ in found}, {"setting.allows-shell"})
+        # Since the second round after 0.72 a file that allows any command and refuses nothing says that too.
+        self.assertEqual({rule for rule, _, _ in found}, {"setting.allows-shell", "setting.no-deny-list"})
 
     def test_a_deny_of_the_whole_tool_makes_it_low(self):
         found = self.allow("Bash(curl:*)", deny=["Bash"])

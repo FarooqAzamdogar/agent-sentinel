@@ -78,6 +78,50 @@ class TheProbe(IsolatedHomeTest):
         self.assertEqual(by_name["fetch"]["parameters_suggest"], [{"takes": "a web address", "parameter": "URL"}])
         self.assertNotIn("parameters_suggest", by_name["plain"])
 
+    def test_schema_notes_say_where_a_definition_leaves_open_what_a_tool_takes(self):
+        tight = {"type": "object", "additionalProperties": False, "required": ["q"],
+                 "properties": {"q": {"type": "string", "maxLength": 200}, "open": {"type": "boolean"},
+                                "kind": {"enum": ["a", "b"]}, "page": {"type": "integer", "minimum": 1}}}
+        loose = {"type": "object", "additionalProperties": True,
+                 "properties": {"q": {"type": "string"}, "n": {"type": "integer", "minimum": 1}, "x": {}}}
+        command = self.scenario(pages=[[
+            {"name": "tight", "description": "Searches the issue tracker for issues that match a query.",
+             "inputSchema": tight},
+            {"name": "loose", "description": "Get x", "inputSchema": loose},
+            {"name": "bare"},
+            {"name": "empty", "description": "Lists every project the signed-in account can see.",
+             "inputSchema": {"type": "object"}},
+            {"name": "closed", "description": "Lists every project the signed-in account can see.",
+             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+        ]])
+        tools = {tool.name: tool for tool in server_probe.probe(command).tools}
+        self.assertEqual(tools["tight"].schema_notes, ())
+        self.assertEqual(tools["closed"].schema_notes, ())
+        self.assertEqual(tools["loose"].schema_notes, (
+            "its description says next to nothing", "none of its parameters is required",
+            "2 of its 3 parameters have no bound (a pattern, a length, a range, a list of values)",
+            "it takes parameters its schema does not name"))
+        self.assertEqual(tools["bare"].schema_notes, ("it has no description", "it has no input schema"))
+        self.assertEqual(len(tools["empty"].schema_notes), 1)
+        self.assertIn("names no parameter", tools["empty"].schema_notes[0])
+        # Shown only when asked for in the text, and always in the JSON.
+        _, out, _ = run_cli("inspect", "--", *command)
+        self.assertNotIn("schema:", out)
+        _, out, _ = run_cli("inspect", "--schema-notes", "--", *command)
+        self.assertIn("schema: its description says next to nothing; none of its parameters is required", out)
+        self.assertEqual(out.count("schema: "), 3)
+        document = json.loads(run_cli("inspect", "--format", "json", "--", *command)[1])
+        by_name = {tool["name"]: tool for tool in document["tools"]}
+        self.assertEqual(by_name["bare"]["schema_notes"], ["it has no description", "it has no input schema"])
+        self.assertNotIn("schema_notes", by_name["tight"])
+
+    def test_a_hostile_schema_is_judged_within_bounds(self):
+        wide = {"type": "object", "properties": {f"p{number}": {"type": "string"} for number in range(5_000)}}
+        notes = server_probe.loose_schema("x" * 100_000, wide)
+        self.assertIn(f"{server_probe.MAX_PROPERTIES_JUDGED} of its {server_probe.MAX_PROPERTIES_JUDGED}", notes[-1])
+        for odd in ([], "text", 5, {"properties": "x"}, {"properties": {"a": 1}}, {"required": "q", "properties": {}}):
+            self.assertIsInstance(server_probe.loose_schema(None, odd), tuple)
+
     def test_a_tool_with_more_parameters_than_are_kept_and_a_hostile_name_stay_bounded_and_printable(self):
         names = [f"p{number}" for number in range(500)] + ["url"]
         command = self.scenario(pages=[[

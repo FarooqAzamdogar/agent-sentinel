@@ -33,6 +33,7 @@ import enum
 import heapq
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -2461,3 +2462,50 @@ def _end_of_a_piece(unprintable: list[int], start: int, length: int) -> int:
         elif count > (1 - _PRINTABLE_SHARE) * (at - start) + _UNPRINTABLE_EXCESS:
             break
     return end
+
+
+# ---- text that no check can read: long encoded runs (limits.max_opaque_result_bytes_per_session) -------------
+
+# A run of MIN_OPAQUE_RUN characters or more of the alphabets that packed and encrypted data is written in
+# (base64, its URL form, hex), with no space in it, whose characters are mixed enough to be data: a ruled
+# line of "=" or "-" is such a run and holds nothing. Entropy is measured over the run's first
+# OPAQUE_SAMPLE_CHARS, in bits a character: hex cannot pass 4, base64 of packed data is near 6, a ruled line
+# is 0. The texts of a picture or a sound, which a content block names by its type, are not counted: they
+# are what they say they are, and the policy has its own setting for them (mark_media).
+MIN_OPAQUE_RUN = 200
+MIN_OPAQUE_ENTROPY = 3.0
+OPAQUE_SAMPLE_CHARS = 4096
+MAX_OPAQUE_NODES = 100_000  # values of one result that are looked at
+_OPAQUE_RUN = re.compile(r"[A-Za-z0-9+/=_-]{%d,}" % MIN_OPAQUE_RUN)
+_MEDIA_TYPES = frozenset({"image", "audio"})
+_MEDIA_MEMBERS = frozenset({"data", "blob"})
+
+
+def _entropy(text: str) -> float:
+    """The Shannon entropy of a text's characters, in bits a character."""
+    counts: dict[str, int] = {}
+    for char in text:
+        counts[char] = counts.get(char, 0) + 1
+    total = len(text)
+    return -sum(count / total * math.log2(count / total) for count in counts.values()) if total else 0.0
+
+
+def opaque_chars(value: Any) -> int:
+    """How many characters of a JSON value's texts lie in long encoded runs (see above). At most
+    MAX_OPAQUE_NODES values are looked at; a value past that counts nothing."""
+    total = 0
+    waiting = [value]
+    seen = 0
+    while waiting and seen < MAX_OPAQUE_NODES:
+        item = waiting.pop()
+        seen += 1
+        if isinstance(item, str):
+            if len(item) >= MIN_OPAQUE_RUN:
+                total += sum(len(run.group()) for run in _OPAQUE_RUN.finditer(item)
+                             if _entropy(run.group()[:OPAQUE_SAMPLE_CHARS]) >= MIN_OPAQUE_ENTROPY)
+        elif isinstance(item, dict):
+            media = item.get("type") in _MEDIA_TYPES or "blob" in item
+            waiting.extend(member for key, member in item.items() if not (media and key in _MEDIA_MEMBERS))
+        elif isinstance(item, list):
+            waiting.extend(item)
+    return total

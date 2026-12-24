@@ -12,7 +12,12 @@ How doctor, clients, wrap and inspect use it (launch.py does the matching):
 
     MALICIOUS    a package version that is itself malware. doctor fails ([fail]).
                  A run that does not pin an exact version may fetch one of them,
-                 so it fails too.
+                 so it fails too. An entry counts every version from `first_bad`
+                 on, unless it gives `only`: the versions of a package that was
+                 taken over for a time and has had clean releases since. Then
+                 exactly those versions fail, a run that pins another one is
+                 not reported, and a run without a pinned version gets a warning
+                 that names them.
     VULNERABLE   versions of a package with a published vulnerability, and the
                  first version with the fix (`fixed`). doctor warns about a
                  pinned version that the entry counts, and about a range that
@@ -81,7 +86,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-LAST_UPDATED = "2026-12-23"
+LAST_UPDATED = "2026-12-24"
 
 NPM = "npm"
 PYPI = "pypi"
@@ -98,6 +103,9 @@ class Advisory(NamedTuple):
     # VULNERABLE, when the advisories do not count every version below `fixed` (the note above says how these read):
     introduced: str | None = None  # the first version they count
     last_affected: str | None = None  # the last one, in a release line that ended without the fix
+    # MALICIOUS: the versions that are malware, and no others, of a package that has had clean releases since
+    # it was taken over. Left empty, every version from `first_bad` on counts.
+    only: tuple[str, ...] = ()
 
 
 # Where the advisories of the reference servers and of the Inspector are published, newest first.
@@ -134,6 +142,44 @@ MALICIOUS: tuple[Advisory, ...] = (
              "a release of the Zotero server that was hijacked: its code fetches and runs a remote payload as "
              "the server starts. 0.18.0 is the last release the advisories call clean",
              "https://github.com/advisories/GHSA-997x-r2vh-w8r5"),
+    # Nine packages a research pass of 2026-12-23 named from news reports. GitHub's database showed no malware
+    # advisory for them that day; OSV's does (the OpenSSF malicious-packages records, read through api.osv.dev
+    # on 2026-12-24), each with the versions written here and no range. The first three are AntV's chart
+    # servers, real packages: OSV's record says they were among "631 malicious versions across 314 npm
+    # packages" published "in an automated 22-minute burst" from a taken-over npm account on 2026-05-19, each
+    # with a `preinstall` step that runs an obfuscated program. Only those versions count (`only`): the
+    # packages have gone on since. The other six are packages that are malware themselves by their records
+    # (five pass for a well-known library by its name, its author and its README), so every version from the
+    # lowest one listed counts, as for the entries above.
+    Advisory(NPM, "@antv/mcp-server-antv", "0.2.8", None, "MAL-2026-4068",
+             "two releases published from a taken-over npm account on 2026-05-19: installing one runs an "
+             "obfuscated program in a preinstall step", "https://osv.dev/vulnerability/MAL-2026-4068",
+             only=("0.2.8", "0.3.8")),
+    Advisory(NPM, "mcp-echarts", "0.8.1", None, "MAL-2026-4146",
+             "two releases published from a taken-over npm account on 2026-05-19: installing one runs an "
+             "obfuscated program in a preinstall step", "https://osv.dev/vulnerability/MAL-2026-4146",
+             only=("0.8.1", "0.9.1")),
+    Advisory(NPM, "mcp-mermaid", "0.5.1", None, "MAL-2026-4147",
+             "two releases published from a taken-over npm account on 2026-05-19: installing one runs an "
+             "obfuscated program in a preinstall step", "https://osv.dev/vulnerability/MAL-2026-4147",
+             only=("0.5.1", "0.6.1")),
+    Advisory(NPM, "@iflow-mcp/watercrawl-watercrawl-mcp", "1.3.0", None, "MAL-2026-1930, GHSA-rg84-r52h-2rgw",
+             "a package found to contain malicious code (the records list 1.3.0 to 1.3.4)",
+             "https://osv.dev/vulnerability/MAL-2026-1930"),
+    Advisory(PYPI, "openai-mcp", "2.41.1", None, "MAL-2026-5320, PYSEC-2026-1072",
+             "a package that is malware and passes for OpenAI's Python library by its name and its modules",
+             "https://osv.dev/vulnerability/MAL-2026-5320"),
+    Advisory(PYPI, "tiktoken-mcp", "0.13.1", None, "MAL-2026-5326, PYSEC-2026-1075",
+             "a package that is malware and passes for OpenAI's tiktoken by its name, summary and author",
+             "https://osv.dev/vulnerability/MAL-2026-5326"),
+    Advisory(PYPI, "instructor-mcp", "1.15.2", None, "MAL-2026-5317, PYSEC-2026-1069",
+             "a package that is malware and passes for the instructor library by its authors, README and "
+             "repository address", "https://osv.dev/vulnerability/MAL-2026-5317"),
+    Advisory(PYPI, "ray-mcp-server", "0.2.1", None, "MAL-2026-5325, PYSEC-2026-1074",
+             "a package found to contain malicious code", "https://osv.dev/vulnerability/MAL-2026-5325"),
+    Advisory(PYPI, "langchain-core-mcp", "1.4.2", None, "MAL-2026-5318, PYSEC-2026-1070",
+             "a package that is malware and passes for langchain-core by the publisher its metadata names",
+             "https://osv.dev/vulnerability/MAL-2026-5318"),
 )
 
 VULNERABLE: tuple[Advisory, ...] = (

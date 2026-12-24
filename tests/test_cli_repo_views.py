@@ -567,7 +567,9 @@ class TheRiskScoreAndTheReports(ViewTest):
         self.assertNotIn("high finding", document["risk"]["advice"])
         self.put(".claude/settings.json", ANY_SHELL)
         document = json.loads(run_cli("scan-repo", "--format", "json")[1])
-        self.assertEqual((document["risk"]["score"], document["risk"]["label"]), (60, "high"))
+        # 60 for the high finding and, since the second round after 0.72, 4 for the low one beside it: the
+        # file refuses nothing ("setting.no-deny-list").
+        self.assertEqual((document["risk"]["score"], document["risk"]["label"]), (64, "high"))
 
     def test_an_accepted_finding_adds_nothing_to_the_score(self):
         self.put(".claude/settings.json", HOOK)

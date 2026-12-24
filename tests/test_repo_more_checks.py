@@ -403,8 +403,8 @@ class TheTemplatesProtectTheNewFiles(unittest.TestCase):
         pattern = re.compile(templates.AGENT_CONFIG_PATTERN, re.IGNORECASE)
         for name in self.NAMES:
             self.assertTrue(pattern.search("repo/" + name), name)
-        self.assertEqual(json.loads(json.dumps(list(templates.WHOLE_AGENT_FOLDERS)))[-5:],
-                         [".kilo", ".kilocode", ".augment", ".idx", ".aiassistant"])
+        self.assertEqual(json.loads(json.dumps(list(templates.WHOLE_AGENT_FOLDERS)))[-8:-3],
+                         [".kilo", ".kilocode", ".augment", ".idx", ".aiassistant"])  # three more follow them now
 
 
 if __name__ == "__main__":

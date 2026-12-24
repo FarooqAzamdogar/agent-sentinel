@@ -275,6 +275,7 @@ OWASP_ITEMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # the person's question taken away, or more reach than the work needs
     ("mcp.skips-confirmation", ("mcp02", "llm06")), ("doctor.skips-confirmation", ("mcp02", "llm06")),
     ("setting.allows-", ("mcp02", "llm06")), ("setting.permission-mode", ("mcp02", "llm06")),
+    ("setting.permission-conflict", ("mcp02", "llm06")), ("setting.no-deny-list", ("mcp02", "llm06")),
     ("setting.auto-approve", ("mcp02", "llm06")), ("setting.sandbox", ("mcp02", "llm06")),
     ("setting.disables-hooks", ("mcp02", "mcp08")), ("skill.allowed-tools", ("mcp02", "llm06")),
     ("agent.permission-mode", ("mcp02", "llm06")), ("toml.setting", ("mcp02", "llm06")),
@@ -289,6 +290,7 @@ OWASP_ITEMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("doctor.shared-pins", ("mcp03",)),
     # servers and programs a folder brings and starts
     ("setting.enables-mcp-servers", ("mcp09",)), ("mcp.remote-server", ("mcp09", "mcp10")),
+    ("mcp.plain-http", ("mcp01", "mcp07")), ("mcp.hidden-folder", ("mcp09",)),
     ("plugin.server", ("mcp09",)),
     ("mcp.runs-program", ("mcp09", "mcp05")), ("agent.remote", ("mcp10",)), ("doctor.plugin-", ("mcp09",)),
     ("doctor.desktop-extension", ("mcp09",)), ("doctor.baseline-drift", ("mcp09",)),

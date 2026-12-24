@@ -394,6 +394,9 @@ PRESET_NAMES = (
     "~/.dockercfg", "/home/me/.password-store",
     # The history of bash and zsh.
     "~/.bash_history", "/home/me/.zsh_history",
+    # After 0.72 the preset also names the files that are a store of keys by their ending (.p12, .jks ...).
+    # They are not listed here: such a name counts only when the ending is its last, so the tests below, which
+    # go on past a name ("NAME.example.bak"), do not hold for them. tests/test_detector_more.py holds them.
 )
 
 

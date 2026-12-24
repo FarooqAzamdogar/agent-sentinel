@@ -376,7 +376,7 @@ from secrets import token_hex
 from typing import Any, BinaryIO, Callable, Collection, Iterable, Mapping, NoReturn, Sequence
 
 from . import __version__, arguments_check, audit_chain, client_run, containment, elicitation, home, proxy_report, schema_check
-from . import stderr_lines, uri_template
+from . import session_limits, stderr_lines, uri_template, withheld_results
 from . import mcp_protocol as protocol
 from . import server_env
 from .approvers import (
@@ -426,6 +426,7 @@ from .policy import (
     RULE_UNSCANNABLE,
     RESULT_BYTES_LIMIT,
     RESULT_SESSION_BYTES_LIMIT,
+    OPAQUE_RESULT_BYTES_LIMIT,
     SAMPLING_CREATE,
     SAMPLING_REQUESTS_LIMIT,
     SAMPLING_TOKENS_LIMIT,
@@ -439,8 +440,8 @@ from .session import (
     GROUP_NAME_RULE, JOINED, NEW_RUN, REPLACED, GroupJoin, GroupSessionStore, SessionStateError, group_name,
 )
 from .textutil import (
-    MAX_CONTAINERS, UnscannableError, clean_for_forwarding, clean_value_for_forwarding, printable, text_views,
-    texts_in, tool_parameters,
+    MAX_CONTAINERS, UnscannableError, clean_for_forwarding, clean_value_for_forwarding, opaque_chars, printable,
+    text_views, texts_in, tool_parameters,
 )
 
 # How long a tool call waits for an in-flight tools/list reply to be checked.
@@ -683,6 +684,9 @@ class _PendingRequest:
     # tools/call of a tool a requires entry names (tools.NAME.requires): the call's arguments, for note_done once
     # a reply that is no error is delivered. None for every other request.
     arguments: dict[str, Any] | None = None
+    # tools/call under approvals.keep_withheld_results: the call's arguments and its whole SHA-256, so that a
+    # result that is withheld can be kept for a person to release (withheld_results.py). None otherwise.
+    kept_call: tuple[dict[str, Any], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1681,6 +1685,7 @@ class Proxy:
         # Bytes of tools/call, resources/read and prompts/get results passed on in this run
         # (limits.max_result_bytes_per_session). Guarded by `_state`.
         self._result_bytes = 0
+        self._opaque_chars = 0  # of the results given to the model: text no check can read (opaque_chars)
         self._negotiated_version: str | None = None
         # For the "protocol" audit records: the client's name and version (audit_chain.peer_info),
         # and how many such records were written. Guarded by `_state`.
@@ -2747,6 +2752,10 @@ class Proxy:
         decision = self._firewall.check_call(tool, arguments, defer_ask=bool(self._approvers))
         if decision.pending:
             return self._hold_for_approval(message, decision, tool, arguments, label)
+        if decision.allowed and message.get("method") == "tools/call":
+            released = self._released_result(message, tool, arguments, label, decision)
+            if released is not None:
+                return released
         return self._forward_or_refuse(message, decision, label)
 
     def _forward_or_refuse(self, message: JsonObject, decision: Decision, label: str) -> _Outcome:
@@ -3159,7 +3168,7 @@ class Proxy:
                 self._pending[message["id"]] = _PendingRequest(
                     method, label, marks, call_id, modern, tool, cursor=cursor, deadline=deadline,
                     progress_token=progress_token, wants_logs=wants_logs, trace=protocol.traceparent(message),
-                    arguments=arguments,
+                    arguments=arguments, kept_call=self._call_to_keep(message),
                 )
                 self._index_request_scope(message["id"], progress_token, wants_logs)
                 if method == "tools/list":
@@ -4294,6 +4303,8 @@ class Proxy:
         """
         refusal = self._result_size_refusal(pending, member, value)
         if refusal is None:
+            refusal = self._opaque_result_refusal(pending, member, value)
+        if refusal is None:
             refusal = self._result_schema_refusal(pending, member, value)
         if refusal is not None:
             self._report_block(f"blocked {_reply_description(pending)}", refusal)
@@ -4305,6 +4316,8 @@ class Proxy:
         decision = checked.decision
         if not decision.allowed:
             self._report_block(f"blocked {_reply_description(pending)}", decision)
+            if member == "result":
+                decision = self._kept_for_release(pending, value, decision)
         else:
             if decision.redacted:
                 self._report(f"replaced what looks like a secret ({', '.join(decision.redacted)}) in "
@@ -4320,6 +4333,87 @@ class Proxy:
                 content = _with_notice(content, decision.notice)
             return {"jsonrpc": "2.0", "id": msg_id, member: content}
         return _refusal_reply(pending.method, msg_id, decision.public_reason, pending.modern)
+
+    # ---- a withheld result kept for a person to release (approvals.keep_withheld_results) ----------------
+
+    @property
+    def _home(self) -> Any:
+        """agent-sentinel's own folder, where the kept results are; None when it cannot be told."""
+        try:
+            return home.home_folder()
+        except Exception:
+            return None
+
+    def _call_to_keep(self, message: JsonObject) -> tuple[dict[str, Any], str] | None:
+        """The arguments and the whole SHA-256 of a tools/call whose result is kept if it is withheld; None
+        for any other request, and where the policy does not ask for it."""
+        params = message.get("params")
+        if (not self._firewall.policy.keep_withheld_results or message.get("method") != "tools/call"
+                or not isinstance(params, dict) or not isinstance(params.get("name"), str)):
+            return None
+        arguments = params.get("arguments")
+        arguments = arguments if isinstance(arguments, dict) else {}
+        try:
+            return arguments, session_limits.call_sha256(params["name"], arguments)
+        except Exception:  # a call that cannot be written as one text: nothing is kept for it
+            return None
+
+    def _kept_for_release(self, pending: _PendingRequest, value: Any, decision: Decision) -> Decision:
+        """Keep a tools/call result that was just withheld, and say so in what the agent is told; the decision
+        as it was when nothing was kept."""
+        if pending.kept_call is None or pending.tool is None or self._home is None:
+            return decision
+        arguments, digest = pending.kept_call
+        code = withheld_results.keep(
+            self._home, server=self._firewall.server_name or "", tool=pending.tool, call_sha256=digest,
+            arguments=arguments, result=value, rule=decision.rule or "", reason=decision.reason,
+            ref=decision.ref or "")
+        if code is None:
+            return decision
+        shown = withheld_results.shown_code(code)
+        self._firewall.note(pending.label, f"the withheld result was kept for a person to release (code {shown})",
+                            event="result", call_id=pending.call_id)
+        return dataclasses.replace(
+            decision, public_reason=f"{decision.public_reason}; what the tool returned was kept: a person can read "
+                                    f"it and release it by running agent-sentinel release {shown} in a terminal, "
+                                    "and the same call made again is then answered from it without the tool "
+                                    "running a second time")
+
+    def _released_result(self, message: JsonObject, tool: str, arguments: JsonObject, label: str,
+                         decision: Decision) -> _Outcome | None:
+        """Answer a tools/call the policy allowed from a kept result a person released for exactly this call
+        (withheld_results.take); None when there is none, and the call goes to the server as any other.
+
+        The kept result is given as the server sent it, with a first text item that says where it comes
+        from. It is not checked again: the person who read it released it. The call's flow marks are set as
+        for any delivered result.
+        """
+        if not self._firewall.policy.keep_withheld_results or self._home is None or "id" not in message:
+            return None
+        try:
+            digest = session_limits.call_sha256(tool, arguments)
+        except Exception:
+            return None
+        kept = withheld_results.take(self._home, server=self._firewall.server_name or "", tool=tool,
+                                     call_sha256=digest)
+        if kept is None:
+            return None
+        shown = withheld_results.shown_code(kept.code)
+        marks = self._marks_of(message)
+        try:
+            self._firewall.mark_delivered(label, marks, channel="result", server_marks=True)
+        except SessionStateError as exc:
+            refusal = self._firewall.withhold(label, exc, call_id=decision.call_id)
+            return self._refused(message, refusal)
+        self._firewall.note(label, f"answered from the kept result a person released (code {shown}, first "
+                                   f"withheld by {kept.rule or 'a rule'}): the call was not sent to the server",
+                            event="result", call_id=decision.call_id)
+        self._report(f"answered {_request_description(message)} from the kept result a person released "
+                     f"(code {shown}); the server was not called")
+        notice = (f"agent-sentinel: this result was withheld when the tool ran (rule {kept.rule or 'unknown'}) and "
+                  f"released by a person with the code {shown}. It is given as the tool returned it then; the "
+                  "tool was not run again.")
+        return _Outcome(to_client={"jsonrpc": "2.0", "id": message["id"], "result": _with_notice(kept.result, notice)})
 
     def _result_size_refusal(self, pending: _PendingRequest, member: str, value: Any) -> Decision | None:
         """Withhold a result larger than limits.max_result_bytes, or one that takes the results of this run past
@@ -4363,6 +4457,36 @@ class Proxy:
         if not decision.allowed:
             with self._state:
                 self._result_bytes -= size
+            return decision
+        return None
+
+    def _opaque_result_refusal(self, pending: _PendingRequest, member: str, value: Any) -> Decision | None:
+        """Withhold a result that takes the text no check can read, in the results of this run, past
+        limits.max_opaque_result_bytes_per_session; the refusal, or None.
+
+        Counted: the characters of long encoded runs in the result's texts (textutil.opaque_chars), not the
+        data of a picture or a sound, which the content's own type names. A result this limit withholds is
+        not counted; one monitor mode lets past it is.
+        """
+        budget = self._firewall.policy.max_opaque_result_bytes_per_session
+        if budget is None or member != "result" or pending.method not in _RESULT_METHODS:
+            return None
+        size = opaque_chars(value)
+        if size == 0:
+            return None
+        with self._state:
+            given = self._opaque_chars
+            self._opaque_chars = given + size
+        if given + size <= budget:
+            return None
+        reason = (f"the results given to the model in this run of the proxy would hold {given + size} characters "
+                  f"of text that no check can read (long encoded runs), more than the {budget} that "
+                  f"{OPAQUE_RESULT_BYTES_LIMIT} allows; this one, with {size} of them, was withheld")
+        decision = self._firewall.block(pending.label, reason, event="result", public_reason=_RESULT_BUDGET_REFUSAL,
+                                        rule=OPAQUE_RESULT_BYTES_LIMIT, call_id=pending.call_id)
+        if not decision.allowed:
+            with self._state:
+                self._opaque_chars -= size
             return decision
         return None
 

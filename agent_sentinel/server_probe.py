@@ -89,6 +89,46 @@ SUGGESTED_BY = (
 )
 MAX_PARAMETERS_KEPT = 64
 MAX_PARAMETER_NAME_CHARS = 64
+# Where a tool's definition says little about what it takes, as `inspect --schema-notes` shows it. Another
+# scanner scores the same things as a tool's "readiness" (Cisco's mcp-scanner, HEUR-009, -011 and -012 of its
+# readiness analyzer, as a research pass relayed them on 2026-12-23): a description too short to tell what
+# the tool does, parameters none of which is required, and parameters with no bound of any kind. None of
+# them is a fault of the server's: most tools in use have at least one. They say how much of a call the
+# schema checks of a policy ("schema_checks") can hold the tool to, and where a rule of your own has to.
+MIN_DESCRIPTION_CHARS = 20
+SCHEMA_BOUNDS = ("pattern", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+                 "enum", "const", "format", "minItems", "maxItems", "maxProperties")
+BOUNDED_TYPES = frozenset({"boolean", "null"})  # a value of these can hold nothing more than the type says
+MAX_PROPERTIES_JUDGED = 200
+
+
+def loose_schema(description: Any, schema: Any) -> tuple[str, ...]:
+    """What a tool's description and input schema leave open, each in a few words; () when nothing of this
+    list does. Told from the definition as the server sent it, its top-level parameters only."""
+    notes: list[str] = []
+    if not isinstance(description, str) or len(description.strip()) < MIN_DESCRIPTION_CHARS:
+        notes.append("its description says next to nothing" if isinstance(description, str) and description.strip()
+                     else "it has no description")
+    if not isinstance(schema, dict):
+        return (*notes, "it has no input schema")
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        if schema.get("additionalProperties") is not False:
+            notes.append("its schema names no parameter and does not refuse others, so a call may hold anything")
+        return tuple(notes)
+    required = schema.get("required")
+    if not isinstance(required, list) or not required:
+        notes.append("none of its parameters is required")
+    judged = list(properties.values())[:MAX_PROPERTIES_JUDGED]
+    unbounded = sum(1 for value in judged if not isinstance(value, dict)
+                    or (value.get("type") not in BOUNDED_TYPES and not any(key in value for key in SCHEMA_BOUNDS)
+                        and not any(key in value for key in ("$ref", "anyOf", "oneOf", "allOf"))))
+    if unbounded * 2 >= len(judged):
+        notes.append(f"{unbounded} of its {len(judged)} parameters have no bound (a pattern, a length, a range, a "
+                     "list of values)")
+    if schema.get("additionalProperties") is True:
+        notes.append("it takes parameters its schema does not name")
+    return tuple(notes)
 # The other lists every_list reads: (the result member and the pins section, the method, the capability).
 OTHER_LISTS = (("prompts", "prompts/list", "prompts"), ("resourceTemplates", "resources/templates/list", "resources"))
 # The events and actions of the audit records that say why the proxy removed something.
@@ -110,6 +150,7 @@ class ListedTool:
     hints: dict[str, bool] = field(default_factory=dict)  # the server's annotations: claims, not facts
     description: str = ""  # shortened to MAX_DESCRIPTION_CHARS
     parameters: tuple[str, ...] = ()  # the names of its input schema's properties, the first of them
+    schema_notes: tuple[str, ...] = ()  # where its definition says little of what it takes (loose_schema)
 
     def suggests(self) -> list[tuple[str, str]]:
         """What the tool's parameters suggest it takes, by their names (SUGGESTED_BY): (what, the parameter)."""
@@ -394,6 +435,7 @@ def _add_page(result: ProbeResult, raw: Any, delivered: dict[str, Any], reason: 
             parameters=tuple(key for key in list(properties)[:MAX_PARAMETERS_KEPT]
                              if isinstance(key, str) and len(key) <= MAX_PARAMETER_NAME_CHARS)
             if isinstance(properties, dict) else (),
+            schema_notes=loose_schema(description, schema),
         ))
 
 

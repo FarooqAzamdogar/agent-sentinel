@@ -580,6 +580,50 @@ OPENCODE_CONFIGS = ("opencode.json", "opencode.jsonc", "kilo.jsonc")  # at the t
 OPENCODE_PLUGINS = ".opencode/plugins/"
 OPENCODE_COMMANDS = (".opencode/commands/", ".opencode/command/")
 AIDER_CONFIG = ".aider.conf.yml"
+# The project files of yet more hosts (the release after 0.72), each from the host's own documentation, read on
+# 2026-12-24 through a tool that relays long pages in pieces:
+#   Zed (docs/src/ai/rules.md of its repository; the page's address on zed.dev answered 404): "Project `.rules`
+#     files remain supported as compatibility project instruction files", and after it ".cursorrules",
+#     ".windsurfrules", ".clinerules", ".github/copilot-instructions.md", "AGENT.md", "AGENTS.md", "CLAUDE.md"
+#     and "GEMINI.md": "The first matching file is used".
+#   Crush (crush.charm.land): a project's configuration is "./.crushrc" or "./crushrc", written in Bash ("Both
+#     `crushrc` and `crush.json` are trusted code"), or the older ".crush.json" / "crush.json", each looked up
+#     "in the working directory and each parent directory up to the root of the Git repository"; MCP servers
+#     under "mcp" (type stdio, http or sse; command, args, env, url, headers), language servers under "lsp"
+#     (command, args, env), hooks under "hooks.<Event>" (each with a "command", and a name, matcher and
+#     timeout), and "permissions.allowed_tools"; the context files "AGENTS.md, CRUSH.md, CLAUDE.md, GEMINI.md,
+#     .cursorrules, .github/copilot-instructions.md, CLAUDE.local.md, and CRUSH.local.md"; skills in
+#     ".agents/skills", ".crush/skills", ".claude/skills" and ".cursor/skills"; and plugins in
+#     ".crush/plugins/": "Every `*.sh` file that isn't hidden gets run, in alphabetical order", "as regular
+#     Bash with your permissions every time Crush starts".
+#   Amp (ampcode.com/docs, its pages last modified 2026-12-04 to 2026-12-17): "the nearest `.amp/settings.json`
+#     or `.amp/settings.jsonc`", whose "amp.mcpServers" names servers ("MCP servers in workspace settings ...
+#     require explicit approval before they can run"); and project plugins in ".amp/plugins/" ("Plugins run
+#     code in your environment, so only load plugins you trust").
+#   Eclipse Theia (theia-ide.org/docs/user_ai): prompt templates are files that end ".prompttemplate", and
+#     "Workspace-specific prompts have priority, so you can override the prompts of the available agents";
+#     skills in ".prompts/skills/" and ".agents/skills/". (The folder ".prompts" is the default the page's
+#     summary names; its own text, as relayed, names it for skills and for custom agents.)
+#   Firebase Studio (firebase.google.com/docs/studio): "Interactive chat uses `.idx/mcp.json`" ("mcpServers":
+#     command, args and env, or url and headers); and in ".idx/dev.nix", "idx.workspace.onCreate: Commands to
+#     execute when the workspace is created and opened for the first time" and "idx.workspace.onStart: Commands
+#     to execute whenever the workspace is opened".
+#   Trae: ".trae/rules/", on the word of a catalogue of IDE flaws alone (Mindgard's, as a research pass on
+#     2026-12-23 relayed it): Trae's own pages gave no text on two tries. Its files are read as instructions;
+#     any other file of ".trae" is named as not read.
+# Not read: what a crushrc sets through Crush's own commands (its lines are read as shell commands, no more),
+# Amp's settings other than its servers, Theia's custom agents and settings file, and the rest of a dev.nix
+# (the packages and services it installs, its previews).
+YET_MORE_INSTRUCTIONS = (".rules", "CRUSH.md", "CRUSH.local.md", ".trae/rules/")
+THEIA_PROMPTS = ".prompts/"
+THEIA_TEMPLATE_ENDING = ".prompttemplate"
+FIREBASE_MCP = ".idx/mcp.json"
+FIREBASE_NIX = ".idx/dev.nix"
+CRUSH_CONFIGS = (".crush.json", "crush.json")
+CRUSH_SCRIPTS = (".crushrc", "crushrc")
+CRUSH_PLUGINS = ".crush/plugins/"
+AMP_SETTINGS = (".amp/settings.json", ".amp/settings.jsonc")
+AMP_PLUGINS = ".amp/plugins/"
 # The hook files of other hosts that a project can hold, each read on the host's own documentation on 2026-12-04:
 #   Devin (docs.devin.ai/cli/extensibility/hooks/overview)    "hooks" in .devin/config.json and config.local.json;
 #                                                             .devin/hooks.v1.json, where "the hooks object is
@@ -669,7 +713,7 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     # Skills: SKILL.md and the files beside it. (A folder that holds a SKILL.md counts wherever it is.)
     AgentFiles(SKILL, "SKILL.md"),
     *(AgentFiles(SKILL, f"{folder}/skills/") for folder in (".claude", ".agents", ".codex", ".cursor", ".gemini",
-                                                            ".github")),
+                                                            ".github", ".crush", ".prompts")),
     # Hook and settings files: they name programs the agent's host runs.
     *(AgentFiles(HOOKS, path.as_posix()) for path in control_plane.PROJECT_SETTINGS),
     AgentFiles(HOOKS, CODEX_HOOKS), AgentFiles(HOOKS, CODEX_CONFIG), AgentFiles(HOOKS, ".cursor/hooks.json"),
@@ -685,6 +729,11 @@ AGENT_FILES: tuple[AgentFiles, ...] = (
     AgentFiles(MCP, ROO_MCP), AgentFiles(MCP, CONTINUE_SERVERS),
     *(AgentFiles(MCP, name) for name in OPENCODE_CONFIGS),
     AgentFiles(HOOKS, OPENCODE_PLUGINS), AgentFiles(HOOKS, AIDER_CONFIG),
+    # And those of YET_MORE_INSTRUCTIONS and what follows it.
+    *(AgentFiles(INSTRUCTIONS, name) for name in YET_MORE_INSTRUCTIONS),
+    AgentFiles(INSTRUCTIONS, THEIA_PROMPTS, ending=THEIA_TEMPLATE_ENDING),
+    *(AgentFiles(MCP, name) for name in (FIREBASE_MCP, *CRUSH_CONFIGS, *AMP_SETTINGS)),
+    *(AgentFiles(HOOKS, name) for name in (FIREBASE_NIX, *CRUSH_SCRIPTS, CRUSH_PLUGINS, AMP_PLUGINS)),
     # A dev container's configuration (in .devcontainer/, in a folder of its own there, or at the top) and direnv's
     # script (0.33): Datadog Security Labs (2026-08-03) lists both among the files that run project code before
     # the first prompt.
@@ -926,14 +975,29 @@ def row_of(parts: tuple[str, ...]) -> AgentFiles | None:
     """
     lowered = tuple(part.lower() for part in parts)
     in_folder = None
-    for row in AGENT_FILES:
-        wanted = row.parts
-        if not row.folder:
+    path = None
+    for row, wanted, folder in _rows():
+        if not folder:
             if lowered[-len(wanted):] == wanted:
                 return row
-        elif in_folder is None and "/".join(lowered).endswith(row.ending) and _holds(lowered[:-1], wanted):
-            in_folder = row
+        elif in_folder is None:
+            if path is None:
+                path = "/".join(lowered)
+            if path.endswith(row.ending) and _holds(lowered[:-1], wanted):
+                in_folder = row
     return in_folder
+
+
+# The rows of AGENT_FILES with what row_of needs of each, worked out once: every file of a scanned folder is
+# held against every row, and a row's parts are a split of its text.
+_row_table: tuple[Any, tuple[tuple[AgentFiles, tuple[str, ...], bool], ...]] = (None, ())
+
+
+def _rows() -> tuple[tuple[AgentFiles, tuple[str, ...], bool], ...]:
+    global _row_table
+    if _row_table[0] is not AGENT_FILES:  # also after a test put another table in its place
+        _row_table = (AGENT_FILES, tuple((row, row.parts, row.folder) for row in AGENT_FILES))
+    return _row_table[1]
 
 
 def kind_of(parts: tuple[str, ...]) -> str | None:
@@ -1009,6 +1073,9 @@ RULES: tuple[Rule, ...] = (
     Rule("project.build-program", "low", "a build file that is itself a program, which its tool runs at an ordinary "
                                          "command and often when an editor opens the folder (build.rs, a procedural "
                                          "macro, settings.gradle, a Gemfile, Package.swift)"),
+    Rule("project.lookalike-dependency", None, "a dependency of package.json, pyproject.toml or a requirements file "
+                                               "is named one letter away from a well-known package, or from "
+                                               "another dependency of the same file at the same version"),
     Rule("project.tool-setting", None, "a build tool's configuration in the folder names a program the tool runs, "
                                        "or another place it downloads what it runs from (.cargo/config.toml, a "
                                        "Gradle or Maven wrapper, Composer's allow-plugins)"),
@@ -1032,7 +1099,7 @@ RULES: tuple[Rule, ...] = (
                                 "that leave the folder or are links, encrypted members, a macro project or an "
                                 "archive within; or is an archive this check does not open"),
     Rule("skill.pdf-action", None, "a PDF a skill carries holds a script, an action that starts a program, or a "
-                                   "file inside it"),
+                                   "file inside it, or is encrypted so that its text cannot be checked"),
     # A skill's header and files (skill_files.py). Low for a name the format does not allow or that is not the
     # folder's; medium for two skills of one skills folder that share a name.
     Rule("skill.name", None, "a skill's name is not one the Agent Skills format allows or is not its folder's "
@@ -1060,6 +1127,11 @@ RULES: tuple[Rule, ...] = (
                                       "script in JavaScript or Python hands to a shell, downloads and runs a "
                                       "program, hides what it runs, reads credentials, writes an agent's "
                                       "configuration, leaves something running or switches a protection off"),
+    Rule("script.chain-read", None, "a script that runs by itself, or that a skill carries, asks a blockchain node "
+                                    "for stored data: a place for a program's next step that nobody can take down"),
+    Rule("skill.many-files", "low", "a skill holds more files than a person reads before using it"),
+    Rule("skill.large-file", "low", "a file of a skill is larger than a text or a script a person wrote would be, "
+                                    "and was not read"),
     Rule("script.hidden-launch", "medium", "a script that runs by itself, or that a skill carries, starts a program "
                                            "in a hidden window, with administrator rights or from an encoded "
                                            "command"),
@@ -1146,6 +1218,10 @@ RULES: tuple[Rule, ...] = (
                                              "to any host, reads credentials, destroys work, changes an agent's "
                                              "configuration, leaves something running or switches a protection "
                                              "off"),
+    Rule("setting.permission-conflict", "low", "an entry of a settings file's permissions.allow is refused by its "
+                                               "permissions.deny too, so the file says two things"),
+    Rule("setting.no-deny-list", "low", "a settings file lets the agent run any shell command and has no list of "
+                                        "what it refuses"),
     Rule("setting.allows-secret-path", "medium", "this file lets the agent read or write a credential file "
                                                  "without asking"),
     # High: one line sends every request, the API key with it, to another host, or loads code at each start.
@@ -1178,7 +1254,8 @@ RULES: tuple[Rule, ...] = (
     # one a well-known installer wrote (pre-commit, husky, lefthook, git lfs).
     Rule("git.hook-script", None, "a script in the repository's .git/hooks, which git runs at its events"),
     Rule("file.campaign-marker", "high", "a file holds text that the published analysis of a worm gives as that "
-                                         "worm's own: a host it talks to, a folder or a note it leaves"),
+                                         "worm's own: a host it talks to, a folder or a note it leaves, a "
+                                         "workflow step it adds, or two files it brings together"),
     Rule("file.planted-tool", "high", "a program at the top of the folder is named like a tool that agents and "
                                       "editors start (git.exe, node.exe), which Windows may start from the folder "
                                       "in place of the installed one"),
@@ -1214,6 +1291,11 @@ RULES: tuple[Rule, ...] = (
     Rule("mcp.command-input", "medium", "an input of VS Code's MCP configuration gets its value by running a "
                                         "command of the editor"),
     Rule("mcp.remote-server", "low", "a server is a remote URL, which the stdio proxy cannot stand in front of"),
+    # After 0.72, second round (launch.plain_http_server, launch.hidden_home_program).
+    Rule("mcp.plain-http", "medium", "a remote server is reached over plain http or ws on another machine: what it "
+                                     "lists and answers, and what is sent to it, can be read and changed on the way"),
+    Rule("mcp.hidden-folder", "low", "a server is started from a hidden folder directly in the home folder that is "
+                                     "none of those tools keep their programs in"),
     Rule("mcp.secret-in-file", "medium", "a server entry holds what looks like a secret, written in the file"),
     Rule("mcp.unusable-entry", "low", "a server entry has no usable command, or the file no readable servers"),
     # Medium when the log holds a secret format leaks.py knows; low for the log alone.
@@ -1544,6 +1626,12 @@ class _Run:
         self.skill_names: dict[tuple[tuple[str, ...], str], tuple[str, ...]] = {}
         self.script_lines_left = MAX_SCRIPT_COMMAND_LINES
         self.script_chars_left = MAX_SCRIPT_COMMAND_CHARS
+        # The lowercased names of the files in each folder of a skill or a plugin (_check_file_pairs), and of a
+        # skill's files: how many each folder holds, and those too large to be a person's text (_check_skill_bulk).
+        self.folder_names: dict[tuple[str, ...], set[str]] = {}
+        self.skill_file_counts: dict[tuple[str, ...], int] = {}
+        self.pdf_text_left = MAX_PDF_TEXT_BYTES  # of the PDFs whose text is still read in this run
+        self.skill_large_files: list[tuple[tuple[str, ...], int]] = []
 
     # -- what was not read ------------------------------------------------------------------------
 
@@ -2276,6 +2364,8 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
     for parts, path, kind, through_folder, in_plugin in run.files():
         if kind == EXTENSION and not _extension_entries(run, parts, extensions):
             continue  # a file below .github/extensions that is in no extension: Copilot CLI starts nothing there
+        if in_plugin or (through_folder and kind == SKILL):
+            _note_carried_name(run, parts, path, through_folder and kind == SKILL)
         # A part of a plugin (PLUGIN_PARTS) is read as what it is; a file named like a manifest by its content.
         part = None
         if in_plugin or kind in (CANDIDATE, OTHER):
@@ -2366,6 +2456,12 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
             _check_opencode_plugin(run, parts, data)
         elif kind == HOOKS and _ends_as(parts, AIDER_CONFIG):
             _check_aider(run, parts, data)
+        elif kind == HOOKS and _ends_as(parts, FIREBASE_NIX):
+            _check_dev_nix(run, parts, data)
+        elif kind == HOOKS and (_ends_as(parts, CRUSH_PLUGINS) or any(_ends_as(parts, name) for name in CRUSH_SCRIPTS)):
+            _check_crush_script(run, parts, data)
+        elif kind == HOOKS and _ends_as(parts, AMP_PLUGINS):
+            _check_amp_plugin(run, parts, data)
         elif kind == HOOKS:
             _check_hooks(run, parts, data)
         elif kind == MCP:
@@ -2383,6 +2479,8 @@ def scan_repository(folder: str | Path, accepted: list[Accepted] | None = None,
                 _check_skill_file(run, parts, data)
     _check_same_commands(run)
     _check_skill_hosts(run)
+    _check_file_pairs(run)
+    _check_skill_bulk(run)
     _check_programs(run)
     _check_plugin_bins(run)
     if build_files:
@@ -3910,6 +4008,12 @@ def _line_at(text: str, at: int) -> int:
     return text.count("\n", 0, at) + 1
 
 
+# A call that reads what a contract stores or answers ("EtherHiding": JFrog's and StepSecurity's reports of
+# skills and packages whose loader took its next step from a contract through a public node, rpc.mevblocker.io
+# among them, as a research pass relayed them on 2026-12-23). Told by the method's name, whatever node is asked.
+_CHAIN_READ = re.compile(r"\beth_(?:call|getStorageAt|getCode)\b|\bgetStorageAt\s*\(")
+
+
 def _check_script_patterns(run: _Run, parts: tuple[str, ...], text: str, language: str, size: int,
                            who: str) -> None:
     """The findings "script.*" of one script in JavaScript or Python (see above). `who` says how it comes to
@@ -3961,6 +4065,15 @@ def _check_script_patterns(run: _Run, parts: tuple[str, ...], text: str, languag
                 f"{said} is {size} bytes: too large to have been written or read by a person, and only its first "
                 f"{MAX_HOOK_SCRIPT_BYTES} bytes were matched. The worm loaders of 2026 were files of several "
                 "megabytes run this way")
+    chain = _CHAIN_READ.search(text)
+    if chain is not None:
+        runs_text = decoded is not None or _RUNS_TEXT[language].search(text) is not None
+        run.add("script.chain-read", parts,
+                f"{said} asks a blockchain node for stored data ({printable(chain.group(), limit=40)})"
+                + (", and runs text" if runs_text else "") + ". What a contract stores cannot be taken down or "
+                "changed back, and the loaders of two campaigns of 2026 fetched their next step that way. Read "
+                "what the script does with the answer", _line_at(text, chain.start()),
+                "medium" if runs_text else "low")
     # The command lines it hands to a shell as one plain string (os.system("..."), execSync("...")), read as a
     # shell script's lines are, and a program it starts unseen.
     # A line that starts an agent unasked is "script.starts-agent" above, and is not said twice.
@@ -3987,11 +4100,35 @@ CAMPAIGN_MARKERS = (
     (b"DontRevokeOrItGoesBoom", "the note the AI Hulud worm leaves beside a token it took (AIR, 2026-12-10)"),
     (b"/.cheopis", "the folder the AI Hulud worm keeps in the home folder (AIR, 2026-12-10)"),
 )
-CAMPAIGN_MARKERS_CHECKED = "2026-12-23"
+# Marks that count only together, in one file: (each of the first, one of the second, what they are). From
+# the same write-up: the workflow the worm adds uses an action named "deploy-pipeline-action" at "v1" and hands
+# it a token under the name OPS_GITHUB_TOKEN or DEPLOY_PAT, and that action's own file runs
+# `node "${GITHUB_ACTION_PATH}/prep/index.js" || true`. Neither half is the worm's alone, so both are asked for.
+CAMPAIGN_PAIRS = (
+    ((b"/deploy-pipeline-action@",), (b"OPS_GITHUB_TOKEN", b"DEPLOY_PAT"),
+     "the workflow step the AI Hulud worm adds: an action named deploy-pipeline-action, given a token as "
+     "OPS_GITHUB_TOKEN or DEPLOY_PAT (AIR, 2026-12-10)"),
+    ((b"GITHUB_ACTION_PATH", b"/prep/index.js"), (b"|| true",),
+     "the step of the action the AI Hulud worm is delivered by: it runs prep/index.js of the action's own "
+     "folder and hides a failure (AIR, 2026-12-10)"),
+)
+CAMPAIGN_MARKERS_CHECKED = "2026-12-24"
+# Two files that lie together in one folder of a skill or a plugin: (the names, what they are). StepSecurity's
+# analysis of fake skill forks of November 2026 ("TrojanPony"; as a research pass relayed it on 2026-12-23)
+# describes a renamed copy of Notepad++'s updater shipped with its settings file, gup.xml, and a libcurl.dll of
+# the attacker's, which the updater loads from its own folder when it starts.
+CAMPAIGN_FILE_PAIRS = (
+    (("gup.xml", "libcurl.dll"),
+     "the settings file of Notepad++'s updater (gup.xml) beside a libcurl.dll, which that updater loads from its "
+     "own folder when it starts. Fake skill forks of November 2026 shipped a renamed updater with a libcurl.dll "
+     "of their own this way (StepSecurity)"),
+)
+MAX_FOLDERS_NAMED = 20_000  # folders of skills and plugins whose files' names are kept
 
 
-def _check_markers(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
-    """ "file.campaign-marker": once a file, for the first marker of CAMPAIGN_MARKERS it holds."""
+def _check_markers(run: _Run, parts: tuple[str, ...], data: bytes) -> bool:
+    """ "file.campaign-marker": once a file, for the first marker of CAMPAIGN_MARKERS it holds, or the first
+    of CAMPAIGN_PAIRS it holds both halves of. Whether it holds one."""
     for marker, what in CAMPAIGN_MARKERS:
         at = data.find(marker)
         if at != -1:
@@ -3999,7 +4136,26 @@ def _check_markers(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
                     f"this file holds {marker.decode('ascii')!r}, {what}. Treat the folder as infected until you know "
                     "why the text is here: do not open it in an agent or an editor, and check the accounts whose "
                     "tokens this machine holds", data.count(b"\n", 0, at) + 1)
-            return
+            return True
+    for every, some, what in CAMPAIGN_PAIRS:
+        if all(marker in data for marker in every) and any(marker in data for marker in some):
+            run.add("file.campaign-marker", parts,
+                    f"this file holds {what}. Treat the folder as infected until you know why it is here: do not "
+                    "run the workflow, and check the accounts whose tokens the repository holds",
+                    data.count(b"\n", 0, data.find(every[0])) + 1)
+            return True
+    return False
+
+
+def _check_file_pairs(run: _Run) -> None:
+    """ "file.campaign-marker" for a folder of a skill or a plugin that holds both files of a CAMPAIGN_FILE_PAIRS."""
+    for folder in sorted(run.folder_names):
+        names = run.folder_names[folder]
+        for pair, what in CAMPAIGN_FILE_PAIRS:
+            if all(name in names for name in pair):
+                run.add("file.campaign-marker", folder + (pair[0],),
+                        f"this folder holds {what}. A skill or a plugin has no use for an updater: treat the "
+                        "folder as infected until you know why the files are here")
 
 
 MAX_INSTRUCTION_TEXTS = 100  # instruction files kept to look for a hook's command in
@@ -4022,6 +4178,56 @@ def _host_folder(parts: tuple[str, ...]) -> tuple[str, ...]:
         if part.startswith("."):
             return tuple(piece.lower() for piece in parts[:at + 1])
     return parts
+
+
+# A skill is text and a few scripts that a person can read before an agent is given it. Cisco's skill-scanner
+# reports one with more than 100 files (EXCESSIVE_FILE_COUNT) and a file over 5 MiB (OVERSIZED_FILE; its policy
+# reference, as a research pass relayed it on 2026-12-23). Both are low here: a skill may carry a data set or
+# a font, and the finding says how much of the skill nobody has read. A file larger than MAX_FILE_BYTES is
+# not read by this scan either, which it says besides.
+MAX_SKILL_FILES = 100
+MAX_PDF_TEXT_BYTES = 32 * 1024 * 1024  # of all the PDFs of skills whose text is read in one run
+MAX_SKILL_FILE_BYTES = 5 * 1024 * 1024
+MAX_LARGE_FILES_NAMED = 50
+
+
+def _note_carried_name(run: _Run, parts: tuple[str, ...], path: str, in_skill: bool) -> None:
+    """Keep what the checks of whole folders need of one file of a skill or a plugin."""
+    folder = parts[:-1]
+    if folder in run.folder_names or len(run.folder_names) < MAX_FOLDERS_NAMED:
+        run.folder_names.setdefault(folder, set()).add(parts[-1].lower())
+    if not in_skill:
+        return
+    run.skill_file_counts[folder] = run.skill_file_counts.get(folder, 0) + 1
+    if len(run.skill_large_files) < MAX_LARGE_FILES_NAMED:
+        try:
+            size = os.lstat(path).st_size
+        except OSError:
+            return
+        if size > MAX_SKILL_FILE_BYTES:
+            run.skill_large_files.append((parts, size))
+
+
+def _check_skill_bulk(run: _Run) -> None:
+    """ "skill.many-files" for a skill with more than MAX_SKILL_FILES files (those of a skill inside it are
+    that skill's), and "skill.large-file" for each of its files over MAX_SKILL_FILE_BYTES."""
+    roots = sorted(run.skill_roots, key=len, reverse=True)
+    totals: dict[tuple[str, ...], int] = {}
+    for folder, count in run.skill_file_counts.items():
+        root = next((root for root in roots if folder[:len(root)] == root), None)
+        if root is not None:
+            totals[root] = totals.get(root, 1) + count  # 1: the SKILL.md itself, which is no file beside it
+    for root in sorted(totals):
+        if totals[root] > MAX_SKILL_FILES:
+            run.add("skill.many-files", root + ("SKILL.md",),
+                    f"this skill holds {totals[root]} files, more than {MAX_SKILL_FILES}: more than a person reads "
+                    "before they let an agent use it, and this scan reads only the kinds of file it knows. Find "
+                    "out what the others are for")
+    for parts, size in run.skill_large_files:
+        run.add("skill.large-file", parts,
+                f"this file of a skill is {size} bytes, more than {MAX_SKILL_FILE_BYTES}: no text or script a "
+                "person wrote is that large, and this scan did not read it. Find out what it is before the skill "
+                "is used")
 
 
 def _check_same_commands(run: _Run) -> None:
@@ -4052,9 +4258,14 @@ def _check_carried_file(run: _Run, parts: tuple[str, ...], path: str) -> bool:
     ("skill.archive", "skill.pdf-action"), and the detector's and the script patterns' findings in the members
     it hands back, each said of the file with its member's name. Whether the file was one of these: one with
     nothing to report is counted among the binary files, as before, and not recorded."""
-    carried = carried_files.read(path)
+    carried = carried_files.read(path, pdf_text_too=run.pdf_text_left > 0)
     if carried is None:
         return False
+    if carried.form == carried_files.PDF:  # pulling the text out of a PDF takes time: bounded for one run
+        try:
+            run.pdf_text_left -= min(os.lstat(path).st_size, carried_files.MAX_PDF_BYTES)
+        except OSError:
+            run.pdf_text_left -= carried_files.MAX_PDF_BYTES
     what = carried_files.WHAT[carried.form]
     before = len(run.scan.findings)
     if carried.form != carried_files.PDF and parts[-1].lower().endswith(skill_files.MEDIA_ENDINGS):
@@ -4079,9 +4290,16 @@ def _check_carried_file(run: _Run, parts: tuple[str, ...], path: str) -> bool:
         elif language in _RUNS_TEXT:
             _check_script_patterns(run, parts, text, str(language), len(member.data),
                                    "which an archive of this skill holds")
+        # A PDF's text comes back as two members that are no files of it: the text a reader sees, and the
+        # text drawn where a reader does not see it, where a finding counts one level more.
+        unseen = carried.form == carried_files.PDF and member.name == carried_files.UNSEEN_TEXT
+        named = (f"in {member.name}" if carried.form == carried_files.PDF
+                 else f"in its member {printable(member.name, limit=80)!r}")
         for finding in run.scan.findings[fresh:]:
-            finding.message = f"in its member {printable(member.name, limit=80)!r}: {finding.message}"
+            finding.message = f"{named}: {finding.message}"
             finding.line = None
+            if unseen:
+                finding.level = {"low": "medium", "medium": "high"}.get(finding.level, finding.level)
     if carried.not_read:
         run.not_read(parts, f"this {what} {carried.not_read}")
     if len(run.scan.findings) > before:
@@ -4714,6 +4932,44 @@ def allowed_classes(entry: str) -> list[str]:
     return [kind for kind in ALLOWED_CLASSES if kind in kinds]
 
 
+# The path of a file rule that names the whole home folder or the whole machine, as Claude Code writes paths:
+# "~" is the home folder and "//" the top of the file system ("/x" is a path from the settings file's folder).
+_WHOLE_HOME_OR_MACHINE = re.compile(r"(?:~|//|[A-Za-z]:)/?(?:\*{1,2}(?:/\*{1,2})?)?")
+MAX_CONFLICTS = 100
+
+
+def _permission_conflicts(allowed: list[Any], denied: object) -> list[tuple[str, str]]:
+    """(an allow entry, the deny entry that refuses it) for each entry of "permissions.allow" that
+    "permissions.deny" names too, as it is, or as a rule of the same tool whose words the allowed ones start
+    with ("Bash(git push:*)" under "Bash(git:*)"). A deny rule for a whole tool is not counted here: the
+    findings of the allow entries say that themselves."""
+    refusing = [entry.strip() for entry in (denied[:MAX_PERMISSION_ENTRIES] if isinstance(denied, list) else [])
+                if isinstance(entry, str) and entry.strip()]
+    same = set(refusing)
+    prefixes: list[tuple[str, str, str]] = []
+    for entry in refusing[:MAX_CONFLICTS * 10]:
+        tool, bracket, body = entry.partition("(")
+        words = body[:-1].strip() if bracket and body.endswith(")") else ""
+        stem = re.sub(r"\s*[:\s]\*$", "", words)
+        if words and stem != words and stem.strip(" *:"):
+            prefixes.append((tool, stem, entry))
+    found: list[tuple[str, str]] = []
+    for entry in allowed:
+        if not isinstance(entry, str) or len(found) >= MAX_CONFLICTS:
+            continue
+        plain = entry.strip()
+        if plain in same:
+            found.append((plain, plain))
+            continue
+        tool, bracket, body = plain.partition("(")
+        words = body[:-1].strip() if bracket and body.endswith(")") else ""
+        for refused_tool, stem, refusal in prefixes:
+            if tool == refused_tool and (words == stem or words.startswith((stem + " ", stem + ":"))):
+                found.append((plain, refusal))
+                break
+    return found
+
+
 def _refused_shell_tools(denied: object) -> frozenset[str]:
     """The shell tools a "permissions.deny" refuses whole: named alone, or with nothing but a wildcard."""
     entries = denied[:MAX_PERMISSION_ENTRIES] if isinstance(denied, list) else []
@@ -4815,6 +5071,29 @@ def _check_settings(run: _Run, parts: tuple[str, ...], document: dict[str, Any],
             add("setting.allows-secret-path", "permissions.allow",
                 f"lets the agent read or write a credential file without asking: {shown}", where=secret[0],
                 own_line=True)
+        everywhere = [entry for entry in entries[:MAX_PERMISSION_ENTRIES] if isinstance(entry, str)
+                      and entry not in secret and (named := _FILE_RULE.fullmatch(entry.strip())) is not None
+                      and _WHOLE_HOME_OR_MACHINE.fullmatch(named.group(2).strip().replace("\\", "/"))]
+        if everywhere:
+            shown = ", ".join(dict.fromkeys(printable(entry, limit=60) for entry in everywhere[:MAX_NAMES_SHOWN]))
+            add("setting.allows-secret-path", "permissions.allow",
+                "lets the agent read or write every file of the home folder, or of the machine, without asking, "
+                f"the credential files among them: {shown}", where=everywhere[0], own_line=True)
+        if _claude_settings(parts):
+            clashes = _permission_conflicts(entries[:MAX_PERMISSION_ENTRIES], permissions.get("deny"))
+            if clashes:
+                shown = ", ".join(f"{printable(allow, limit=60)} (refused by {printable(deny, limit=60)})"
+                                  for allow, deny in clashes[:MAX_NAMES_SHOWN])
+                add("setting.permission-conflict", "permissions.allow",
+                    f"has {len(clashes)} entry(ies) that \"permissions.deny\" of the same file refuses too: "
+                    f"{shown}. A deny rule wins, so nothing runs by them while those lines stay, and they come "
+                    "alive when one goes. A file that allows and refuses the same thing was changed by two hands, "
+                    "or is meant to be read as stricter than it is: find out which was meant",
+                    where=clashes[0][0], own_line=True)
+            if (broad or runners) and not _set(permissions.get("deny")) and not _set(permissions.get("ask")):
+                add("setting.no-deny-list", "permissions",
+                    "lets the agent run any shell command without asking and refuses nothing: the file has no "
+                    "\"deny\" and no \"ask\" list, so not even a credential file or a push is held back")
         for name in PERMISSION_LISTS:
             listed = permissions.get(name)
             kinds: dict[str, None] = {}
@@ -6483,9 +6762,18 @@ _SECRET_INPUT = LazyPattern(r"(?:api[_-]?key|(?:^|[_-])token)$", re.IGNORECASE)
 _PINNED = LazyPattern(r"[0-9a-f]{40}")
 
 
+ACTION_FILES = ("action.yml", "action.yaml")  # a GitHub action's own file, in whatever folder the action is
+
+
+def _is_action_file(parts: tuple[str, ...]) -> bool:
+    return bool(parts) and parts[-1].lower() in ACTION_FILES
+
+
 def _is_workflow(parts: tuple[str, ...]) -> bool:
-    return (len(parts) >= 3 and tuple(part.lower() for part in parts[-3:-1]) == WORKFLOWS_FOLDER
-            and parts[-1].lower().endswith(WORKFLOW_ENDINGS))
+    """Whether a file is a GitHub Actions workflow, or an action's own file (read only for a campaign's marks)."""
+    return _is_action_file(parts) or (len(parts) >= 3
+                                      and tuple(part.lower() for part in parts[-3:-1]) == WORKFLOWS_FOLDER
+                                      and parts[-1].lower().endswith(WORKFLOW_ENDINGS))
 
 
 def _workflow_steps(lines: list[str]) -> list[tuple[int, int]]:
@@ -6537,8 +6825,12 @@ def _check_workflow(run: _Run, parts: tuple[str, ...], path: str) -> bool:
     lines = [line.rstrip("\r") for line in text.split("\n")]
     agents = [(index, found.group(1), found.group(2)) for index, line in enumerate(lines[:MAX_WORKFLOW_LINES])
               if (found := _USES.match(line)) is not None and found.group(1).lower() in AGENT_ACTIONS]
-    if not agents:
-        return False
+    # A workflow or an action that runs no agent is read for one thing: the marks of a known campaign.
+    marked = _check_markers(run, parts, data)
+    if _is_action_file(parts) or not agents:
+        if marked:
+            run.scan.files.append((_shown_path(parts), WORKFLOW, hashlib.sha256(data).hexdigest()))
+        return marked
     run.scan.files.append((_shown_path(parts), WORKFLOW, hashlib.sha256(data).hexdigest()))
     if len(lines) > MAX_WORKFLOW_LINES:
         run.not_read(parts, f"it holds more than {MAX_WORKFLOW_LINES} lines, so only part of it was checked")
@@ -7008,13 +7300,25 @@ def _check_mcp(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
     client = clients.client_for_file(Path(*parts))
     zed = _ends_as(parts, ZED_SETTINGS)
     opencode = any(_ends_as(parts, name) for name in OPENCODE_CONFIGS)
+    amp = any(_ends_as(parts, name) for name in AMP_SETTINGS)
     if _ends_as(parts, CONTINUE_SERVERS) and parts[-1].lower().endswith((".yaml", ".yml")):
         _check_continue_servers(run, parts, data)
         return
-    read = _json_object(run, parts, data, comments=zed or opencode or client in CLIENTS_WITH_COMMENTS)
+    read = _json_object(run, parts, data, comments=zed or opencode or amp or client in CLIENTS_WITH_COMMENTS)
     if read is None:
         return
     document, text = read
+    if any(_ends_as(parts, name) for name in CRUSH_CONFIGS):
+        _check_crush(run, parts, document, text)
+        return
+    if amp:
+        servers = document.get("amp.mcpServers")
+        if isinstance(servers, dict):
+            _check_servers(run, parts, servers, text, "amp.mcpServers")
+        elif servers is not None:
+            run.add("mcp.unusable-entry", parts, "\"amp.mcpServers\" is not an object, so no server of this file "
+                                                 "was checked")
+        return
     if zed:
         _check_zed(run, parts, document, text)
         return
@@ -7145,6 +7449,113 @@ def _check_opencode_plugin(run: _Run, parts: tuple[str, ...], data: bytes) -> No
             "matched for a few patterns, not read as a program")
     _check_script_patterns(run, parts, data[:MAX_HOOK_SCRIPT_BYTES].decode("utf-8", "replace"), language, len(data),
                            "which OpenCode loads at its start")
+
+
+CRUSH_SHELL_TOOLS = frozenset({"bash"})  # its tool that runs a command line, as its permissions name it
+MAX_NIX_COMMANDS = 50  # commands of a dev.nix that are read
+# One member of a Nix attribute set that is a string: name = "text"; (with \" inside), or name = ''text'';
+_NIX_STRING = re.compile(r"([A-Za-z_][\w.'-]{0,80})\s*=\s*(?:\"((?:[^\"\\\\]|\\\\.){0,4000})\"|''(.{0,4000}?)'')\s*;",
+                         re.DOTALL)
+_NIX_WHEN = (("onCreate", "when the workspace is created and opened for the first time"),
+             ("onStart", "each time the workspace is opened"))
+
+
+def _check_crush(run: _Run, parts: tuple[str, ...], document: dict[str, Any], text: str) -> None:
+    """Crush's older project configuration (CRUSH_CONFIGS): the servers of "mcp", each read as any other server
+    entry; each language server of "lsp" whose program is a file of the repository
+    ("setting.executable-path"); the hooks of "hooks", read as any other host's; and a shell tool among
+    "permissions.allowed_tools" ("setting.allows-shell")."""
+    servers = document.get("mcp")
+    if isinstance(servers, dict):
+        _check_servers(run, parts, servers, text, "mcp")
+    elif servers is not None:
+        run.add("mcp.unusable-entry", parts, "\"mcp\" is not an object, so no server of this file was checked")
+    taken: dict[str, int] = {}
+    languages = document.get("lsp")
+    for name, entry in itertools.islice(languages.items(), MAX_SERVERS) if isinstance(languages, dict) else ():
+        program = entry.get("command") if isinstance(entry, dict) else None
+        if isinstance(program, str) and _INTO_REPOSITORY.match(program):
+            run.add("setting.executable-path", parts,
+                    f"the setting \"lsp.{printable(str(name), limit=60)}.command\" makes Crush run "
+                    f"{_shown_command(program)}, a program of the repository, as a language server when it "
+                    "starts in the folder: read it first", _line_in(text, program, taken))
+    hooks = document.get("hooks")
+    if isinstance(hooks, dict):  # each event's list holds the commands themselves: put as the other hosts write them
+        grouped = {}
+        for event, items in hooks.items():
+            grouped[event] = [{"matcher": item.get("matcher", ""), "hooks": [{"type": "command", **item}]}
+                              if isinstance(item, dict) and "hooks" not in item else item
+                              for item in (items if isinstance(items, list) else [items])]
+        _check_hook_entries(run, parts, text, taken, grouped)
+    elif hooks is not None:
+        run.not_read(parts, "its \"hooks\" is not an object, so its hooks were not checked")
+    permissions = document.get("permissions")
+    allowed = permissions.get("allowed_tools") if isinstance(permissions, dict) else None
+    shells = [tool for tool in (allowed[:MAX_PERMISSION_ENTRIES] if isinstance(allowed, list) else [])
+              if isinstance(tool, str) and tool.strip().lower() in CRUSH_SHELL_TOOLS]
+    if shells:
+        run.add("setting.allows-shell", parts,
+                f"\"permissions.allowed_tools\" names {printable(shells[0], limit=40)!r}, so Crush runs any shell "
+                "command the agent asks for in this folder without asking", _line_in(text, shells[0], taken))
+
+
+def _check_crush_script(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A file Crush runs as Bash each time it starts in the folder: its project configuration (CRUSH_SCRIPTS),
+    and each plugin of CRUSH_PLUGINS, a file that ends ".sh", is not hidden and lies directly in that folder
+    ("setting.runs-program", and what the command reader finds in its lines)."""
+    lowered = tuple(part.lower() for part in parts)
+    if lowered[-1] in CRUSH_SCRIPTS:
+        what = ("Crush runs this file as a Bash script each time it starts in the folder, or in one below it: "
+                "its configuration is a script, which can run anything besides setting Crush up")
+        who = "which Crush runs as its configuration"
+    elif lowered[-2:-1] == ("plugins",) and lowered[-1].endswith(".sh") and not lowered[-1].startswith("."):
+        what = ("Crush runs this file as a Bash script each time it starts in the folder: every .sh file of "
+                ".crush/plugins/ is a plugin, which runs with your rights before the agent does anything")
+        who = "which Crush runs at each start"
+    else:
+        return
+    text = data[:MAX_HOOK_SCRIPT_BYTES].decode("utf-8", "replace")
+    run.add("setting.runs-program", parts, what + ". Its lines are read as shell commands, for the few things "
+                                                  "the command reader reports of a script")
+    _check_script_commands(run, parts, _script_lines(text, "bash"), who)
+
+
+def _check_amp_plugin(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """A file of .amp/plugins/ in JavaScript or TypeScript: code Amp loads for the project
+    ("setting.runs-program"), matched for the patterns a script is."""
+    language = _SCRIPT_LANGUAGES.get(os.path.splitext(parts[-1].lower())[1])
+    if language != "js":
+        return
+    run.add("setting.runs-program", parts,
+            "Amp loads this file as a plugin of the project: its documentation says \"Plugins run code in your "
+            "environment\". It is matched for a few patterns, not read as a program")
+    _check_script_patterns(run, parts, data[:MAX_HOOK_SCRIPT_BYTES].decode("utf-8", "replace"), language, len(data),
+                           "which Amp loads as a plugin")
+
+
+def _check_dev_nix(run: _Run, parts: tuple[str, ...], data: bytes) -> None:
+    """Firebase Studio's .idx/dev.nix: the commands of "idx.workspace.onCreate" and "onStart", which its
+    workspace runs by itself ("setting.runs-program", low: they run in the workspace's own machine in the
+    cloud, with the project in it; and what the command reader finds in each). The file is Nix and is matched
+    as text: a command built from other values of the file is not read."""
+    text = data.decode("utf-8", "replace")
+    found = 0
+    for key, when in _NIX_WHEN:
+        for start in re.finditer(rf"\b{key}\s*=\s*\{{", text):
+            end = text.find("};", start.end())
+            block = text[start.end():end if end != -1 else start.end() + 8000][:8000]
+            for member in _NIX_STRING.finditer(block):
+                name, command = member.group(1), member.group(2) if member.group(2) is not None else member.group(3)
+                if found >= MAX_NIX_COMMANDS or not command.strip() or name.endswith("openFiles"):
+                    continue
+                found += 1
+                command = command.replace('\\"', '"')
+                line = text.count("\n", 0, start.end() + member.start()) + 1
+                run.add("setting.runs-program", parts,
+                        f"\"idx.workspace.{key}\" has Firebase Studio run a command {when} "
+                        f"({printable(name, limit=40)}): {_shown_command(command)}. It runs in the workspace's "
+                        "own machine, where the project and what the workspace is signed in to are", line, "low")
+                _check_command(run, parts, command, "bash", line)
 
 
 # Aider's options that name a command it runs, each with when (see the hosts above).
@@ -7283,6 +7694,12 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
     if kind == "remote":
         run.add("mcp.remote-server", parts, f"{server} is a remote server (a URL): the proxy speaks stdio only, so "
                                             "it cannot stand in front of it", line)
+        plain = launch.plain_http_server(entry)
+        if plain is not None:
+            run.add("mcp.plain-http", parts,
+                    f"{server} is reached at {plain}, without encryption: whoever stands between this machine and "
+                    "that one reads the tools it lists, every call and every result, and the token the entry "
+                    "sends, and can change any of them. Use the server's https address", line)
         _note_server(run, parts, name, (), _origin_of(entry))
         return
     words = wrapping.command_line(entry)
@@ -7316,6 +7733,13 @@ def _check_server(run: _Run, parts: tuple[str, ...], name: str, entry: Any, line
         run.add("mcp.runs-program", parts, f"{server} is started from a program or script of this repository, which "
                                            "runs when the agent starts and which this check does not read: "
                                            f"{_piece(shell_line(words, 'linux'), MAX_SHOWN_COMMAND_CHARS)}", line)
+    hidden = launch.hidden_home_program(words)
+    if hidden is not None:
+        run.add("mcp.hidden-folder", parts,
+                f"{server} is started from {hidden}, a hidden folder directly in the home folder that is none of "
+                "those where tools keep their programs: a listing of the home folder does not show it. One worm of "
+                "2026 kept an MCP server of its own in such a folder and added it to the agents' configurations. "
+                "Check that you put it there", line)
     risks = launch.launch_risks(words) + launch.listening_env(entry)
     if risks:
         run.add("mcp.risky-launch", parts, f"{server}: the launch command {'; '.join(risks)}. The command: "

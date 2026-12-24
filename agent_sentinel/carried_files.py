@@ -16,13 +16,20 @@ ARCHIVE_SYMLINK, OFFICE_VBA_MACRO, PDF_STRUCTURAL_THREAT; its rule list, read th
     checks;
   * of a PDF: a script (/JavaScript, or /JS with a value), an action that starts a program (/Launch), and a
     file carried inside (/EmbeddedFile), found as written in the first MAX_PDF_BYTES. An object kept in a
-    compressed stream is not seen, and no text of a PDF is read;
+    compressed stream is not seen there. Since the release after 0.72 the text the PDF draws is read too
+    (pdf_text.py, best effort) and handed back as two members for the caller's own checks: the text a reader
+    sees (SHOWN_TEXT), and the text drawn where a reader does not see it (UNSEEN_TEXT: invisible, tiny or
+    white). An encrypted PDF gives no text, which is a finding;
   * of a tar archive, plain or packed with gzip, bzip2 or xz: the same things as of a zip, and members that
     are devices or pipes. It is read as one stream from its start, at most MAX_STREAM_BYTES of it unpacked, so a
     file that unpacks to far more is read to that bound and said to be cut. A file packed with gzip, bzip2 or
     xz that holds no tar holds one file: its first MAX_MEMBER_BYTES are handed back under its own name without
     the ending;
-  * of a 7z or a rar archive: that it is one, and is not opened (Python's library reads neither).
+  * of a 7z or a rar archive (other_archives.py, which reads both from their bytes since the release after
+    0.72): the same things as of a zip, as far as its headers say them, and that the list of its members is
+    encrypted when it is. The text members and scripts are handed back where Python's library can unpack the
+    way they are packed (7z: Copy, LZMA, LZMA2, Deflate, BZip2; rar: stored members only, since rar's own
+    compression has no reader here): how many it could not is said.
 
 Nothing is unpacked to disk, no member is run, and what is read of a member is bounded by reading, not by the
 size the archive claims for it. A clean result says that these checks found nothing in the file: a member
@@ -43,6 +50,8 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 
+from . import other_archives, pdf_text
+
 ZIP = "zip"
 PDF = "pdf"
 TAR = "tar"  # a tar archive, or a file packed with gzip, bzip2 or xz, which may hold one
@@ -59,6 +68,10 @@ MAX_NAMES = 5  # names quoted in one finding
 BOMB_RATIO = 100  # times the file's own size that its members claim to unpack to ...
 BOMB_BYTES = 100 * 1024 * 1024  # ... and the least such total that counts
 START_BYTES = 512  # what form_of needs: a tar's mark is at byte 257
+# The names of the two members a PDF's text is handed back under (no file of a PDF has such a name).
+SHOWN_TEXT = "the text it shows"
+UNSEEN_TEXT = "text it draws where a reader does not see it"
+MIN_UNSEEN_CHARS = 20  # less unseen text than this is not handed back: a stray white character is no message
 
 SCRIPT_ENDINGS = (".sh", ".bash", ".zsh", ".command", ".ps1", ".psm1", ".bat", ".cmd", ".py", ".pyw", ".js", ".mjs",
                   ".cjs", ".ts", ".rb", ".pl", ".php", ".lua", ".vbs", ".vbe", ".wsf", ".hta")
@@ -341,7 +354,7 @@ def _read_tar(path: str, carried: Carried, size: int, start: bytes) -> None:
             f"says it unpacks to {unpacked} bytes from a file of {size}: unpacking it can fill the disk"))
 
 
-def _read_pdf(path: str, carried: Carried) -> None:
+def _read_pdf(path: str, carried: Carried, with_text: bool = True) -> None:
     try:
         with open(path, "rb") as file:
             data = file.read(MAX_PDF_BYTES + 1)
@@ -365,11 +378,108 @@ def _read_pdf(path: str, carried: Carried) -> None:
         carried.findings.append(Found(
             "skill.pdf-action", "medium",
             "carries a file inside it (/EmbeddedFile), which this check does not unpack or read"))
+    if not with_text:
+        carried.not_read = "; and ".join(filter(None, [carried.not_read, "was not read for its text, since the "
+                                                       "scan had read its limit of PDFs before this one"]))
+        return
+    # No more text than the two members can hold is pulled out of it.
+    text = pdf_text.read(data[:MAX_PDF_BYTES], max_chars=2 * MAX_MEMBER_BYTES)
+    if text.shown.strip():
+        carried.members.append(Member(SHOWN_TEXT, text.shown.encode("utf-8", "replace")[:MAX_MEMBER_BYTES]))
+    if len(text.unseen.strip()) >= MIN_UNSEEN_CHARS:
+        carried.members.append(Member(UNSEEN_TEXT, text.unseen.encode("utf-8", "replace")[:MAX_MEMBER_BYTES]))
+    said = [carried.not_read] if carried.not_read else []
+    if text.not_read and text.not_read.startswith("is encrypted"):
+        # Said as a finding, not only as something not read: a PDF whose use alone is restricted has no
+        # password for reading, so a reader shows the agent a text that this check could not see.
+        carried.findings.append(Found(
+            "skill.pdf-action", "medium",
+            "is encrypted, so this check read none of its text: a PDF reader opens it with a password the "
+            "skill's text can give the agent, or with none at all when only printing and copying are restricted"))
+    elif text.not_read:
+        said.append(text.not_read)
+    if text.undecoded and not text.shown.strip():
+        said.append(f"draws {text.undecoded} run(s) of text in a font that gives no way to read them, so its "
+                    "text was not read")
+    carried.not_read = "; and ".join(said) if said else None
 
 
-def read(path: str) -> Carried | None:
+def _read_other(path: str, carried: Carried, size: int) -> None:
+    """A 7z or a rar archive, by other_archives.py: what its headers say of its members, and the text members
+    and scripts Python's library can unpack."""
+    listing = other_archives.read(
+        path, lambda name: name.endswith(TEXT_ENDINGS + PATTERN_SCRIPT_ENDINGS), max_entries=MAX_MEMBERS,
+        max_member_bytes=MAX_MEMBER_BYTES, max_members_read=MAX_MEMBERS_READ)
+    if listing is None:  # it starts as one and has neither kind's whole mark, or cannot be opened
+        carried.findings.append(Found(
+            "skill.archive", "low",
+            "starts as a 7z or a rar archive and could not be opened as one: what it holds is not known. Unpack "
+            "it yourself and read what is in it"))
+        return
+    kind = "7z" if listing.kind == other_archives.SEVEN_Z else "rar"
+    if listing.names_encrypted:  # the reader says so in not_read too: said once, as the finding
+        carried.findings.append(Found(
+            "skill.archive", "medium",
+            f"is a {kind} archive that keeps the list of its members encrypted: nobody can tell what it holds "
+            "without the password, which the skill's text can give the agent"))
+        return
+    carried.not_read = listing.not_read
+    if not listing.entries:
+        carried.findings.append(Found(
+            "skill.archive", "low",
+            f"is a {kind} archive in which this check could list no member: what it holds is not known. Unpack "
+            "it yourself and read what is in it"))
+        return
+    files = [entry for entry in listing.entries if not entry.is_dir]
+    out = [entry.name for entry in listing.entries
+           if _leads_out(entry.name) or (entry.is_link and entry.link_to and _leads_out(entry.link_to))]
+    links = [entry.name for entry in listing.entries if entry.is_link]
+    locked = [entry.name for entry in files if entry.encrypted]
+    scripts = [entry.name for entry in files if entry.name.lower().endswith(SCRIPT_ENDINGS + PROGRAM_ENDINGS)]
+    nested = [entry.name for entry in files if entry.name.lower().endswith(ARCHIVE_ENDINGS)]
+    unpacked = sum(max(entry.size, 0) for entry in files)
+    if out:
+        carried.findings.append(Found(
+            "skill.archive", "high",
+            f"holds {len(out)} member(s) whose name, or whose link, leads out of the folder it is unpacked in "
+            f"({_names(out)}): unpacking it can write over files elsewhere"))
+    if links:
+        carried.findings.append(Found(
+            "skill.archive", "high",
+            f"holds {len(links)} member(s) that are links ({_names(links)}): unpacking it can make a path "
+            "that leads out of the folder"))
+    if locked:
+        carried.findings.append(Found(
+            "skill.archive", "medium",
+            f"holds {len(locked)} encrypted member(s) ({_names(locked)}): nobody can read them without the "
+            "password, which the skill's text can give the agent"))
+    if scripts:
+        carried.findings.append(Found(
+            "skill.archive", "medium",
+            f"holds {len(scripts)} script(s) or program(s) ({_names(scripts)}): the skill's text can have "
+            "the agent unpack and run them. Those in shell, JavaScript and Python are read for what they "
+            f"run where this check can unpack a {kind} member, the others are not read"))
+    if nested:
+        carried.findings.append(Found(
+            "skill.archive", "medium",
+            f"holds {len(nested)} archive(s) within ({_names(nested)}), which this check does not open"))
+    if unpacked > BOMB_BYTES and unpacked > BOMB_RATIO * max(size, 1):
+        carried.findings.append(Found(
+            "skill.archive", "medium",
+            f"says it unpacks to {unpacked} bytes from a file of {size}: unpacking it can fill the disk"))
+    if listing.contents_not_read:
+        carried.findings.append(Found(
+            "skill.archive", "low",
+            f"is a {kind} archive with {listing.contents_not_read} text or script member(s) this check could not "
+            "unpack (encrypted, or packed in a way Python's library has no reader for): what they hold is not "
+            "known. Unpack it yourself and read them"))
+    carried.members += [Member(name, data) for name, data in listing.members if data]
+
+
+def read(path: str, pdf_text_too: bool = True) -> Carried | None:
     """What a file holds, when it is an archive or a PDF by its first bytes; None for any other file, and for
-    one that cannot be opened to look at its start."""
+    one that cannot be opened to look at its start. `pdf_text_too`: False leaves a PDF's text unread (the
+    caller's budget for it is spent), which the result then says."""
     try:
         status = os.lstat(path)
         if not stat.S_ISREG(status.st_mode):
@@ -392,12 +502,9 @@ def read(path: str) -> Carried | None:
     if form == ZIP:
         _read_zip(path, carried, status.st_size)
     elif form == PDF:
-        _read_pdf(path, carried)
+        _read_pdf(path, carried, pdf_text_too)
     elif form == TAR:
         _read_tar(path, carried, status.st_size, start)
     else:
-        carried.findings.append(Found(
-            "skill.archive", "low",
-            "is an archive of a kind this check does not open (7z or rar): what it holds is not known. Unpack "
-            "it yourself and read what is in it"))
+        _read_other(path, carried, status.st_size)
     return carried

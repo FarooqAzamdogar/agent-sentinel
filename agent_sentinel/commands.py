@@ -399,12 +399,14 @@ class Reading:
         return frozenset(finding.kind for finding in self.findings)
 
 
-def read_command(text: str, shell: str = "bash", scripts: bool = False) -> Reading:
+def read_command(text: str, shell: str = "bash", scripts: bool = False, staging: bool = False) -> Reading:
     """Read one command line (see the module docstring). Never raises for any text.
 
     Inside `run_as`, the line is also read as run where and by what the caller says. With `scripts`, the
-    shell scripts the line runs are opened and their lines read too (see _with_scripts): the one part of a
-    reading that looks at the disk (command_scripts.py), and so is made anew at every call.
+    shell scripts the line runs are opened and their lines read too (see _with_scripts): a part of a
+    reading that looks at the disk (command_scripts.py), and so is made anew at every call. With `staging`,
+    a `git add` of everything is read against the folder it runs in, for the credential files it would
+    stage (staged_files.py): the other part that looks at the disk.
     """
     if not isinstance(text, str):
         return Reading(unreadable="the command is not text")
@@ -418,9 +420,13 @@ def read_command(text: str, shell: str = "bash", scripts: bool = False) -> Readi
     else:
         reading = _reading_as_run(text, shell, folder, readers)
     if scripts and shell == "bash" and reading.unreadable is None:
-        from . import command_scripts  # here: the one part that opens files, kept out of this module
+        from . import command_scripts  # here: a part that opens files, kept out of this module
 
-        return command_scripts.with_scripts(reading, text, folder)
+        reading = command_scripts.with_scripts(reading, text, folder)
+    if staging and shell == "bash" and reading.unreadable is None and folder:
+        from . import staged_files  # here: the other part that opens files
+
+        reading = staged_files.with_staging(reading, text, folder)
     return reading
 
 
@@ -5323,14 +5329,15 @@ _AGENT_PROGRAMS = {
         "https://antigravity.google/docs/mcp/ (read 2026-12-16)",
     ),
     # agent-sentinel's own commands that only a person may give: allow-once (0.15.0) lets a call it refused run
-    # once, resume (0.17.0) lifts agent-sentinel stop. stop itself only tightens, and stays ordinary. Since 0.45
+    # once, release (after 0.72) gives the agent a result the proxy withheld, resume (0.17.0) lifts
+    # agent-sentinel stop. stop itself only tightens, and stays ordinary. Since 0.45
     # the commands that take the guard out or put another policy in its place count too: hook install and
     # uninstall, wrap and unwrap, and the pins commands that accept, forget or renew what a server was pinned
     # to. "python -m agent_sentinel" is the same program (_as_agent_sentinel). What only reads or tightens
     # (check, test, validate, explain, scan, scan-repo, trust, capabilities, doctor, report, audit, stop, pins
     # list/show/diff) is not: what scan-repo writes (--report, --write-base) is a new file, never one that is there.
     "agent-sentinel": _AgentProgram(
-        frozenset({("allow-once",), ("resume",), ("hook", "install"), ("hook", "uninstall"), ("wrap",),
+        frozenset({("allow-once",), ("release",), ("resume",), ("hook", "install"), ("hook", "uninstall"), ("wrap",),
                    ("unwrap",), ("pins", "accept"), ("pins", "forget"), ("pins", "renew")}), (),
         "https://github.com/FarooqAzamdogar/agent-sentinel this project's own commands, agent_sentinel/"
         "cli_allow_once.py, cli_resume.py, cli_hook.py, cli_wrap.py, cli_unwrap.py and cli_pins.py (read "
@@ -5519,10 +5526,13 @@ _PROTECTED_FOLDERS = (
     _Folder(".augment", whole="write"),
     _Folder(".idx", whole="write"),
     _Folder(".aiassistant", whole="write"),
+    _Folder(".crush", whole="write"),
+    _Folder(".prompts", whole="write"),
+    _Folder(".trae", whole="write"),
     _Folder(".idea", ("startup.xml", "workspace.xml", "watchertasks.xml")),
     _Folder(".zed", ("settings.json", "tasks.json")),
     _Folder(".vs", ("mcp.json",)),
-    _Folder(".amp", ("settings.json",)),
+    _Folder(".amp", ("settings.json", "settings.jsonc", "plugins")),
     _Folder(".codex", ("config.toml", "hooks.json", "requirements.toml", "skills"), whole="write"),
     # The skills of hosts that read the cross-agent folder (Codex keeps it read-only to the agent), and the
     # manifest folder of a Claude Code plugin or marketplace, and (0.15.0) those of Codex's, Cursor's and Grok
@@ -5581,6 +5591,7 @@ _PROTECTED_FILES = (
     _File(".crush.json", by_wildcard=False), _File("crush.json"), _File(".crushrc", by_wildcard=False),
     _File(".roorules", by_wildcard=False), _File("agent.md"), _File(".augment-guidelines", by_wildcard=False),
     _File("warp.md"), _File(".goosehints", by_wildcard=False), _File("kilo.jsonc"), _File("amazonq.md"),
+    _File(".rules", by_wildcard=False), _File("crushrc"), _File("crush.md"), _File("crush.local.md"),
     _File("claude_desktop_config.json"), _File(".claude.json"),
     # Credential files and the shell's start-up files. Every one of these begins with a ".", so a part
     # that spells one through a wildcard is already a hidden name (".e*", ".bash*"); looking for the bare
@@ -7601,12 +7612,12 @@ def _read_through_short_names(word: str) -> bool:
 def _secret_read(command: _Command, earlier: list[_Command], values: dict[str, list[str]]) -> str | None:
     program, words = command.program, command.words
     for word in _named_files(command):
+        if _KEY_STORE.search(word):  # first: the templates' pattern names these too, and says less of why
+            return f"word '{_shortened(word)}', a key store by its ending"
         if _SECRET_WORD.search(word):
             return f"word '{word}'"
         if _read_through_short_names(word):
             return f"word '{_shortened(word)}' (a Windows short name, which may stand for a protected file)"
-        if _KEY_STORE.search(word):
-            return f"word '{_shortened(word)}', a key store by its ending"
     found = _expanded_word(command, values)
     if found is not None:
         expanded, past_a_bound = found
@@ -9852,6 +9863,9 @@ class CommandRule:
                      when deny_classes or ask_classes name any class
     scripts          "skip" (the default) or "read": with "read", a shell script the command runs
                      ("bash x.sh", "./x.sh", "source x.sh") is opened and its lines are read too
+    staging          "skip" (the default) or "read": with "read", a `git add` of everything ("git add -A",
+                     "git add .") is read against the folder it runs in, and is a secret_read when it
+                     would stage a file that holds a credential and that git does not ignore
     """
 
     arg: str = "command"
@@ -9862,6 +9876,7 @@ class CommandRule:
     labels_by_class: tuple[tuple[str, tuple[str, ...]], ...] = ()
     unreadable: str = "ask"
     scripts: str = "skip"  # "read": the shell scripts a command runs are opened and read too (_with_scripts)
+    staging: str = "skip"  # "read": a `git add` of everything is read against its folder (staged_files.py)
 
     def __post_init__(self) -> None:
         if self.shell not in SHELLS:
@@ -9870,6 +9885,8 @@ class CommandRule:
             raise ValueError("unreadable must be 'ask' or 'block'")
         if self.scripts not in ("skip", "read"):
             raise ValueError("scripts must be 'skip' or 'read'")
+        if self.staging not in ("skip", "read"):
+            raise ValueError("staging must be 'skip' or 'read'")
         for kind in (*self.deny_classes, *self.ask_classes, *(kind for kind, _ in self.labels_by_class)):
             if kind not in CLASSES:
                 raise ValueError(f"unknown command class {kind!r}")
@@ -9888,7 +9905,8 @@ class CommandRule:
         if len(values) != 1:
             return Reading(unreadable="the command argument is missing" if not values else
                            "the command argument is given twice")
-        return read_command(values[0], self.shell, scripts=self.scripts == "read")
+        return read_command(values[0], self.shell, scripts=self.scripts == "read",
+                            staging=self.staging == "read")
 
     def found(self, reading: Reading) -> dict[str, Finding]:
         """The classes of a reading, after allow_programs: class -> its first finding."""

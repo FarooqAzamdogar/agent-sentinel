@@ -140,6 +140,17 @@ MAX_RESULT_BYTES = 1024 * 1024 * 1024
 # in one run of the proxy: a session that keeps fetching fills the model's context turn after turn.
 RESULT_SESSION_BYTES_LIMIT = "limits.max_result_bytes_per_session"
 MAX_RESULT_SESSION_BYTES = 1024 ** 4
+# Text in those results that no check can read (textutil.opaque_chars: long runs of encoded characters), past
+# limits.max_opaque_result_bytes_per_session characters in all, in one run of the proxy. The injection rules
+# decode base64 and hex that holds text; what is packed or encrypted they cannot read, and nor can the person
+# who reviews the log, so a server may only hand the model so much of it. Another proxy charges results of
+# high entropy against a budget (McpVanguard's behavioral.py, as a research pass relayed it on 2026-12-23).
+OPAQUE_RESULT_BYTES_LIMIT = "limits.max_opaque_result_bytes_per_session"
+# limits.max_calls_per_minute_by_label: {label: calls a minute} for all the tools a rule gives that label,
+# counted together. A limit on one tool is passed by taking the next tool of the same kind; the same proxy
+# limits file reads and folder listings as classes, not by tool. At most MAX_LABEL_RATES labels.
+LABEL_CALLS_LIMIT = "limits.max_calls_per_minute_by_label"
+MAX_LABEL_RATES = 32
 # A server's sampling request in a session whose client did not declare the sampling capability in
 # initialize: the server may not send it, and a client that answered anyway would let it through.
 RULE_UNDECLARED_CAPABILITY = "protocol.capability"
@@ -297,7 +308,7 @@ MAX_RESET_BY = 32
 MAX_WITHIN_SECONDS = 7 * 24 * 3600
 DEFAULT_WITHIN_SECONDS = 3600
 _COMMAND_KEYS = ("arg", "shell", "deny_classes", "ask_classes", "allow_programs", "labels_by_class", "unreadable",
-                 "scripts")
+                 "scripts", "staging")
 MAX_ALLOW_PROGRAMS = 100
 
 # Tool names that suggest a tool sends something out (a request, a search query, a post): such a
@@ -314,8 +325,9 @@ _LIMITS_KEYS = (
     "max_calls_per_minute", "max_calls_per_session", "max_distinct", "max_sink_bytes_per_session",
     "max_identical_calls", "call_timeout_seconds", "max_sampling_tokens", "max_sampling_requests_per_session",
     "max_result_bytes", "max_result_bytes_per_session", "lock_session_after",
+    "max_opaque_result_bytes_per_session", "max_calls_per_minute_by_label",
 )
-_APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool")
+_APPROVALS_KEYS = ("refusal_window_seconds", "max_refusals_per_tool", "keep_withheld_results")
 # The keys of a flow rule, of a max_distinct entry and of a custom secret format.
 _FLOW_KEYS = ("after", "then", "action", "unless_args", "other_args", "args_from_marked", "user_values")
 _DISTINCT_KEYS = ("arg", "max")
@@ -327,6 +339,8 @@ def limit_rule(bucket: str) -> str:
     """The rule id for a bucket name from `Policy.call_limits` ("*" or "rule:<name>")."""
     if bucket.startswith("rule:"):
         return f"tools.{bucket[len('rule:'):]}.max_calls_per_minute"
+    if bucket.startswith("label:"):
+        return f"{LABEL_CALLS_LIMIT}.{bucket[len('label:'):]}"
     return "limits.max_calls_per_minute"
 
 
@@ -1019,6 +1033,15 @@ class Policy:
     # ---- added in 0.39
     # True: the secret guard also looks for card numbers (Luhn) and IBANs (mod 97), under the rule "secrets".
     secrets_payment_numbers: bool = False
+    # ---- added after 0.72
+    # limits.max_opaque_result_bytes_per_session: how many characters of text that no check can read (long
+    # encoded runs) the results of one run of the proxy may hold. None: no limit.
+    max_opaque_result_bytes_per_session: int | None = None
+    # limits.max_calls_per_minute_by_label: (label, calls a minute) for all the tools with that label together.
+    max_calls_per_minute_by_label: tuple[tuple[str, int], ...] = ()
+    # approvals.keep_withheld_results: True has the proxy keep a tool result it withholds, so that a person
+    # can read it and release it to the agent without the tool running again (withheld_results.py).
+    keep_withheld_results: bool = False
 
     def __post_init__(self) -> None:
         # A policy can also be built in code, without the loader. An action such
@@ -1243,6 +1266,10 @@ class Policy:
             secrets_payment_numbers=payment_numbers,
             mark_media=mark_media,
             lock_session_after=_lock_rule(limits.get("lock_session_after")),
+            max_opaque_result_bytes_per_session=_whole_setting(
+                limits, "max_opaque_result_bytes_per_session", "limits", 1, MAX_RESULT_SESSION_BYTES),
+            max_calls_per_minute_by_label=_label_rates(limits.get("max_calls_per_minute_by_label")),
+            keep_withheld_results=_true_or_false(approvals, "keep_withheld_results", "approvals"),
             secrets_decoy_paths=_decoy_paths(secrets.get("decoy_paths", [])),
             annotations_action=_annotations_action(data.get("annotations_action")),
             max_distinct=_distinct_limits(limits.get("max_distinct", []), "limits.max_distinct"),
@@ -1664,6 +1691,10 @@ class Policy:
                 for rule in self.tools
                 if rule.max_calls_per_minute is not None and rule.matches(tool)
             )
+            if self.max_calls_per_minute_by_label:
+                labels = self.tool_labels(tool)
+                limits.extend((f"label:{label}", most) for label, most in self.max_calls_per_minute_by_label
+                              if label in labels)
         return limits
 
     # ---- advice for the author ------------------------------------------------
@@ -1679,6 +1710,7 @@ class Policy:
         found.extend(_overridden_glob_warnings(self.tools))
         found.extend(_shadowed_glob_warnings(self.tools))
         found.extend(_missing_root_warnings(self))
+        found.extend(_shared_host_warnings(self))
         found.extend(_variable_root_warnings(self))
         found.extend(_flow_warnings(self))
         found.extend(_label_warnings(self))
@@ -1755,6 +1787,19 @@ class Policy:
             return secret_part
         if rule_id == "limits.max_calls_per_minute" and self.max_calls_per_minute is not None:
             return f"at most {self.max_calls_per_minute} call(s) per minute for all tools together"
+        if rule_id.startswith(LABEL_CALLS_LIMIT + "."):
+            label = rule_id[len(LABEL_CALLS_LIMIT) + 1:]
+            most = dict(self.max_calls_per_minute_by_label).get(label)
+            if most is not None:
+                return (f"at most {most} call(s) per minute for all the tools with the label "
+                        f"'{printable(label, limit=60)}' together ({LABEL_CALLS_LIMIT})")
+        if rule_id == OPAQUE_RESULT_BYTES_LIMIT:
+            if self.max_opaque_result_bytes_per_session is None:
+                return (f"{OPAQUE_RESULT_BYTES_LIMIT}: how much text that no check can read (long encoded runs) "
+                        "the results of one run of the proxy may hold (not set)")
+            return (f"at most {self.max_opaque_result_bytes_per_session} characters of text that no check can "
+                    "read (long encoded runs) in the results of one run of the proxy; a result past that is "
+                    f"withheld ({OPAQUE_RESULT_BYTES_LIMIT})")
         session_limit = self._describe_session_limit(rule_id)
         if session_limit is not None:
             return session_limit
@@ -2463,6 +2508,23 @@ def _shadowed_glob_warnings(tools: list[ToolRule]) -> list[str]:
     return found
 
 
+def _shared_host_warnings(policy: Policy) -> list[str]:
+    """Warn about an allow rule for URLs that lists a host where anyone can publish, and no "paths": it allows
+    every account on that host (matchers.SHARED_HOSTS)."""
+    found = []
+    for rule in policy.tools:
+        for index, entry in enumerate(rule.allow_args):
+            shared = entry.matcher.shared_hosts() if isinstance(entry.matcher, matchers.UrlMatcher) else ()
+            if shared:
+                found.append(
+                    f"tools.{rule.name}.allow_args[{index}]: {', '.join(shared[:5])} "
+                    f"{'is a host' if len(shared) == 1 else 'are hosts'} where anyone can publish, so the rule "
+                    "allows every account there: what the agent fetches from one, or sends to one in a path or "
+                    "a query, reaches whoever chose the address. Name the accounts you mean with \"paths\" "
+                    "(for example [\"/your-org/\"]), or leave the host out")
+    return found
+
+
 def _missing_root_warnings(policy: Policy) -> list[str]:
     """Warn about a path root that is not a folder on this machine: probably a typo, or the wrong machine.
 
@@ -2930,6 +2992,8 @@ def _command_rule(spec: Any, where: str) -> CommandRule:
     _expect_choice(unreadable, f"{where}.unreadable", ("ask", "block"))
     scripts = spec.get("scripts", "skip")
     _expect_choice(scripts, f"{where}.scripts", ("skip", "read"))
+    staging = spec.get("staging", "skip")
+    _expect_choice(staging, f"{where}.staging", ("skip", "read"))
     return CommandRule(
         arg=arg,
         shell=shell,
@@ -2939,6 +3003,7 @@ def _command_rule(spec: Any, where: str) -> CommandRule:
         labels_by_class=_labels_by_class(spec.get("labels_by_class", {}), f"{where}.labels_by_class"),
         unreadable=unreadable,
         scripts=scripts,
+        staging=staging,
     )
 
 
@@ -3400,6 +3465,31 @@ def _mcp_prompt_rules(specs: Any) -> tuple[McpPromptRule, ...]:
         _expect_choice(action, f"{MCP_PROMPTS_SECTION}.{name}", ("allow", "block"))
         rules.append(McpPromptRule(name, action))
     return tuple(rules)
+
+
+def _true_or_false(spec: dict[str, Any], key: str, where: str) -> bool:
+    """Read an optional setting that is true or false (default false)."""
+    value = spec.get(key, False)
+    if not isinstance(value, bool):
+        raise PolicyError(f"{where}.{key} must be true or false, got {quoted(value)}")
+    return value
+
+
+def _label_rates(spec: Any) -> tuple[tuple[str, int], ...]:
+    """Read limits.max_calls_per_minute_by_label: an object of label -> calls a minute."""
+    where = f"limits.{LABEL_CALLS_LIMIT.rpartition('.')[2]}"
+    if spec is None:
+        return ()
+    if not isinstance(spec, dict):
+        raise PolicyError(f"{where} must be an object of label: calls per minute, got {quoted(spec)}")
+    if len(spec) > MAX_LABEL_RATES:
+        raise PolicyError(f"{where} has more than {MAX_LABEL_RATES} labels")
+    found = []
+    for label, most in spec.items():
+        _expect_label(label, f"{where}.{label}")
+        _expect_calls_per_minute(most, f"{where}.{label}")
+        found.append((label, most))
+    return tuple(found)
 
 
 def _calls_per_minute(spec: dict[str, Any], where: str) -> int | None:

@@ -20,7 +20,10 @@ make a program run when a person or an agent types something everyday in it:
     `.cargo/config.toml` that name a program cargo runs (CARGO_SETTINGS);
   * the wrappers of Gradle and Maven, when they download what they run from another host than the tool's own,
     and Maven's `.mvn/extensions.xml`;
-  * build files that are programs: `settings.gradle`, a `Gemfile`, a `Podfile`, `Package.swift`, `mix.exs`.
+  * build files that are programs: `settings.gradle`, a `Gemfile`, a `Podfile`, `Package.swift`, `mix.exs`;
+  * the dependencies of `package.json`, `pyproject.toml` and pip's requirements files that are named one
+    slip away from a well-known package, or from another dependency of the same file at the same version
+    (dependency_names.py): installing the folder's packages fetches and runs whatever has that name.
 
 `find(folder)` lists them, for `trust` and for `scan-repo --build-files` (repo_scan.scan_repository with
 build_files=True, which makes findings of them: the rules are rows of repo_scan.RULES). Nothing is run, no
@@ -40,7 +43,7 @@ import re
 import stat
 from dataclasses import dataclass, field
 
-from . import jsonutil, repo_scan
+from . import dependency_names, jsonutil, repo_scan
 from .repo_scan import GitConfigError, git_config_entries
 from .textutil import printable
 
@@ -559,6 +562,25 @@ def _is(file: str, tail: str) -> bool:
     return file == tail or file.endswith("/" + tail)
 
 
+def _no_scripts(found: Found, file: str, text: str) -> None:
+    """The reader of a file that names no program to run."""
+
+
+def _lookalike_dependencies(found: Found, file: str, lowered: str, text: str) -> None:
+    """ "project.lookalike-dependency": each dependency a file names one slip away from another package
+    (dependency_names.py)."""
+    for dependency, other, popular, beside in dependency_names.lookalikes(dependency_names.read(lowered, text)):
+        registry = "npm" if dependency.ecosystem == dependency_names.NPM else "PyPI"
+        what = (f"{_shown(other, 100)!r}, a well-known package" + (", which this file names too" if beside else "")
+                if popular else
+                f"{_shown(other, 100)!r}, which this file asks for at the same version")
+        found.runs.append(Runs(
+            "project.lookalike-dependency", "medium" if popular or beside else "low",
+            f"the dependency {_shown(dependency.name, 100)!r} ({registry}) is named one letter away from {what}. A "
+            "package published under a mistyped name is installed, and its code run, by whoever installs this "
+            "folder's packages. Check that it is the package you mean", file, dependency.line))
+
+
 def _check_file(found: Found, path: str, file: str, name: str, beside: frozenset[str] = frozenset(),
                 gradle_above: bool = False) -> None:
     lowered = name.lower()
@@ -622,6 +644,8 @@ def _check_file(found: Found, path: str, file: str, name: str, beside: frozenset
                                "., python -m build). It is matched for a few patterns, not read as a program", file,
                                program=file))
         return
+    elif dependency_names.REQUIREMENTS_FILE.fullmatch(lowered):
+        reader = _no_scripts  # a list of packages: read for their names alone, below
     elif lowered in LEFTHOOK_FILES:
         _note(found, path, file)
         found.runs.append(Runs("project.git-hook", "low",
@@ -634,6 +658,7 @@ def _check_file(found: Found, path: str, file: str, name: str, beside: frozenset
     text = _read(found, path, file)
     if text is None:
         return
+    _lookalike_dependencies(found, file, lowered, text)
     if reader is not None:
         reader(found, file, text)
     elif by_lines is not None:

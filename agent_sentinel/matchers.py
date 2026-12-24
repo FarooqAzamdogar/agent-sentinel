@@ -58,8 +58,32 @@ TYPES = ("path", "url", "email", "command")
 URL_LIMITS = ("max_label_length", "max_path_segment_chars", "max_query_chars")
 # What each type needs, and what it may have besides.
 _TYPE_REQUIRED = {"path": "roots", "url": "hosts", "email": "domains", "command": "classes"}
-_TYPE_OPTIONAL = {"path": ("or_above",), "url": ("schemes", *URL_LIMITS), "email": (), "command": ("shell",)}
-TYPE_SETTINGS = ("roots", "or_above", "hosts", "schemes", "domains", *URL_LIMITS, "classes", "shell")
+_TYPE_OPTIONAL = {"path": ("or_above",), "url": ("schemes", "paths", *URL_LIMITS), "email": (),
+                  "command": ("shell",)}
+TYPE_SETTINGS = ("roots", "or_above", "hosts", "schemes", "paths", "domains", *URL_LIMITS, "classes", "shell")
+# The url matcher's "paths" (allow_args only): at most MAX_URL_PATHS prefixes of MAX_URL_PATH_CHARS each.
+MAX_URL_PATHS = 50
+MAX_URL_PATH_CHARS = 200
+# Hosts where anyone can publish under a path of their own: a rule that allows one of them whole allows every
+# account on it. Claude Code's GHSA-fg94-h982-f3mm (CVE-2026-54316, June 2026, as a research pass relayed it on
+# 2026-12-23) was this: a fetch of huggingface.co/<user>/<repo>/resolve/main/<file> was allowed because the
+# host was, and the download counts of an attacker's repository carried the data out. The list is of the
+# hosts that write-up and the tunnel and paste services of detector.COLLECTION_HOSTS name, and of the large
+# code, package and file hosts; it is a few well-known names, not every such host. `Policy.warnings` names an
+# allow rule that lists one of them without "paths".
+SHARED_HOSTS = frozenset({
+    "huggingface.co", "raw.githubusercontent.com", "gist.githubusercontent.com", "github.com", "gist.github.com",
+    "gitlab.com", "bitbucket.org", "codeberg.org", "pastebin.com", "docs.google.com", "drive.google.com",
+    "storage.googleapis.com", "s3.amazonaws.com", "dropbox.com", "dl.dropboxusercontent.com", "registry.npmjs.org",
+    "npmjs.com", "pypi.org", "files.pythonhosted.org", "cdn.jsdelivr.net", "unpkg.com", "hub.docker.com",
+    "medium.com", "notion.so", "replit.com",
+})
+# The names every one of whose subdomains is somebody's own ("NAME.github.io"): a rule for "*.NAME" allows all.
+SHARED_PARENTS = frozenset({
+    "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com",
+    "herokuapp.com", "trycloudflare.com", "ngrok.io", "ngrok-free.app", "s3.amazonaws.com", "blob.core.windows.net",
+    "azurewebsites.net", "cloudfront.net", "surge.sh", "loca.lt", "duckdns.org", "replit.app", "onrender.com",
+})
 # Every key an entry of deny_args or allow_args may have. Keys that suit only
 # one side are accepted here and refused with a specific message by `build`
 # (or, for "optional" and "action", by the policy loader).
@@ -1163,6 +1187,8 @@ class UrlMatcher(Matcher):
 
     hosts: tuple[_Host, ...]
     schemes: tuple[str, ...] = ("https",)
+    # allow_args only: when given, the URL's path must be one of these or lie below one. See _within_paths.
+    paths: tuple[str, ...] = ()
     max_label_length: int | None = None
     max_path_segment_chars: int | None = None
     max_query_chars: int | None = None
@@ -1183,7 +1209,28 @@ class UrlMatcher(Matcher):
             return False
         if not url.is_address and _is_local_name(url.host):
             return False
+        if self.paths and not self._within_paths(text):
+            return False
         return any(host.matches(url.host, url.is_address) for host in self.hosts)
+
+    def _within_paths(self, text: str) -> bool:
+        """True if the URL's path, as written, is one of `paths` or lies below one. A path with an escape
+        ("%2e"), a backslash, an empty part ("//") or a "." or ".." part is never within: what a server
+        makes of those cannot be told here, so they are refused and not guessed at."""
+        path = urlsplit(text).path or "/"
+        parts = path.split("/")[1:]
+        if "%" in path or "\\" in path or any(part in (".", "..") for part in parts) or "" in parts[:-1]:
+            return False
+        return any(path == prefix or path.startswith(prefix if prefix.endswith("/") else prefix + "/")
+                   for prefix in self.paths)
+
+    def shared_hosts(self) -> tuple[str, ...]:
+        """The entries of `hosts` where anyone can publish under a path or a name of their own (SHARED_HOSTS,
+        SHARED_PARENTS). A host of SHARED_HOSTS is none when the matcher has "paths", which says whose; every
+        subdomain of a SHARED_PARENTS name is somebody else's whatever the path."""
+        return tuple(str(host) for host in self.hosts if not host.is_address and (
+            host.name in SHARED_PARENTS and host.subdomains
+            or host.name in SHARED_HOSTS and not host.subdomains and not self.paths))
 
     def found_in(self, text: str) -> bool:
         url = read_url(text)
@@ -1212,7 +1259,8 @@ class UrlMatcher(Matcher):
                                                          ("query at most", self.max_query_chars))
                   if value is not None]
         shown = f" ({', '.join(limits)} characters)" if limits else ""
-        return f"a {'/'.join(self.schemes)} URL to {', '.join(str(host) for host in self.hosts)}{shown}"
+        below = f" under {', '.join(self.paths)}" if self.paths else ""
+        return f"a {'/'.join(self.schemes)} URL to {', '.join(str(host) for host in self.hosts)}{below}{shown}"
 
 
 @dataclass(frozen=True)
@@ -1364,11 +1412,33 @@ def _typed(spec: dict[str, Any], where: str, deny: bool, any_arg: bool) -> Match
         raise PolicyError(
             f"{where}: 'schemes' is only used in allow_args; deny_args denies a listed host whatever its scheme"
         )
+    if "paths" in spec and deny:
+        raise PolicyError(
+            f"{where}: 'paths' is only used in allow_args; deny_args denies a listed host whatever its path"
+        )
     hosts = _host_entries(spec["hosts"], where, "hosts", allow_addresses=True, allow_side=not deny)
     limits = {name: _url_limit(spec[name], f"{where}: {quoted(name)}", 63 if name == "max_label_length"
                                else MAX_URL_CHARS)
               for name in URL_LIMITS if name in spec}
-    return UrlMatcher(hosts, _schemes(spec.get("schemes", ["https"]), where), **limits)
+    return UrlMatcher(hosts, _schemes(spec.get("schemes", ["https"]), where),
+                      _url_paths(spec["paths"], where) if "paths" in spec else (), **limits)
+
+
+def _url_paths(value: Any, where: str) -> tuple[str, ...]:
+    """Read a url matcher's "paths": each a path from the host's top ("/myorg/", "/myorg/repo")."""
+    entries = _text_list(value, f"{where}: 'paths'")
+    if len(entries) > MAX_URL_PATHS:
+        raise PolicyError(f"{where}: 'paths' has more than {MAX_URL_PATHS} entries")
+    for entry in entries:
+        parts = entry.split("/")[1:]
+        if (not entry.startswith("/") or len(entry) > MAX_URL_PATH_CHARS or not entry.isascii() or entry == "/"
+                or any(ch <= " " or ch in "%\\?#*\x7f" for ch in entry)
+                or any(part in (".", "..") for part in parts) or "" in parts[:-1]):
+            raise PolicyError(
+                f"{where}: the paths entry {quoted(entry)} cannot be used: write a path from the host's top, "
+                f"such as \"/myorg/\" or \"/myorg/repo\", of at most {MAX_URL_PATH_CHARS} ASCII characters, "
+                "without '%', '?', '#', '*', a backslash, an empty part or a '..'")
+    return tuple(entries)
 
 
 def _url_limit(value: Any, what: str, most: int) -> int:

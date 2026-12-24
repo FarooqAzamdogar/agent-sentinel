@@ -9,6 +9,7 @@
     agent-sentinel doctor                               check that every server is protected
     agent-sentinel hook install claude-code --policy P  enforce the policy inside Claude Code (its hooks)
     agent-sentinel allow-once CODE                      allow once a call a hook refused for want of a prompt
+    agent-sentinel release [CODE]                       read a result the proxy withheld and kept, and release it
     agent-sentinel pins diff --pins FILE                see what changed in a definition the proxy removed
     agent-sentinel check POLICY TOOL [name=value ...]   try one call against a policy
     agent-sentinel test POLICY CASES.json               run a policy's test cases (for CI)
@@ -46,7 +47,7 @@ from . import __version__, shortened_options, stderr_lines
 
 # The commands, in the order --help lists them: each is run by the module agent_sentinel/cli_<name>.py.
 _COMMAND_NAMES = (
-    "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "allow-once", "stop", "resume", "pins", "check", "test", "validate",
+    "init", "inspect", "clients", "wrap", "unwrap", "doctor", "hook", "allow-once", "release", "stop", "resume", "pins", "check", "test", "validate",
     "schema", "scan", "scan-repo", "trust", "capabilities", "report", "explain", "suggest", "replay", "audit", "demo",
     "advisories",
 )

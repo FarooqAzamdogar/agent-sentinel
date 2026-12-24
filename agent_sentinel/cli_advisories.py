@@ -72,7 +72,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _line(entry: advisories.Advisory, malware: bool) -> str:
     if malware:
-        versions = ("every version" if entry.first_bad == advisory_file.EVERY_VERSION
+        versions = (f"only {', '.join(entry.only)}" if entry.only else
+                    "every version" if entry.first_bad == advisory_file.EVERY_VERSION
                     else f"from {entry.first_bad} on")
         return f"  [malware]    {entry.ecosystem} {entry.name}: {versions} ({entry.ids})"
     since = f"from {entry.introduced} " if entry.introduced else ""

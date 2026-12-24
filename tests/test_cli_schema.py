@@ -189,7 +189,7 @@ class TheSchemaFollowsTheLoader(unittest.TestCase):
 
     def test_an_argument_entry_has_the_matchers_keys_less_those_the_loader_refuses_on_its_side(self):
         # The loader takes matchers.ENTRY_KEYS on both sides and then refuses these, with a message of its own.
-        refused_in_deny_args = {"optional", "schemes"}
+        refused_in_deny_args = {"optional", "schemes", "paths"}  # "paths": allow_args only, after 0.72
         refused_in_allow_args = {"action", "contains", "or_above"}
         self.assertEqual(self.keys(self.defs["denyEntry"]), sorted(set(matchers.ENTRY_KEYS) - refused_in_deny_args))
         self.assertEqual(self.keys(self.defs["allowEntry"]), sorted(set(matchers.ENTRY_KEYS) - refused_in_allow_args))

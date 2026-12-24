@@ -63,6 +63,12 @@
       "additionalProperties": false,
       "properties": {
         "max_calls_per_minute": {"type": "integer", "minimum": 1},
+        "max_calls_per_minute_by_label": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        },
+        "max_opaque_result_bytes_per_session": {"type": "integer", "minimum": 1, "maximum": 1099511627776},
         "max_calls_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000000},
         "max_distinct": {"$ref": "#/$defs/distinctLimits"},
         "max_sink_bytes_per_session": {"type": "integer", "minimum": 1, "maximum": 1000000000000},
@@ -99,7 +105,8 @@
       "additionalProperties": false,
       "properties": {
         "refusal_window_seconds": {"type": "integer", "minimum": 0, "maximum": 86400},
-        "max_refusals_per_tool": {"type": "integer", "minimum": 0, "maximum": 1000}
+        "max_refusals_per_tool": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "keep_withheld_results": {"type": "boolean"}
       }
     },
     "hook": {
@@ -225,7 +232,8 @@
           "additionalProperties": {"$ref": "#/$defs/labels"}
         },
         "unreadable": {"enum": ["ask", "block"]},
-        "scripts": {"enum": ["skip", "read"]}
+        "scripts": {"enum": ["skip", "read"]},
+        "staging": {"enum": ["skip", "read"]}
       }
     },
     "flow": {
@@ -284,6 +292,7 @@
         "roots": {"$ref": "#/$defs/texts"},
         "hosts": {"$ref": "#/$defs/texts"},
         "schemes": {"$ref": "#/$defs/texts"},
+        "paths": {"$ref": "#/$defs/texts"},
         "domains": {"$ref": "#/$defs/texts"},
         "max_label_length": {"type": "integer", "minimum": 1, "maximum": 63},
         "max_path_segment_chars": {"type": "integer", "minimum": 1},
